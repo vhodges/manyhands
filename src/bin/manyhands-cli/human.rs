@@ -507,11 +507,20 @@ pub fn folder_list(data: &DocumentFolderListDto) -> Human {
     output
 }
 
+/// Reply levels that indent; deeper ones print their level instead, so the
+/// output stays linear in the number of comments.
+const COMMENT_INDENT_LEVELS: u32 = 8;
+
 pub fn comment_list(data: &CommentListDto) -> Human {
     let mut output = text(String::new());
     for comment in &data.items {
-        for _ in 0..comment.depth {
+        for _ in 0..comment.depth.min(COMMENT_INDENT_LEVELS) {
             output.stdout.push_str("  ");
+        }
+        if comment.depth > COMMENT_INDENT_LEVELS {
+            output
+                .stdout
+                .push_str(&format!("[depth {}] ", comment.depth));
         }
         if let Some(id) = &comment.id {
             output.stdout.push_str(&format!(
@@ -901,7 +910,7 @@ pub fn queue_show(data: &QueueShowDto) -> Human {
     }
     for ticket in &data.tickets {
         output.stdout.push_str(&format!(
-            "ticket  {}  {}  {}  {}  priority={}  assignee={}  worker={}  closing={}  {}  {}\n",
+            "ticket  {}  {}  {}  {}  priority={}  assignee={}  worker={}  {}{}  {}\n",
             definition_field(&ticket.id),
             definition_optional(ticket.slug.as_deref()),
             definition_optional(ticket.status.as_deref()),
@@ -911,7 +920,7 @@ pub fn queue_show(data: &QueueShowDto) -> Human {
                 .map_or_else(|| "-".to_owned(), |priority| priority.to_string()),
             definition_optional(ticket.assignee.as_deref()),
             definition_optional(ticket.worker.as_deref()),
-            ticket.closing,
+            if ticket.closing { "closing  " } else { "" },
             definition_field(&ticket.root),
             definition_optional(ticket.title.as_deref()),
         ));

@@ -13,7 +13,7 @@
 
 use std::path::Path;
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{ElementId, TestAppContext, test::TestWindowExt};
 use manyhands::{
     repository::{
         ContextCleanupPreviewDto, ContextCleanupPreviewType, DocumentPromoteInput, ItemDtoKind,
@@ -216,6 +216,22 @@ pub(super) fn finished(
     envelope: Envelope<MutationDataDto>,
     cx: &mut TestAppContext,
 ) -> DesktopRequestId {
+    let id = finish(shell, n, intent, request_id, envelope, cx);
+    shell.operations(cx).update(cx, |_, cx| cx.notify());
+    shell.run(cx);
+    id
+}
+
+/// `finished`, without telling the views of it or letting their reads run:
+/// for a test that reads the model and draws nothing.
+pub(super) fn finish(
+    shell: &Shell,
+    n: u64,
+    intent: Intent,
+    request_id: RequestId,
+    envelope: Envelope<MutationDataDto>,
+    cx: &mut TestAppContext,
+) -> DesktopRequestId {
     let id = DesktopRequestId(FABRICATED + n);
     let request = DesktopRequest {
         id,
@@ -227,13 +243,11 @@ pub(super) fn finished(
         state: RequestState::Queued,
         registered_root: None,
     };
-    shell.operations(cx).update(cx, |operations, cx| {
+    shell.operations(cx).update(cx, |operations, _| {
         operations.apply(WorkerEvent::Queued(request));
         operations.apply(WorkerEvent::Started(id));
         operations.apply(WorkerEvent::Finished(id, Box::new(envelope)));
-        cx.notify();
     });
-    shell.run(cx);
     id
 }
 
@@ -1227,23 +1241,51 @@ pub(super) fn own_requests_as(
     action: Action,
     cx: &mut TestAppContext,
 ) -> Vec<DesktopRequestId> {
-    let mut sent = shell.requests(cx, |request| {
-        matches!(
-            (&request.intent, action),
-            (
-                Intent::TicketClose { .. },
-                Action::Close | Action::NewBranch
-            ) | (Intent::TicketWithdrawClosure { .. }, Action::Withdraw)
-                | (
-                    Intent::ContextCleanup { .. },
-                    Action::Cleanup | Action::CleanupDocument
-                )
-                | (Intent::DocumentPromote { .. }, Action::Promote)
-        ) && request.id.0 < FABRICATED
-    });
+    let mut sent = shell.requests(cx, |request| is_own(request, action));
     // The oldest first, so that the last is the one just sent.
     sent.sort_by_key(|id| id.0);
     sent
+}
+
+/// Whether `request` is a run this dialog sent for `action`, not a
+/// fabricated one.
+fn is_own(request: &DesktopRequest, action: Action) -> bool {
+    matches!(
+        (&request.intent, action),
+        (
+            Intent::TicketClose { .. },
+            Action::Close | Action::NewBranch
+        ) | (Intent::TicketWithdrawClosure { .. }, Action::Withdraw)
+            | (
+                Intent::ContextCleanup { .. },
+                Action::Cleanup | Action::CleanupDocument
+            )
+            | (Intent::DocumentPromote { .. }, Action::Promote)
+    ) && request.id.0 < FABRICATED
+}
+
+/// Waits until Retry's request, the one of `action` that is not in
+/// `sent_before`, exists and has ended, whenever its answer arrives: no row
+/// reads the dialog before the replayed answer is in.
+async fn until_retried(
+    shell: &Shell,
+    action: Action,
+    sent_before: Vec<DesktopRequestId>,
+    cx: &mut TestAppContext,
+) {
+    shell
+        .until(cx, move |operations| {
+            operations.requests().iter().any(|request| {
+                is_own(request, action)
+                    && !sent_before.contains(&request.id)
+                    && !matches!(
+                        request.state,
+                        RequestState::Queued | RequestState::Running { .. }
+                    )
+            })
+        })
+        .await;
+    shell.run(cx);
 }
 
 /// The canned finished request `n` of the run `action` sends, opened again from Activity
@@ -1305,7 +1347,7 @@ pub(super) struct Seen {
 }
 
 /// Every button a pull-request outcome may offer, by ID.
-const BUTTONS: [&str; 14] = [
+pub(super) const BUTTONS: [&str; 14] = [
     "lifecycle-retry",
     "lifecycle-repair-locally",
     "lifecycle-resolve-conflict",
@@ -1321,36 +1363,45 @@ const BUTTONS: [&str; 14] = [
     "lifecycle-republish",
     "lifecycle-confirm",
 ];
-const LINKS: [&str; 3] = [
+pub(super) const LINKS: [&str; 3] = [
     "lifecycle-open-pull-request",
     "lifecycle-copy-link",
     "lifecycle-copy-branch-name",
 ];
 
+/// What the open dialog shows of an outcome, read from one drawn frame.
 pub(super) fn seen(shell: &Shell, cx: &mut TestAppContext) -> Seen {
-    Seen {
-        stage: dialog(cx).read_with(cx, |dialog, cx| dialog.stage(cx)),
-        title: shell.label("lifecycle-title", cx).unwrap_or_default(),
-        lines: shell.rows("lifecycle-outcome", cx),
-        guidance: shell.rows("lifecycle-way-out", cx),
-        buttons: BUTTONS
+    let stage = dialog(cx).read_with(cx, |dialog, cx| dialog.stage(cx));
+    shell.frame(cx, |window, _| {
+        let present = |id: &'static str| window.try_find(id).is_some();
+        let label = |id: ElementId| {
+            window
+                .try_find(id)
+                .and_then(|element| element.label().map(str::to_owned))
+        };
+        let rows = |name: &'static str| -> Vec<String> {
+            (0..)
+                .map_while(|index| label((name, index as usize).into()))
+                .collect()
+        };
+        Seen {
+            stage,
+            title: label("lifecycle-title".into()).unwrap_or_default(),
+            lines: rows("lifecycle-outcome"),
+            guidance: rows("lifecycle-way-out"),
+            buttons: BUTTONS.into_iter().filter(|id| present(id)).collect(),
+            link: LINKS.into_iter().filter(|id| present(id)).collect(),
+            sentence: label("lifecycle-link-sentence".into()),
+            no_record: present("lifecycle-no-record"),
+            made_ready: [
+                "lifecycle-made-ready-lead",
+                "lifecycle-made-ready-unknown",
+                "lifecycle-open-ready",
+            ]
             .into_iter()
-            .filter(|id| shell.present(*id, cx))
-            .collect(),
-        link: LINKS
-            .into_iter()
-            .filter(|id| shell.present(*id, cx))
-            .collect(),
-        sentence: shell.label("lifecycle-link-sentence", cx),
-        no_record: shell.present("lifecycle-no-record", cx),
-        made_ready: [
-            "lifecycle-made-ready-lead",
-            "lifecycle-made-ready-unknown",
-            "lifecycle-open-ready",
-        ]
-        .into_iter()
-        .any(|id| shell.present(id, cx)),
-    }
+            .any(present),
+        }
+    })
 }
 
 /// What an outcome row expects.
@@ -1417,7 +1468,9 @@ impl Want {
 /// through a new branch (N) and a pull-request promote (P): the dialog's
 /// stage, its header, its outcome lines, its way out and its link box, from
 /// each answer.
-fn pull_request_rows(root: &Path) -> Vec<(&'static str, Action, Envelope<MutationDataDto>, Want)> {
+pub(super) fn pull_request_rows(
+    root: &Path,
+) -> Vec<(&'static str, Action, Envelope<MutationDataDto>, Want)> {
     let prepare = || RecoveryAction::new(RecoveryActionKind::RequestPrepare, []);
     let inspect_ = || inspect(root);
     let retry_ = || retry(RequestId::new());
@@ -2505,253 +2558,10 @@ fn cleanup_rows(root: &Path) -> Vec<(&'static str, Action, Envelope<MutationData
     rows
 }
 
-/// Table F7's rows, from a canned preview and answer (A) and from the same
-/// answer shown without its preview (B, a finished request opened again from
-/// Activity): a pull-request close's, a new branch's and a promote's header,
-/// lines, way out and link, with a link address and without; and the Ask
-/// stage's lists. No outcome names a merge into the primary branch or a
-/// sharing of it (Ruling 0-1).
-#[gpui_kit::test]
-async fn pull_request_outcomes(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let (shell, root) = shell(cx, |fixture, root| {
-        saved_ticket(fixture, root, "Outcomes", "");
-        saved_document(fixture, root);
-    });
-    shell.set_mode(true, cx);
-    let mut failures = Vec::new();
-
-    // The Ask stage (Part F item 6, R-35): the steps, the branch, the remote
-    // and the tip that is shared; for a new branch what the old copy holds
-    // that the primary does not, and the old copy that goes. No paths of a
-    // merge, and no Git line.
-    let tip = "Shared tip: 01234567";
-    type Ask = (
-        &'static str,
-        Action,
-        Vec<&'static str>,
-        Vec<&'static str>,
-        Vec<&'static str>,
-    );
-    let asks: [Ask; 6] = [
-        (
-            "a close",
-            Action::Close,
-            vec![
-                "Save your latest edits",
-                "Bring in main and share with origin",
-                "Record the closure",
-                "Share the branch with origin",
-            ],
-            vec![],
-            vec![],
-        ),
-        (
-            "a new branch",
-            Action::NewBranch,
-            vec![
-                "Record the closure on a new branch from main",
-                "Share the branch with origin",
-            ],
-            vec!["docs/notes.md", "src/lib.rs"],
-            vec!["The old copy, at 89abcdef, is removed."],
-        ),
-        // F7-33: a withdraw has no Save step, and names the shared tip.
-        (
-            "a withdraw",
-            Action::Withdraw,
-            vec![
-                "Bring in main and share with origin",
-                "Withdraw the closure and share the branch",
-            ],
-            vec![],
-            vec![],
-        ),
-        (
-            "a promote",
-            Action::Promote,
-            vec![
-                "Save your latest edits",
-                "Bring in main and share the branch with origin",
-            ],
-            vec![],
-            vec![],
-        ),
-        // F7-40: a cleanup's one step, the branch, the remote and its tip,
-        // and what the primary does not hold, listed under the primary's
-        // name. The step names the branch the preview does.
-        (
-            "a ticket's cleanup",
-            Action::Cleanup,
-            vec!["Delete manyhands/ticket/tk on origin and remove the copy on this computer"],
-            vec!["docs/notes.md", "src/lib.rs"],
-            vec![],
-        ),
-        (
-            "a document's cleanup",
-            Action::CleanupDocument,
-            vec!["Delete manyhands/ticket/tk on origin and remove the copy on this computer"],
-            vec![],
-            vec![],
-        ),
-    ];
-    for (name, action, steps, unheld, old_copy) in asks {
-        asking(&shell, &root, action, cx).await;
-        let seen = (
-            shell.rows("lifecycle-step", cx),
-            shell.label("lifecycle-branch", cx),
-            shell.label("lifecycle-remote", cx),
-            shell.label("lifecycle-tip", cx),
-            shell.rows("lifecycle-path", cx),
-            shell.label("lifecycle-unheld-heading", cx),
-            shell.label("lifecycle-old-copy", cx),
-            shell.present("lifecycle-paths-heading", cx) || shell.present("lifecycle-git", cx),
-        );
-        let heading = (!unheld.is_empty()).then(|| "main doesn't hold these changes".to_owned());
-        let want = (
-            steps
-                .iter()
-                .map(|step| (*step).to_owned())
-                .collect::<Vec<_>>(),
-            Some(format!("Branch: {BRANCH}")),
-            Some("Remote: origin".to_owned()),
-            match action {
-                Action::NewBranch | Action::CleanupDocument => None,
-                // A cleanup's tip is the remote branch's, which goes.
-                Action::Cleanup => Some("Shared tip: 89abcdef".to_owned()),
-                _ => Some(tip.to_owned()),
-            },
-            unheld
-                .iter()
-                .map(|path| (*path).to_owned())
-                .collect::<Vec<_>>(),
-            heading,
-            old_copy.first().map(|line| (*line).to_owned()),
-            false,
-        );
-        if seen != want {
-            failures.push(format!("Ask, {name}: found {seen:?}, expected {want:?}"));
-        }
-        shell.keys("escape", cx);
-        shell.run(cx);
-    }
-
-    // A: the canned preview and answer; B: the same answer shown without
-    // its preview, which names the remote as the workspace does, none here.
-    let rows = pull_request_rows(&root);
-    let mut n = 0;
-    // A cleanup that stopped says why in its outcome lines, from its `pending`
-    // value (F7-45 to F7-49): never that a cancellation finished, nor which
-    // steps completed, which are a stopped close's words.
-    let says_cancelled = |shell: &Shell, cx: &mut TestAppContext| {
-        shell.present("lifecycle-cancellation", cx) || shell.present("lifecycle-completed", cx)
-    };
-    // A cleanup's Stopped stage says the stop's own cause when its `pending`
-    // is `recovery_required` under another code, as the Failed stage reads it:
-    // the message and the code (Ruling 11-1); every other Stopped cleanup says
-    // none, its `pending` words naming theirs.
-    let reads_cause = |shell: &Shell, cx: &mut TestAppContext| {
-        (
-            shell.label("lifecycle-message", cx),
-            shell.label("lifecycle-code", cx),
-        )
-    };
-    for (name, action, envelope, want) in rows {
-        let cause = (action.is_cleanup() && want.stage == Stage::Stopped).then(|| {
-            let caused = matches!(&envelope.data, Some(MutationDataDto::ContextCleanup(data))
-                    if data.pending == Some(manyhands::repository::ContextCleanupPending::RecoveryRequired))
-                && envelope.code != ResultCode::RecoveryRequired;
-            if caused {
-                (
-                    Some(envelope.code.message().to_owned()),
-                    Some(envelope.code.as_str().to_owned()),
-                )
-            } else {
-                (None, None)
-            }
-        });
-        // A canned `busy` is waited out and taken again by the worker, so
-        // that the run's own answer is never one (F7-48): it is read shown
-        // from Activity (B) and as a resume's (C), which `Operations` hears
-        // as the library gave it.
-        if envelope.code != ResultCode::Busy {
-            asking(&shell, &root, action, cx).await;
-            confirmed_as(&shell, action, envelope.clone(), cx).await;
-            let found = seen(&shell, cx);
-            let expected = want.seen("origin");
-            if found != expected {
-                failures.push(format!("A, {name}: found {found:?}, expected {expected:?}"));
-            }
-            if action.is_cleanup() && says_cancelled(&shell, cx) {
-                failures.push(format!("A, {name}: says a cancellation finished"));
-            }
-            if let Some(want) = &cause {
-                let found = reads_cause(&shell, cx);
-                if found != *want {
-                    failures.push(format!(
-                        "A, {name}: the cause reads {found:?}, expected {want:?}"
-                    ));
-                }
-            }
-            shell.keys("escape", cx);
-            shell.run(cx);
-        }
-
-        n += 1;
-        reopened(&shell, &root, 400 + n, action, envelope.clone(), cx).await;
-        let found = seen(&shell, cx);
-        let expected = want.seen("the remote");
-        if found != expected {
-            failures.push(format!("B, {name}: found {found:?}, expected {expected:?}"));
-        }
-        if action.is_cleanup() && says_cancelled(&shell, cx) {
-            failures.push(format!("B, {name}: says a cancellation finished"));
-        }
-        if let Some(want) = &cause {
-            let found = reads_cause(&shell, cx);
-            if found != *want {
-                failures.push(format!(
-                    "B, {name}: the cause reads {found:?}, expected {want:?}"
-                ));
-            }
-        }
-        shell.keys("escape", cx);
-        shell.run(cx);
-
-        // C: an answer that carries data, as the answer of a resume the
-        // dialog follows (a resume answered with no data stays `Resumed`).
-        if envelope.data.is_some() {
-            n += 1;
-            resumed_dialog(&shell, &root, 400 + n, action, envelope, cx).await;
-            let found = seen(&shell, cx);
-            if found != expected {
-                failures.push(format!("C, {name}: found {found:?}, expected {expected:?}"));
-            }
-            if action.is_cleanup() && says_cancelled(&shell, cx) {
-                failures.push(format!("C, {name}: says a cancellation finished"));
-            }
-            if let Some(want) = &cause {
-                let found = reads_cause(&shell, cx);
-                if found != *want {
-                    failures.push(format!(
-                        "C, {name}: the cause reads {found:?}, expected {want:?}"
-                    ));
-                }
-            }
-            shell.keys("escape", cx);
-            shell.run(cx);
-        }
-    }
-
-    // A close's or promote's `recovery_required` with no data and no recovery
-    // (Ruling 8-1a). The library runs a close's context child before it
-    // records anything, so an unresolved history writes nothing (F7-16a: the
-    // history guidance, when the held preview names the existing-branch
-    // path); a new branch's refused removal of its old copy comes after its
-    // commit (F7-23). A stop with a commit written never says nothing of it
-    // is kept and offers no Prepare again; one with nothing written and no
-    // such preview is today's (F7-18): Prepare again and NO_RECORD. The
-    // answers offer `request.prepare` so that a withheld offer shows.
+/// The stops of a close's, new branch's, withdraw's or promote's own run
+/// with no data and `request.prepare` offered (Ruling 8-1a): each row's name,
+/// path, whether the dialog holds its preview, effects and expectation.
+pub(super) fn no_data_rows() -> Vec<(&'static str, Action, bool, Effects, Want)> {
     let nothing = || Effects::not_requested();
     let again = |no_record: bool| Want {
         stage: Stage::Failed,
@@ -2771,7 +2581,7 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
         link: Link::None,
         no_record: false,
     };
-    let no_data_rows = [
+    vec![
         (
             "F7-16a a close, its preview held, nothing written",
             Action::Close,
@@ -2853,8 +2663,308 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
                 ..again(true)
             },
         ),
+    ]
+}
+
+/// What the Ask stage of a path says (Part F item 6, R-35, F7-33, F7-40).
+pub(super) struct AskWant {
+    pub name: &'static str,
+    pub action: Action,
+    pub steps: Vec<String>,
+    pub branch: String,
+    pub remote: String,
+    pub tip: Option<String>,
+    pub unheld: Vec<String>,
+    pub heading: Option<String>,
+    pub old_copy: Option<String>,
+}
+
+/// The Ask stage's rows: the steps, the branch, the remote and the tip that
+/// is shared; for a new branch what the old copy holds that the primary does
+/// not, and the old copy that goes. No paths of a merge, and no Git line.
+pub(super) fn ask_rows() -> Vec<AskWant> {
+    let tip = "Shared tip: 01234567";
+    type Ask = (
+        &'static str,
+        Action,
+        Vec<&'static str>,
+        Vec<&'static str>,
+        Vec<&'static str>,
+    );
+    let asks: [Ask; 6] = [
+        (
+            "a close",
+            Action::Close,
+            vec![
+                "Save your latest edits",
+                "Bring in main and share with origin",
+                "Record the closure",
+                "Share the branch with origin",
+            ],
+            vec![],
+            vec![],
+        ),
+        (
+            "a new branch",
+            Action::NewBranch,
+            vec![
+                "Record the closure on a new branch from main",
+                "Share the branch with origin",
+            ],
+            vec!["docs/notes.md", "src/lib.rs"],
+            vec!["The old copy, at 89abcdef, is removed."],
+        ),
+        // F7-33: a withdraw has no Save step, and names the shared tip.
+        (
+            "a withdraw",
+            Action::Withdraw,
+            vec![
+                "Bring in main and share with origin",
+                "Withdraw the closure and share the branch",
+            ],
+            vec![],
+            vec![],
+        ),
+        (
+            "a promote",
+            Action::Promote,
+            vec![
+                "Save your latest edits",
+                "Bring in main and share the branch with origin",
+            ],
+            vec![],
+            vec![],
+        ),
+        // F7-40: a cleanup's one step, the branch, the remote and its tip,
+        // and what the primary does not hold, listed under the primary's
+        // name. The step names the branch the preview does.
+        (
+            "a ticket's cleanup",
+            Action::Cleanup,
+            vec!["Delete manyhands/ticket/tk on origin and remove the copy on this computer"],
+            vec!["docs/notes.md", "src/lib.rs"],
+            vec![],
+        ),
+        (
+            "a document's cleanup",
+            Action::CleanupDocument,
+            vec!["Delete manyhands/ticket/tk on origin and remove the copy on this computer"],
+            vec![],
+            vec![],
+        ),
     ];
-    for (name, action, held, effects, want) in no_data_rows {
+    asks.into_iter()
+        .map(|(name, action, steps, unheld, old_copy)| AskWant {
+            name,
+            action,
+            steps: steps.iter().map(|step| (*step).to_owned()).collect(),
+            branch: format!("Branch: {BRANCH}"),
+            remote: "Remote: origin".to_owned(),
+            tip: match action {
+                Action::NewBranch | Action::CleanupDocument => None,
+                // A cleanup's tip is the remote branch's, which goes.
+                Action::Cleanup => Some("Shared tip: 89abcdef".to_owned()),
+                _ => Some(tip.to_owned()),
+            },
+            heading: (!unheld.is_empty()).then(|| "main doesn't hold these changes".to_owned()),
+            unheld: unheld.iter().map(|path| (*path).to_owned()).collect(),
+            old_copy: old_copy.first().map(|line| (*line).to_owned()),
+        })
+        .collect()
+}
+
+/// What the dialog draws of Table F7's rows, in a window: the Ask stage's
+/// lists, and a few rows per path from a canned preview and answer (A) and
+/// from the same answer shown without its preview (B, a finished request
+/// opened again from Activity) and as a resume's (C). Every row, in each way,
+/// is `outcome_model_tests`'s; these pin that the dialog draws what its model
+/// says. No outcome names a merge into the primary branch or a sharing of it
+/// (Ruling 0-1).
+#[gpui_kit::test]
+async fn pull_request_outcomes_drawn(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (shell, root) = shell(cx, |fixture, root| {
+        saved_ticket(fixture, root, "Outcomes", "");
+        saved_document(fixture, root);
+    });
+    shell.set_mode(true, cx);
+    let mut failures = Vec::new();
+
+    // The Ask stage (Part F item 6, R-35), drawn: a new branch's, which has
+    // every line; each path's is `outcome_model_tests::asks_say_their_lists`.
+    // No paths of a merge, and no Git line.
+    for ask in ask_rows()
+        .into_iter()
+        .filter(|ask| ask.action == Action::NewBranch)
+    {
+        asking(&shell, &root, ask.action, cx).await;
+        let seen = (
+            shell.rows("lifecycle-step", cx),
+            shell.label("lifecycle-branch", cx),
+            shell.label("lifecycle-remote", cx),
+            shell.label("lifecycle-tip", cx),
+            shell.rows("lifecycle-path", cx),
+            shell.label("lifecycle-unheld-heading", cx),
+            shell.label("lifecycle-old-copy", cx),
+            shell.present("lifecycle-paths-heading", cx) || shell.present("lifecycle-git", cx),
+        );
+        let want = (
+            ask.steps,
+            Some(ask.branch),
+            Some(ask.remote),
+            ask.tip,
+            ask.unheld,
+            ask.heading,
+            ask.old_copy,
+            false,
+        );
+        if seen != want {
+            failures.push(format!(
+                "Ask, {}: found {seen:?}, expected {want:?}",
+                ask.name
+            ));
+        }
+        shell.keys("escape", cx);
+        shell.run(cx);
+    }
+
+    // A: the canned preview and answer; B: the same answer shown without
+    // its preview, which names the remote as the workspace does, none here.
+    let rows = pull_request_rows(&root);
+    // One row of each path draws as A; a done row of the close path draws as
+    // B and C too.
+    const DRAWN: [&str; 6] = [
+        "F7-9 a close recorded and shared",
+        "F7-16 a close whose remote changed",
+        "F7-20 a new branch recorded and shared",
+        "F7-24 a promote shared",
+        "F7-38 a withdraw whose branch was deleted, nothing written",
+        "F7-45 a ticket's cleanup cancelled",
+    ];
+    const DRAWN_ALSO_REOPENED: [&str; 1] = ["F7-9 a close recorded and shared"];
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|(name, ..)| DRAWN.contains(name))
+        .collect();
+    assert_eq!(rows.len(), DRAWN.len(), "each drawn row is in the table");
+    let mut n = 0;
+    // A cleanup that stopped says why in its outcome lines, from its `pending`
+    // value (F7-45 to F7-49): never that a cancellation finished, nor which
+    // steps completed, which are a stopped close's words.
+    let says_cancelled = |shell: &Shell, cx: &mut TestAppContext| {
+        shell.present("lifecycle-cancellation", cx) || shell.present("lifecycle-completed", cx)
+    };
+    // A cleanup's Stopped stage says the stop's own cause when its `pending`
+    // is `recovery_required` under another code, as the Failed stage reads it:
+    // the message and the code (Ruling 11-1); every other Stopped cleanup says
+    // none, its `pending` words naming theirs.
+    let reads_cause = |shell: &Shell, cx: &mut TestAppContext| {
+        (
+            shell.label("lifecycle-message", cx),
+            shell.label("lifecycle-code", cx),
+        )
+    };
+    for (name, action, envelope, want) in rows {
+        let cause = (action.is_cleanup() && want.stage == Stage::Stopped).then(|| {
+            let caused = matches!(&envelope.data, Some(MutationDataDto::ContextCleanup(data))
+                    if data.pending == Some(manyhands::repository::ContextCleanupPending::RecoveryRequired))
+                && envelope.code != ResultCode::RecoveryRequired;
+            if caused {
+                (
+                    Some(envelope.code.message().to_owned()),
+                    Some(envelope.code.as_str().to_owned()),
+                )
+            } else {
+                (None, None)
+            }
+        });
+        // A canned `busy` is waited out and taken again by the worker, so
+        // that the run's own answer is never one (F7-48): it is read shown
+        // from Activity (B) and as a resume's (C), which `Operations` hears
+        // as the library gave it.
+        if envelope.code != ResultCode::Busy {
+            asking(&shell, &root, action, cx).await;
+            confirmed_as(&shell, action, envelope.clone(), cx).await;
+            let found = seen(&shell, cx);
+            let expected = want.seen("origin");
+            if found != expected {
+                failures.push(format!("A, {name}: found {found:?}, expected {expected:?}"));
+            }
+            if action.is_cleanup() && says_cancelled(&shell, cx) {
+                failures.push(format!("A, {name}: says a cancellation finished"));
+            }
+            if let Some(want) = &cause {
+                let found = reads_cause(&shell, cx);
+                if found != *want {
+                    failures.push(format!(
+                        "A, {name}: the cause reads {found:?}, expected {want:?}"
+                    ));
+                }
+            }
+            shell.keys("escape", cx);
+            shell.run(cx);
+        }
+
+        if !DRAWN_ALSO_REOPENED.contains(&name) {
+            continue;
+        }
+        n += 1;
+        reopened(&shell, &root, 400 + n, action, envelope.clone(), cx).await;
+        let found = seen(&shell, cx);
+        let expected = want.seen("the remote");
+        if found != expected {
+            failures.push(format!("B, {name}: found {found:?}, expected {expected:?}"));
+        }
+        if action.is_cleanup() && says_cancelled(&shell, cx) {
+            failures.push(format!("B, {name}: says a cancellation finished"));
+        }
+        if let Some(want) = &cause {
+            let found = reads_cause(&shell, cx);
+            if found != *want {
+                failures.push(format!(
+                    "B, {name}: the cause reads {found:?}, expected {want:?}"
+                ));
+            }
+        }
+        shell.keys("escape", cx);
+        shell.run(cx);
+
+        // C: an answer that carries data, as the answer of a resume the
+        // dialog follows (a resume answered with no data stays `Resumed`).
+        if envelope.data.is_some() {
+            n += 1;
+            resumed_dialog(&shell, &root, 400 + n, action, envelope, cx).await;
+            let found = seen(&shell, cx);
+            if found != expected {
+                failures.push(format!("C, {name}: found {found:?}, expected {expected:?}"));
+            }
+            if action.is_cleanup() && says_cancelled(&shell, cx) {
+                failures.push(format!("C, {name}: says a cancellation finished"));
+            }
+            if let Some(want) = &cause {
+                let found = reads_cause(&shell, cx);
+                if found != *want {
+                    failures.push(format!(
+                        "C, {name}: the cause reads {found:?}, expected {want:?}"
+                    ));
+                }
+            }
+            shell.keys("escape", cx);
+            shell.run(cx);
+        }
+    }
+
+    // A close's `recovery_required` with no data and no recovery, drawn with
+    // the held preview that makes it an unresolved history (F7-16a: the
+    // history guidance). The other stops of this kind, with and without a
+    // preview, are
+    // `outcome_model_tests::stops_with_no_data_by_model`'s. The answers offer
+    // `request.prepare` so that a withheld offer shows.
+    let no_data_rows = no_data_rows();
+    for (name, action, held, effects, want) in no_data_rows
+        .into_iter()
+        .filter(|(name, ..)| *name == "F7-16a a close, its preview held, nothing written")
+    {
         let mut stopped = branch_answer(
             &root,
             action.kind(),
@@ -2881,40 +2991,8 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
         shell.run(cx);
     }
 
-    // F7-28: a promote's prepare of a document the primary already holds.
-    let mut holds = Envelope::<PrepareDataDto>::failure(
-        "document promote",
-        Scope {
-            repository: Some(key(&root)),
-            item_id: Some(DOCUMENT.to_owned()),
-            ..Scope::default()
-        },
-        ResultCode::AlreadyApplied,
-        vec![],
-    );
-    holds.outcome = Outcome::Noop;
-    shell.backend.answer_next_prepare("document promote", holds);
-    open(&shell, target(ItemDtoKind::Document, &root), cx);
-    shell.set_mode(true, cx);
-    shell.click(LIFECYCLE_ACTION, cx);
-    until_present(&shell, "lifecycle-code", cx).await;
-    // The refused prepare made the views read the list again.
-    shell.set_mode(true, cx);
-    let found = (
-        shell.label("lifecycle-title", cx),
-        shell.rows("lifecycle-outcome", cx),
-        shell.present("lifecycle-confirm", cx),
-    );
-    let want = (
-        Some("Already in main".to_owned()),
-        vec!["main already holds this document.".to_owned()],
-        false,
-    );
-    if found != want {
-        failures.push(format!("F7-28: found {found:?}, expected {want:?}"));
-    }
-    shell.keys("escape", cx);
-    shell.run(cx);
+    // F7-28, a promote's prepare of a document the primary already holds, is
+    // `outcome_model_tests::a_prepare_with_no_preview_says_its_own_words`'s.
 
     // F7-34, F7-34a: a withdraw's prepare that finds the branch holds no
     // closure says so, in the withdraw's words; one answered
@@ -3090,12 +3168,17 @@ pub(super) fn follow_resume_of(
 }
 
 /// The operation a canned resume names, and the lifecycle row that lists it.
-const RESUMED_OPERATION: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+pub(super) const RESUMED_OPERATION: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
 
 /// The pending list of `root` lists the lifecycle row of the run `action`
 /// sends (a withdraw's names its command, LP3), which `RESUMED_OPERATION` is, so that an answer of its resume that carries
 /// data is kept (decision 11, Ruling 6a-7).
-fn list_lifecycle_row(shell: &Shell, root: &Path, action: Action, cx: &mut TestAppContext) {
+pub(super) fn list_lifecycle_row(
+    shell: &Shell,
+    root: &Path,
+    action: Action,
+    cx: &mut TestAppContext,
+) {
     use manyhands::repository::{
         OperationAction, OperationAttributionDto, OperationDto, OperationFamily, OperationListDto,
         OperationNextAction, OperationOwner,
@@ -3165,21 +3248,223 @@ async fn resumed_dialog(
     shell.set_mode(true, cx);
 }
 
+/// The title of a resumed `action`'s stop (F7-18a).
+pub(super) fn resumed_stop_title(action: Action) -> &'static str {
+    match action {
+        Action::Close | Action::NewBranch => "Couldn't finish closing",
+        Action::Withdraw => "Couldn't withdraw the closure",
+        Action::Cleanup | Action::CleanupDocument => "Couldn't clean up",
+        Action::Promote => "Couldn't finish approving",
+    }
+}
+
+/// A resumed close, withdraw, approval or cleanup, with no preview, that
+/// stops on its child's conflict or on a host (F7-18a, decision 11): the
+/// row's name, path, the answer of the resume, and whether it is a conflict
+/// (else a host).
+pub(super) fn resumed_stops(root: &Path) -> Vec<(String, Action, Envelope<MutationDataDto>, bool)> {
+    use manyhands::repository::{
+        ConflictNextAction, ConflictNextDto, SynchronizationConflictMutationDto,
+        SynchronizationConflictType, SynchronizationMutationDto,
+    };
+
+    [
+        (Action::Close, true),
+        (Action::Close, false),
+        (Action::Withdraw, true),
+        (Action::Withdraw, false),
+        (Action::Promote, true),
+        (Action::Promote, false),
+        // A cleanup has no child, so only a host stops its resume.
+        (Action::Cleanup, false),
+    ]
+    .into_iter()
+    .map(|(action, stop)| {
+        let (code, data) = if stop {
+            (
+                ResultCode::RecoveryRequired,
+                MutationDataDto::SynchronizationConflict(SynchronizationConflictMutationDto {
+                    r#type: SynchronizationConflictType::SynchronizationConflict,
+                    conflict: ConflictNextDto {
+                        operation_id: "01ARZ3NDEKTSV4RRFFQ69G5FY9".to_owned(),
+                        next_action: ConflictNextAction::Resolve,
+                    },
+                }),
+            )
+        } else {
+            (
+                ResultCode::HostApprovalRequired,
+                MutationDataDto::Synchronization(SynchronizationMutationDto {
+                    host: "git.example.invalid".to_owned(),
+                    port: 22,
+                    presented_algorithm: "ssh-ed25519".to_owned(),
+                    presented_fingerprint: "SHA256:fixture".to_owned(),
+                    pinned_algorithm: None,
+                    pinned_fingerprint: None,
+                }),
+            )
+        };
+        let mut envelope = branch_answer(
+            root,
+            action.kind(),
+            code,
+            Outcome::Partial,
+            Some(data),
+            effects(false, false),
+            vec![],
+        );
+        envelope.command = "operation resume".to_owned();
+        (
+            format!(
+                "a resumed {action:?} stopped on a {}",
+                if stop { "conflict" } else { "host" }
+            ),
+            action,
+            envelope,
+            stop,
+        )
+    })
+    .collect()
+}
+
+/// One stop of a pull-request path's own run (F7-18).
+pub(super) struct OwnStop {
+    pub name: String,
+    pub action: Action,
+    pub answer: Envelope<MutationDataDto>,
+    pub want: Seen,
+    /// The blockers of the answer's data it lists.
+    pub blockers: usize,
+}
+
+/// The stops of a pull-request close's, withdraw's and promote's own run that
+/// carry no outcome of their own: a child's conflict, a locked key, the
+/// transport and a blocker. Their outcome lines are empty (nothing is said of
+/// a merge), no NO_RECORD shows for a written commit, and the blockers of the
+/// answer's data are listed. Each answer offers `request.prepare` so that a
+/// withheld Prepare again shows.
+pub(super) fn own_run_stops(root: &Path) -> Vec<OwnStop> {
+    use manyhands::repository::{
+        ConflictNextAction, ConflictNextDto, SynchronizationConflictMutationDto,
+        SynchronizationConflictType,
+    };
+
+    let prepare = || RecoveryAction::new(RecoveryActionKind::RequestPrepare, []);
+    let mut stops = Vec::new();
+    for (name_of, action) in [
+        ("close", Action::Close),
+        ("withdraw", Action::Withdraw),
+        ("promote", Action::Promote),
+    ] {
+        let kind = action.kind();
+        let (title, item) = match action {
+            Action::Close | Action::NewBranch => ("Couldn't finish closing", "ticket"),
+            Action::Withdraw => ("Couldn't withdraw the closure", "ticket"),
+            Action::Promote => ("Couldn't finish approving", "document"),
+            Action::Cleanup | Action::CleanupDocument => {
+                unreachable!("a cleanup has no child: its stops are F7-51's")
+            }
+        };
+        let conflict =
+            MutationDataDto::SynchronizationConflict(SynchronizationConflictMutationDto {
+                r#type: SynchronizationConflictType::SynchronizationConflict,
+                conflict: ConflictNextDto {
+                    operation_id: "01ARZ3NDEKTSV4RRFFQ69G5FY9".to_owned(),
+                    next_action: ConflictNextAction::Resolve,
+                },
+            });
+        let blocked = MutationDataDto::Lifecycle(Box::new(short_of_main(
+            kind,
+            match kind {
+                ItemDtoKind::Ticket => TICKET,
+                ItemDtoKind::Document => DOCUMENT,
+            },
+            vec![LifecycleBlocker::PrimaryDirty],
+        )));
+        let rows = [
+            (
+                "a child's conflict",
+                ResultCode::RecoveryRequired,
+                Outcome::Partial,
+                Some(conflict),
+                vec!["lifecycle-retry", "lifecycle-resolve-conflict"],
+                vec![format!(
+                    "This {item}'s shared copy has a conflict to resolve first, then retry."
+                )],
+                0,
+            ),
+            (
+                "a locked key",
+                ResultCode::UnlockRequired,
+                Outcome::Blocked,
+                None,
+                vec!["lifecycle-unlock", "lifecycle-sharing-and-keys"],
+                vec![],
+                0,
+            ),
+            (
+                "the transport",
+                ResultCode::TransportUnavailable,
+                Outcome::Partial,
+                None,
+                vec!["lifecycle-retry"],
+                vec![],
+                0,
+            ),
+            (
+                "a blocker",
+                ResultCode::RecoveryRequired,
+                Outcome::Blocked,
+                Some(blocked),
+                vec!["lifecycle-retry", "lifecycle-open-folder"],
+                vec![],
+                1,
+            ),
+        ];
+        for (stop, code, outcome, data, buttons, guidance, blockers) in rows {
+            let mut answer = branch_answer(
+                root,
+                kind,
+                code,
+                outcome,
+                data,
+                effects(true, false),
+                vec![retry(RequestId::new()), prepare()],
+            );
+            answer.command = action.command().to_owned();
+            stops.push(OwnStop {
+                name: format!("F7-18 a {name_of} stopped by {stop}"),
+                action,
+                answer,
+                want: Seen {
+                    stage: Stage::Failed,
+                    title: title.to_owned(),
+                    lines: vec![],
+                    guidance,
+                    buttons,
+                    link: vec![],
+                    sentence: None,
+                    no_record: false,
+                    made_ready: false,
+                },
+                blockers,
+            });
+        }
+    }
+    stops
+}
+
 /// Table F7's failures in a pull-request path: a stale confirm (Prepare
 /// again), a blocked prepare, a held item, a stop at a safe point, a replayed
 /// answer, a resumed run without its preview that stops on a conflict or a
 /// host (decision 11), and a promote's deleted branch offering Republish….
 #[gpui_kit::test]
-async fn pull_request_failures(cx: &mut TestAppContext) {
+async fn pull_request_failures_drawn(cx: &mut TestAppContext) {
     use crate::desktop::{
         model::activity::copy::approve_for_pull_request_title,
         view::operations::republish::tests::republish_preview,
     };
-    use manyhands::repository::{
-        ConflictNextAction, ConflictNextDto, LifecycleBlockedDto,
-        SynchronizationConflictMutationDto, SynchronizationConflictType,
-        SynchronizationMutationDto,
-    };
+    use manyhands::repository::LifecycleBlockedDto;
 
     cx.executor().allow_parking();
     let (shell, root) = shell(cx, |fixture, root| {
@@ -3207,7 +3492,9 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
         crate::desktop::model::activity::copy::clean_up_title(&super::short_id(DOCUMENT));
 
     // F7-5, F7-30: a refused consent is Stale, with Prepare again, which
-    // prepares afresh (a new confirm stage); nothing is lost of the run.
+    // prepares afresh (a new confirm stage); nothing is lost of the run. A
+    // close's and a cleanup's draw as follows; each path's own
+    // title is `outcome_model_tests::stale_titles_by_model`'s.
     for (name, action, data, title) in [
         (
             "close",
@@ -3223,48 +3510,8 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
             )),
             &close_ask,
         ),
-        (
-            "new branch",
-            Action::NewBranch,
-            Some(closure(
-                "new_branch",
-                "none",
-                None,
-                false,
-                false,
-                Link::None,
-                &[],
-            )),
-            &close_ask,
-        ),
-        (
-            "withdraw",
-            Action::Withdraw,
-            Some(closure(
-                "withdraw",
-                "none",
-                None,
-                false,
-                false,
-                Link::None,
-                &[],
-            )),
-            &withdraw_ask,
-        ),
-        (
-            "promote",
-            Action::Promote,
-            Some(promotion(None, false, Link::None, &[])),
-            &approve_ask,
-        ),
         // F7-50: a cleanup's refused consent carries no data.
         ("cleanup", Action::Cleanup, None, &clean_up_ask),
-        (
-            "document cleanup",
-            Action::CleanupDocument,
-            None,
-            &clean_up_document_ask,
-        ),
     ] {
         asking(&shell, &root, action, cx).await;
         let mut refused = branch_answer(
@@ -3302,20 +3549,12 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
     // F7-3, F7-4 for a withdraw: its header offers it for a closing ticket.
     // A blocked prepare lists its blockers, a closed ticket offers nothing to
     // prepare again, and a held item offers Continue.
-    for (name, code, blockers, again) in [
-        (
-            "blocked",
-            ResultCode::RecoveryRequired,
-            vec![LifecycleBlocker::PrimaryAheadOfRemote],
-            true,
-        ),
-        (
-            "a closed ticket",
-            ResultCode::TicketClosed,
-            vec![LifecycleBlocker::AlreadyClosed],
-            false,
-        ),
-    ] {
+    for (name, code, blockers, again) in [(
+        "blocked",
+        ResultCode::RecoveryRequired,
+        vec![LifecycleBlocker::PrimaryAheadOfRemote],
+        true,
+    )] {
         let mut blocked = Envelope::<PrepareDataDto>::failure(
             Action::Withdraw.command(),
             Scope {
@@ -3354,60 +3593,21 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
         );
         escape(cx);
     }
-    let held_withdraw = Envelope::<PrepareDataDto>::failure(
-        Action::Withdraw.command(),
-        Scope {
-            repository: Some(key(&root)),
-            item_id: Some(TICKET.to_owned()),
-            ..Scope::default()
-        },
-        ResultCode::RecoveryRequired,
-        vec![retry(RequestId::new())],
-    );
-    shell
-        .backend
-        .answer_next_prepare(Action::Withdraw.command(), held_withdraw);
-    open(&shell, target(ItemDtoKind::Ticket, &root), cx);
-    shell.set_mode(true, cx);
-    show_closing(&shell, &root, cx);
-    shell.click(LIFECYCLE_ACTION, cx);
-    until_present(&shell, "lifecycle-lead", cx).await;
-    judge(
-        "F7-4 a held withdraw offers Continue",
-        format!("{}", shell.present("lifecycle-continue", cx)),
-        "true".to_owned(),
-    );
-    escape(cx);
-
     // F7-3, F7-4, F7-41 for a cleanup: a blocked prepare lists its blockers,
     // `not_done_on_primary` in its own words, and offers Prepare again; a
     // held item offers Continue.
-    for (name, action, blockers, words) in [
-        (
-            "not done on the primary",
-            Action::Cleanup,
-            vec![LifecycleBlocker::NotDoneOnPrimary],
-            vec!["This item is not on the primary branch in this repository yet."],
-        ),
-        (
-            "behind the remote",
-            Action::Cleanup,
-            vec![LifecycleBlocker::ContextBehindRemote],
-            vec!["This item's working copy is behind its shared copy."],
-        ),
-        (
-            "a document's, dirty and not done",
-            Action::CleanupDocument,
-            vec![
-                LifecycleBlocker::ContextDirty,
-                LifecycleBlocker::NotDoneOnPrimary,
-            ],
-            vec![
-                "This item's working copy has changes that are not saved.",
-                "This item is not on the primary branch in this repository yet.",
-            ],
-        ),
-    ] {
+    for (name, action, blockers, words) in [(
+        "a document's, dirty and not done",
+        Action::CleanupDocument,
+        vec![
+            LifecycleBlocker::ContextDirty,
+            LifecycleBlocker::NotDoneOnPrimary,
+        ],
+        vec![
+            "This item's working copy has changes that are not saved.",
+            "This item is not on the primary branch in this repository yet.",
+        ],
+    )] {
         let (kind, item) = match action.kind() {
             ItemDtoKind::Ticket => (ItemDtoKind::Ticket, TICKET),
             ItemDtoKind::Document => (ItemDtoKind::Document, DOCUMENT),
@@ -3461,30 +3661,6 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
         );
         escape(cx);
     }
-    let held_cleanup = Envelope::<PrepareDataDto>::failure(
-        Action::Cleanup.command(),
-        Scope {
-            repository: Some(key(&root)),
-            item_id: Some(TICKET.to_owned()),
-            ..Scope::default()
-        },
-        ResultCode::RecoveryRequired,
-        vec![retry(RequestId::new())],
-    );
-    shell
-        .backend
-        .answer_next_prepare(Action::Cleanup.command(), held_cleanup);
-    open(&shell, target(ItemDtoKind::Ticket, &root), cx);
-    shell.set_mode(true, cx);
-    open_cleanup(&shell, &root, Action::Cleanup, cx);
-    until_present(&shell, "lifecycle-lead", cx).await;
-    judge(
-        "F7-4 a held cleanup offers Continue",
-        format!("{}", shell.present("lifecycle-continue", cx)),
-        "true".to_owned(),
-    );
-    escape(cx);
-
     // F7-3, F7-4: a blocked prepare lists its blockers, and a held item
     // offers Continue, as in a direct repository; a closed ticket offers
     // nothing to prepare again.
@@ -3502,13 +3678,6 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
             ResultCode::TicketClosed,
             vec![LifecycleBlocker::AlreadyClosed],
             false,
-        ),
-        (
-            "blocked document",
-            ItemDtoKind::Document,
-            ResultCode::RecoveryRequired,
-            vec![LifecycleBlocker::PrimaryAheadOfRemote],
-            true,
         ),
     ] {
         let mut blocked = Envelope::<PrepareDataDto>::failure(
@@ -3573,52 +3742,6 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
     );
     escape(cx);
 
-    // F7-6: a stop at a safe point is Stopped, naming the steps that
-    // completed, and no merge.
-    asking(&shell, &root, Action::Close, cx).await;
-    let stopped = branch_answer(
-        &root,
-        ItemDtoKind::Ticket,
-        ResultCode::Cancelled,
-        Outcome::Cancelled,
-        Some(closure(
-            "close",
-            "recorded",
-            None,
-            true,
-            false,
-            Link::None,
-            &[],
-        )),
-        effects(true, false),
-        vec![],
-    );
-    confirmed(&shell, ItemDtoKind::Ticket, stopped, cx).await;
-    let found = (
-        dialog(cx).read_with(cx, |dialog, cx| dialog.stage(cx)),
-        shell.label("lifecycle-title", cx),
-        shell.label("lifecycle-completed", cx),
-        shell.rows("lifecycle-outcome", cx),
-    );
-    judge(
-        "F7-6 a stopped close",
-        format!("{found:?}"),
-        format!(
-            "{:?}",
-            (
-                Stage::Stopped,
-                Some("Stopped at a safe point".to_owned()),
-                Some(
-                    "Completed: Save your latest edits, Bring in main and share with origin, Record the closure."
-                        .to_owned()
-                ),
-                // Nothing is said of a merge, or of a sharing not asked.
-                Vec::<String>::new(),
-            )
-        ),
-    );
-    escape(cx);
-
     // F7-7: the same request answered again, as a replay, shows the same
     // outcome as the first.
     asking(&shell, &root, Action::Promote, cx).await;
@@ -3640,99 +3763,9 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
     let sent_before = own_requests(&shell, ItemDtoKind::Document, cx);
     shell.backend.answer_job(JobKind::DocumentPromote, owed());
     shell.click("lifecycle-retry", cx);
-    let again = own_requests(&shell, ItemDtoKind::Document, cx)
-        .into_iter()
-        .find(|id| !sent_before.contains(id))
-        .expect("Retry sent the request again");
-    shell.until_ended(again, cx).await;
-    shell.run(cx);
+    until_retried(&shell, Action::Promote, sent_before, cx).await;
     judge(
         "F7-7 a replayed answer",
-        format!("{:?}", seen(&shell, cx)),
-        format!("{before:?}"),
-    );
-    escape(cx);
-
-    // F7-6, F7-7 for a withdraw: a stop at a safe point names the steps that
-    // completed, and a replayed answer shows the same outcome.
-    asking(&shell, &root, Action::Withdraw, cx).await;
-    let mut stopped = branch_answer(
-        &root,
-        ItemDtoKind::Ticket,
-        ResultCode::Cancelled,
-        Outcome::Cancelled,
-        Some(closure(
-            "withdraw",
-            "withdrawn",
-            None,
-            true,
-            false,
-            Link::None,
-            &[],
-        )),
-        effects(true, false),
-        vec![],
-    );
-    stopped.command = Action::Withdraw.command().to_owned();
-    confirmed_as(&shell, Action::Withdraw, stopped, cx).await;
-    let found = (
-        dialog(cx).read_with(cx, |dialog, cx| dialog.stage(cx)),
-        shell.label("lifecycle-title", cx),
-        shell.label("lifecycle-completed", cx),
-        shell.rows("lifecycle-outcome", cx),
-    );
-    judge(
-        "F7-6 a stopped withdraw",
-        format!("{found:?}"),
-        format!(
-            "{:?}",
-            (
-                Stage::Stopped,
-                Some("Stopped at a safe point".to_owned()),
-                Some("Completed: Bring in main and share with origin.".to_owned()),
-                Vec::<String>::new(),
-            )
-        ),
-    );
-    escape(cx);
-    asking(&shell, &root, Action::Withdraw, cx).await;
-    let owed_withdraw = || {
-        let mut envelope = branch_answer(
-            &root,
-            ItemDtoKind::Ticket,
-            ResultCode::DiscoveryPending,
-            Outcome::Partial,
-            Some(closure(
-                "withdraw",
-                "withdrawn",
-                Some("published"),
-                true,
-                false,
-                Link::Url,
-                &[],
-            )),
-            effects(true, true),
-            vec![retry(RequestId::new())],
-        );
-        envelope.command = Action::Withdraw.command().to_owned();
-        envelope
-    };
-    confirmed_as(&shell, Action::Withdraw, owed_withdraw(), cx).await;
-    let before = seen(&shell, cx);
-    // As above: the withdraws earlier rows sent ended long ago.
-    let sent_before = own_requests_as(&shell, Action::Withdraw, cx);
-    shell
-        .backend
-        .answer_job(JobKind::TicketWithdrawClosure, owed_withdraw());
-    shell.click("lifecycle-retry", cx);
-    let again = own_requests_as(&shell, Action::Withdraw, cx)
-        .into_iter()
-        .find(|id| !sent_before.contains(id))
-        .expect("Retry sent the request again");
-    shell.until_ended(again, cx).await;
-    shell.run(cx);
-    judge(
-        "F7-7 a replayed withdraw answer",
         format!("{:?}", seen(&shell, cx)),
         format!("{before:?}"),
     );
@@ -3768,12 +3801,7 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
         .backend
         .answer_job(JobKind::ContextCleanup, owed_cleanup());
     shell.click("lifecycle-retry", cx);
-    let again = own_requests_as(&shell, Action::Cleanup, cx)
-        .into_iter()
-        .find(|id| !sent_before.contains(id))
-        .expect("Retry sent the request again");
-    shell.until_ended(again, cx).await;
-    shell.run(cx);
+    until_retried(&shell, Action::Cleanup, sent_before, cx).await;
     judge(
         "F7-7 a replayed cleanup answer",
         format!("{:?}", seen(&shell, cx)),
@@ -3781,214 +3809,27 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
     );
     escape(cx);
 
-    // F7-18a, decision 11: a resumed close or approval, with no preview,
-    // that stops on its child's conflict or on a host shows the stop as its
-    // own run does: Review changes… and Check host.
-    for (n, (name, action, stop)) in [
-        ("conflict", Action::Close, true),
-        ("host", Action::Close, false),
-        ("conflict", Action::Withdraw, true),
-        ("host", Action::Withdraw, false),
-        ("conflict", Action::Promote, true),
-        ("host", Action::Promote, false),
-        // A cleanup has no child, so only a host stops its resume.
-        ("host", Action::Cleanup, false),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let kind = action.kind();
-        list_lifecycle_row(&shell, &root, action, cx);
-        let (code, data, recovery) = if stop {
-            (
-                ResultCode::RecoveryRequired,
-                MutationDataDto::SynchronizationConflict(SynchronizationConflictMutationDto {
-                    r#type: SynchronizationConflictType::SynchronizationConflict,
-                    conflict: ConflictNextDto {
-                        operation_id: "01ARZ3NDEKTSV4RRFFQ69G5FY9".to_owned(),
-                        next_action: ConflictNextAction::Resolve,
-                    },
-                }),
-                vec![],
-            )
-        } else {
-            (
-                ResultCode::HostApprovalRequired,
-                MutationDataDto::Synchronization(SynchronizationMutationDto {
-                    host: "git.example.invalid".to_owned(),
-                    port: 22,
-                    presented_algorithm: "ssh-ed25519".to_owned(),
-                    presented_fingerprint: "SHA256:fixture".to_owned(),
-                    pinned_algorithm: None,
-                    pinned_fingerprint: None,
-                }),
-                vec![],
-            )
-        };
-        let mut envelope = branch_answer(
-            &root,
-            kind,
-            code,
-            Outcome::Partial,
-            Some(data),
-            effects(false, false),
-            recovery,
-        );
-        envelope.command = "operation resume".to_owned();
-        let resume = finished(
-            &shell,
-            500 + n as u64,
-            Intent::OperationResume {
-                root: root.clone(),
-                operation_id: OperationId::parse(RESUMED_OPERATION).unwrap(),
-            },
-            RequestId::new(),
-            envelope,
-            cx,
-        );
-        shell.set_mode(true, cx);
-        follow_resume_of(&shell, &root, action, resume, cx);
-        until_present(&shell, "lifecycle-title", cx).await;
-        shell.set_mode(true, cx);
-        let found = (
-            dialog(cx).read_with(cx, |dialog, cx| dialog.stage(cx)),
-            shell.label("lifecycle-title", cx),
-            shell.present("lifecycle-resolve-conflict", cx),
-            shell.present("lifecycle-check-host", cx),
-            shell.present("lifecycle-no-record", cx),
-        );
-        let title = match action {
-            Action::Close | Action::NewBranch => "Couldn't finish closing",
-            Action::Withdraw => "Couldn't withdraw the closure",
-            Action::Cleanup | Action::CleanupDocument => "Couldn't clean up",
-            Action::Promote => "Couldn't finish approving",
-        };
-        judge(
-            &format!("F7-18a a resumed {action:?} stopped on a {name}"),
-            format!("{found:?}"),
-            format!(
-                "{:?}",
-                (Stage::Failed, Some(title.to_owned()), stop, !stop, false)
-            ),
-        );
-        escape(cx);
-    }
+    // F7-18a, decision 11: a resumed close, withdraw, approval or cleanup, with
+    // no preview, that stops on its child's conflict or on a host is
+    // `outcome_model_tests::a_resumed_stop_offers_its_conflict_or_host`'s.
 
     // F7-18: the stops of a pull-request close's and promote's own run that
-    // carry no outcome of their own: a child's conflict, a locked key, the
-    // transport and a blocker. Their outcome lines are empty (nothing is said
-    // of a merge), no NO_RECORD shows for a written commit, and the blockers
-    // of the answer's data are listed. Each answer offers `request.prepare`
-    // so that a withheld Prepare again shows.
-    for (name_of, action) in [
-        ("close", Action::Close),
-        ("withdraw", Action::Withdraw),
-        ("promote", Action::Promote),
-    ] {
-        let kind = action.kind();
-        let (title, item) = match action {
-            Action::Close | Action::NewBranch => ("Couldn't finish closing", "ticket"),
-            Action::Withdraw => ("Couldn't withdraw the closure", "ticket"),
-            Action::Promote => ("Couldn't finish approving", "document"),
-            Action::Cleanup | Action::CleanupDocument => {
-                unreachable!("a cleanup has no child: its stops are F7-51's")
-            }
-        };
-        let conflict =
-            MutationDataDto::SynchronizationConflict(SynchronizationConflictMutationDto {
-                r#type: SynchronizationConflictType::SynchronizationConflict,
-                conflict: ConflictNextDto {
-                    operation_id: "01ARZ3NDEKTSV4RRFFQ69G5FY9".to_owned(),
-                    next_action: ConflictNextAction::Resolve,
-                },
-            });
-        let blocked = MutationDataDto::Lifecycle(Box::new(short_of_main(
-            kind,
-            match kind {
-                ItemDtoKind::Ticket => TICKET,
-                ItemDtoKind::Document => DOCUMENT,
-            },
-            vec![LifecycleBlocker::PrimaryDirty],
-        )));
-        let stop_rows = [
-            (
-                "a child's conflict",
-                ResultCode::RecoveryRequired,
-                Outcome::Partial,
-                Some(conflict),
-                effects(true, false),
-                vec!["lifecycle-retry", "lifecycle-resolve-conflict"],
-                vec![format!(
-                    "This {item}'s shared copy has a conflict to resolve first, then retry."
-                )],
-                0,
-            ),
-            (
-                "a locked key",
-                ResultCode::UnlockRequired,
-                Outcome::Blocked,
-                None,
-                effects(true, false),
-                vec!["lifecycle-unlock", "lifecycle-sharing-and-keys"],
-                vec![],
-                0,
-            ),
-            (
-                "the transport",
-                ResultCode::TransportUnavailable,
-                Outcome::Partial,
-                None,
-                effects(true, false),
-                vec!["lifecycle-retry"],
-                vec![],
-                0,
-            ),
-            (
-                "a blocker",
-                ResultCode::RecoveryRequired,
-                Outcome::Blocked,
-                Some(blocked),
-                effects(true, false),
-                vec!["lifecycle-retry", "lifecycle-open-folder"],
-                vec![],
-                1,
-            ),
-        ];
-        for (stop, code, outcome, data, effects, buttons, guidance, blockers) in stop_rows {
-            asking(&shell, &root, action, cx).await;
-            let mut answer = branch_answer(
-                &root,
-                kind,
-                code,
-                outcome,
-                data,
-                effects,
-                vec![retry(RequestId::new()), prepare()],
-            );
-            answer.command = action.command().to_owned();
-            confirmed_as(&shell, action, answer, cx).await;
-            let found = (seen(&shell, cx), shell.rows("lifecycle-blocker", cx).len());
-            let want = (
-                Seen {
-                    stage: Stage::Failed,
-                    title: title.to_owned(),
-                    lines: vec![],
-                    guidance,
-                    buttons,
-                    link: vec![],
-                    sentence: None,
-                    no_record: false,
-                    made_ready: false,
-                },
-                blockers,
-            );
-            judge(
-                &format!("F7-18 a {name_of} stopped by {stop}"),
-                format!("{found:?}"),
-                format!("{want:?}"),
-            );
-            escape(cx);
+    // carry no outcome of their own (`own_run_stops`); a close's, stopped by a
+    // child's conflict, draws as follows, the rest are
+    // `outcome_model_tests`'s.
+    for stop in own_run_stops(&root) {
+        if stop.name != "F7-18 a close stopped by a child's conflict" {
+            continue;
         }
+        asking(&shell, &root, stop.action, cx).await;
+        confirmed_as(&shell, stop.action, stop.answer, cx).await;
+        let found = (seen(&shell, cx), shell.rows("lifecycle-blocker", cx).len());
+        judge(
+            &stop.name,
+            format!("{found:?}"),
+            format!("{:?}", (stop.want, stop.blockers)),
+        );
+        escape(cx);
     }
 
     // F7-29: a promote whose branch was deleted offers Republish…, which

@@ -696,6 +696,10 @@ mod outcome_tests;
 mod outcome_canned_tests;
 
 #[cfg(all(test, feature = "desktop-test-support"))]
+#[path = "lifecycle/outcome_model_tests.rs"]
+mod outcome_model_tests;
+
+#[cfg(all(test, feature = "desktop-test-support"))]
 #[path = "lifecycle/credential_tests.rs"]
 mod credential_tests;
 
