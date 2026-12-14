@@ -6689,6 +6689,144 @@ fn document_show_gives_the_link_while_it_is_outstanding() {
     assert_git_transport_uninitialized();
 }
 
+/// The `(kind, id)` of each outstanding link `repo inspect` lists, after
+/// checking that each carries the link the registry holds for it.
+fn outstanding(service: &RepositoryService, root: &Path) -> Vec<(String, String)> {
+    let inspected = service.inspect_repository(root).unwrap();
+    assert!(inspected.configuration.problems.is_empty());
+    inspected
+        .pull_requests
+        .iter()
+        .map(|entry| {
+            assert_eq!(entry.pull_request, given_link(&entry.id), "{entry:?}");
+            assert_eq!(entry.slug, None);
+            (entry.kind.as_str().to_owned(), entry.id.clone())
+        })
+        .collect()
+}
+
+/// `repo inspect` lists the items whose link `show` gives, by the same rule:
+/// a closing ticket and a withdrawn one (open again, its row kept) are listed,
+/// and a closed ticket is not; a document promoted by pull request is listed
+/// until the primary holds it, and again once it is edited after its merge;
+/// one the primary holds, or that has no active context, is not.
+#[test]
+fn repo_inspect_lists_the_outstanding_links_show_gives() {
+    let (fixture, enabled) = closure_world(Primary::Open, Own::Closed);
+    let (service, root) = (&enabled.service, &fixture.root);
+    let data = enabled.data_directory.path();
+    let on_primary = "docs/primary.md";
+    write(
+        root,
+        on_primary,
+        &document_source(DOCUMENT_B, "Primary", ""),
+    );
+    commit(&fixture, &[on_primary], 2_000);
+    let own_path = "docs/active.md";
+    create_document_context(service, root, DOCUMENT_A, own_path);
+    refresh_completely(service, root);
+    let git = &fixture.repository;
+    let signature =
+        git2::Signature::now("Manyhands Test", "manyhands-test@example.invalid").unwrap();
+    let primary_branch: String = index(data)
+        .query_row(
+            "SELECT primary_branch FROM configuration_observations",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let branch = format!("refs/heads/manyhands/document/{DOCUMENT_A}");
+    let base = git.head().unwrap().peel_to_commit().unwrap();
+    let tip = git
+        .find_reference(&branch)
+        .unwrap()
+        .peel_to_commit()
+        .unwrap();
+    // The tip with the document's file changed: an edit after it merged.
+    let docs = tip.tree().unwrap().get_name("docs").unwrap().id();
+    let docs = git.find_tree(docs).unwrap();
+    let blob = git.blob(b"edited after the merge\n").unwrap();
+    let mut docs = git.treebuilder(Some(&docs)).unwrap();
+    docs.insert("active.md", blob, 0o100644).unwrap();
+    let docs = docs.write().unwrap();
+    let mut root_tree = git.treebuilder(Some(&tip.tree().unwrap())).unwrap();
+    root_tree.insert("docs", docs, 0o040000).unwrap();
+    let root_tree = git.find_tree(root_tree.write().unwrap()).unwrap();
+    let edited = git
+        .commit(None, &signature, &signature, "edited", &root_tree, &[&tip])
+        .unwrap();
+    let tracking = format!("refs/remotes/origin/{primary_branch}");
+    let set = |name: &str, oid: git2::Oid| {
+        git.reference(name, oid, true, "fixture").unwrap();
+    };
+    set(&tracking, base.id());
+    let key = |kind: &str, id: &str| (kind.to_owned(), id.to_owned());
+    let (a, b, document_a, document_b) = (TICKET_A, TICKET_B, DOCUMENT_A, DOCUMENT_B);
+
+    // No row, no entry, whatever the items are.
+    assert_eq!(outstanding(service, root), []);
+    for (kind, id) in [
+        ("ticket", a),
+        ("ticket", b),
+        ("document", document_a),
+        ("document", document_b),
+    ] {
+        give_link(data, kind, id);
+    }
+    // A row whose item the index does not hold has nothing to offer.
+    give_link(data, "ticket", TICKET_D);
+
+    // The primary is judged against the publication remote's tracking refs.
+    store_mode(data, "pull_request", Some("origin"));
+    // (what, the primary's tracking ref, the document's branch, the listed)
+    let cases: [(&str, git2::Oid, git2::Oid, Vec<(String, String)>); 4] = [
+        (
+            "closing, withdrawn and promoted, not merged",
+            base.id(),
+            tip.id(),
+            vec![
+                key("document", document_a),
+                key("ticket", a),
+                key("ticket", b),
+            ],
+        ),
+        (
+            "the primary holds the document",
+            tip.id(),
+            tip.id(),
+            vec![key("ticket", a), key("ticket", b)],
+        ),
+        (
+            "edited again after its merge",
+            tip.id(),
+            edited,
+            vec![
+                key("document", document_a),
+                key("ticket", a),
+                key("ticket", b),
+            ],
+        ),
+        (
+            "the edit merged too",
+            edited,
+            edited,
+            vec![key("ticket", a), key("ticket", b)],
+        ),
+    ];
+    for (what, primary, document, listed) in cases {
+        set(&tracking, primary);
+        set(&branch, document);
+        assert_eq!(outstanding(service, root), listed, "{what}");
+    }
+    assert_git_transport_uninitialized();
+
+    // A closed ticket is not listed, its row remaining.
+    let (fixture, enabled) = closure_world(Primary::Closed, Own::None);
+    give_link(enabled.data_directory.path(), "ticket", TICKET_A);
+    assert_eq!(outstanding(&enabled.service, &fixture.root), []);
+    assert_git_transport_uninitialized();
+}
+
 // ---------------------------------------------------------------------
 // When an item reached the primary, and what a closed ticket's link is.
 // ---------------------------------------------------------------------
