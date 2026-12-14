@@ -8,7 +8,7 @@ assignee: Vince Hodges <vince@imbas.ca>
 id: 01M9T46ZDH1GT9NM1BTDHK6BER
 title: A person's park resolution in the factory clone is committed under the factory's name
 type: defect
-status: review_passed
+status: merge_approved
 manyhands_managed: true
 manyhands_kind: ticket
 ---
