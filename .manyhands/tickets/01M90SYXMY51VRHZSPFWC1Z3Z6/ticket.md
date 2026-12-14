@@ -5,7 +5,7 @@ priority: 18
 id: 01M90SYXMY51VRHZSPFWC1Z3Z6
 title: 'Deferred minor findings from vh-bwrpp''s review: key file Browse… tests and polish'
 type: task
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
