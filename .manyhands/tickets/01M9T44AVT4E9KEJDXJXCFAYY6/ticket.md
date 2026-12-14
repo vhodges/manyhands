@@ -5,6 +5,8 @@ deps:
 queue: implementation
 priority: 9
 assignee: Vince Hodges <vince@imbas.ca>
+worker: Lovelace <noreply@manyhands.invalid>
+worker_since: 2026-12-14T14:33:57Z
 id: 01M9T44AVT4E9KEJDXJXCFAYY6
 title: Factory mode lets an implementer start the whole fast tier
 type: defect
