@@ -2,6 +2,7 @@
 slug: vh-k5y25
 priority: 8
 assignee: Vince Hodges <vince@imbas.ca>
+queue: implementation
 id: 01M9RPM7RK0VC856GEV9WHWF6T
 title: Run the fast test tier inside a factory worker and report
 type: task
