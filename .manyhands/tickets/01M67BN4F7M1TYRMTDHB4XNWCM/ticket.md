@@ -2,6 +2,8 @@
 slug: vh-d78af
 queue: implementation
 priority: 20
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2026-12-14T16:33:21Z
 id: 01M67BN4F7M1TYRMTDHB4XNWCM
 title: Move C4's exit-evidence cases into their own cli_remote module
 type: task
