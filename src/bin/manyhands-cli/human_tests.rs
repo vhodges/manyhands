@@ -1601,3 +1601,35 @@ fn definition_text_escapes_format_characters_in_the_agent_show_body() {
         "{shown:?}"
     );
 }
+
+#[test]
+fn queue_show_marks_only_a_closing_ticket() {
+    let ticket = |id: &str, closing: bool| QueueTicketDto {
+        root: "/repo".into(),
+        id: id.into(),
+        slug: Some(format!("vh-{id}")),
+        title: Some("A title".into()),
+        status: Some("open".into()),
+        readiness: ReadinessState::Ready,
+        priority: Some(5),
+        assignee: None,
+        worker: Some("Hopper".into()),
+        closing,
+    };
+    let data = QueueShowDto {
+        name: "implementation".into(),
+        tickets: vec![ticket("A", false), ticket("B", true)],
+        repositories: Vec::new(),
+        unreadable: Vec::new(),
+    };
+    let stdout = queue_show(&data).stdout;
+    let rows: Vec<&str> = stdout.lines().filter(|l| l.starts_with("ticket")).collect();
+    assert_eq!(
+        rows,
+        [
+            "ticket  A  vh-A  open  ready  priority=5  assignee=-  worker=Hopper  /repo  A title",
+            "ticket  B  vh-B  open  ready  priority=5  assignee=-  worker=Hopper  closing  /repo  A title",
+        ]
+    );
+    assert!(!stdout.contains("closing="));
+}
