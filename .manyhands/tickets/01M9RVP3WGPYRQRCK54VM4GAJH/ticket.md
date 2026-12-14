@@ -3,7 +3,7 @@ slug: vh-3pemh
 id: 01M9RVP3WGPYRQRCK54VM4GAJH
 title: A factory close should set a done status just before it merges
 type: gap
-status: review
+status: done
 manyhands_managed: true
 manyhands_kind: ticket
 ---
