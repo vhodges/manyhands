@@ -7,7 +7,7 @@ worker_since: 2026-12-14T16:33:54Z
 id: 01M8M2Y06QV19AY13M601VD8B9
 title: repo inspect lists the outstanding pull request links this clone has given
 type: gap
-status: review_ready
+status: review_passed
 project: manyhands
 manyhands_managed: true
 manyhands_kind: ticket
