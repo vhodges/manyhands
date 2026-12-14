@@ -5,7 +5,7 @@ priority: 14
 id: 01M7033C94NTY8KH13TYD11HRS
 title: Handle submodule gitlinks without requiring their commits in the superproject
 type: defect
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
