@@ -1,12 +1,15 @@
 use std::path::PathBuf;
 
 use clap::ArgMatches;
-use manyhands::canonical::ItemId;
+use manyhands::canonical::{
+    ItemId, is_valid_identity, is_valid_queue,
+    metadata::{MetadataKind, MetadataVerb},
+};
 use manyhands::repository::{
     DocumentCreateInput, DocumentDraft, DocumentMoveInput, DocumentRepairInput, DocumentSaveInput,
     FolderCreateInput, IndexRebuildInput, IndexRefreshInput, ItemDtoKind, Mutation,
     RelationshipWrite, RepositoryService, RequestId, TicketCreateInput, TicketDraft,
-    TicketRepairInput, TicketSaveInput, TicketSlugAssignInput,
+    TicketFieldsWrite, TicketRepairInput, TicketSaveInput, TicketSlugAssignInput,
 };
 use manyhands::results::ResultCode;
 
@@ -15,7 +18,7 @@ use crate::{
     catalog::CommandSpec,
     fill::{self, DocumentFields, TicketFields},
     input::{InputError, ListChange, Tristate},
-    mutate::{self, Plan, Session},
+    mutate::{self, Session},
     render::Output,
 };
 
@@ -61,10 +64,7 @@ fn root_only(
         session,
         spec,
         flags,
-        Plan {
-            identity_prompt: false,
-            retry: true,
-        },
+        mutate::RETRYING,
         &mut |_| build(root.clone()),
         &mut std::thread::sleep,
     )
@@ -95,10 +95,7 @@ pub fn folder_create(
         session,
         spec,
         flags,
-        Plan {
-            identity_prompt: false,
-            retry: true,
-        },
+        mutate::RETRYING,
         &mut |_| {
             Mutation::FolderCreate(FolderCreateInput {
                 root: root.clone(),
@@ -183,10 +180,7 @@ fn repair(
         session,
         spec,
         flags,
-        Plan {
-            identity_prompt: false,
-            retry: true,
-        },
+        mutate::RETRYING,
         &mut |_| {
             build(
                 root.clone(),
@@ -205,17 +199,12 @@ pub fn document_create(
     spec: &'static CommandSpec,
     args: &ArgMatches,
 ) -> Output {
-    let (flags, root, id, path, draft) = match (|| {
+    let (flags, root, id, path, draft, metadata) = match (|| {
         let flags = admin::flags(session, spec, args)?;
         let object = admin::input_object(session, spec, args, flags.request_id)?;
-        let (id, path, draft) = (|| {
-            object.only(&["item_id", "path", "title", "body"])?;
-            let id = object.string("item_id")?.parse::<ItemId>().map_err(|_| {
-                InputError::InvalidValue {
-                    field: "item_id",
-                    allowed: &["a canonical ULID"],
-                }
-            })?;
+        let (id, path, draft, metadata) = (|| {
+            object.only(&["item_id", "path", "title", "body", "metadata"])?;
+            let id = ulid(object.string("item_id")?, "item_id")?;
             Ok((
                 id,
                 PathBuf::from(object.string("path")?),
@@ -223,11 +212,12 @@ pub fn document_create(
                     title: object.string("title")?,
                     body: object.string("body")?,
                 },
+                object.metadata(MetadataKind::Document, MetadataVerb::Create)?,
             ))
         })()
         .map_err(|e| admin::input_failure(session, spec, flags.request_id, e))?;
         let root = admin::mutation_root(session, spec, args, flags.request_id)?;
-        Ok((flags, root, id, path, draft))
+        Ok((flags, root, id, path, draft, metadata))
     })() {
         Ok(values) => values,
         Err(out) => return out,
@@ -237,23 +227,34 @@ pub fn document_create(
         session,
         spec,
         flags,
-        Plan {
-            identity_prompt: false,
-            retry: true,
-        },
+        mutate::RETRYING,
         &mut |_| {
             Mutation::DocumentCreate(DocumentCreateInput {
                 root: root.clone(),
                 id: id.clone(),
                 path: path.clone(),
                 draft: draft.clone(),
+                metadata: metadata.clone(),
             })
         },
         &mut std::thread::sleep,
     )
 }
 
-fn document_id(
+/// A canonical ULID read from the input field `field`. A malformed one is
+/// `invalid_input`, naming the field and never the value; `invalid_id` is
+/// for flags. Shared by every verb whose input carries an ID.
+pub(crate) fn ulid(text: String, field: &'static str) -> Result<ItemId, InputError> {
+    text.parse::<ItemId>()
+        .map_err(|_| InputError::InvalidValue {
+            field,
+            allowed: &["a canonical ULID"],
+        })
+}
+
+/// The item `--id` names. A malformed ID is `invalid_id`, with the request
+/// named. Shared by every verb that selects an item with `--id`.
+pub(crate) fn item_id(
     session: &Session,
     spec: &CommandSpec,
     args: &ArgMatches,
@@ -279,22 +280,23 @@ pub fn document_save(
     spec: &'static CommandSpec,
     args: &ArgMatches,
 ) -> Output {
-    let (flags, root, id, observation, draft) = match (|| {
+    let (flags, root, id, observation, draft, metadata) = match (|| {
         let flags = admin::flags(session, spec, args)?;
         let object = admin::input_object(session, spec, args, flags.request_id)?;
-        let (observation, fields) = (|| {
-            object.only(&["observation", "title", "body"])?;
+        let (observation, fields, metadata) = (|| {
+            object.only(&["observation", "title", "body", "metadata"])?;
             Ok((
                 object.string("observation")?,
                 DocumentFields {
                     title: object.optional_string("title")?,
                     body: object.optional_string("body")?,
                 },
+                object.metadata(MetadataKind::Document, MetadataVerb::Save)?,
             ))
         })()
         .map_err(|e| admin::input_failure(session, spec, flags.request_id, e))?;
         let root = admin::mutation_root(session, spec, args, flags.request_id)?;
-        let id = document_id(session, spec, args, flags.request_id)?;
+        let id = item_id(session, spec, args, flags.request_id)?;
         // Fill once per invocation, before the driver. Replays retain the
         // caller's observation and bounded retries reuse this complete draft.
         let draft = if fill::needs_read_document(&fields) {
@@ -314,7 +316,7 @@ pub fn document_save(
                 .ok()
                 .expect("both document fields are present")
         };
-        Ok((flags, root, id, observation, draft))
+        Ok((flags, root, id, observation, draft, metadata))
     })() {
         Ok(values) => values,
         Err(out) => return out,
@@ -324,16 +326,14 @@ pub fn document_save(
         session,
         spec,
         flags,
-        Plan {
-            identity_prompt: false,
-            retry: true,
-        },
+        mutate::RETRYING,
         &mut |_| {
             Mutation::DocumentSave(DocumentSaveInput {
                 root: root.clone(),
                 id: id.clone(),
                 observation: Some(observation.clone()),
                 draft: draft.clone(),
+                metadata: metadata.clone(),
             })
         },
         &mut std::thread::sleep,
@@ -359,7 +359,7 @@ pub fn document_move(
         })()
         .map_err(|e| admin::input_failure(session, spec, flags.request_id, e))?;
         let root = admin::mutation_root(session, spec, args, flags.request_id)?;
-        let id = document_id(session, spec, args, flags.request_id)?;
+        let id = item_id(session, spec, args, flags.request_id)?;
         Ok((flags, root, id, observation, path, destination_observation))
     })() {
         Ok(values) => values,
@@ -370,10 +370,7 @@ pub fn document_move(
         session,
         spec,
         flags,
-        Plan {
-            identity_prompt: false,
-            retry: true,
-        },
+        mutate::RETRYING,
         &mut |_| {
             Mutation::DocumentMove(DocumentMoveInput {
                 root: root.clone(),
@@ -397,20 +394,15 @@ pub fn ticket_create(
     spec: &'static CommandSpec,
     args: &ArgMatches,
 ) -> Output {
-    let (flags, root, id, draft, deps, parent, initials) = match (|| {
+    let (flags, root, id, draft, deps, parent, initials, metadata, field_writes) = match (|| {
         let flags = admin::flags(session, spec, args)?;
         let object = admin::input_object(session, spec, args, flags.request_id)?;
-        let (id, draft, deps, parent, initials) = (|| {
+        let (id, draft, deps, parent, initials, metadata, field_writes) = (|| {
             object.only(&[
                 "item_id", "title", "type", "status", "body", "project", "team", "deps", "parent",
-                "initials",
+                "initials", "metadata", "queue", "priority", "assignee",
             ])?;
-            let id = object.string("item_id")?.parse::<ItemId>().map_err(|_| {
-                InputError::InvalidValue {
-                    field: "item_id",
-                    allowed: &["a canonical ULID"],
-                }
-            })?;
+            let id = ulid(object.string("item_id")?, "item_id")?;
             let draft = TicketDraft {
                 title: object.string("title")?,
                 ticket_type: object.string("type")?,
@@ -427,11 +419,37 @@ pub fn ticket_create(
                 Tristate::Missing | Tristate::Null => None,
                 Tristate::Value(value) => Some(value),
             };
-            Ok((id, draft, deps, parent, object.optional_string("initials")?))
+            let metadata = object.metadata(MetadataKind::Ticket, MetadataVerb::Create)?;
+            let field_writes = TicketFieldsWrite {
+                queue: queue_write(object.optional_string("queue")?.map(Tristate::Value))?,
+                priority: object
+                    .optional_priority("priority")?
+                    .map_or(RelationshipWrite::Unchanged, RelationshipWrite::Set),
+                assignee: assignee_write(object.optional_string("assignee")?.map(Tristate::Value))?,
+            };
+            Ok((
+                id,
+                draft,
+                deps,
+                parent,
+                object.optional_string("initials")?,
+                metadata,
+                field_writes,
+            ))
         })()
         .map_err(|e| admin::input_failure(session, spec, flags.request_id, e))?;
         let root = admin::mutation_root(session, spec, args, flags.request_id)?;
-        Ok((flags, root, id, draft, deps, parent, initials))
+        Ok((
+            flags,
+            root,
+            id,
+            draft,
+            deps,
+            parent,
+            initials,
+            metadata,
+            field_writes,
+        ))
     })() {
         Ok(values) => values,
         Err(out) => return out,
@@ -441,10 +459,7 @@ pub fn ticket_create(
         session,
         spec,
         flags,
-        Plan {
-            identity_prompt: false,
-            retry: true,
-        },
+        mutate::RETRYING,
         &mut |_| {
             Mutation::TicketCreate(TicketCreateInput {
                 root: root.clone(),
@@ -453,6 +468,8 @@ pub fn ticket_create(
                 deps: deps.clone(),
                 parent: parent.clone(),
                 initials: initials.clone(),
+                metadata: metadata.clone(),
+                fields: field_writes.clone(),
             })
         },
         &mut std::thread::sleep,
@@ -465,10 +482,10 @@ pub fn ticket_save(
     spec: &'static CommandSpec,
     args: &ArgMatches,
 ) -> Output {
-    let (flags, root, id, observation, draft, deps, parent) = match (|| {
+    let (flags, root, id, observation, draft, deps, parent, metadata, field_writes) = match (|| {
         let flags = admin::flags(session, spec, args)?;
         let object = admin::input_object(session, spec, args, flags.request_id)?;
-        let (observation, fields, deps, parent) = (|| {
+        let (observation, fields, deps, parent, metadata, field_writes) = (|| {
             object.only(&[
                 "observation",
                 "title",
@@ -479,6 +496,10 @@ pub fn ticket_save(
                 "team",
                 "deps",
                 "parent",
+                "metadata",
+                "queue",
+                "priority",
+                "assignee",
             ])?;
             let observation = object.string("observation")?;
             let fields = TicketFields {
@@ -500,11 +521,17 @@ pub fn ticket_save(
                 Tristate::Null => RelationshipWrite::Clear,
                 Tristate::Value(value) => RelationshipWrite::Set(value),
             };
-            Ok((observation, fields, deps, parent))
+            let metadata = object.metadata(MetadataKind::Ticket, MetadataVerb::Save)?;
+            let field_writes = TicketFieldsWrite {
+                queue: queue_write(Some(object.tristate("queue")?))?,
+                priority: object.tristate_priority("priority")?,
+                assignee: assignee_write(Some(object.tristate("assignee")?))?,
+            };
+            Ok((observation, fields, deps, parent, metadata, field_writes))
         })()
         .map_err(|e| admin::input_failure(session, spec, flags.request_id, e))?;
         let root = admin::mutation_root(session, spec, args, flags.request_id)?;
-        let id = document_id(session, spec, args, flags.request_id)?;
+        let id = item_id(session, spec, args, flags.request_id)?;
         // Relationships remain library patches. Only the six draft fields are
         // filled, once before the retry driver; retain the caller's observation.
         let draft = if fill::needs_read_ticket(&fields) {
@@ -524,7 +551,17 @@ pub fn ticket_save(
                 .ok()
                 .expect("all six ticket fields are present")
         };
-        Ok((flags, root, id, observation, draft, deps, parent))
+        Ok((
+            flags,
+            root,
+            id,
+            observation,
+            draft,
+            deps,
+            parent,
+            metadata,
+            field_writes,
+        ))
     })() {
         Ok(values) => values,
         Err(out) => return out,
@@ -534,10 +571,7 @@ pub fn ticket_save(
         session,
         spec,
         flags,
-        Plan {
-            identity_prompt: false,
-            retry: true,
-        },
+        mutate::RETRYING,
         &mut |_| {
             Mutation::TicketSave(TicketSaveInput {
                 root: root.clone(),
@@ -546,10 +580,47 @@ pub fn ticket_save(
                 draft: draft.clone(),
                 deps: deps.clone(),
                 parent: parent.clone(),
+                metadata: metadata.clone(),
+                fields: field_writes.clone(),
             })
         },
         &mut std::thread::sleep,
     )
+}
+
+/// What a `queue` input does: a value that is not a queue name is refused
+/// here, so human output names the field and its form.
+fn queue_write(value: Option<Tristate>) -> Result<RelationshipWrite<String>, InputError> {
+    field_write(
+        "queue",
+        "text that is not empty and holds no control character",
+        is_valid_queue,
+        value,
+    )
+}
+
+/// What an `assignee` input does, as `queue_write` does for a queue.
+fn assignee_write(value: Option<Tristate>) -> Result<RelationshipWrite<String>, InputError> {
+    field_write(
+        "assignee",
+        "a name and an email address, as `Name <name@example.com>`",
+        is_valid_identity,
+        value,
+    )
+}
+
+fn field_write(
+    field: &'static str,
+    form: &'static str,
+    valid: fn(&str) -> bool,
+    value: Option<Tristate>,
+) -> Result<RelationshipWrite<String>, InputError> {
+    match value {
+        None | Some(Tristate::Missing) => Ok(RelationshipWrite::Unchanged),
+        Some(Tristate::Null) => Ok(RelationshipWrite::Clear),
+        Some(Tristate::Value(value)) if valid(&value) => Ok(RelationshipWrite::Set(value)),
+        Some(Tristate::Value(_)) => Err(InputError::InvalidForm { field, form }),
+    }
 }
 
 pub fn ticket_slug_assign(
@@ -570,7 +641,7 @@ pub fn ticket_slug_assign(
         })()
         .map_err(|e| admin::input_failure(session, spec, flags.request_id, e))?;
         let root = admin::mutation_root(session, spec, args, flags.request_id)?;
-        let id = document_id(session, spec, args, flags.request_id)?;
+        let id = item_id(session, spec, args, flags.request_id)?;
         Ok((flags, root, id, observation, initials))
     })() {
         Ok(values) => values,
@@ -581,10 +652,7 @@ pub fn ticket_slug_assign(
         session,
         spec,
         flags,
-        Plan {
-            identity_prompt: false,
-            retry: true,
-        },
+        mutate::RETRYING,
         &mut |_| {
             Mutation::TicketSlugAssign(TicketSlugAssignInput {
                 root: root.clone(),

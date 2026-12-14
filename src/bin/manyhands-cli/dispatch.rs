@@ -8,11 +8,11 @@ use manyhands::canonical::ItemId;
 use manyhands::repository::{
     ClosureFilter, CommentListDto, CycleListDto, DependencyDirection, DependencyTreeDto,
     DocumentFolderListDto, HostPinDto, HostPinListDto, IdentityDto, IndexStatusDto, ItemDto,
-    ItemDtoKind, ItemListDto, KeyDto, KeyListDto, OperationDto, OperationId, OperationListDto,
-    PathObservationDto, PlanDto, PollingStatusDto, ProposedRelationships, PublicKeyDto, ReadError,
-    ReadinessFilter, RelationshipCheckDto, RemoteListDto, RepositoryInspectionDto,
-    RepositoryListDto, RepositoryService, ResolvedRepository, SharedKeyId, TicketFilter,
-    transport::SshAuthority,
+    ItemDtoKind, ItemListDto, KeyDto, KeyListDto, MetadataMatch, OperationDto, OperationId,
+    OperationListDto, PathObservationDto, PlanDto, PollingStatusDto, PresenceFilter,
+    ProposedRelationships, PublicKeyDto, ReadError, ReadinessFilter, RelationshipCheckDto,
+    RemoteListDto, RepositoryInspectionDto, RepositoryListDto, RepositoryService,
+    ResolvedRepository, SharedKeyId, TicketFilter, TicketOrder, transport::SshAuthority,
 };
 use manyhands::results::{Envelope, ResultCode, Scope};
 use std::path::{Path, PathBuf};
@@ -20,6 +20,16 @@ use std::path::{Path, PathBuf};
 pub fn item_id(args: &ArgMatches, repo: &ResolvedRepository) -> Result<ItemId, ReadError> {
     value(args, "id")?
         .parse()
+        .map_err(|_| ReadError::invalid_id().with_scope(repo.scope()))
+}
+
+/// The operation `--operation-id` names. A malformed ID is `invalid_id` in
+/// the repository's scope.
+pub fn operation_id(
+    args: &ArgMatches,
+    repo: &ResolvedRepository,
+) -> Result<OperationId, ReadError> {
+    OperationId::parse(value(args, "operation-id")?)
         .map_err(|_| ReadError::invalid_id().with_scope(repo.scope()))
 }
 
@@ -33,21 +43,53 @@ fn value<'a>(args: &'a ArgMatches, name: &str) -> Result<&'a str, ReadError> {
 // also handles an undeclared option, unlike `get_one`, which would panic.
 fn ticket_filter(args: &ArgMatches) -> TicketFilter {
     let text = |name| args.try_get_one::<String>(name).ok().flatten().cloned();
-    let flag = |name| {
+    let list = |name: &str| -> Vec<String> {
+        args.try_get_many::<String>(name)
+            .ok()
+            .flatten()
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
+    };
+    let flag = |name: &str| {
         args.try_get_one::<bool>(name)
             .ok()
             .flatten()
             .copied()
             .unwrap_or(false)
     };
+    // `--no-queue` asks for the tickets without one; a list asks for the
+    // tickets with one of its values; neither asks nothing.
+    let presence = |values: &str, absent: &str| {
+        let values = list(values);
+        if flag(absent) {
+            PresenceFilter::Absent
+        } else if values.is_empty() {
+            PresenceFilter::Any
+        } else {
+            PresenceFilter::AnyOf(values)
+        }
+    };
     TicketFilter {
-        status: text("status"),
-        ticket_type: text("type"),
-        project: text("project"),
+        status: list("status"),
+        ticket_type: list("type"),
+        project: list("project"),
+        team: list("team"),
+        queue: presence("queue", "no-queue"),
+        assignee: presence("assignee", "no-assignee"),
+        // An invalid value cannot reach here: `validate` refuses it for every
+        // verb that builds this filter, so the `filter_map` drops nothing. A
+        // new verb that reuses `ticket_filter` must take that check too.
+        priority: list("priority")
+            .iter()
+            .filter_map(|text| parse::priority_text(text))
+            .collect(),
         slug: text("slug"),
         closure: match text("closure").as_deref() {
             Some("open") => ClosureFilter::Open,
             Some("closed") => ClosureFilter::Closed,
+            Some("closing") => ClosureFilter::Closing,
             _ => ClosureFilter::All,
         },
         readiness: if flag("ready") {
@@ -57,7 +99,32 @@ fn ticket_filter(args: &ArgMatches) -> TicketFilter {
         } else {
             None
         },
+        metadata: metadata_matches(args),
     }
+}
+
+// The parser's value list guarantees `changed` and `priority` are the only
+// orders.
+fn ticket_order(args: &ArgMatches) -> TicketOrder {
+    match args
+        .try_get_one::<String>("order")
+        .ok()
+        .flatten()
+        .map(String::as_str)
+    {
+        Some("priority") => TicketOrder::Priority,
+        _ => TicketOrder::Changed,
+    }
+}
+
+fn metadata_matches(args: &ArgMatches) -> Vec<MetadataMatch> {
+    args.try_get_many::<String>("metadata")
+        .ok()
+        .flatten()
+        .into_iter()
+        .flatten()
+        .map(|text| parse::metadata_match(text))
+        .collect()
 }
 
 fn repository_path(args: &ArgMatches) -> Result<PathBuf, ReadError> {
@@ -78,7 +145,7 @@ pub fn resolve(
     service.resolve_repository(&repository_path(args)?)
 }
 
-fn read_output<T: serde::Serialize>(
+pub(crate) fn read_output<T: serde::Serialize>(
     name: &str,
     json: bool,
     result: Result<Envelope<T>, ReadError>,
@@ -267,8 +334,7 @@ fn operation_show(
     args: &ArgMatches,
 ) -> Result<Envelope<OperationDto>, ReadError> {
     let repo = resolve(service, args)?;
-    let id = OperationId::parse(value(args, "operation-id")?)
-        .map_err(|_| ReadError::invalid_id().with_scope(repo.scope()))?;
+    let id = operation_id(args, &repo)?;
     Ok(Envelope::read_success(
         "operation show",
         repo.scope(),
@@ -284,7 +350,7 @@ fn document_list(
     Ok(Envelope::read_success(
         "document list",
         repo.scope(),
-        service.list_documents(&repo)?,
+        service.list_documents_matching(&repo, &metadata_matches(args))?,
     ))
 }
 
@@ -308,7 +374,7 @@ fn ticket_list(
     Ok(Envelope::read_success(
         "ticket list",
         repo.scope(),
-        service.list_tickets(&repo, &ticket_filter(args))?,
+        service.list_tickets_ordered(&repo, &ticket_filter(args), ticket_order(args))?,
     ))
 }
 
@@ -566,8 +632,121 @@ pub fn dispatch(
         "ticket slug-assign" => {
             return crate::authoring::ticket_slug_assign(service, session, command, args);
         }
+        "comment add" => return crate::discussion::comment_add(service, session, command, args),
+        "agent add" => return crate::factory::agent_add(service, session, command, args),
+        "agent save" => return crate::factory::agent_save(service, session, command, args),
+        "queue add" => return crate::factory::queue_add(service, session, command, args),
+        "queue save" => return crate::factory::queue_save(service, session, command, args),
+        "agent list" => return crate::factory::agent_list(service, session, args),
+        "agent show" => return crate::factory::agent_show(service, session, args),
+        "agent check" => return crate::factory::agent_check(service, session, args),
+        "queue list" => return crate::factory::queue_list(service, session),
+        "queue show" => return crate::factory::queue_show(service, session, args),
+        "factory approve" => return crate::approve::factory_approve(service, session, args),
+        "factory setup" => {
+            return crate::dispatcher::factory_setup(
+                service,
+                session,
+                args,
+                crate::dispatcher::lock_path(),
+                &manyhands::repository::SystemProbe,
+            );
+        }
+        "factory run" => {
+            return crate::dispatcher::factory_run(
+                service,
+                session,
+                args,
+                crate::dispatcher::lock_path(),
+                &manyhands::repository::SystemProbe,
+            );
+        }
+        "factory stop" => {
+            return crate::dispatcher::factory_stop(
+                service,
+                session,
+                args,
+                &manyhands::repository::SystemProbe,
+            );
+        }
+        "factory check" => return crate::dispatcher::factory_check(service, session),
+        "factory login" => return crate::dispatcher::factory_login(service, session, args),
+        "factory status" => {
+            return crate::dispatcher::factory_status(
+                service,
+                session,
+                args,
+                crate::dispatcher::lock_path(),
+                &manyhands::repository::SystemProbe,
+            );
+        }
+        "factory clear" => {
+            return crate::dispatcher::factory_clear(
+                service,
+                session,
+                args,
+                &manyhands::repository::SystemProbe,
+            );
+        }
+        "factory follow" => {
+            return crate::dispatcher::factory_follow(
+                service,
+                session,
+                args,
+                &manyhands::repository::SystemProbe,
+            );
+        }
+        "item sync" => return crate::collaboration::item_sync(service, session, command, args),
+        "item republish" => {
+            return crate::collaboration::item_republish(service, session, command, args);
+        }
+        "item resolve-history" => {
+            return crate::history::item_resolve(service, session, command, args);
+        }
+        "remote history" => return crate::history::remote_history(service, session, command, args),
+        "remote resolve-history" => {
+            return crate::history::remote_resolve(service, session, command, args);
+        }
+        "repo sync" => return crate::collaboration::repo_sync(service, session, command, args),
+        "document promote" => {
+            return crate::lifecycle::document_promote(service, session, command, args);
+        }
+        "ticket close" => return crate::lifecycle::ticket_close(service, session, command, args),
+        "ticket withdraw-closure" => {
+            return crate::lifecycle::ticket_withdraw_closure(service, session, command, args);
+        }
+        "context cleanup" => {
+            return crate::lifecycle::context_cleanup(service, session, command, args);
+        }
+        "poll once" => return crate::polling::once(service, session, command, args),
+        "poll configure" => return crate::polling::configure(service, session, command, args),
+        "poll pause" => return crate::polling::pause(service, session, command, args),
+        "poll resume" => return crate::polling::resume(service, session, command, args),
+        "context retire" => return crate::retirement::retire(service, session, command, args),
+        "context materialize" => {
+            return crate::retirement::materialize(service, session, command, args);
+        }
+        "context observe-local" => {
+            return crate::local_sync::observe(service, session, command, args);
+        }
+        "context show-local" => return crate::local_sync::show(service, session, command, args),
+        "context sync-local" => return crate::local_sync::sync(service, session, command, args),
+        "context resolve-local" => {
+            return crate::local_sync::resolve(service, session, command, args);
+        }
+        "conflict show" => return crate::conflict::show(service, session, command, args),
+        "conflict resolve" => return crate::conflict::resolve(service, session, command, args),
+        "operation resume" => {
+            return crate::collaboration::operation_resume(service, session, command, args);
+        }
+        "operation abandon" => {
+            return crate::collaboration::operation_abandon(service, session, command, args);
+        }
         "repo enable" => return crate::admin::repo_enable(service, session, command, args),
         "repo remove" => return crate::admin::repo_remove(service, session, command, args),
+        "repo setup-cancel" => {
+            return crate::admin::repo_setup_cancel(service, session, command, args);
+        }
         "repo identity-set" => {
             return crate::admin::repo_identity_set(service, session, command, args);
         }

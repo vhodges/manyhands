@@ -27,7 +27,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             os: windows
             executable-suffix: .exe
-          - runner: macos-14
+          - runner: macos-15
             target: aarch64-apple-darwin
             os: macos
             executable-suffix: ""
@@ -50,13 +50,25 @@ jobs:
             libwayland-dev \
             libx11-xcb-dev \
             libxkbcommon-x11-dev \
-            pkg-config
+            pkg-config \
+            bubblewrap \
+            passt \
+            iproute2
+
+      - name: Allow unprivileged user namespaces
+        if: matrix.os == 'linux'
+        run: |
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
 
       - name: Install macOS fixture dependencies
         if: matrix.os == 'macos'
         run: |
           brew install git openssl@3
-          brew --prefix openssl@3 | sed 's|$|/bin|' >> "$GITHUB_PATH"
+          openssl_prefix="$(brew --prefix openssl@3)"
+          printf '%s/bin\n' "$openssl_prefix" >> "$GITHUB_PATH"
+          printf 'OPENSSL_DIR=%s\n' "$openssl_prefix" >> "$GITHUB_ENV"
 
       - name: Provision native SSH fixture helpers
         shell: pwsh

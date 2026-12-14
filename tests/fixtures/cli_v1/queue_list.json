@@ -1,0 +1,85 @@
+{
+  "code": "ok",
+  "command": "queue list",
+  "data": {
+    "queues": [
+      {
+        "name": "build",
+        "repositories": [
+          {
+            "declared": true,
+            "open": 0,
+            "owners": [
+              "Hub <h@x.io>"
+            ],
+            "root": "<hub>"
+          },
+          {
+            "declared": true,
+            "open": 1,
+            "owners": [
+              "Alice <a@x.io>",
+              "Hub <h@x.io>"
+            ],
+            "root": "<repository>"
+          }
+        ]
+      },
+      {
+        "name": "ghost",
+        "repositories": [
+          {
+            "declared": false,
+            "open": 2,
+            "owners": [],
+            "root": "<repository>"
+          }
+        ]
+      },
+      {
+        "name": "hubonly",
+        "repositories": [
+          {
+            "declared": true,
+            "open": 0,
+            "owners": [
+              "Hub <h@x.io>"
+            ],
+            "root": "<hub>"
+          },
+          {
+            "declared": true,
+            "open": 0,
+            "owners": [
+              "Hub <h@x.io>"
+            ],
+            "root": "<repository>"
+          }
+        ]
+      }
+    ],
+    "unreadable": []
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "not_requested",
+    "commit_oid": null,
+    "discovery": "not_requested",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "not_requested"
+  },
+  "message": "The request completed.",
+  "operation_id": null,
+  "outcome": "success",
+  "recovery": [],
+  "request_id": null,
+  "schema_version": 1,
+  "scope": {
+    "branch": null,
+    "item_id": null,
+    "remote": null,
+    "repository": null,
+    "worktree": null
+  }
+}
