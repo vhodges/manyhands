@@ -30,10 +30,18 @@
         "relationship_self_reference",
         "duplicate_dependency",
         "invalid_slug",
+        "invalid_queue",
+        "invalid_priority",
+        "invalid_assignee",
+        "invalid_worker",
         "metadata_not_representable",
         "relationship_not_a_ticket",
         "dependency_cycle",
         "parent_cycle",
+        "operations_unreadable",
+        "setup_unreadable",
+        "primary_not_checked_out",
+        "primary_dirty",
         "unknown_problem"
       ]
     },

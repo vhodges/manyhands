@@ -1,7 +1,7 @@
 //! Version 1 canonical configuration and Markdown domain contracts.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
     path::{Component, Path, PathBuf},
     str::FromStr,
@@ -10,9 +10,17 @@ use std::{
 use serde_yaml::{Mapping, Value};
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
+pub mod fields;
+pub mod metadata;
+
+pub use fields::{
+    FieldProblemCode, PRIORITY_MAX, TicketFields, WorkerRecord, is_valid_identity,
+    is_valid_priority, is_valid_queue, ticket_fields,
+};
+
 pub const CONFIG_PATH: &str = ".manyhands/config.toml";
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ItemId(ulid::Ulid);
 
 impl ItemId {
@@ -87,6 +95,72 @@ pub struct RepositoryConfig {
     pub unknown: toml::Table,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Integration {
+    Direct,
+    PullRequest,
+}
+
+impl Integration {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::PullRequest => "pull_request",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForgeKind {
+    BitbucketCloud,
+    BitbucketDataCenter,
+    Github,
+    Gitlab,
+}
+
+impl ForgeKind {
+    pub const ALL: [Self; 4] = [
+        Self::BitbucketCloud,
+        Self::BitbucketDataCenter,
+        Self::Github,
+        Self::Gitlab,
+    ];
+
+    /// The kind a contract spelling names, or `None` for any other text.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == text)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BitbucketCloud => "bitbucket-cloud",
+            Self::BitbucketDataCenter => "bitbucket-data-center",
+            Self::Github => "github",
+            Self::Gitlab => "gitlab",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForgeSetting {
+    pub kind: Option<ForgeKind>,
+    pub web_url: Option<String>,
+    pub pull_request_url: Option<String>,
+}
+
+impl RepositoryConfig {
+    /// The integration mode: `Direct` when absent, and also when the table
+    /// holds an invalid value, which parse and serialize refuse.
+    pub fn integration(&self) -> Integration {
+        mode_from_table(&self.unknown).unwrap_or(Integration::Direct)
+    }
+
+    /// The `[forge]` setting, or `None` when it is absent or invalid.
+    pub fn forge(&self) -> Option<ForgeSetting> {
+        forge_from_table(&self.unknown).ok().flatten()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Document {
     pub id: ItemId,
@@ -119,9 +193,16 @@ pub struct Ticket {
 
 /// The optional ticket front matter keys that relate one ticket to others
 /// and give it a short code. They are not fields of `Ticket`: they stay in
-/// `Ticket::unknown`, where the serializer keeps them as it keeps any key it
-/// does not define, and `ticket_relationships` reads them from there.
+/// `Ticket::unknown`, and `ticket_relationships` reads them from there. The
+/// serializer keeps their values as it keeps any key it does not define,
+/// except that it writes a `deps` with no problem sorted, and leaves out a
+/// `deps` or `parent` that is null and a `deps` that is empty.
 pub const RELATIONSHIP_KEYS: [&str; 3] = ["slug", "parent", "deps"];
+
+/// The optional ticket front matter keys that hold a ticket's queue,
+/// priority, assignee and worker record. Like the relationship keys they
+/// stay in `Ticket::unknown`, and `ticket_fields` reads them from there.
+pub const FIELD_KEYS: [&str; 5] = ["queue", "priority", "assignee", "worker", "worker_since"];
 
 /// Why a relationship value was ignored.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -282,12 +363,125 @@ pub fn normalized_slug(value: &str) -> Option<String> {
     is_valid_slug(&slug).then_some(slug)
 }
 
+/// The key in `RepositoryConfig::unknown` that holds the short code prefix.
+pub const SLUG_PREFIX_KEY: &str = "ticket_slug_prefix";
+/// The key in `RepositoryConfig::unknown` that holds the code length.
+pub const SLUG_CODE_LENGTH_KEY: &str = "ticket_slug_code_length";
+/// The code length when the configuration sets none.
+pub const DEFAULT_SLUG_CODE_LENGTH: usize = 5;
+
+/// Why the repository's short code settings cannot be used.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SlugSettingsProblem {
+    /// `ticket_slug_prefix` is not a string of one to eight lowercase
+    /// letters or digits.
+    InvalidPrefix,
+    /// `ticket_slug_code_length` is not an integer from 5 to 8.
+    InvalidCodeLength,
+}
+
+/// Why a text is not usable as initials.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InitialsProblem {
+    /// Not two or three ASCII letters or digits.
+    Invalid,
+}
+
+/// The short code for a ticket: the leading `length * 5` bits of the BLAKE3
+/// hash of the ULID's 26 ASCII characters, most significant bit first, five
+/// bits per character, in the lowercase Crockford alphabet. A longer code
+/// begins with every shorter one. `length` is meant to be 5 to 8, as
+/// `slug_settings` returns it; the hash supplies at most 51 characters.
+pub fn short_code(ulid_text: &str, length: usize) -> String {
+    const ALPHABET: &[u8] = b"0123456789abcdefghjkmnpqrstvwxyz";
+
+    let hash = blake3::hash(ulid_text.as_bytes());
+    let bytes = hash.as_bytes();
+    (0..length.min(bytes.len() * 8 / 5))
+        .map(|index| {
+            let first = index * 5;
+            // Five bits starting at bit `first`, which span at most two bytes.
+            let window = u16::from(bytes[first / 8]) << 8
+                | bytes.get(first / 8 + 1).copied().map_or(0, u16::from);
+            let value = (window >> (11 - first % 8)) & 0x1f;
+            char::from(ALPHABET[usize::from(value)])
+        })
+        .collect()
+}
+
+/// Initials from a name: the first character of the first and of the last
+/// whitespace-separated word, or the first two characters of a one-word
+/// name, lowercased. `None` when that is not two ASCII letters or digits;
+/// nothing is transliterated.
+pub fn derive_initials(name: &str) -> Option<String> {
+    let mut words = name.split_whitespace();
+    let first = words.next()?;
+    let candidate: String = match words.next_back() {
+        Some(last) => [first.chars().next()?, last.chars().next()?]
+            .into_iter()
+            .collect(),
+        None => first.chars().take(2).collect(),
+    };
+    normalize_initials(&candidate).ok()
+}
+
+/// `text` lowercased when it is two or three ASCII letters or digits.
+pub fn normalize_initials(text: &str) -> Result<String, InitialsProblem> {
+    let valid =
+        (2..=3).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    if valid {
+        Ok(text.to_ascii_lowercase())
+    } else {
+        Err(InitialsProblem::Invalid)
+    }
+}
+
+/// The short code prefix and code length a repository configures. An absent
+/// prefix is `None` and an absent length is 5. The values live in the
+/// configuration's unknown keys, so a bad one does not stop the
+/// configuration from parsing; it is reported here, when a slug is composed.
+pub fn slug_settings(
+    config: &RepositoryConfig,
+) -> Result<(Option<String>, usize), SlugSettingsProblem> {
+    let prefix = match config.unknown.get(SLUG_PREFIX_KEY) {
+        None => None,
+        Some(toml::Value::String(prefix))
+            if (1..=8).contains(&prefix.len())
+                && prefix
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()) =>
+        {
+            Some(prefix.clone())
+        }
+        Some(_) => return Err(SlugSettingsProblem::InvalidPrefix),
+    };
+    let length = match config.unknown.get(SLUG_CODE_LENGTH_KEY) {
+        None => DEFAULT_SLUG_CODE_LENGTH,
+        Some(toml::Value::Integer(length @ 5..=8)) => *length as usize,
+        Some(_) => return Err(SlugSettingsProblem::InvalidCodeLength),
+    };
+    Ok((prefix, length))
+}
+
+/// Joins the parts of a short code with hyphens. The parts are expected to
+/// be valid already; `is_valid_slug` is the check.
+pub fn compose_slug(prefix: Option<&str>, initials: &str, code: &str) -> String {
+    match prefix {
+        Some(prefix) => format!("{prefix}-{initials}-{code}"),
+        None => format!("{initials}-{code}"),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Comment {
     pub id: ItemId,
     pub item_id: ItemId,
     pub parent_id: Option<ItemId>,
     pub created_at: OffsetDateTime,
+    /// The identity that created the comment, as `Name <email>`. Set when
+    /// the comment is created and never rewritten; `None` when the file
+    /// names nobody.
+    pub created_by: Option<String>,
     pub body: String,
     pub unknown: Mapping,
 }
@@ -309,6 +503,66 @@ pub struct ValidatedContext {
 pub struct CommentThread {
     pub comment: Comment,
     pub replies: Vec<CommentThread>,
+}
+
+impl Drop for CommentThread {
+    /// Drops the replies without recursion, however long a chain of them
+    /// is: the drop glue would use a stack frame for each level.
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.replies);
+        while let Some(mut thread) = pending.pop() {
+            pending.append(&mut thread.replies);
+        }
+    }
+}
+
+/// How long a reply chain the readers' depth tests build, and the stack
+/// they read it on: far too small for a recursion per level.
+#[cfg(test)]
+pub(crate) const DEEP_CHAIN: usize = 20_000;
+
+/// The ID of the comment at `index` of a reply chain: later comments sort
+/// after earlier ones.
+#[cfg(test)]
+pub(crate) fn reply_chain_id(index: usize) -> ItemId {
+    format!("01ARZ3NDEK{index:016}").parse().unwrap()
+}
+
+/// The comments of one ticket as a single chain `length` long: each is a
+/// reply to the one before, all made at the same moment.
+#[cfg(test)]
+pub(crate) fn reply_chain_context(length: usize) -> ValidatedContext {
+    let item_id: ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap();
+    let items = (0..length)
+        .map(|index| {
+            CanonicalItem::Comment(Comment {
+                id: reply_chain_id(index),
+                item_id: item_id.clone(),
+                parent_id: index.checked_sub(1).map(reply_chain_id),
+                created_at: OffsetDateTime::UNIX_EPOCH,
+                created_by: None,
+                body: String::new(),
+                unknown: Mapping::new(),
+            })
+        })
+        .collect();
+    ValidatedContext {
+        items,
+        problems: Vec::new(),
+    }
+}
+
+/// Runs `test` on a thread whose stack, 256 KiB, a recursion per comment of
+/// a chain of `DEEP_CHAIN` would overflow many times over: it aborts the
+/// process, as it does outside a test.
+#[cfg(test)]
+pub(crate) fn on_a_small_stack<T: Send + 'static>(test: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(test)
+        .unwrap()
+        .join()
+        .unwrap()
 }
 
 impl CanonicalItem {
@@ -385,6 +639,7 @@ pub fn parse_item(path: &Path, source: &str) -> Result<CanonicalItem, Validation
             item_id: required_item_id(path, &mut values, "item_id")?,
             parent_id: optional_item_id(path, &mut values, "parent_id")?,
             created_at: required_time(path, &mut values, "created_at")?,
+            created_by: comment_author(&mut values),
             body: body.to_owned(),
             unknown: values,
         }),
@@ -396,6 +651,18 @@ pub fn parse_item(path: &Path, source: &str) -> Result<CanonicalItem, Validation
     };
     validate_item_path(path, &canonical_path, &item)?;
     Ok(item)
+}
+
+/// The front matter of `source` as a mapping, read without asking that the
+/// file be a conforming item: what a repair reads of a file that is not
+/// one. `None` when there is no front matter between its delimiters, or
+/// what is there is not a YAML mapping. No field is validated.
+pub(crate) fn front_matter(source: &str) -> Option<Mapping> {
+    let (front_matter, _) = split_front_matter(Path::new(""), source).ok()?;
+    serde_yaml::from_str::<Value>(front_matter)
+        .ok()?
+        .as_mapping()
+        .cloned()
 }
 
 pub fn validate_context(sources: impl IntoIterator<Item = (PathBuf, String)>) -> ValidatedContext {
@@ -453,7 +720,7 @@ pub fn validate_context(sources: impl IntoIterator<Item = (PathBuf, String)>) ->
         .iter()
         .map(|(_, _, comment)| (comment.id.clone(), comment.item_id.clone()))
         .collect::<BTreeMap<_, _>>();
-    let mut invalid_comments = BTreeSet::new();
+    let mut invalid_comments = HashSet::<ItemId>::new();
 
     for (_, path, comment) in &comments {
         if !documents_and_tickets.contains(&comment.item_id) {
@@ -510,26 +777,62 @@ pub fn validate_context(sources: impl IntoIterator<Item = (PathBuf, String)>) ->
         }
     }
 
-    loop {
-        let newly_invalid = comments
-            .iter()
-            .filter_map(|(_, path, comment)| {
-                let parent_id = comment.parent_id.as_ref()?;
-                (!invalid_comments.contains(&comment.id) && invalid_comments.contains(parent_id))
-                    .then_some((path, comment))
-            })
-            .collect::<Vec<_>>();
-        if newly_invalid.is_empty() {
-            break;
+    // Every reply under an invalid comment is invalid. A breadth-first walk
+    // outward from the invalid comments over hashed adjacency visits each
+    // comment once, so it takes expected linear time for a chain of any
+    // length. The walk records each comment's depth below the invalid ones;
+    // problems are then reported by depth, each depth in the order of
+    // `comments`, with no comparison sort.
+    let positions = comments
+        .iter()
+        .enumerate()
+        .map(|(position, (_, _, comment))| (&comment.id, position))
+        .collect::<HashMap<_, _>>();
+    let mut replies = vec![Vec::new(); comments.len()];
+    for (position, (_, _, comment)) in comments.iter().enumerate() {
+        if let Some(parent) = comment
+            .parent_id
+            .as_ref()
+            .and_then(|parent_id| positions.get(parent_id))
+        {
+            replies[*parent].push(position);
         }
-        for (path, comment) in newly_invalid {
-            invalid_comments.insert(comment.id.clone());
-            problems.push(item_problem(
-                path,
-                ValidationCode::MissingParent,
-                "comment parent_id refers to a nonconforming or unavailable comment",
-            ));
+    }
+    let mut depths = vec![None::<usize>; comments.len()];
+    let mut walk = Vec::new();
+    for (position, (_, _, comment)) in comments.iter().enumerate() {
+        if invalid_comments.contains(&comment.id) {
+            depths[position] = Some(0);
+            walk.push(position);
         }
+    }
+    let mut next = 0;
+    let mut deepest = 0;
+    while let Some(&position) = walk.get(next) {
+        next += 1;
+        let depth = depths[position].unwrap_or_default() + 1;
+        for &reply in &replies[position] {
+            if depths[reply].is_none() {
+                depths[reply] = Some(depth);
+                deepest = depth;
+                walk.push(reply);
+            }
+        }
+    }
+    let mut levels = vec![Vec::new(); deepest + 1];
+    for (position, depth) in depths.iter().enumerate() {
+        if let Some(depth @ 1..) = depth {
+            levels[*depth].push(position);
+        }
+    }
+    for position in levels.into_iter().flatten() {
+        let (_, path, comment) = &comments[position];
+        invalid_comments.insert(comment.id.clone());
+        problems.push(item_problem(
+            path,
+            ValidationCode::MissingParent,
+            "comment parent_id refers to a nonconforming or unavailable comment",
+        ));
     }
 
     let items = candidates
@@ -548,6 +851,9 @@ pub fn validate_context(sources: impl IntoIterator<Item = (PathBuf, String)>) ->
     ValidatedContext { items, problems }
 }
 
+/// The comment threads of `context`: root comments in `created_at` and then
+/// ID order, and the replies to each comment in that order, to any depth.
+/// A chain of replies is walked without recursion, however long it is.
 pub fn ordered_comment_threads(context: &ValidatedContext) -> Vec<CommentThread> {
     let mut children = BTreeMap::<Option<ItemId>, Vec<Comment>>::new();
     for item in &context.items {
@@ -558,7 +864,7 @@ pub fn ordered_comment_threads(context: &ValidatedContext) -> Vec<CommentThread>
                 .push(comment.clone());
         }
     }
-    build_comment_threads(None, &mut children)
+    build_comment_threads(&mut children)
 }
 
 fn item_id(item: &CanonicalItem) -> &ItemId {
@@ -580,52 +886,103 @@ struct CommentCycleDetector<'a> {
 }
 
 impl CommentCycleDetector<'_> {
+    /// Follows the parent chain from `id` until it ends, reaches a comment
+    /// already finished, or comes back to one on the way, which is a cycle.
+    /// Each comment has one parent, so the walk is a loop, not a recursion:
+    /// a chain of any length takes no more stack than a short one.
     fn visit(&mut self, id: &ItemId) {
-        if self.visited.contains(id) {
-            return;
+        let base = self.stack.len();
+        let mut next = Some(id.clone());
+        while let Some(id) = next.take() {
+            if self.visited.contains(&id) {
+                break;
+            }
+            if let Some(&start) = self.visiting.get(&id) {
+                self.cycles.extend(self.stack[start..].iter().cloned());
+                break;
+            }
+            let Some(&index) = self.comment_indexes.get(&id) else {
+                break;
+            };
+            let CanonicalItem::Comment(comment) = &self.candidates[index].1 else {
+                break;
+            };
+            next = comment
+                .parent_id
+                .clone()
+                .filter(|parent_id| self.comment_items.get(parent_id) == Some(&comment.item_id));
+            self.visiting.insert(id.clone(), self.stack.len());
+            self.stack.push(id);
         }
-        if let Some(&start) = self.visiting.get(id) {
-            self.cycles.extend(self.stack[start..].iter().cloned());
-            return;
+        for id in self.stack.drain(base..) {
+            self.visiting.remove(&id);
+            self.visited.insert(id);
         }
-        let Some(&index) = self.comment_indexes.get(id) else {
-            return;
-        };
-        let CanonicalItem::Comment(comment) = &self.candidates[index].1 else {
-            return;
-        };
-        let parent_id = comment.parent_id.clone();
-        let item_id = comment.item_id.clone();
-        self.visiting.insert(id.clone(), self.stack.len());
-        self.stack.push(id.clone());
-        if let Some(parent_id) = parent_id
-            && self.comment_items.get(&parent_id) == Some(&item_id)
-        {
-            self.visit(&parent_id);
-        }
-        self.stack.pop();
-        self.visiting.remove(id);
-        self.visited.insert(id.clone());
     }
 }
 
-fn build_comment_threads(
+/// The comments whose parent is `parent_id`, in `created_at` and then ID
+/// order, taken out of `children`.
+fn take_comment_children(
     parent_id: Option<ItemId>,
     children: &mut BTreeMap<Option<ItemId>, Vec<Comment>>,
-) -> Vec<CommentThread> {
+) -> std::vec::IntoIter<Comment> {
     let mut comments = children.remove(&parent_id).unwrap_or_default();
     comments.sort_by(|left, right| {
         left.created_at
             .cmp(&right.created_at)
             .then_with(|| left.id.cmp(&right.id))
     });
-    comments
-        .into_iter()
-        .map(|comment| CommentThread {
-            replies: build_comment_threads(Some(comment.id.clone()), children),
-            comment,
-        })
-        .collect()
+    comments.into_iter()
+}
+
+/// A comment whose replies are being built: the replies done, and the
+/// comments still to build under it.
+struct ThreadInProgress {
+    comment: Comment,
+    replies: Vec<CommentThread>,
+    pending: std::vec::IntoIter<Comment>,
+}
+
+/// The threads from the root comments down, depth first, with the comments
+/// still to build at each level on a stack of their own, so that no depth
+/// of replies uses the call stack. A comment's children are taken out of
+/// `children` when it is reached, as they were when this recursed.
+fn build_comment_threads(
+    children: &mut BTreeMap<Option<ItemId>, Vec<Comment>>,
+) -> Vec<CommentThread> {
+    let mut roots = Vec::new();
+    let mut root_pending = take_comment_children(None, children);
+    let mut open: Vec<ThreadInProgress> = Vec::new();
+    loop {
+        let next = match open.last_mut() {
+            Some(top) => top.pending.next(),
+            None => root_pending.next(),
+        };
+        match next {
+            Some(comment) => {
+                let pending = take_comment_children(Some(comment.id.clone()), children);
+                open.push(ThreadInProgress {
+                    comment,
+                    replies: Vec::new(),
+                    pending,
+                });
+            }
+            None => {
+                let Some(done) = open.pop() else {
+                    return roots;
+                };
+                let thread = CommentThread {
+                    comment: done.comment,
+                    replies: done.replies,
+                };
+                match open.last_mut() {
+                    Some(parent) => parent.replies.push(thread),
+                    None => roots.push(thread),
+                }
+            }
+        }
+    }
 }
 
 enum CanonicalPath {
@@ -803,6 +1160,7 @@ pub fn serialize_item(item: &CanonicalItem) -> Result<String, ValidationProblem>
                 ));
             }
             let mut values = ticket.unknown.clone();
+            canonicalize_relationships(&ticket.id, &mut values);
             insert_known(&mut values, "id", ticket.id.to_string());
             insert_known(&mut values, "title", ticket.title.clone());
             insert_known(&mut values, "type", ticket.ticket_type.clone());
@@ -817,6 +1175,7 @@ pub fn serialize_item(item: &CanonicalItem) -> Result<String, ValidationProblem>
             (values, &ticket.body)
         }
         CanonicalItem::Comment(comment) => {
+            validate_optional_text(&comment.created_by, "created_by")?;
             let mut values = comment.unknown.clone();
             insert_known(&mut values, "id", comment.id.to_string());
             insert_known(&mut values, "item_id", comment.item_id.to_string());
@@ -825,6 +1184,10 @@ pub fn serialize_item(item: &CanonicalItem) -> Result<String, ValidationProblem>
                 insert_known(&mut values, "parent_id", parent_id.to_string());
             }
             insert_known(&mut values, "created_at", format_time(comment.created_at)?);
+            // A value that names nobody is in the unknown keys and stays there.
+            if let Some(created_by) = &comment.created_by {
+                insert_known(&mut values, "created_by", created_by.clone());
+            }
             (values, &comment.body)
         }
     };
@@ -844,6 +1207,49 @@ pub fn serialize_item(item: &CanonicalItem) -> Result<String, ValidationProblem>
     })?;
     let yaml = yaml.strip_prefix("---\n").unwrap_or(&yaml);
     Ok(format!("---\n{yaml}---\n{body}"))
+}
+
+/// Puts a ticket's `deps` and `parent` in the form they are written in,
+/// where `ticket_relationships` reports no problem for them: `deps` sorted
+/// by ID text, and a key that holds no relationship, a null or an empty
+/// list, left out. A `deps` with a problem, a repeated entry included, is
+/// left as it was read, and so is `slug` in every case. The keys that stay
+/// keep their places.
+fn canonicalize_relationships(ticket: &ItemId, values: &mut Mapping) {
+    if values.get("parent").is_some_and(Value::is_null) {
+        values.shift_remove("parent");
+    }
+    let dependencies = match values.get("deps") {
+        Some(Value::Null) => Some(Vec::new()),
+        Some(Value::Sequence(entries)) => {
+            let mut dependencies = Vec::with_capacity(entries.len());
+            for entry in entries {
+                match relationship_target(ticket, entry) {
+                    Ok(dependency) if !dependencies.contains(&dependency) => {
+                        dependencies.push(dependency);
+                    }
+                    _ => return,
+                }
+            }
+            Some(dependencies)
+        }
+        _ => None,
+    };
+    let Some(dependencies) = dependencies else {
+        return;
+    };
+    if dependencies.is_empty() {
+        values.shift_remove("deps");
+        return;
+    }
+    let mut dependencies: Vec<String> = dependencies.iter().map(ItemId::to_string).collect();
+    dependencies.sort();
+    // Inserting over a key keeps its place.
+    insert_known(
+        values,
+        "deps",
+        Value::Sequence(dependencies.into_iter().map(Value::String).collect()),
+    );
 }
 
 fn split_front_matter<'a>(
@@ -945,6 +1351,20 @@ fn optional_item_string(
     Ok(Some(value.to_owned()))
 }
 
+/// Takes a comment's `created_by` when it is what `closed_by` may be, a
+/// non-empty string with no NUL. Any other value names nobody: it is left
+/// among the unknown keys, and the comment is conforming all the same.
+fn comment_author(values: &mut Mapping) -> Option<String> {
+    match values.get("created_by") {
+        Some(Value::String(author)) if !author.is_empty() && !author.contains('\0') => {
+            remove_known(values, "created_by")?
+                .as_str()
+                .map(str::to_owned)
+        }
+        _ => None,
+    }
+}
+
 fn required_item_id(
     path: &Path,
     values: &mut Mapping,
@@ -997,21 +1417,37 @@ fn optional_time(
 }
 
 fn parse_time(path: &Path, value: &str, name: &str) -> Result<OffsetDateTime, ValidationProblem> {
-    let time = OffsetDateTime::parse(value, &Rfc3339).map_err(|_| {
+    read_utc_time(value).map_err(|fault| {
         item_problem(
             path,
             ValidationCode::InvalidField,
-            format!("{name} must be RFC3339"),
+            match fault {
+                TimeFault::NotRfc3339 => format!("{name} must be RFC3339"),
+                TimeFault::NotUtc => format!("{name} must use UTC"),
+            },
         )
-    })?;
+    })
+}
+
+/// Why a timestamp is not one a ticket or comment may hold.
+enum TimeFault {
+    NotRfc3339,
+    NotUtc,
+}
+
+/// A timestamp as an item holds one: RFC 3339, with offset UTC.
+fn read_utc_time(value: &str) -> Result<OffsetDateTime, TimeFault> {
+    let time = OffsetDateTime::parse(value, &Rfc3339).map_err(|_| TimeFault::NotRfc3339)?;
     if time.offset() != UtcOffset::UTC {
-        return Err(item_problem(
-            path,
-            ValidationCode::InvalidField,
-            format!("{name} must use UTC"),
-        ));
+        return Err(TimeFault::NotUtc);
     }
     Ok(time)
+}
+
+/// `read_utc_time` for a reader that only needs to know whether the text is
+/// one.
+pub(crate) fn utc_time(value: &str) -> Option<OffsetDateTime> {
+    read_utc_time(value).ok()
 }
 
 fn format_time(value: OffsetDateTime) -> Result<String, ValidationProblem> {
@@ -1047,8 +1483,10 @@ fn validate_optional_text(value: &Option<String>, name: &str) -> Result<(), Vali
     Ok(())
 }
 
+/// Shifts the keys after `name` up, so the keys left keep their order.
+/// `Mapping::remove` would move the last key into its place.
 fn remove_known(values: &mut Mapping, name: &str) -> Option<Value> {
-    values.remove(Value::String(name.to_owned()))
+    values.shift_remove(Value::String(name.to_owned()))
 }
 
 fn insert_known(values: &mut Mapping, name: &str, value: impl Into<Value>) {
@@ -1103,12 +1541,12 @@ pub fn parse_repository_config(source: &str) -> Result<RepositoryConfig, Validat
     let format_version = values.remove("format_version").ok_or_else(|| {
         validation_problem(ValidationCode::MissingField, "missing format_version")
     })?;
-    match format_version {
-        toml::Value::Integer(1) => {}
+    let format_version = match format_version {
+        toml::Value::Integer(version @ (1 | 2)) => version,
         toml::Value::Integer(_) => {
             return Err(validation_problem(
                 ValidationCode::InvalidField,
-                "unsupported format_version; expected 1",
+                UNSUPPORTED_FORMAT_VERSION,
             ));
         }
         _ => {
@@ -1117,7 +1555,7 @@ pub fn parse_repository_config(source: &str) -> Result<RepositoryConfig, Validat
                 "format_version must be an integer",
             ));
         }
-    }
+    };
 
     let primary_branch = required_string(&mut values, "primary_branch")?;
     let publication_remote = optional_string(&mut values, "publication_remote")?;
@@ -1125,6 +1563,7 @@ pub fn parse_repository_config(source: &str) -> Result<RepositoryConfig, Validat
     if let Some(publication_remote) = &publication_remote {
         validate_git_short_name(publication_remote, "publication_remote")?;
     }
+    validate_mode_and_forge(format_version, publication_remote.as_deref(), &values)?;
 
     Ok(RepositoryConfig {
         primary_branch,
@@ -1138,12 +1577,24 @@ pub fn serialize_repository_config(config: &RepositoryConfig) -> Result<String, 
     if let Some(publication_remote) = &config.publication_remote {
         validate_git_short_name(publication_remote, "publication_remote")?;
     }
+    let format_version = match config.integration() {
+        Integration::PullRequest => 2,
+        Integration::Direct => 1,
+    };
+    validate_mode_and_forge(
+        format_version,
+        config.publication_remote.as_deref(),
+        &config.unknown,
+    )?;
 
     let mut values = config.unknown.clone();
     values.remove("format_version");
     values.remove("primary_branch");
     values.remove("publication_remote");
-    values.insert("format_version".into(), toml::Value::Integer(1));
+    values.insert(
+        "format_version".into(),
+        toml::Value::Integer(format_version),
+    );
     values.insert(
         "primary_branch".into(),
         toml::Value::String(config.primary_branch.clone()),
@@ -1161,6 +1612,137 @@ pub fn serialize_repository_config(config: &RepositoryConfig) -> Result<String, 
             format!("cannot serialize TOML configuration: {error}"),
         )
     })
+}
+
+const UNSUPPORTED_FORMAT_VERSION: &str = "unsupported format_version; expected 1 or 2";
+const INVALID_INTEGRATION: &str = "integration must be \"direct\" or \"pull_request\"";
+const INVALID_FORGE_KIND: &str =
+    "forge.kind must be one of bitbucket-cloud, bitbucket-data-center, github, gitlab";
+
+/// The one validation of the mode and the `[forge]` table, shared by parse
+/// and serialize. `table` holds every key but the version, the branch and the
+/// remote.
+fn validate_mode_and_forge(
+    format_version: i64,
+    publication_remote: Option<&str>,
+    table: &toml::Table,
+) -> Result<(), ValidationProblem> {
+    if !matches!(format_version, 1 | 2) {
+        return Err(validation_problem(
+            ValidationCode::InvalidField,
+            UNSUPPORTED_FORMAT_VERSION,
+        ));
+    }
+    if mode_from_table(table)? == Integration::PullRequest {
+        if format_version != 2 {
+            return Err(validation_problem(
+                ValidationCode::InvalidField,
+                "integration = \"pull_request\" requires format_version = 2",
+            ));
+        }
+        if publication_remote.is_none() {
+            return Err(validation_problem(
+                ValidationCode::InvalidField,
+                "integration = \"pull_request\" requires publication_remote",
+            ));
+        }
+    }
+    forge_from_table(table)?;
+    Ok(())
+}
+
+fn mode_from_table(table: &toml::Table) -> Result<Integration, ValidationProblem> {
+    match table.get("integration") {
+        None => Ok(Integration::Direct),
+        Some(toml::Value::String(mode)) if mode == "direct" => Ok(Integration::Direct),
+        Some(toml::Value::String(mode)) if mode == "pull_request" => Ok(Integration::PullRequest),
+        Some(_) => Err(validation_problem(
+            ValidationCode::InvalidField,
+            INVALID_INTEGRATION,
+        )),
+    }
+}
+
+fn forge_from_table(table: &toml::Table) -> Result<Option<ForgeSetting>, ValidationProblem> {
+    let Some(forge) = table.get("forge") else {
+        return Ok(None);
+    };
+    let toml::Value::Table(forge) = forge else {
+        return Err(validation_problem(
+            ValidationCode::InvalidField,
+            "forge must be a table",
+        ));
+    };
+    if !forge.contains_key("kind") && !forge.contains_key("pull_request_url") {
+        return Err(validation_problem(
+            ValidationCode::InvalidField,
+            "forge needs a kind or a pull_request_url",
+        ));
+    }
+    let kind = match forge.get("kind") {
+        None => None,
+        Some(toml::Value::String(kind)) => Some(match kind.as_str() {
+            "bitbucket-cloud" => ForgeKind::BitbucketCloud,
+            "bitbucket-data-center" => ForgeKind::BitbucketDataCenter,
+            "github" => ForgeKind::Github,
+            "gitlab" => ForgeKind::Gitlab,
+            _ => {
+                return Err(validation_problem(
+                    ValidationCode::InvalidField,
+                    INVALID_FORGE_KIND,
+                ));
+            }
+        }),
+        Some(_) => {
+            return Err(validation_problem(
+                ValidationCode::InvalidField,
+                INVALID_FORGE_KIND,
+            ));
+        }
+    };
+    let web_url = forge_url(forge, "web_url")?;
+    let pull_request_url = forge_url(forge, "pull_request_url")?;
+    if pull_request_url
+        .as_deref()
+        .is_some_and(|template| !template.contains("{source}"))
+    {
+        return Err(validation_problem(
+            ValidationCode::InvalidField,
+            "forge.pull_request_url must contain {source}",
+        ));
+    }
+    Ok(Some(ForgeSetting {
+        kind,
+        web_url,
+        pull_request_url,
+    }))
+}
+
+fn forge_url(forge: &toml::Table, key: &str) -> Result<Option<String>, ValidationProblem> {
+    let Some(value) = forge.get(key) else {
+        return Ok(None);
+    };
+    match value {
+        toml::Value::String(url) if is_absolute_http_url(url) => Ok(Some(url.clone())),
+        _ => Err(validation_problem(
+            ValidationCode::InvalidField,
+            format!("forge.{key} must be an absolute http or https URL"),
+        )),
+    }
+}
+
+fn is_absolute_http_url(value: &str) -> bool {
+    let Some(rest) = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty()
+        && !value
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
 }
 
 fn required_string(values: &mut toml::Table, name: &str) -> Result<String, ValidationProblem> {
