@@ -910,7 +910,7 @@ pub fn queue_show(data: &QueueShowDto) -> Human {
     }
     for ticket in &data.tickets {
         output.stdout.push_str(&format!(
-            "ticket  {}  {}  {}  {}  priority={}  assignee={}  worker={}  closing={}  {}  {}\n",
+            "ticket  {}  {}  {}  {}  priority={}  assignee={}  worker={}  {}{}  {}\n",
             definition_field(&ticket.id),
             definition_optional(ticket.slug.as_deref()),
             definition_optional(ticket.status.as_deref()),
@@ -920,7 +920,7 @@ pub fn queue_show(data: &QueueShowDto) -> Human {
                 .map_or_else(|| "-".to_owned(), |priority| priority.to_string()),
             definition_optional(ticket.assignee.as_deref()),
             definition_optional(ticket.worker.as_deref()),
-            ticket.closing,
+            if ticket.closing { "closing  " } else { "" },
             definition_field(&ticket.root),
             definition_optional(ticket.title.as_deref()),
         ));
