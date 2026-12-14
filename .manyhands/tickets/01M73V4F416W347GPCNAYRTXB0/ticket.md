@@ -1,5 +1,7 @@
 ---
 slug: vh-xmza1
+queue: implementation
+priority: 15
 id: 01M73V4F416W347GPCNAYRTXB0
 title: Expose whether a pending retirement owes only its index hand-off
 type: gap
@@ -25,3 +27,5 @@ Follow-up from Wave 03 D6 (ticket `01M4CC0VN3VPVVQ3RNWJKXWEVX`); see its executi
 
 - A library test of the new output field for a retirement that owes only its hand-off and one that owes more.
 - The desktop's copy of the rule is deleted in a desktop follow-up, with its tests reading the field.
+
+Decided (owner, 2026-12-14): the field is `owes_only_index_hand_off`, a boolean, an additive v1 JSON field noted in the CLI contract RFC. The desktop's copy of the rule is deleted in this ticket too, with its tests reading the field, instead of in a desktop follow-up.
