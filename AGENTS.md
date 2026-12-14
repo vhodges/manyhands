@@ -30,7 +30,7 @@
   devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warnings
   ```
   The fast tier's sandbox tests (Wave 07 Cycle 07) need Devenv's bubblewrap, passt and iproute2 and unprivileged user namespaces; under Devenv they fail rather than skip when the sandbox cannot start.
-  They cannot start inside another bubblewrap sandbox, `scripts/ticket-loop`'s box or a factory worker's, even with `/dev/net/tun` (Wave 07 Cycle 08's decision 17): there run them with `MANYHANDS_REQUIRE_SANDBOX=0`, and they skip.
+  They cannot start inside another bubblewrap sandbox, a factory worker's, even with `/dev/net/tun` (Wave 07 Cycle 08's decision 17): there run them with `MANYHANDS_REQUIRE_SANDBOX=0`, and they skip.
 - Then run the local test gate (owner decision, 2026-11-02). The full suite
   takes over two hours, and about 1 h 36 min of that is the SSH-harness
   targets, so a change runs the fast tier always and the SSH tier only where
@@ -198,8 +198,7 @@ Also:
   `01M6KD8E25BWXQKF4REYM1DZMC`; C5 decision 9). Saving status text `closed` is not
   lifecycle closure.
 - Exception: `working-on-a-ticket` status edits and closure keep that skill's
-  own procedure until it is revised. Its loop runs in sandbox clones without
-  the main checkout's registration; C3 does not change that skill.
+  own procedure until it is revised.
 - Perform all implementation work for a Cycle in the ticket's worktree and on
   its branch. Exception (owner decision, 2026-11-02, D4 only): D4's Lanes A,
   B and C may run in local lane worktrees branched from the ticket branch and
