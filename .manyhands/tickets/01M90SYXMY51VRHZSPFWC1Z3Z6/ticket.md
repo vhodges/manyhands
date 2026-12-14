@@ -7,7 +7,7 @@ worker_since: 2026-12-14T16:10:19Z
 id: 01M90SYXMY51VRHZSPFWC1Z3Z6
 title: 'Deferred minor findings from vh-bwrpp''s review: key file Browse… tests and polish'
 type: task
-status: review_ready
+status: review_passed
 project: manyhands
 team: core
 manyhands_managed: true
