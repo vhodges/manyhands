@@ -3,8 +3,6 @@ slug: vh-n0ph4
 queue: implementation
 priority: 6
 assignee: Vince Hodges <vince@imbas.ca>
-worker: Lovelace <noreply@manyhands.invalid>
-worker_since: 2026-12-14T01:46:10Z
 id: 01M9RPK6MTEVEVAXB53CRAP9D4
 title: Pin queue show's human ticket rows in a test
 type: techdebt
