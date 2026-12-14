@@ -1605,6 +1605,10 @@ fn the_tick_with_runs() {
             the_wait_ends_when_a_run_does,
         ),
         (
+            "a stop with a run in flight ends the dispatcher once the run's end is carried, not at the next tick",
+            a_stop_ends_with_the_last_run,
+        ),
+        (
             "the owed library writes of every run are sent before any run's owed synchronization",
             writes_before_syncs,
         ),
@@ -2216,6 +2220,44 @@ fn the_wait_ends_when_a_run_does(checks: &mut Checks) {
         beats.get(2).cloned().flatten(),
         Some(TestClock::at(2)),
     );
+}
+
+fn a_stop_ends_with_the_last_run(checks: &mut Checks) {
+    let (rw, _, run, _) = seeded();
+    let steps = Rc::new(Cell::new(0usize));
+    let mut opts = Opts::new().host(HostKind::SlowFailing);
+    opts.test_clock = true;
+    {
+        let steps = steps.clone();
+        let directory = rw.world.directory.clone();
+        let person = rw.person();
+        opts.sleeper = Some(Box::new(move |count| {
+            steps.set(count);
+            if count == 1 {
+                open_store(&directory)
+                    .request_stop(StopKind::Stop, TestClock::at(0).unix_timestamp_nanos())
+                    .unwrap();
+            }
+            if count == 700 {
+                // Ends the dispatcher if it waited for the next tick.
+                person.takes_the_lock();
+            }
+        }));
+    }
+    let stop = drive(&rw, opts, |dispatcher| {
+        dispatcher.run(&mut |_| Ok(()), &|| false)
+    });
+    checks.equal(
+        "the dispatcher stops for the request",
+        stop,
+        StopReason::Request,
+    );
+    checks.equal(
+        "the run's end was carried",
+        rw.run(run).step,
+        RunStep::Ended,
+    );
+    checks.that("it did not wait for the next tick", steps.get() < 10);
 }
 
 /// The store of the factory directory, opened again for a hook that cannot
