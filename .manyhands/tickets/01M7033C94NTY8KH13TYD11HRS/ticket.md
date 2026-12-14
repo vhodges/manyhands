@@ -2,8 +2,6 @@
 slug: vh-6c6r6
 queue: implementation
 priority: 14
-worker: Dijkstra <noreply@manyhands.invalid>
-worker_since: 2026-12-14T15:22:17Z
 id: 01M7033C94NTY8KH13TYD11HRS
 title: Handle submodule gitlinks without requiring their commits in the superproject
 type: defect
