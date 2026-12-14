@@ -8,7 +8,7 @@ worker_since: 2026-12-14T01:29:34Z
 id: 01M9RPJP6SKA915ASN97FH18PC
 title: queue show prints closing=false on every ticket row
 type: defect
-status: implementing
+status: review_ready
 manyhands_managed: true
 manyhands_kind: ticket
 ---
