@@ -5,7 +5,7 @@ priority: 12
 id: 01M6K07QZDEMXY1GTF6CC739Y6
 title: 'Flaky test: closure::checkpoint::tests::changed_identity_at_the_hook_is_external_change'
 type: defect
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
