@@ -65,6 +65,8 @@ None yet beyond the design's R-1 to R-26.
 - 32 (2026-12-14): S-4's stuck mark (run 27) is cleared.
 - 33 (2026-12-14): vh-0ry0a closes as done.
 - 34 (2026-12-14): a second implementer is added before 08b closes (it lifts design R-4, one worker per agent); its form is the owner's to choose. The finding drafts A to G are reviewed with the owner before any is filed.
+- 35 (2026-12-14): the second implementer is another worker of the `implementer` agent, Hamilton, on the condition that both take work and run in parallel (the choice gives two workers of one agent the first two tickets: `choose_tests.rs`, "nothing excluded: two workers take the first two"); and Claude Code's builds are capped, `[harness.claude] environment = { CARGO_BUILD_JOBS = "16" }` (32 cores; R-4's memory reason). The agent wrote `factory.toml` as deckhand at 11:12 UTC (mode 600, sha256 `d2fdd6b7…`; the old file kept in the scratchpad); `factory status` reads it (`worker name="Hamilton" agent="implementer"`). It takes effect at the owner's restart, after run 39 ends.
+- 36 (2026-12-14): the finding drafts A to G are filed, each with its options, the owner to choose later; A and E are queued (priorities 9 and 10), each depending on the open ticket that edits the same file.
 
 ## Runs
 
@@ -197,6 +199,7 @@ Defects and gaps the runs and this Cycle's planning show, each with its ticket I
 - Ruling (Task 13, A7): vh-tmwwt is journey 5's change — a person's change to one agent's definition, motivated by the first runs (F-2), merged while another agent ran (run 4). The guard digests the whole file, so a model line pauses an agent as a prompt sentence does. Cost if wrong: one more approval round with a prompt sentence.
 - Task 3: the owner's own OpenCode service held its managed port (49374) and a plain `opencode auth export` could not start it; `--standalone` works. Not a factory problem.
 - Planning: `skills/manyhands-factory/SKILL.md:286` (the operator resolves a park in the factory clone) and `:299` (never run Git in the factory's clones) disagree (design R-24); to file in Task 15.
+- Filed with their options (decision 36), each `open`, assignee the owner, published: A, F-3, vh-fbm9z (`01M9T44AVT4E9KEJDXJXCFAYY6`, `defect`, queue `implementation`, priority 9, depends on vh-yqtms); B, the doubled signature, vh-3tv0z (`01M9T45029QHAJQCZBSZM5E5P3`, `defect`); C, F-5, vh-0vtgn (`01M9T45N96V5YN208S6W41DTYJ`, `gap`); D, F-6, vh-8t0q1 (`01M9T46A2K0KG06VZJ84N6RY47`, `gap`); E, the park resolution's identity, vh-2851e (`01M9T46ZDH1GT9NM1BTDHK6BER`, `defect`, queue `implementation`, priority 10, depends on S-3); F, the stop, vh-18wj1 (`01M9T47MZME0WYWYZYV59Q8NEE`, `gap`); G, the factory clone's worktrees, vh-142bn (`01M9T48B248X8H0DD63QNN104Q`, `gap`). F-4 waits for S-4's report, F-7 for its cause.
 
 ## After-merge suite
 
