@@ -6,7 +6,7 @@ assignee: Vince Hodges <vince@imbas.ca>
 id: 01M9TTYZTKSEX55EMBKTFNFJQ6
 title: Factory mode's long-command rule cannot hold a command longer than the harness's foreground limit
 type: defect
-status: review_passed
+status: merge_approved
 manyhands_managed: true
 manyhands_kind: ticket
 ---
