@@ -7,6 +7,8 @@ id: 01M9RPK6MTEVEVAXB53CRAP9D4
 title: Pin queue show's human ticket rows in a test
 type: techdebt
 status: merge_ready
+closed_at: 2026-12-14T02:50:12Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
