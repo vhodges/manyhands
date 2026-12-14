@@ -1,3 +1,5 @@
 # Request IDs of this session's CLI writes from 2026-12-14T15:35Z on (the earlier log lived in a session scratchpad that is gone; every write it named finished).
 poll once 01M9TJRYQJG9TWT75NGGRJ3M2N (implementing check)
 poll once 01M9TJXDT0M1DQW3KMAV8T1FHV (after run 54)
+ticket create H 01M9TK3B83K751P6V27TV23K9J (item 01M9TK393YEVVGTQR0D7EF714T)
+item sync H 01M9TK3GYQGGJDB5YPXKJB30P7
