@@ -1581,6 +1581,10 @@ fn the_tick_with_runs() {
             a_take_writes_its_status_with_the_record,
         ),
         (
+            "a run at holding whose own take already published the take status still starts",
+            a_published_take_does_not_unseat_its_run,
+        ),
+        (
             "an owed synchronization of a run at holding is sent again, under its request, before the tick's polls",
             owed_sync_before_the_polls,
         ),
@@ -1756,6 +1760,35 @@ fn a_take_never_moves_a_ticket_off_a_reserved_status() {
     assert_eq!(taken(&naming, "merge_approved"), None);
     assert_eq!(taken(&naming, "hold"), None);
     assert_eq!(taken(&none, "open"), None);
+}
+
+/// The take moved the status the agent's `take` filter reads (`open` to
+/// `review_ready`) and published it: a run carried on from there, after an
+/// interruption or an owed replay, is still the ticket's candidate.
+fn a_published_take_does_not_unseat_its_run(checks: &mut Checks) {
+    let taking = AGENT_TAKING_OPEN.replace(
+        "may_set: [review_ready]\n",
+        "may_set: [review_ready]\ntake_status: review_ready\n",
+    );
+    let rw = RunWorld::with_agent(&["Ada"], &taking);
+    let ticket = rw.ticket(0);
+    rw.with_branch(&ticket, "build", Some("Ada"));
+    let text = ticket_text(&ticket, "build", "Body.\n", Some("Ada"))
+        .replace("status: open", "status: review_ready");
+    checks.that(
+        "the fixture's take changed the status",
+        text.contains("status: review_ready"),
+    );
+    rw.person()
+        .commit(&branch_ref(&ticket), &[(ticket_file(&ticket), text)]);
+    rw.poll();
+    let run = rw.seed_run("Ada", &ticket);
+    let starts = Rc::default();
+    drive(&rw, Opts::new().starts(&starts), |dispatcher| {
+        dispatcher.tick();
+    });
+    checks.equal("the host was started", starts.borrow().len(), 1);
+    checks.that("the run went on", rw.run(run).step != RunStep::Ended);
 }
 
 fn owed_sync_before_the_polls(checks: &mut Checks) {

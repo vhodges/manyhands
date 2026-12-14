@@ -468,7 +468,17 @@ fn metadata_holds(file: &Ticket, wanted: &[crate::repository::MetadataMatch]) ->
 /// at the published tip (the published ticket branch's, else the published
 /// primary's) has it, with its readiness from the index and the factory
 /// conditions from the store, a run of its own not counted.
-fn candidacy(env: &RunEnv<'_>, agent: &str, ticket: &ItemId, repo: &Repo) -> Candidacy {
+///
+/// `holder` is the worker of a run already holding the ticket: a ticket that
+/// names it and is at the agent's `take_status` is the run's own take, which
+/// moved the status the `take` filter reads, so it stays a candidate.
+fn candidacy(
+    env: &RunEnv<'_>,
+    agent: &str,
+    ticket: &ItemId,
+    repo: &Repo,
+    holder: Option<&str>,
+) -> Candidacy {
     let Some(definition) = env
         .serving
         .serves
@@ -520,6 +530,16 @@ fn candidacy(env: &RunEnv<'_>, agent: &str, ticket: &ItemId, repo: &Repo) -> Can
         }),
         Err(_) => return Candidacy::Unknown,
     };
+    let own_take = holder.is_some_and(|holder| {
+        fields
+            .worker
+            .as_ref()
+            .is_some_and(|record| record.worker == FactoryIdentity::worker(holder).text())
+            && definition.take_status.as_deref() == Some(file.status.as_str())
+    });
+    if own_take {
+        return Candidacy::Yes;
+    }
     let state = StoreChoiceState::new(env.store, env.config);
     let conditions = |alternative: &TakeAlternative| {
         (!alternative.person_commented_since
@@ -1467,7 +1487,7 @@ fn holding(
     if !polled && !poll_run(env, repo, &run.ticket, report) {
         return Flow::Wait;
     }
-    match candidacy(env, &run.agent, &run.ticket, repo) {
+    match candidacy(env, &run.agent, &run.ticket, repo, Some(&run.worker)) {
         Candidacy::Yes => {}
         Candidacy::No => return not_started(env, run, report),
         Candidacy::Unknown => return Flow::Wait,
@@ -1831,7 +1851,7 @@ pub(super) fn begin(
     if !poll_run(env, repo, &candidate.ticket, report) {
         return None;
     }
-    if candidacy(env, agent, &candidate.ticket, repo) != Candidacy::Yes {
+    if candidacy(env, agent, &candidate.ticket, repo, None) != Candidacy::Yes {
         return None;
     }
     let started = env.store.start_run(

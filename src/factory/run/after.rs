@@ -856,7 +856,7 @@ pub(super) fn let_go(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Repor
         || run.ended == Some(RunEnded::NotStarted)
         || !listed;
     if !always {
-        match candidacy(env, &run.agent, &run.ticket, repo) {
+        match candidacy(env, &run.agent, &run.ticket, repo, None) {
             Candidacy::Yes => {
                 let advanced = env.store.advance(
                     run.run,
