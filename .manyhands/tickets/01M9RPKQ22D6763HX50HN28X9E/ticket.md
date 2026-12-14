@@ -8,7 +8,7 @@ worker_since: 2026-12-14T03:00:32Z
 id: 01M9RPKQ22D6763HX50HN28X9E
 title: The factory skill forbids Git in the factory's clones but has the person resolve a park there
 type: defect
-status: review_ready
+status: review_passed
 manyhands_managed: true
 manyhands_kind: ticket
 ---
