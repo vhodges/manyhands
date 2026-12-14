@@ -1,6 +1,8 @@
 ---
 slug: vh-w4cqb
 assignee: Vince Hodges <vince@imbas.ca>
+queue: implementation
+priority: 21
 id: 01M9TK393YEVVGTQR0D7EF714T
 title: 'Show that a factory ticket is being worked: it reads open until the run ends'
 type: gap
@@ -19,3 +21,5 @@ Option 1, the dispatcher publishes a status when it takes a ticket: in the same 
 Option 2, the desktop shows the worker record: in the ticket list and the ticket's details, a ticket with a worker shows who has it and since when (for example "Hopper, since 15:13"), so a ticket being worked looks different from an idle `open` one. Test the model state and what the view is given, not its appearance; the owner looks at it on screen after the merge.
 
 Tests: a take publishes the worker record and the named status in one commit; with no status named, the status is unchanged; a take of a ticket at the approval status never changes its status; a desktop model test that a ticket with a worker record exposes the worker and the time. Option 1 is in `src/factory/`, so its tests run outside the factory before approval (AGENTS.md, "Factory workers").
+
+Queued (owner, 2026-12-14) at priority 21. The factory guard refuses an agent's change to `.manyhands/factory/`, so leave this project's `agents/implementer.md` as it is: the owner adds the take status there after the merge, once the pinned build knows the key.
