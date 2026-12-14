@@ -7,6 +7,8 @@ title: repo inspect lists the outstanding pull request links this clone has give
 type: gap
 status: done
 project: manyhands
+closed_at: 2026-12-14T17:25:42Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
