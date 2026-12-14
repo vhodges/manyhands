@@ -3,6 +3,9 @@
 //! remote selection, the request Settings › Repositories › Sharing makes,
 //! submitted for the root the library registered.
 //!
+//! A pull-request add (Wave 06 Cycle 06 Part B, R-6) sends its remote with
+//! the enable, so the sheet confirms it with no share, and none is sent.
+//!
 //! The pending add lives in the workspace, so its share is sent also when
 //! the sheet closed while the add ran, and for an earlier open of the
 //! sheet (R-26). Nothing is sent once the app is finishing: a share not yet

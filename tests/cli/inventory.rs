@@ -87,18 +87,47 @@ const NO_INPUT: &[&str] = &[
     "operation resume",
     "operation abandon",
     // C5's (R-2: the lifecycle verbs take none).
+    "repo setup-cancel",
     "document promote",
     "ticket close",
+    "ticket withdraw-closure",
+    "context cleanup",
     "poll once",
     "poll pause",
     "poll resume",
     "context observe-local",
     "context show-local",
     "context retire",
+    "context materialize",
+    // Wave 07 Cycle 04's reads of the definition files.
+    "agent list",
+    "agent show",
+    "agent check",
+    // ... and its reads of every registered repository's queues.
+    "queue list",
+    "queue show",
+    // ... and the owner's approval of what waits.
+    "factory approve",
+    // Wave 07 Cycle 06's four verbs of the dispatcher.
+    "factory setup",
+    "factory run",
+    "factory stop",
+    "factory status",
+    // Wave 07 Cycle 07: the sandbox's check.
+    "factory check",
+    // Wave 07 Cycle 06c: the clearing of what a ticket's runs left.
+    "factory clear",
+    // Wave 07 Cycle 07b: the sign-in of a harness.
+    "factory login",
+    // Wave 07 Cycle 07b: the following of a run's log.
+    "factory follow",
 ];
 
 /// The output schemas a verb's `data` is published by: a read's, a mutation's
 /// result and its preview's. An empty list is a verb whose data is always null.
+/// `blocked` is the data of a `busy` or `recovery_required` answer that names
+/// the operation in its way, in place of the command's own: listed for every
+/// verb whose answer can name one.
 const DATA: &[(&str, &[&str])] = &[
     ("repo list", &["repository_list"]),
     ("repo inspect", &["repository_inspection"]),
@@ -130,18 +159,44 @@ const DATA: &[(&str, &[&str])] = &[
     ("id new", &["new_id"]),
     // A create or enable answers with its preview and no other data.
     ("repo create", &["preview"]),
-    ("repo enable", &["preview"]),
+    (
+        "repo enable",
+        &[
+            "blocked",
+            "preview",
+            "primary_local_commits",
+            "setup_mutation",
+            "setup_preview",
+        ],
+    ),
     ("repo remove", &["repository_removal_preview"]),
+    (
+        "repo setup-cancel",
+        &[
+            "blocked",
+            "setup_cancel_preview",
+            "setup_cancel",
+            "setup_mutation",
+        ],
+    ),
     (
         "repo identity-set",
         &["identity_preview", "identity_mutation"],
     ),
-    ("remote add", &["remote_mutation"]),
+    ("remote add", &["blocked", "remote_mutation"]),
     (
         "remote remove",
-        &["remote_removal_preview", "remote_mutation"],
+        &["blocked", "remote_removal_preview", "remote_mutation"],
     ),
-    ("remote select", &["remote_mutation"]),
+    (
+        "remote select",
+        &[
+            "blocked",
+            "primary_local_commits",
+            "remote_mutation",
+            "setup_mutation",
+        ],
+    ),
     ("key generate", &["key_mutation"]),
     ("key import", &["key_mutation"]),
     ("key select", &["key_mutation"]),
@@ -159,32 +214,42 @@ const DATA: &[(&str, &[&str])] = &[
     ("host observe", &["host_observation"]),
     ("request show", &["request"]),
     ("request cancel", &["cancel"]),
-    ("folder create", &[]),
-    ("document create", &["document_mutation"]),
-    ("document save", &["document_mutation"]),
-    ("document move", &["document_mutation"]),
-    ("document repair", &["repair_preview", "repair_mutation"]),
-    ("ticket create", &["ticket_mutation"]),
-    ("ticket save", &["ticket_mutation"]),
-    ("ticket repair", &["repair_preview", "repair_mutation"]),
-    ("ticket slug-assign", &["ticket_mutation"]),
-    ("index refresh", &[]),
-    ("index rebuild", &[]),
+    ("folder create", &["blocked"]),
+    ("document create", &["blocked", "document_mutation"]),
+    ("document save", &["blocked", "document_mutation"]),
+    ("document move", &["blocked", "document_mutation"]),
+    (
+        "document repair",
+        &["blocked", "repair_preview", "repair_mutation"],
+    ),
+    ("ticket create", &["blocked", "ticket_mutation"]),
+    ("ticket save", &["blocked", "ticket_mutation"]),
+    (
+        "ticket repair",
+        &["blocked", "repair_preview", "repair_mutation"],
+    ),
+    ("ticket slug-assign", &["blocked", "ticket_mutation"]),
+    ("index refresh", &["blocked"]),
+    ("index rebuild", &["blocked"]),
     ("path observe", &["path_observation"]),
     ("ticket check", &["relationship_check"]),
-    ("comment add", &["comment_mutation"]),
+    ("comment add", &["blocked", "comment_mutation"]),
     (
         "item sync",
         &[
+            "blocked",
             "synchronization_mutation",
             "synchronization_conflict_mutation",
+            "pull_request_link",
         ],
     ),
     (
         "repo sync",
         &[
+            "blocked",
             "synchronization_mutation",
             "synchronization_conflict_mutation",
+            "primary_local_commits",
         ],
     ),
     // A republish's result is its effects; only its preview has data.
@@ -209,11 +274,15 @@ const DATA: &[(&str, &[&str])] = &[
     (
         "operation resume",
         &[
+            "blocked",
             "comment_mutation",
             "synchronization_conflict_mutation",
+            "primary_local_commits",
             "local_context_sync_mutation",
             "lifecycle_mutation",
+            "pull_request_closure_mutation",
             "context_retirement_mutation",
+            "context_cleanup_mutation",
         ],
     ),
     (
@@ -224,16 +293,53 @@ const DATA: &[(&str, &[&str])] = &[
         "document promote",
         &[
             "lifecycle_preview",
+            "pull_request_promotion_preview",
             "lifecycle_blocked",
             "lifecycle_mutation",
+            "pull_request_promotion_mutation",
+            "synchronization_mutation",
+            "synchronization_conflict_mutation",
+            "blocked",
         ],
     ),
+    // A pull-request close's preview, its blocked prepares and its answers
+    // are the lifecycle's or their own; a child of the record that stops
+    // answers as `item sync` does, and a busy stop is named by the blocker.
+    // The record's own answers are `pull_request_closure_mutation`.
     (
         "ticket close",
         &[
             "lifecycle_preview",
+            "pull_request_closure_preview",
             "lifecycle_blocked",
             "lifecycle_mutation",
+            "pull_request_closure_mutation",
+            "synchronization_mutation",
+            "synchronization_conflict_mutation",
+            "blocked",
+        ],
+    ),
+    (
+        "ticket withdraw-closure",
+        &[
+            "pull_request_closure_preview",
+            "lifecycle_blocked",
+            "lifecycle_mutation",
+            "pull_request_closure_mutation",
+            "synchronization_mutation",
+            "synchronization_conflict_mutation",
+            "blocked",
+        ],
+    ),
+    // A cleanup's preview, its blocked prepares and its answers are its own;
+    // a busy or recoverable stop that names an operation is `blocked`.
+    (
+        "context cleanup",
+        &[
+            "context_cleanup_preview",
+            "lifecycle_blocked",
+            "context_cleanup_mutation",
+            "blocked",
         ],
     ),
     // A first call's host stop carries the synchronization's host data.
@@ -242,6 +348,7 @@ const DATA: &[(&str, &[&str])] = &[
         &[
             "poll_mutation",
             "poll_retirement_mutation",
+            "setup_poll",
             "synchronization_mutation",
         ],
     ),
@@ -262,6 +369,34 @@ const DATA: &[(&str, &[&str])] = &[
         "context retire",
         &["context_retirement_mutation", "synchronization_mutation"],
     ),
+    ("context materialize", &["context_mutation"]),
+    // Wave 07 Cycle 04's definition writes.
+    ("agent add", &["blocked", "definition_write"]),
+    ("agent save", &["blocked", "definition_write"]),
+    ("queue add", &["blocked", "definition_write"]),
+    ("queue save", &["blocked", "definition_write"]),
+    // ... and its reads of the definition files.
+    ("agent list", &["agent_list"]),
+    ("agent show", &["agent_show"]),
+    ("agent check", &["agent_check"]),
+    ("queue list", &["queue_list"]),
+    ("queue show", &["queue_show"]),
+    ("factory approve", &["factory_approve"]),
+    // Wave 07 Cycle 06: setup's answer is a report, and run's are events and
+    // an envelope that says why it did not start.
+    ("factory setup", &["factory_setup"]),
+    ("factory run", &["factory_run"]),
+    ("factory stop", &["factory_stop"]),
+    ("factory status", &["factory_status"]),
+    ("factory check", &["factory_check", "factory_run"]),
+    // Wave 07 Cycle 06c: the request to clear what a ticket's runs left.
+    ("factory clear", &["factory_clear"]),
+    // Wave 07 Cycle 07b: the sign-in of a harness; a refusal before it starts
+    // carries factory run's data, as factory check's do.
+    ("factory login", &["factory_login", "factory_run"]),
+    // Wave 07 Cycle 07b: the following of a run's log; a worker the file does
+    // not name or a file that does not read carries no data or factory run's.
+    ("factory follow", &["factory_follow", "factory_run"]),
 ];
 
 fn manifest() -> &'static Path {
@@ -377,7 +512,7 @@ fn every_bound_mutation_is_a_catalogued_mutating_verb_less_the_two_exempt() {
     }
     let expected = set(bound.difference(&set(EXEMPT.iter().copied())).copied());
     assert_eq!(mutating, expected);
-    assert_eq!(mutating.len(), 44);
+    assert_eq!(mutating.len(), 52);
 }
 
 #[test]
@@ -395,7 +530,7 @@ fn the_catalog_and_the_rfc_taxonomies_name_the_same_verbs() {
         extra.is_empty(),
         "in an RFC table, not catalogued: {extra:?}"
     );
-    assert_eq!(catalogued.len(), 81);
+    assert_eq!(catalogued.len(), 103);
 }
 
 #[test]
@@ -482,7 +617,7 @@ fn every_input_taking_verb_has_one_schema_and_one_example_and_every_other_takes_
         schema::check(&schemas_directory, &format!("{file}.schema.json"), &example)
             .unwrap_or_else(|problem| panic!("{name}: {problem}"));
     }
-    assert_eq!(taking.len(), 24);
+    assert_eq!(taking.len(), 28);
 }
 
 /// Every golden envelope of the CLI and of the mutation boundary, by command.

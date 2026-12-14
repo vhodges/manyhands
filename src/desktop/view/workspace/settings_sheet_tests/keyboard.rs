@@ -33,7 +33,6 @@ use crate::desktop::{
         harness::{MAKE_A_NEW_KEY, Shell},
         repositories::tests::support::highlight,
         settings::Shown,
-        sidebar::SHARE_MAIN_SET_UP,
     },
 };
 
@@ -146,7 +145,7 @@ fn repository_menu(table: &mut Table, cx: &mut TestAppContext) {
         .workspace
         .read_with(cx, |workspace, _| workspace.repository_menu_open());
     assert!(open, "the menu opened by keyboard");
-    highlight(&mut shell.visual(cx), SHARE_MAIN_SET_UP);
+    highlight(&mut shell.visual(cx), &share_main_set_up());
     shell.keys("enter", cx);
     landed(
         table,
@@ -245,4 +244,16 @@ async fn banner(table: &mut Table, cx: &mut TestAppContext) {
         "identity-name",
         cx,
     );
+}
+
+/// The repository action's words for a direct repository whose primary
+/// branch is `main`, as the fixture's repository has it.
+fn share_main() -> String {
+    use crate::desktop::model::repository_state::{PrimaryName, repo_sync_words};
+    repo_sync_words(PrimaryName::named("main"), false)
+}
+
+/// The same where there is no publication remote and it opens Settings.
+fn share_main_set_up() -> String {
+    format!("{}\u{2026}", share_main())
 }
