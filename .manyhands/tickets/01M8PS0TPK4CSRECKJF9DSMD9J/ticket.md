@@ -10,7 +10,7 @@ worker_since: 2026-12-14T01:36:27Z
 id: 01M8PS0TPK4CSRECKJF9DSMD9J
 title: Split the lifecycle dialog's canned-answer tests into model tables
 type: techdebt
-status: merge_approved
+status: merge_ready
 project: manyhands
 manyhands_managed: true
 manyhands_kind: ticket
