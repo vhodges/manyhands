@@ -2,6 +2,8 @@
 slug: vh-xmza1
 queue: implementation
 priority: 15
+worker: Dijkstra <noreply@manyhands.invalid>
+worker_since: 2026-12-14T15:50:06Z
 id: 01M73V4F416W347GPCNAYRTXB0
 title: Expose whether a pending retirement owes only its index hand-off
 type: gap
