@@ -2,8 +2,6 @@
 slug: vh-cynfb
 queue: implementation
 priority: 17
-worker: Lovelace <noreply@manyhands.invalid>
-worker_since: 2026-12-14T17:03:38Z
 id: 01M7ABM6E76TATZ5CYF8J4VYGN
 title: Back off the retries that name an unshared item
 type: task
