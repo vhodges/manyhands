@@ -4,6 +4,8 @@ deps:
 - 01M7RDVNZDCCVSMWHDY9503852
 queue: implementation
 priority: 13
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-14T15:41:21Z
 id: 01M840VBMJGV95TW747SAZ4K52
 title: 'Index reads: write the presented-problem rule once, and match transient problems by code'
 type: task
