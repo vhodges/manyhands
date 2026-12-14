@@ -783,6 +783,23 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             .map(ForgeKind::as_str)
             .to_vec(),
         ),
+        (
+            "repository_inspection.schema.json",
+            "pull_requests.items.kind",
+            ItemDtoKind::ALL.map(ItemDtoKind::as_str).to_vec(),
+        ),
+        (
+            "repository_inspection.schema.json",
+            "pull_requests.items.pull_request.forge",
+            [
+                ForgeKind::BitbucketCloud,
+                ForgeKind::BitbucketDataCenter,
+                ForgeKind::Github,
+                ForgeKind::Gitlab,
+            ]
+            .map(ForgeKind::as_str)
+            .to_vec(),
+        ),
         // The setup's kind and state are `SetupKind` and `SetupState`, which
         // are crate-private; a library test pins their spellings
         // (`inspect_and_list_report_a_pending_setup`).
@@ -3040,6 +3057,45 @@ fn repo_inspect_matches_its_schema_and_golden() {
     golden::assert_contract(
         &ContractCase {
             name: "repo_inspect",
+            data_schema: Some("repository_inspection.schema.json"),
+            placeholders: &[(&root, "<repository>")],
+            sentinels: &[CREDENTIAL],
+        },
+        &envelope,
+    );
+    assert_git_transport_uninitialized();
+}
+
+/// The one golden of `pull_requests`: an open ticket the clone gave a link
+/// (as after a withdrawal, which keeps the row) is outstanding. The rule is
+/// pinned in `repo_inspect_lists_the_outstanding_links_show_gives`.
+#[test]
+fn repo_inspect_with_an_outstanding_link_matches_its_schema_and_golden() {
+    let (fixture, enabled) = items::contract_repository();
+    items::index(enabled.data_directory.path())
+        .execute(
+            "INSERT INTO pull_request_links
+                 (repository_id, kind, item_ulid, source, target, forge, url, given_at)
+             SELECT id, 'ticket', ?1, ?2, 'main', 'github', ?3, 1 FROM repositories",
+            rusqlite::params![
+                items::TICKET_A,
+                format!("manyhands/ticket/{}", items::TICKET_A),
+                format!(
+                    "https://github.com/example/repo/pull/new/manyhands/ticket/{}",
+                    items::TICKET_A
+                ),
+            ],
+        )
+        .unwrap();
+
+    let inspection = enabled.service.inspect_repository(&fixture.root).unwrap();
+    let root = inspection.root.clone();
+    assert_eq!(inspection.pull_requests.len(), 1);
+    let envelope = Envelope::read_success("repo inspect", repository_scope(&root), inspection);
+
+    golden::assert_contract(
+        &ContractCase {
+            name: "repo_inspect_pull_requests",
             data_schema: Some("repository_inspection.schema.json"),
             placeholders: &[(&root, "<repository>")],
             sentinels: &[CREDENTIAL],

@@ -44,15 +44,14 @@ use manyhands::{
 };
 
 use super::{
-    LifecycleDialog, NOT_SENT, OPEN_FOLDER, PREPARE_AGAIN, Phase, Plan, RESUME, RETRY,
-    RUNNING_LEAD, STILL_RUNNING,
-    actions::Offers,
+    LifecycleDialog, NOT_SENT, Phase, Plan, RUNNING_LEAD, STILL_RUNNING,
+    actions::{Btn, Offers},
     button,
     confirm::{Step, git_row},
     outcome::{
-        CANCELLATION_FINISHED, CHECK_HOST, Credential, DISMISSED, Ending, FINISHED_BEFORE_STOP,
-        NO_RECORD, OPEN_SHARING_AND_KEYS, REMOVED, Reach, STOP, STOPPING, StepState, Titles,
-        UNLOCK, guidance, lifecycle_data, outcome_lines, running_states, steps_by_kind, titles,
+        CANCELLATION_FINISHED, DISMISSED, Ending, FINISHED_BEFORE_STOP, NO_RECORD, REMOVED, Reach,
+        STOP, STOPPING, StepState, Titles, guidance, lifecycle_data, outcome_lines, running_states,
+        steps_by_kind, titles,
     },
     prepare::blocker_words,
     rows::{Mark, Note, StepRow, outcome_box, step_rows},
@@ -62,8 +61,7 @@ use crate::desktop::{
     model::{
         activity::{
             copy::{
-                SHARE_ITEM, VERB_APPROVING, VERB_CLEANING_UP, VERB_CLOSING, VERB_WITHDRAWING,
-                setup_pending,
+                VERB_APPROVING, VERB_CLEANING_UP, VERB_CLOSING, VERB_WITHDRAWING, setup_pending,
             },
             lifecycle_lines::{
                 BranchNames, BranchOutcome, LifecyclePath, answer_blockers, branch_outcome,
@@ -72,14 +70,38 @@ use crate::desktop::{
         },
         link_actions::{LinkAction, LinkActions},
         operations::{conflict_of, primary_name, stage_words},
-        publication::host_authority,
     },
     services::requests::{DesktopRequestId, LifecycleVerb, RequestState},
-    view::item::ItemRoute,
 };
 
 /// What a link action does when pressed.
 type LinkEffect = Box<dyn Fn(&mut App)>;
+
+/// What an ended run shows, apart from its elements (A3): decided by
+/// `LifecycleDialog::ended_model`, drawn by `ended`.
+pub(super) struct Ended {
+    pub ending: Ending,
+    /// What the answer says in a pull-request path's words.
+    pub outcome: Option<BranchOutcome>,
+    /// The answer's message, as the dialog words it.
+    pub message: String,
+    pub steps: Vec<Step>,
+    pub states: Vec<StepState>,
+    /// The step that shows the message in place of its own note.
+    pub failed: Option<usize>,
+    /// A stop that says the cancellation finished, with the titles of the
+    /// steps completed.
+    pub completed: Option<Vec<String>>,
+    /// The outcome lines (A3).
+    pub lines: Vec<String>,
+    pub blockers: Vec<String>,
+    /// The way out's guidance.
+    pub guidance: Vec<String>,
+    /// The box shows the answer's code, and its message where no step does.
+    pub says_code: bool,
+    pub offers: Offers,
+    pub buttons: Vec<Btn>,
+}
 
 /// What a sent run shows (`LifecycleDialog::shown`).
 pub(super) enum Shown<'a> {
@@ -489,13 +511,31 @@ impl LifecycleDialog {
         (body, vec![stop])
     }
 
-    fn ended(
+    /// The words of the way out's guidance, in order. A pull-request
+    /// outcome's own words say what a deleted branch means, so the library's
+    /// guidance would contradict them (F7-53).
+    pub(super) fn guidance_lines(
+        &self,
+        way_out: &[LifecycleWayOut],
+        branch_outcome: bool,
+    ) -> Vec<String> {
+        let (item, primary) = (self.item_word(), self.primary());
+        way_out
+            .iter()
+            .filter(|step| !branch_outcome || !matches!(step, LifecycleWayOut::Republish { .. }))
+            .filter_map(|step| guidance(step, item, &primary))
+            .collect()
+    }
+
+    /// What the ended run `id`, answered `envelope`, shows, before it is
+    /// drawn: each step's state, the outcome box's lines and the buttons it
+    /// offers (A3).
+    pub(super) fn ended_model(
         &self,
         id: DesktopRequestId,
         envelope: &Envelope<MutationDataDto>,
-        cx: &Context<Self>,
-    ) -> (AnyElement, Vec<(bool, AnyElement)>) {
-        let muted = cx.theme().muted_foreground;
+        cx: &App,
+    ) -> Ended {
         let ending = Ending::of(envelope);
         let data = lifecycle_data(envelope);
         let path = self
@@ -518,6 +558,82 @@ impl LifecycleDialog {
         // The failed step shows the message in place of its own note; with
         // none (Waiting, or every step done) the box shows it (A3, A6).
         let failed = states.iter().position(|state| *state == StepState::Failed);
+        // A cleanup that stopped says why in its outcome lines, from its
+        // `pending` value, not that a cancellation finished.
+        let completed =
+            (ending == Ending::Stopped && cleanup_pending(envelope).is_none()).then(|| {
+                steps
+                    .iter()
+                    .zip(&states)
+                    .filter(|(_, state)| **state == StepState::Done)
+                    .map(|(step, _)| step.title.clone())
+                    .collect()
+            });
+        let lines = if ending == Ending::StillRunning {
+            Vec::new()
+        } else {
+            self.lines_of(envelope, &reach, cx)
+        };
+        let known = self.known_primary();
+        // An outcome with a header of its own says what stood in the way in
+        // that header's words.
+        let blockers: &[LifecycleBlocker] = if outcome
+            .as_ref()
+            .is_some_and(|outcome| outcome.header.is_some())
+        {
+            &[]
+        } else {
+            answer_blockers(envelope)
+        };
+        let blockers = blockers
+            .iter()
+            .map(|blocker| blocker_words(*blocker, known.as_deref()))
+            .collect();
+        let guidance = self.guidance_lines(&way_out, outcome.is_some());
+        // A cleanup stopped by another cause says it as a failure does (Ruling
+        // 11-1).
+        let says_code =
+            matches!(ending, Ending::Failed | Ending::StillRunning) || cleanup_stop_cause(envelope);
+        let buttons = self.button_kinds(id, envelope, &way_out, &offers);
+        Ended {
+            ending,
+            outcome,
+            message,
+            steps,
+            states,
+            failed,
+            completed,
+            lines,
+            blockers,
+            guidance,
+            says_code,
+            offers,
+            buttons,
+        }
+    }
+
+    fn ended(
+        &self,
+        id: DesktopRequestId,
+        envelope: &Envelope<MutationDataDto>,
+        cx: &Context<Self>,
+    ) -> (AnyElement, Vec<(bool, AnyElement)>) {
+        let muted = cx.theme().muted_foreground;
+        let Ended {
+            ending,
+            outcome,
+            message,
+            steps,
+            states,
+            failed,
+            completed,
+            lines: result_lines,
+            blockers,
+            guidance,
+            says_code,
+            offers,
+            buttons,
+        } = self.ended_model(id, envelope, cx);
         let rows = steps
             .iter()
             .zip(&states)
@@ -536,15 +652,7 @@ impl LifecycleDialog {
                 .font_weight(FontWeight::SEMIBOLD)
                 .into_any_element(),
         ];
-        // A cleanup that stopped says why in its outcome lines, from its
-        // `pending` value, not that a cancellation finished.
-        if ending == Ending::Stopped && cleanup_pending(envelope).is_none() {
-            let completed: Vec<&str> = steps
-                .iter()
-                .zip(&states)
-                .filter(|(_, state)| **state == StepState::Done)
-                .map(|(step, _)| step.title.as_str())
-                .collect();
+        if let Some(completed) = completed {
             lines.push(
                 text("lifecycle-cancellation", CANCELLATION_FINISHED)
                     .text_sm()
@@ -571,39 +679,20 @@ impl LifecycleDialog {
         let mut made_ready = None;
         let mut open_ready = None;
         if ending != Ending::StillRunning {
-            lines.extend(
-                self.lines_of(envelope, &reach, cx)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ix, line)| {
-                        text(("lifecycle-outcome", ix), line)
-                            .text_sm()
-                            .into_any_element()
-                    }),
-            );
+            lines.extend(result_lines.into_iter().enumerate().map(|(ix, line)| {
+                text(("lifecycle-outcome", ix), line)
+                    .text_sm()
+                    .into_any_element()
+            }));
             // A closure that reached main: the tickets it made ready (R-20).
             let (part, button) = self.made_ready_part(envelope, cx);
             made_ready = part;
             open_ready = button;
         }
-        let (primary, known) = (self.primary(), self.known_primary());
-        // An outcome with a header of its own says what stood in the way in
-        // that header's words.
-        let blockers: &[LifecycleBlocker] = if outcome
-            .as_ref()
-            .is_some_and(|outcome| outcome.header.is_some())
-        {
-            &[]
-        } else {
-            answer_blockers(envelope)
-        };
-        lines.extend(blockers.iter().enumerate().map(|(ix, blocker)| {
-            text(
-                ("lifecycle-blocker", ix),
-                blocker_words(*blocker, known.as_deref()),
-            )
-            .text_sm()
-            .into_any_element()
+        lines.extend(blockers.into_iter().enumerate().map(|(ix, words)| {
+            text(("lifecycle-blocker", ix), words)
+                .text_sm()
+                .into_any_element()
         }));
         if offers.no_record {
             lines.push(
@@ -613,25 +702,12 @@ impl LifecycleDialog {
             );
         }
         lines.extend(self.republish_line(id, envelope, cx));
-        let item = self.item_word();
-        lines.extend(
-            way_out
-                .iter()
-                // A pull-request outcome's own words say what a deleted
-                // branch means, so the library's guidance would contradict
-                // them (F7-53).
-                .filter(|step| {
-                    outcome.is_none() || !matches!(step, LifecycleWayOut::Republish { .. })
-                })
-                .filter_map(|step| guidance(step, item, &primary))
-                .enumerate()
-                .map(|(ix, words)| {
-                    text(("lifecycle-way-out", ix), words)
-                        .text_sm()
-                        .text_color(muted)
-                        .into_any_element()
-                }),
-        );
+        lines.extend(guidance.into_iter().enumerate().map(|(ix, words)| {
+            text(("lifecycle-way-out", ix), words)
+                .text_sm()
+                .text_color(muted)
+                .into_any_element()
+        }));
         if offers.waiting {
             lines.push(
                 text("lifecycle-still-running", STILL_RUNNING)
@@ -639,9 +715,7 @@ impl LifecycleDialog {
                     .into_any_element(),
             );
         }
-        // A cleanup stopped by another cause says it as a failure does (Ruling
-        // 11-1).
-        if matches!(ending, Ending::Failed | Ending::StillRunning) || cleanup_stop_cause(envelope) {
+        if says_code {
             if failed.is_none() {
                 lines.push(
                     text("lifecycle-message", message.clone())
@@ -675,84 +749,11 @@ impl LifecycleDialog {
                     .and_then(Plan::direct)
                     .map(|plan| git_row(plan, cx)),
             );
-        let mut buttons = self.republish_buttons(id, envelope, &way_out, offers.waiting, cx);
-        buttons.extend(self.ended_buttons(envelope, &offers, cx));
+        let mut buttons: Vec<_> = buttons
+            .iter()
+            .map(|button| self.button_of(button, cx))
+            .collect();
         buttons.extend(open_ready);
         (body.into_any_element(), buttons)
-    }
-
-    fn ended_buttons(
-        &self,
-        envelope: &Envelope<MutationDataDto>,
-        offers: &Offers,
-        cx: &Context<Self>,
-    ) -> Vec<(bool, AnyElement)> {
-        let mut buttons = self.repair_buttons(&self.way_out(envelope), offers.waiting, cx);
-        if offers.retry && !offers.waiting {
-            let retry = self.on(cx, |dialog, _, cx| dialog.resend(cx));
-            buttons.push(button("lifecycle-retry", RETRY, true, retry));
-        }
-        if offers.prepare {
-            let again = self.on(cx, |dialog, _, cx| dialog.prepare_anew(cx));
-            buttons.push(button(
-                "lifecycle-prepare-again",
-                PREPARE_AGAIN,
-                !offers.retry,
-                again,
-            ));
-        }
-        if let Some(operation) = offers.resume.clone().filter(|_| !offers.waiting) {
-            let go = self.on(cx, move |dialog, _, cx| dialog.resume_held(&operation, cx));
-            buttons.push(button("lifecycle-resume", RESUME, false, go));
-        }
-        match offers.credential {
-            Some(Credential::Locked) if !offers.waiting => {
-                let unlock = self.on(cx, |dialog, _, cx| dialog.unlock(cx));
-                buttons.push(button("lifecycle-unlock", UNLOCK, true, unlock));
-            }
-            Some(Credential::Host) => {
-                let authority = host_authority(envelope);
-                let go = self.on(cx, move |dialog, window, cx| {
-                    if let Some(root) = dialog.root().map(|root| root.to_path_buf()) {
-                        let authority = authority.clone();
-                        dialog.route(window, cx, ItemRoute::CheckHost { root, authority });
-                    }
-                });
-                buttons.push(button("lifecycle-check-host", CHECK_HOST, false, go));
-            }
-            _ => {}
-        }
-        if matches!(
-            offers.credential,
-            Some(Credential::Locked | Credential::Key)
-        ) {
-            let go = self.on(cx, |dialog, window, cx| {
-                dialog.route(window, cx, ItemRoute::SharingAndKeys)
-            });
-            buttons.push(button(
-                "lifecycle-sharing-and-keys",
-                OPEN_SHARING_AND_KEYS,
-                false,
-                go,
-            ));
-        }
-        if offers.share && !offers.waiting {
-            let share = self.on(cx, |dialog, _, cx| dialog.share_item(cx));
-            buttons.push(button("lifecycle-share", SHARE_ITEM, true, share));
-        }
-        if offers.inspect {
-            buttons.push(self.inspect_button(cx));
-        }
-        if offers.open_folder
-            && let Some(root) = self.root().map(|root| root.to_path_buf())
-        {
-            buttons.push(button(
-                "lifecycle-open-folder",
-                OPEN_FOLDER,
-                false,
-                move |_, _, cx: &mut App| cx.open_with_system(&root),
-            ));
-        }
-        buttons
     }
 }

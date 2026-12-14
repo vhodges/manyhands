@@ -1212,6 +1212,54 @@ fn a_reply_chain_twenty_thousand_deep_is_validated_and_ordered_on_a_small_stack(
     assert_eq!(order, (0..LENGTH).map(id).collect::<Vec<_>>());
 }
 
+/// A chain whose first comment is invalid makes every reply under it
+/// invalid, one level per round, each round in the order of the sources.
+/// Run on twenty thousand levels, this is the case that took quadratic time.
+#[test]
+fn a_reply_chain_under_an_invalid_comment_is_dropped_level_by_level() {
+    const LENGTH: usize = 20_000;
+    let ticket = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+    let id = |index: usize| format!("01ARZ3NDEK{index:016}");
+    let mut sources = vec![(PathBuf::from(ticket_path(ticket)), ticket_source(ticket))];
+    for index in (0..LENGTH).rev() {
+        let parent = match index {
+            0 => Some("01ARZ3NDEKTSV4RRFFQ69G5FAY".to_owned()),
+            _ => Some(id(index - 1)),
+        };
+        sources.push((
+            PathBuf::from(comment_path(ticket, &id(index))),
+            comment(
+                &id(index),
+                ticket,
+                parent.as_deref(),
+                "2026-09-30T12:00:00Z",
+            ),
+        ));
+    }
+    // A sibling reply at the second level, listed after the chain.
+    let sibling = "01ARZ3NDEKTSV4RRFFQ69G5FAZ";
+    sources.push((
+        PathBuf::from(comment_path(ticket, sibling)),
+        comment(sibling, ticket, Some(&id(0)), "2026-09-30T12:00:00Z"),
+    ));
+
+    let context = validate_context(sources);
+
+    assert_eq!(context.items.len(), 1);
+    assert_eq!(context.problems.len(), LENGTH + 1);
+    let paths = context
+        .problems
+        .iter()
+        .map(|problem| problem.path.clone())
+        .collect::<Vec<_>>();
+    // The root is reported first; the second level has two comments, in
+    // source order (the chain's comment, then the sibling); then the chain.
+    assert_eq!(paths[0], PathBuf::from(comment_path(ticket, &id(0))));
+    assert_eq!(paths[1], PathBuf::from(comment_path(ticket, &id(1))));
+    assert_eq!(paths[2], PathBuf::from(comment_path(ticket, sibling)));
+    assert_eq!(paths[3], PathBuf::from(comment_path(ticket, &id(2))));
+}
+
 #[test]
 fn context_excludes_descendants_of_nonconforming_comments() {
     let document = "01ARZ3NDEKTSV4RRFFQ69G5FAV";

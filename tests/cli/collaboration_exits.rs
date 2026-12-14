@@ -213,18 +213,14 @@ const ROWS: &[Row] = &[
         3,
         "repo_sync_refuses_a_remote_or_key_it_cannot_use_before_connecting",
     ),
-    remote(
-        "host_approval_required",
-        3,
-        "c4_interruption_transport_refusals",
-    ),
+    remote("host_approval_required", 3, "c4_exits_transport_refusals"),
     remote(
         "host_replacement_required",
         3,
-        "c4_interruption_transport_refusals",
+        "c4_exits_transport_refusals",
     ),
-    remote("unlock_required", 3, "c4_interruption_transport_refusals"),
-    remote("key_rejected", 3, "c4_interruption_transport_refusals"),
+    remote("unlock_required", 3, "c4_exits_transport_refusals"),
+    remote("key_rejected", 3, "c4_exits_transport_refusals"),
     binary(
         "index_unavailable",
         3,
@@ -240,18 +236,11 @@ const ROWS: &[Row] = &[
         "remote_branch_deleted",
         "c4_collaboration_comment_meets_a_deleted_branch",
     ),
-    partial(
-        "discovery_pending",
-        "c4_interruption_index_hand_off_refused",
-    ),
+    partial("discovery_pending", "c4_exits_index_hand_off_refused"),
     // Task 12b: a `busy` republish carries the `operation_id` of its last
     // attempt in its envelope, yet keeps no request record.
     remote("busy", 5, "c4_conflicts_republish_busy_then_confirmed"),
-    remote(
-        "poll_yielding",
-        5,
-        "c4_interruption_poll_holds_the_reservation",
-    ),
+    remote("poll_yielding", 5, "c4_exits_poll_holds_the_reservation"),
     remote(
         "transport_unavailable",
         5,

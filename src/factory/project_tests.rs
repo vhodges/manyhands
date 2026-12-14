@@ -93,7 +93,7 @@ fn this_projects_definitions() {
             "changes_requested",
             "review_passed",
             "merge_approved",
-            "merge_ready",
+            "done",
         ])
     );
     assert_eq!(approval, "merge_approved");
@@ -106,7 +106,7 @@ fn this_projects_definitions() {
     assert_eq!(actions.len(), 3);
     assert_eq!(actions["waiting"], Action::Notify);
     assert_eq!(actions["review_passed"], Action::Notify);
-    assert_eq!(actions["merge_ready"], Action::Close);
+    assert_eq!(actions["done"], Action::Close);
 
     // K-7's agent table.
     assert_eq!(set.agents.len(), 3);
@@ -141,7 +141,7 @@ fn this_projects_definitions() {
         (
             "reviewer",
             "opencode",
-            "openai/gpt-6.2-sol",
+            "openai/gpt-6.1-sol",
             &["review_passed", "changes_requested"],
             vec![(queue.clone(), strings(&["review_ready"]), false)],
         ),
@@ -149,7 +149,7 @@ fn this_projects_definitions() {
             "closer",
             "claude",
             "sonnet",
-            &["merge_ready", "changes_requested"],
+            &["done", "changes_requested"],
             vec![(queue.clone(), strings(&["merge_approved"]), false)],
         ),
     ];

@@ -16,6 +16,10 @@ use std::path::{Path, PathBuf};
 
 pub const ITEM: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 pub const CONTEXT: &str = "refs/heads/manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FAW";
+/// Has the registry refuse an index hand-off: it fails an `operation_records`
+/// update that completes a `refresh`. Run it with `execute_batch`; drop the
+/// `fail_handoff` trigger to let the hand-off through.
+pub const FAIL_HAND_OFF: &str = "CREATE TRIGGER fail_handoff BEFORE UPDATE ON operation_records WHEN NEW.state='completed' AND NEW.action='refresh' BEGIN SELECT RAISE(ABORT,'fixed failure'); END";
 pub const PASSWORD: &str = "sync-acceptance-passphrase-private";
 pub const BODY: &str = "canonical-Markdown-private-sync-sentinel";
 pub const HOSTILE: &str = "server-private!!"; // receive report-status packet width: 16

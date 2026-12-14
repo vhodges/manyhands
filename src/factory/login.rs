@@ -159,7 +159,7 @@ impl KeptLogin {
             Some(Login::Imported { .. }) => {
                 let bytes = read_login(&folder.join("auth.json"), FILE_BOUND).ok()?;
                 let json: Value = serde_json::from_slice(&bytes).ok()?;
-                if !json.is_object() {
+                if !imported_login(&json) {
                     return None;
                 }
                 let mut values = Vec::new();
@@ -170,6 +170,17 @@ impl KeptLogin {
                 })
             }
         }
+    }
+}
+
+/// Whether an imported login (OpenCode's `auth export`) can be kept: a JSON
+/// object, or a non-empty list whose entries are all objects, which is what
+/// OpenCode 2 prints, one record for each stored credential.
+fn imported_login(json: &Value) -> bool {
+    match json {
+        Value::Object(_) => true,
+        Value::Array(entries) => !entries.is_empty() && entries.iter().all(Value::is_object),
+        _ => false,
     }
 }
 
@@ -637,11 +648,13 @@ pub fn sign_in(
         Login::Imported { .. } => {
             let bytes =
                 read_in_home(&home, Path::new(EXPORT_FILE), FILE_BOUND).map_err(|_| unreadable)?;
-            let json: Option<Value> = serde_json::from_slice(&bytes).ok();
-            if !json.is_some_and(|json| json.is_object()) {
-                return Err(unreadable);
+            match serde_json::from_slice::<Value>(&bytes).ok() {
+                Some(Value::Array(entries)) if entries.is_empty() => {
+                    Err(LoginRefusal::Failed("the sign-in stored no credential"))
+                }
+                Some(json) if imported_login(&json) => Ok(SignedIn::Imported(bytes)),
+                _ => Err(unreadable),
             }
-            Ok(SignedIn::Imported(bytes))
         }
     }
     // 5. `signing` goes out of scope: the folder is removed, then the lock let
