@@ -2,8 +2,6 @@
 slug: vh-5qq1g
 queue: implementation
 priority: 19
-worker: Hamilton <noreply@manyhands.invalid>
-worker_since: 2026-12-14T15:58:51Z
 id: 01M8M2Y06QV19AY13M601VD8B9
 title: repo inspect lists the outstanding pull request links this clone has given
 type: gap
