@@ -783,6 +783,23 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             .map(ForgeKind::as_str)
             .to_vec(),
         ),
+        (
+            "repository_inspection.schema.json",
+            "pull_requests.items.kind",
+            ItemDtoKind::ALL.map(ItemDtoKind::as_str).to_vec(),
+        ),
+        (
+            "repository_inspection.schema.json",
+            "pull_requests.items.pull_request.forge",
+            [
+                ForgeKind::BitbucketCloud,
+                ForgeKind::BitbucketDataCenter,
+                ForgeKind::Github,
+                ForgeKind::Gitlab,
+            ]
+            .map(ForgeKind::as_str)
+            .to_vec(),
+        ),
         // The setup's kind and state are `SetupKind` and `SetupState`, which
         // are crate-private; a library test pins their spellings
         // (`inspect_and_list_report_a_pending_setup`).

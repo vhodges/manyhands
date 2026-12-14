@@ -6779,7 +6779,8 @@ fn repo_inspect_lists_the_outstanding_links_show_gives() {
     // The primary is judged against the publication remote's tracking refs.
     store_mode(data, "pull_request", Some("origin"));
     // (what, the primary's tracking ref, the document's branch, the listed)
-    let cases: [(&str, git2::Oid, git2::Oid, Vec<(String, String)>); 4] = [
+    type Listed = Vec<(String, String)>;
+    let cases: [(&str, git2::Oid, git2::Oid, Listed); 4] = [
         (
             "closing, withdrawn and promoted, not merged",
             base.id(),
