@@ -242,12 +242,13 @@ fn changed(base: &[u8], bytes: Vec<u8>) -> WriteResult {
 // ---- agents -------------------------------------------------------------
 
 /// The keys of an agent's front matter, in the order they are written.
-const AGENT_KEYS: [&str; 4] = ["harness", "model", "may_set", "take"];
+const AGENT_KEYS: [&str; 5] = ["harness", "model", "may_set", "take_status", "take"];
 
 /// Applies `patch` to the agent file `base`, in canonical form. The members
 /// the patch leaves alone keep what the file has, as written; a file with a
-/// key other than the four is refused, since a save would drop it (comments
-/// are the one thing a save loses, design R-24).
+/// key other than these is refused, since a save would drop it (comments
+/// are the one thing a save loses, design R-24). `take_status` is kept as the
+/// file has it: a patch does not set it.
 fn save_agent(base: &[u8], patch: &AgentPatch) -> Result<Vec<u8>, DefinitionWriteRefusal> {
     let invalid = |reason| refuse(ResultCode::InvalidInput, reason);
     let Ok(text) = std::str::from_utf8(base) else {
@@ -281,10 +282,12 @@ fn save_agent(base: &[u8], patch: &AgentPatch) -> Result<Vec<u8>, DefinitionWrit
         Some(take) => Some(takes(take)),
         None => mapping.get("take").cloned(),
     };
+    let take_status = mapping.get("take_status").cloned();
     Ok(canonical(
         harness,
         model,
         may_set,
+        take_status,
         take,
         patch.body.as_deref().unwrap_or(body),
     ))
@@ -298,15 +301,16 @@ fn agent_file(
     take: Option<Value>,
     body: &str,
 ) -> Vec<u8> {
-    canonical(Some(harness), model, may_set, take, body)
+    canonical(Some(harness), model, may_set, None, take, body)
 }
 
-/// The front matter in the order `harness`, `model`, `may_set`, `take` (a
+/// The front matter in the order `harness`, `model`, `may_set`, `take_status`, `take` (a
 /// member that is absent is left out), `---`, then `body` as given.
 fn canonical(
     harness: Option<Value>,
     model: Option<Value>,
     may_set: Option<Value>,
+    take_status: Option<Value>,
     take: Option<Value>,
     body: &str,
 ) -> Vec<u8> {
@@ -315,6 +319,7 @@ fn canonical(
         ("harness", harness),
         ("model", model),
         ("may_set", may_set),
+        ("take_status", take_status),
         ("take", take),
     ] {
         if let Some(value) = value {

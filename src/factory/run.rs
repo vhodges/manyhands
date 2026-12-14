@@ -62,7 +62,7 @@ use super::{
     StoreChoiceState, TakeAlternative, TicketChange, TicketPark, WorkerHost, WorkerRun,
     prepare_folders, record_fetch, write_pack_in,
 };
-use super::{WorkerFolders, Workflow, setup::clone_state};
+use super::{AgentDefinition, WorkerFolders, Workflow, setup::clone_state};
 use crate::canonical::{
     self, CanonicalItem, FIELD_KEYS, ItemId, RELATIONSHIP_KEYS, Ticket,
     fields::{TicketFields, ticket_fields},
@@ -221,6 +221,7 @@ enum Flow {
 pub(super) fn worker_record_arguments(
     ticket: &ItemId,
     record: Option<(&str, OffsetDateTime)>,
+    status: Option<&str>,
 ) -> serde_json::Value {
     let record = record.map(|(worker, since)| {
         serde_json::json!({
@@ -228,7 +229,7 @@ pub(super) fn worker_record_arguments(
             "since": stamp(since).unwrap_or_default(),
         })
     });
-    serde_json::json!({ "ticket": ticket.to_string(), "record": record })
+    serde_json::json!({ "ticket": ticket.to_string(), "record": record, "status": status })
 }
 
 /// The arguments an owed `sync` is journaled with: the ticket.
@@ -699,16 +700,26 @@ fn write_record(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut R
         return Recorded::Waits;
     };
     let identity = FactoryIdentity::worker(&run.worker).text();
-    let names_worker = file_at(&git, &Repo::branch(&run.ticket), &ticket_path(&run.ticket))
-        .and_then(|text| parse_ticket(&run.ticket, &text))
-        .is_some_and(|file| {
-            ticket_fields(&file)
-                .worker
-                .is_some_and(|record| record.worker == identity)
-        });
+    let file = file_at(&git, &Repo::branch(&run.ticket), &ticket_path(&run.ticket))
+        .and_then(|text| parse_ticket(&run.ticket, &text));
+    let names_worker = file.as_ref().is_some_and(|file| {
+        ticket_fields(file)
+            .worker
+            .is_some_and(|record| record.worker == identity)
+    });
     if names_worker {
         return Recorded::Done;
     }
+    let status = file.as_ref().and_then(|file| {
+        let definition = env
+            .serving
+            .serves
+            .get(&run.agent)
+            .and_then(|served| served.iter().find(|(name, _)| *name == repo.name))
+            .map(|(_, definition)| definition)?;
+        let workflow = env.workflows.get(&repo.name)?;
+        take_status(definition, workflow, &file.status)
+    });
     let since = env.clock.now();
     let operation = OperationId::new();
     let Some(seq) = store_failed(
@@ -717,7 +728,11 @@ fn write_record(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut R
             run.run,
             OwedKind::WorkerRecord,
             &operation.to_string(),
-            &worker_record_arguments(&run.ticket, Some((&run.worker, since))),
+            &worker_record_arguments(
+                &run.ticket,
+                Some((&run.worker, since)),
+                status.as_deref(),
+            ),
         ),
     ) else {
         return Recorded::Waits;
@@ -730,8 +745,25 @@ fn write_record(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut R
         seq,
         operation,
         Some((identity, since)),
+        status,
         report,
     )
+}
+
+/// The status a take gives a ticket at `current`, with the worker record: the
+/// agent's `take_status`, unless the ticket is at it already or at a status
+/// only a person moves it off. The approval status is one of those, since
+/// leaving it revokes the approval.
+pub(super) fn take_status(
+    definition: &AgentDefinition,
+    workflow: &Workflow,
+    current: &str,
+) -> Option<String> {
+    definition
+        .take_status
+        .as_deref()
+        .filter(|status| *status != current && !workflow.is_reserved_status(current))
+        .map(str::to_owned)
 }
 
 /// Sends an owed `worker_record` with its record, or with none to remove it.
@@ -742,6 +774,7 @@ fn send_record(
     seq: i64,
     operation: OperationId,
     record: Option<(String, OffsetDateTime)>,
+    status: Option<String>,
     report: &mut Report,
 ) -> Recorded {
     let written = env.service.write_worker_record(WorkerRecordRequest {
@@ -749,6 +782,7 @@ fn send_record(
         ticket: run.ticket.clone(),
         operation_id: operation,
         record: record.map(|(worker, since)| WorkerRecordValue { worker, since }),
+        status,
     });
     let paid = |report: &mut Report| {
         store_failed(report, env.store.paid(run.run, seq, env.clock.now())).is_some()
@@ -1229,7 +1263,9 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
                             Some((worker.to_owned(), since))
                         }
                     };
-                    send_record(env, run, repo, owed.seq, operation, record, report);
+                    // The status a take gave, journaled with the record.
+                    let status = arguments["status"].as_str().map(str::to_owned);
+                    send_record(env, run, repo, owed.seq, operation, record, status, report);
                 }
                 OwedKind::BringIn => {
                     let oid =

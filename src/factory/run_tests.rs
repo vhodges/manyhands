@@ -1577,6 +1577,10 @@ fn the_tick_with_runs() {
             owed_record_before_the_polls,
         ),
         (
+            "a take writes the record and the agent's take status in one commit, and with no take status leaves the status",
+            a_take_writes_its_status_with_the_record,
+        ),
+        (
             "an owed synchronization of a run at holding is sent again, under its request, before the tick's polls",
             owed_sync_before_the_polls,
         ),
@@ -1642,7 +1646,7 @@ fn owed_record_before_the_polls(checks: &mut Checks) {
             run,
             super::OwedKind::WorkerRecord,
             &OperationId::new().to_string(),
-            &run::worker_record_arguments(&ticket, Some(("Ada", since))),
+            &run::worker_record_arguments(&ticket, Some(("Ada", since)), None),
         )
         .unwrap();
     // What the dispatcher's clone holds, and what the store says, at the
@@ -1673,6 +1677,81 @@ fn owed_record_before_the_polls(checks: &mut Checks) {
         file.contains("worker: Ada <noreply@manyhands.invalid>"),
     );
     checks.equal("the write is paid before the first poll", paid, Some(true));
+}
+
+/// What the take's commit gave the ticket: its status and its tip's parents.
+fn taken_with(agent: &str) -> (String, usize, bool) {
+    let rw = RunWorld::with_agent(&["Ada"], agent);
+    let ticket = rw.ticket(0);
+    let published = rw.with_published_branch(&ticket);
+    rw.seed_run("Ada", &ticket);
+    drive(&rw, Opts::new(), |dispatcher| {
+        dispatcher.tick();
+    });
+    let file = rw.person().local_file(&ticket);
+    let status = file
+        .lines()
+        .find_map(|line| line.strip_prefix("status: "))
+        .unwrap_or_default()
+        .to_owned();
+    // The dispatcher's own commits since the published tip: the record and
+    // the status are one.
+    let git = Repository::open(rw.world.clone_path(REPOSITORY)).unwrap();
+    let tip = git.refname_to_id(&branch_ref(&ticket)).unwrap();
+    let mut walk = git.revwalk().unwrap();
+    walk.push(tip).unwrap();
+    walk.hide(published).unwrap();
+    (
+        status,
+        walk.count(),
+        file.contains("worker: Ada <noreply@manyhands.invalid>"),
+    )
+}
+
+fn a_take_writes_its_status_with_the_record(checks: &mut Checks) {
+    let taking = AGENT_TAKING_OPEN.replace(
+        "may_set: [review_ready]\n",
+        "may_set: [review_ready]\ntake_status: review_ready\n",
+    );
+    checks.equal(
+        "one commit holds the record and the take status",
+        taken_with(&taking),
+        ("review_ready".to_owned(), 1, true),
+    );
+    checks.equal(
+        "an agent with no take status leaves the status",
+        taken_with(AGENT_TAKING_OPEN),
+        ("open".to_owned(), 1, true),
+    );
+}
+
+/// The take status is the agent's unless the ticket is at it, or at the
+/// approval status or another reserved one, which only a person moves it off.
+#[test]
+fn a_take_never_moves_a_ticket_off_a_reserved_status() {
+    let workflow = super::parse_workflow(
+        ".manyhands/factory/workflow.toml",
+        "statuses = [\"open\", \"implementing\", \"hold\", \"merge_approved\"]\n\
+         approval = \"merge_approved\"\nreserved_statuses = [\"hold\"]\n",
+    )
+    .expect("a valid workflow");
+    let agent = |extra: &str| {
+        super::parse_agent(
+            ".manyhands/factory/agents/a.md",
+            &format!(
+                "---\nharness: claude\nmay_set: [implementing]\n{extra}take:\n  - queue: [q]\n---\nWork.\n"
+            ),
+        )
+        .expect("a valid agent")
+    };
+    let naming = agent("take_status: implementing\n");
+    let none = agent("");
+    let taken = |agent, current| run::take_status(agent, &workflow, current);
+    assert_eq!(taken(&naming, "open").as_deref(), Some("implementing"));
+    assert_eq!(taken(&naming, "implementing"), None);
+    assert_eq!(taken(&naming, "merge_approved"), None);
+    assert_eq!(taken(&naming, "hold"), None);
+    assert_eq!(taken(&none, "open"), None);
 }
 
 fn owed_sync_before_the_polls(checks: &mut Checks) {
@@ -1889,7 +1968,7 @@ fn writes_before_syncs(checks: &mut Checks) {
             grace,
             super::OwedKind::WorkerRecord,
             &OperationId::new().to_string(),
-            &run::worker_record_arguments(&second, Some(("Grace", OffsetDateTime::now_utc()))),
+            &run::worker_record_arguments(&second, Some(("Grace", OffsetDateTime::now_utc())), None),
         )
         .unwrap();
     let seen = Rc::new(RefCell::new(None));
@@ -5680,7 +5759,7 @@ fn an_owed_removal(checks: &mut Checks) {
             run,
             OwedKind::WorkerRecord,
             &OperationId::new().to_string(),
-            &run::worker_record_arguments(&ticket, None),
+            &run::worker_record_arguments(&ticket, None, None),
         )
         .unwrap();
     let seen = Rc::new(RefCell::new(None));

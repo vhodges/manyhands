@@ -941,13 +941,13 @@ pub(super) fn clear_record(
             run.run,
             OwedKind::WorkerRecord,
             &operation.to_string(),
-            &worker_record_arguments(&run.ticket, None),
+            &worker_record_arguments(&run.ticket, None, None),
         ),
     ) else {
         return Recorded::Waits;
     };
     crash!(report.before_call(OwedKind::WorkerRecord), Recorded::Waits);
-    send_record(env, run, repo, seq, operation, None, report)
+    send_record(env, run, repo, seq, operation, None, None, report)
 }
 
 /// Tick step 6: starts the `release` run of `worker`, which lets go of
