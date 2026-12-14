@@ -142,7 +142,7 @@ Split from Cycle 08 on 2026-12-12 (Cycle 08's decision 1). Depends on Cycle 08.
 - [x] This project's factory set up on the owner's machine under its own account, and this project's definitions approved there
 - [x] The PRD's journeys with real harnesses (journey 6, the hub, deferred: Cycle 08b's decision 3)
 - [ ] A hub serving two repositories: deferred to vh-wfzzd until the owner has a second repository
-- [x] Cycle 07b's measurements of the real harnesses
+- [x] Cycle 07b's measurements of the real harnesses (U-2, Claude's exit status at a usage limit, not seen: carried to vh-wfzzd)
 - [x] `scripts/ticket-loop` and loop mode removed (vh-yqtms, closed by the factory)
 - [x] vh-0ry0a proposed for closure as superseded (RFC decision 18); the owner closed it
 - [ ] Reviewed and closed
@@ -152,5 +152,5 @@ Split from Cycle 08 on 2026-12-12 (Cycle 08's decision 1). Depends on Cycle 08.
 - **vh-j39te** (edit other front-matter fields in the details sheet): shares the draft-file version change with Cycle 02; whichever lands second merges with the other.
 - **vh-wahys** (declared fields in `config.toml`): a declared field cannot redeclare one of the five owned keys; whichever of it and Cycle 01 lands second makes sure of that.
 - **vh-0tcrp** (registration without a remote or key): Cycle 03 delivers the part the factory needs.
-- **vh-0ry0a** (agents under their own identities): superseded for factory agents (RFC decision 18); Cycle 08b proposes closing it.
+- **vh-0ry0a** (agents under their own identities): superseded for factory agents (RFC decision 18); closed by the owner on 2026-12-14 at Cycle 08b's proposal.
 - **vh-wfzzd** (`01M9QRP7TAYA36FSBQ60CECYSS`, Wave 07 follow-up: one hub serving two repositories): journey 6, Cycle 08's generic prompts and `serves`, deferred from Cycle 08b (its decision 3) until the owner has a second repository.
