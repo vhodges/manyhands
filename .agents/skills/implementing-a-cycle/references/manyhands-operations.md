@@ -33,8 +33,7 @@ ticket metadata or comment files as a substitute for the CLI.
 
 If the command or registration is unavailable, stop for the owner. Do not
 enable a repository, select another binary, or fall back to canonical writes
-without authorization. The sole existing exception is `working-on-a-ticket`
-with `MANYHANDS_LOOP=1`; its sandbox procedure is not a general fallback.
+without authorization.
 
 Comments publish the item's branch, not just the comment. Commit intended
 implementation changes before posting and inspect the resulting branch/HEAD
