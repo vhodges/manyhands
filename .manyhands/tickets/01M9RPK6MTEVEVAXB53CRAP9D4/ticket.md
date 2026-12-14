@@ -6,7 +6,7 @@ assignee: Vince Hodges <vince@imbas.ca>
 id: 01M9RPK6MTEVEVAXB53CRAP9D4
 title: Pin queue show's human ticket rows in a test
 type: techdebt
-status: review_passed
+status: merge_approved
 manyhands_managed: true
 manyhands_kind: ticket
 ---
