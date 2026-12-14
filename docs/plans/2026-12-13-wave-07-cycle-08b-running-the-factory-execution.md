@@ -67,6 +67,7 @@ None yet beyond the design's R-1 to R-26.
 - 34 (2026-12-14): a second implementer is added before 08b closes (it lifts design R-4, one worker per agent); its form is the owner's to choose. The finding drafts A to G are reviewed with the owner before any is filed.
 - 35 (2026-12-14): the second implementer is another worker of the `implementer` agent, Hamilton, on the condition that both take work and run in parallel (the choice gives two workers of one agent the first two tickets: `choose_tests.rs`, "nothing excluded: two workers take the first two"); and Claude Code's builds are capped, `[harness.claude] environment = { CARGO_BUILD_JOBS = "16" }` (32 cores; R-4's memory reason). The agent wrote `factory.toml` as deckhand at 11:12 UTC (mode 600, sha256 `d2fdd6b7…`; the old file kept in the scratchpad); `factory status` reads it (`worker name="Hamilton" agent="implementer"`). It takes effect at the owner's restart, after run 39 ends.
 - 36 (2026-12-14): the finding drafts A to G are filed, each with its options, the owner to choose later; A and E are queued (priorities 9 and 10), each depending on the open ticket that edits the same file.
+- 37 (2026-12-14): a plain `factory stop` now, so that the dispatcher drains (run 40 finishes, no run begins) and Hopper and Hamilton take A and E together at the restart's first tick; and the closed tickets' contexts in the owner's clone are retired.
 
 ## Runs
 
@@ -149,6 +150,8 @@ Task 4 start: `login:opencode` kept at 14:57:33 UTC (its file's time; the ChatGP
 - S-3, Task 10 step 2: the owner removed the move request from S-3's body and set `review_passed` (published; S-3's head `91652921`); the flag of run 36 stands until the clear.
 - Run 42: the clear of S-3's flag (Task 10 step 2). With the owner's OK ("Yes") `factory clear --id 01M9RPKQ22D6763HX50HN28X9E` as deckhand at 11:48:20 UTC: `clears` [`flag`, run 36], `request` 4 ([answer](2026-12-13-wave-07-cycle-08b-running-the-factory-evidence/task10-clear-s3.json)); the 11:52:24 tick: `cleared … request=4 cleared=["flag"] result="cleared"` ([events](2026-12-13-wave-07-cycle-08b-running-the-factory-evidence/task10-clear-s3-events.txt)); `factory status` then marks no ticket but S-4's run 40. S-3 waits at `review_passed` for the owner's approval. Journey 4: done.
 - The owner approved S-3 (`37fda911`, published). Run 43: S-3 (vh-wvhfz), closer, Lovelace; the 12:02:25 tick to 12:05:44 UTC; `exited:0`, `published` (2 commits); `closed … run=43`. Run 43's number confirms run 42 was the clear. vh-2851e (E) is now ready with vh-fbm9z (A); Hopper holds S-4 (run 40) and the running dispatcher has no Hamilton yet.
+- The drain for Hamilton (decision 37). At 12:14:06 UTC run 40 was the only run, at `running`; with the owner's OK `factory stop` (plain, no `--now`) as deckhand at 12:14:11: `success`, `data` `{"running":true,"requested":"stop"}`. The RFC: no run begins and no clear is taken, the runs in flight are let finish, and the dispatcher stops when none is at `running`.
+- Retired in the owner's clone (decision 37), each `closed` with a clean worktree, after a poll that brought in S-3's close (`25cf98ed`, `4b8bbc44` on main): vh-dbkt0, S-1 (vh-2r189), S-2 (vh-n0ph4), vh-yqtms and S-3 (vh-wvhfz), each `context retire --kind ticket`: `ok`, `retired`, worktree and branch removal `observed`.
 
 ## Journeys
 
