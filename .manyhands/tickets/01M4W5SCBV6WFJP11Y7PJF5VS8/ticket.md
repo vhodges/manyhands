@@ -1,12 +1,12 @@
 ---
+id: 01M4W5SCBV6WFJP11Y7PJF5VS8
+title: The operation reads name no item for a local authoring operation
+type: defect
+status: done
+project: manyhands
+team: core
 manyhands_managed: true
 manyhands_kind: ticket
-id: "01M4W5SCBV6WFJP11Y7PJF5VS8"
-title: "The operation reads name no item for a local authoring operation"
-type: "defect"
-status: "open"
-project: "manyhands"
-team: "core"
 ---
 
 The journal table `operation_records` has an `item_id` column, and nothing
