@@ -5,7 +5,7 @@ priority: 20
 id: 01M67BN4F7M1TYRMTDHB4XNWCM
 title: Move C4's exit-evidence cases into their own cli_remote module
 type: task
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
