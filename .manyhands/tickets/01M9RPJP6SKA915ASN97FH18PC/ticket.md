@@ -6,7 +6,7 @@ assignee: Vince Hodges <vince@imbas.ca>
 id: 01M9RPJP6SKA915ASN97FH18PC
 title: queue show prints closing=false on every ticket row
 type: defect
-status: review_passed
+status: merge_approved
 manyhands_managed: true
 manyhands_kind: ticket
 ---
