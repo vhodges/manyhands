@@ -475,19 +475,22 @@ async fn the_stops_of_a_run_with_no_outcome_of_its_own(cx: &mut TestAppContext) 
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
-/// F7-5, F7-30: a refused consent is Stale, whose header is its path's Ask
-/// title: a close's and a new branch's name the ticket, a withdraw's, a
-/// promote's and a cleanup's their own.
+/// F7-3, F7-4, F7-5, F7-30: a refused consent (Stale), a blocked prepare and
+/// a held item keep their path's Ask title: a close's and a new branch's name
+/// the ticket, a withdraw's, a promote's and a cleanup's their own.
 #[gpui_kit::test]
-async fn a_stale_run_is_titled_by_its_path(cx: &mut TestAppContext) {
+async fn a_dialog_before_its_run_is_titled_by_its_path(cx: &mut TestAppContext) {
+    use manyhands::repository::LifecycleWayOut;
+
     use crate::desktop::model::activity::copy::{
         approve_for_pull_request_title, clean_up_title, withdraw_title,
     };
 
     let (shell, root) = shell(cx, |fixture, root| {
-        saved_ticket(fixture, root, "Stale", "");
+        saved_ticket(fixture, root, "Titles", "");
         saved_document(fixture, root);
     });
+    shell.set_mode(true, cx);
     let (ticket, document) = (short_id(TICKET), short_id(DOCUMENT));
     let mut failures = Vec::new();
     for (n, (name, action, title)) in [
@@ -525,19 +528,46 @@ async fn a_stale_run_is_titled_by_its_path(cx: &mut TestAppContext) {
             ),
             cx,
         );
-        let dialog = dialog_on(&shell, &root, action, request, true, cx);
-        let found = dialog.update(cx, |dialog, cx| {
-            dialog.phase = Phase::Stale {
-                code: ResultCode::ExternalChange,
-                message: String::new(),
-            };
-            (dialog.stage(cx), dialog.header(cx).title.to_string())
-        });
-        let want = (super::stages::Stage::Ask, title);
-        if found != want {
-            failures.push(format!(
-                "F7-5 a stale {name}: found {found:?}, expected {want:?}"
-            ));
+        // A stale run holds the preview it was confirmed with; a blocked
+        // prepare and a held item hold none.
+        for (phase_name, held, phase) in [
+            (
+                "stale",
+                true,
+                Phase::Stale {
+                    code: ResultCode::ExternalChange,
+                    message: String::new(),
+                },
+            ),
+            (
+                "blocked",
+                false,
+                Phase::Blocked {
+                    code: ResultCode::RecoveryRequired,
+                    blockers: vec![],
+                    way_out: vec![],
+                    shared: false,
+                },
+            ),
+            (
+                "held",
+                false,
+                Phase::Held {
+                    way_out: LifecycleWayOut::SendAgain,
+                },
+            ),
+        ] {
+            let dialog = dialog_on(&shell, &root, action, request, held, cx);
+            let found = dialog.update(cx, |dialog, cx| {
+                dialog.phase = phase;
+                (dialog.stage(cx), dialog.header(cx).title.to_string())
+            });
+            let want = (super::stages::Stage::Ask, title.clone());
+            if found != want {
+                failures.push(format!(
+                    "a {phase_name} {name}: found {found:?}, expected {want:?}"
+                ));
+            }
         }
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
