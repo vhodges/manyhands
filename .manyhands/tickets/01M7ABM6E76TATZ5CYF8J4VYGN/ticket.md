@@ -7,7 +7,7 @@ worker_since: 2026-12-14T16:00:33Z
 id: 01M7ABM6E76TATZ5CYF8J4VYGN
 title: Back off the retries that name an unshared item
 type: task
-status: review_ready
+status: changes_requested
 project: manyhands
 team: core
 manyhands_managed: true
