@@ -1,5 +1,7 @@
 ---
 slug: vh-cynfb
+queue: implementation
+priority: 17
 id: 01M7ABM6E76TATZ5CYF8J4VYGN
 title: Back off the retries that name an unshared item
 type: task
@@ -16,3 +18,5 @@ Found in the review of `01M784Y8C73B39GR4JWENXE5D0` (Wave 04 Cycle 03a, Known Li
 Add a backoff between the tries: a minimum interval (an injected clock, never a sleep) or a later-trigger rule, whichever the owner prefers. Keep the cap and the Found/Gone behaviour. Test with the injected clock and the held-read stand-ins `titles_of_what_is_not_shared` already uses. Update K-3 in `docs/Cycles/wave-04-cycle-03a-repositories.md` if the cap changes.
 
 Not urgent. Owner decision 2026-11-13: file it, leave it for now.
+
+Decided (owner, 2026-12-14): a minimum interval between tries on an injected clock, for example 5 s then 30 s, keeping the cap of 3 tries; not a later-trigger rule. No real waits in the tests.
