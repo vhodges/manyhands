@@ -1,5 +1,7 @@
 ---
 slug: vh-d78af
+queue: implementation
+priority: 20
 id: 01M67BN4F7M1TYRMTDHB4XNWCM
 title: Move C4's exit-evidence cases into their own cli_remote module
 type: task
@@ -45,3 +47,5 @@ they need instead of copying them.
 - No `dead_code` on a Windows build of `cli_remote`: module-level items that
   only `#[cfg(unix)]` code uses are gated.
 - Test-only: no `src/` change.
+
+Note (owner, 2026-12-14): queued also to learn whether the SSH-harness targets run inside a factory worker. Run the three moved cases by exact name through `--test cli_remote`. If the SSH harness cannot start in the worker, say so in the review-ready comment with the error, and do not work around it; the cases are then run outside the factory before approval.
