@@ -73,6 +73,7 @@ None yet beyond the design's R-1 to R-26.
 - 40 (2026-12-14): queue ten tickets, all the triage's recommendations taken: vh-k80r9 (11), vh-7ezxq (12, `ticket_closure` waived for a test-only change), vh-fc17c (13), vh-6c6r6 (14, authorized), vh-xmza1 (15, `owes_only_index_hand_off`, desktop copy deleted too), vh-18wj1 (16, Options 1 and 4), vh-cynfb (17, a minimum interval on an injected clock), vh-755g0 (18, a submit ends the browse state; `text_xs`), vh-5qq1g (19, a withdrawn ticket's link counts; no desktop), vh-d78af (20, also to learn whether SSH-harness targets run in a worker). Each decision written into the ticket's body; each published. And investigate two older tickets the triage found stale, closing them if fixed.
 - 41 (2026-12-14): finding H filed with Options 1 and 2: the dispatcher publishes a status the agent's definition names when it takes a ticket, and the desktop shows the worker record.
 - 42 (2026-12-14): vh-fc17c's question, Option B: keep the guidance match for `TRANSIENT_PROBLEM`, built from constants the discovery write sites share; no schema change. Posted as the owner's reply on the ticket, at the owner's word.
+- 43 (2026-12-14): queue vh-w4cqb too, at priority 21, with a note that the agent leaves `agents/implementer.md` to the owner (the guard refuses it).
 
 ## Runs
 
