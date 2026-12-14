@@ -6,7 +6,7 @@ queue: implementation
 id: 01M9RPKQ22D6763HX50HN28X9E
 title: The factory skill forbids Git in the factory's clones but has the person resolve a park there
 type: defect
-status: review_passed
+status: changes_requested
 manyhands_managed: true
 manyhands_kind: ticket
 ---
