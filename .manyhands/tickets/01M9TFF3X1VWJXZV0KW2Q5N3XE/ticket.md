@@ -1,6 +1,8 @@
 ---
 slug: vh-k80r9
 assignee: Vince Hodges <vince@imbas.ca>
+queue: implementation
+priority: 11
 id: 01M9TFF3X1VWJXZV0KW2Q5N3XE
 title: 'harnesses_and_sandbox_paths fails inside a factory worker: it assumes /sys exists'
 type: defect
