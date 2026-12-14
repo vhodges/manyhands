@@ -7,6 +7,8 @@ id: 01M9S750PZRBYDHK7SZKN2R4Y4
 title: 'Retire the ticket loop: delete scripts/ticket-loop and the skill''s loop mode'
 type: task
 status: merge_ready
+closed_at: 2026-12-14T11:12:00Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
