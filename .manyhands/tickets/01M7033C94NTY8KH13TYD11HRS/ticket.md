@@ -7,7 +7,7 @@ worker_since: 2026-12-14T15:13:35Z
 id: 01M7033C94NTY8KH13TYD11HRS
 title: Handle submodule gitlinks without requiring their commits in the superproject
 type: defect
-status: open
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
