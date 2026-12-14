@@ -5,7 +5,7 @@ priority: 17
 id: 01M7ABM6E76TATZ5CYF8J4VYGN
 title: Back off the retries that name an unshared item
 type: task
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
