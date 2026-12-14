@@ -16,8 +16,8 @@ use super::{
     OperationAttributionDto, OperationDto, OperationFamily, OperationListDto, OperationNextAction,
     OperationOwner, PollingOutcome, PollingStatusDto, ReadError, ResolvedRepository,
     items::{
-        behind, effective_rows, invalid_stored_data, presented_problems, stored_contexts,
-        stored_index_state, stored_items,
+        Presentation, behind, effective_rows, invalid_stored_data, presented_problems_with,
+        stored_contexts_with, stored_index_state, stored_items_with,
     },
 };
 use crate::{
@@ -942,7 +942,17 @@ pub(super) fn index_problems(
     connection: &Connection,
     repo: &ResolvedRepository,
 ) -> Result<Vec<IndexProblemDto>, ReadError> {
-    Ok(presented_problems(connection, repo)?
+    let presentation = Presentation::read(connection, repo.registration_id())?;
+    index_problems_with(connection, repo, &presentation)
+}
+
+/// `index_problems`, under the rule `presentation` that a caller read.
+fn index_problems_with(
+    connection: &Connection,
+    repo: &ResolvedRepository,
+    presentation: &Presentation,
+) -> Result<Vec<IndexProblemDto>, ReadError> {
+    Ok(presented_problems_with(connection, repo, presentation)?
         .into_iter()
         .map(|problem| IndexProblemDto {
             code: problem.code,
@@ -979,14 +989,15 @@ impl RepositoryService {
     pub fn index_status(&self, repo: &ResolvedRepository) -> Result<IndexStatusDto, ReadError> {
         let status = self.read_session(RepositoryOperation::Read, |connection| {
             let (index, _) = stored_index_state(connection, repo)?;
-            let stored = stored_items(connection, repo)?;
+            let presentation = Presentation::read(connection, repo.registration_id())?;
+            let stored = stored_items_with(connection, repo, &presentation)?;
             let (items, is_behind) = effective_rows(repo, &stored);
             let index = if is_behind { behind(&index) } else { index };
             // The contexts the reads present. An item worktree that is not
             // a valid item context is counted as none, as it was when the
             // index stored no row for it, and its problem is the primary's.
-            let contexts = stored_contexts(connection, repo)?.len();
-            let problems = index_problems(connection, repo)?;
+            let contexts = stored_contexts_with(connection, repo, &presentation)?.len();
+            let problems = index_problems_with(connection, repo, &presentation)?;
             let pending_operations = local_operations(connection, repo, &Holders::of(self), None)?
                 .into_iter()
                 .map(|operation| operation.dto)
