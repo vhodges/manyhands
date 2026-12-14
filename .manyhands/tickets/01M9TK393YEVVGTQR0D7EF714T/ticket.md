@@ -6,7 +6,7 @@ priority: 21
 id: 01M9TK393YEVVGTQR0D7EF714T
 title: 'Show that a factory ticket is being worked: it reads open until the run ends'
 type: gap
-status: review_passed
+status: merge_approved
 manyhands_managed: true
 manyhands_kind: ticket
 ---
