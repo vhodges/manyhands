@@ -8,7 +8,7 @@ worker_since: 2026-12-14T16:43:02Z
 id: 01M9TK393YEVVGTQR0D7EF714T
 title: 'Show that a factory ticket is being worked: it reads open until the run ends'
 type: gap
-status: changes_requested
+status: review_ready
 manyhands_managed: true
 manyhands_kind: ticket
 ---
