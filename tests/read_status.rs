@@ -541,6 +541,7 @@ fn the_three_stores_appear_in_one_list_ordered_by_operation_id() {
             "started_at": null,
             "comment_id": null,
             "live": null,
+            "owes_only_index_hand_off": false,
         })
     );
     assert_eq!(remote.family, OperationFamily::Remote);
@@ -590,6 +591,7 @@ fn the_three_stores_appear_in_one_list_ordered_by_operation_id() {
             "started_at": null,
             "comment_id": null,
             "live": null,
+            "owes_only_index_hand_off": false,
         })
     );
     assert_eq!(
