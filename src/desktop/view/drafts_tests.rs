@@ -140,6 +140,9 @@ pub(super) fn ticket_fields(title: &str, body: &str) -> DraftFields {
         status: "open".to_owned(),
         project: None,
         team: None,
+        queue: None,
+        priority: None,
+        assignee: None,
         deps: Vec::new(),
         parent: None,
         body: body.to_owned(),
@@ -162,7 +165,7 @@ fn stray(fixture: &Fixture, bytes: Option<&[u8]>) -> (DraftId, PathBuf) {
 /// What a readable row offers once its item is read, Restore aside.
 const REFUSED: [&str; 3] = ["inspect", "export", "discard"];
 
-const NEWER: &[u8] = br#"{"format": "manyhands-draft", "version": 2, "id": "kept as it is"}"#;
+const NEWER: &[u8] = br#"{"format": "manyhands-draft", "version": 3, "id": "kept as it is"}"#;
 
 /// Every target state and every unreadable reason, one row each, with its
 /// text and exactly the actions the restore policy allows.
@@ -312,9 +315,7 @@ fn each_row_reads_its_state_and_offers_what_its_policy_allows(cx: &mut TestAppCo
     drop(lease);
     // Tall enough that every row's Retry is on screen, where a click
     // reaches it.
-    shell
-        .visual(cx)
-        .simulate_resize(gpui_kit::size(gpui_kit::px(1440.), gpui_kit::px(6000.)));
+    shell.resize_keeping_content(1440., 6000., cx);
     for (id, _, _) in rows.iter().filter(|(id, _, _)| *id != busy) {
         shell.click(row_id(*id, "retry"), cx);
     }

@@ -6,7 +6,9 @@ use time::OffsetDateTime;
 
 use super::{RemoteOutcomeCategory, RemotePollInvocation, RemotePollingConfiguration, state};
 use super::{RemoteRefPlan, SynchronizationError, SynchronizationTarget, refs, sync};
-use crate::repository::{RepositoryError, RepositoryService};
+use crate::repository::{
+    RepositoryError, RepositoryService, promotion::lifecycle::CancellationProbe,
+};
 use crate::{
     canonical,
     repository::{
@@ -15,8 +17,11 @@ use crate::{
     },
 };
 
-// Task 4 internal seams are consumed by the Task 6 orchestrator.
-#[allow(dead_code)]
+/// How often a transfer's callback looks at what it has been asked: it runs for
+/// every packet. Public for a test that waits past it.
+#[doc(hidden)]
+pub const POLL_PROGRESS_THROTTLE: std::time::Duration = std::time::Duration::from_millis(250);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PollDisposition {
     Current,
@@ -32,10 +37,14 @@ pub enum PollDisposition {
     MaterializationIncomplete,
     Malformed,
     RemotelyDeleted,
+    Closed,
+    Promoted,
     HistoryUnknown,
+    Unpublished,
     NotReached,
+    Merged,
+    Unheld,
 }
-#[allow(dead_code)]
 impl PollDisposition {
     pub fn guidance(self) -> &'static str {
         match self {
@@ -62,10 +71,23 @@ impl PollDisposition {
             }
             Self::Malformed => "Repair the remote context's branch name.",
             Self::RemotelyDeleted => "The remote context is absent; local state was preserved.",
+            Self::Closed => {
+                "Local primary holds the ticket's closure; use context retire to check and remove the old local context. Local safety checks still apply."
+            }
+            Self::Promoted => {
+                "Local primary preserves the document context's work; use context retire to check and remove the old local context. Local safety checks still apply."
+            }
             Self::HistoryUnknown => {
                 "Publication history is unknown; inspect remote state before proceeding."
             }
+            Self::Unpublished => "The remote context is not published yet; item sync publishes it.",
             Self::NotReached => "This target was not reached; retry the poll when ready.",
+            Self::Merged => {
+                "Done on the primary while its remote branch remains: run context cleanup to delete the branch and retire the context."
+            }
+            Self::Unheld => {
+                "Closed on the primary, but its branch holds changes the primary does not: review them with context cleanup --prepare."
+            }
         }
     }
 }
@@ -77,11 +99,11 @@ pub(super) enum PollRelation {
     Diverged,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Absent-ref states are supplied by the Task 6 batch orchestrator.
 pub(super) enum PollTrackingState {
     Present(git2::Oid),
     RemotelyDeleted,
     HistoryUnknown,
+    Unpublished,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LocalPollClassification {
@@ -99,7 +121,6 @@ pub(super) struct PollFastForward {
     pub before: git2::Oid,
     pub after: git2::Oid,
 }
-#[allow(dead_code)]
 pub(super) fn classify_relation<E>(
     local: git2::Oid,
     remote: git2::Oid,
@@ -196,7 +217,78 @@ fn poll_materialized_target(
     Ok(linked)
 }
 
-#[allow(dead_code)]
+/// The root checkout, as the poll's guard for the primary reads it (design
+/// Part F). It is `OnCleanPrimary` exactly when a poll may move the primary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootCheckout {
+    OnCleanPrimary,
+    NotOnPrimary,
+    Dirty,
+    Conflicted,
+}
+
+/// The root checkout as a poll reads it before it classifies the primary
+/// (R-16): the same `guarded_target` the primary's classification starts
+/// with, so what is reported and what a poll does cannot drift. A path the
+/// poll cannot open as the primary's checkout (another branch, a detached
+/// HEAD, a primary held by another worktree or missing) is `NotOnPrimary`. A
+/// checkout with an operation in progress or a conflict is `Conflicted`. One
+/// with changes, untracked files, or an index that does not describe HEAD's
+/// tree is `Dirty`.
+pub fn root_checkout(root: &Path, primary: &str) -> RootCheckout {
+    match guarded_target(root, primary, &SynchronizationTarget::Primary) {
+        Ok(_) => RootCheckout::OnCleanPrimary,
+        Err((PollDisposition::Conflicted, _)) => RootCheckout::Conflicted,
+        // A target Git opened but could not prove clean (its index does not
+        // describe HEAD's tree) is `inaccessible` with its tip; R-16 reads it
+        // as changes.
+        Err((PollDisposition::Dirty | PollDisposition::Inaccessible, Some(_))) => {
+            RootCheckout::Dirty
+        }
+        Err(_) => RootCheckout::NotOnPrimary,
+    }
+}
+
+/// What an unadvertised target means, from its previous fetch evidence. The
+/// primary (no evidence) stays unknown.
+pub(super) fn absent_tracking_state(
+    evidence: Option<super::RemotePublicationEvidence>,
+) -> PollTrackingState {
+    match evidence {
+        Some(super::RemotePublicationEvidence::ObservedPublished) => {
+            PollTrackingState::RemotelyDeleted
+        }
+        Some(super::RemotePublicationEvidence::NeverPublished) => PollTrackingState::Unpublished,
+        _ => PollTrackingState::HistoryUnknown,
+    }
+}
+
+/// The guard a poll puts on a target before it reads or moves it: the poll's
+/// ownership proof, the branch's tip, and a clean checkout. A refusal is the
+/// disposition the poll reports and the tip, when one was read. The primary's
+/// classification and `root_checkout` both start here.
+fn guarded_target(
+    root: &Path,
+    primary: &str,
+    target: &SynchronizationTarget,
+) -> Result<(git2::Repository, git2::Oid), (PollDisposition, Option<git2::Oid>)> {
+    let Ok(linked) = poll_materialized_target(root, primary, target) else {
+        return Err((PollDisposition::Inaccessible, None));
+    };
+    let Ok(local) = sync::local_oid(&linked) else {
+        return Err((PollDisposition::Inaccessible, None));
+    };
+    if let Err(error) = sync::require_clean_target(&linked, target) {
+        let disposition = match error {
+            SynchronizationError::WorktreeConflicted { .. } => PollDisposition::Conflicted,
+            SynchronizationError::WorktreeNotClean { .. } => PollDisposition::Dirty,
+            _ => PollDisposition::Inaccessible,
+        };
+        return Err((disposition, Some(local)));
+    }
+    Ok((linked, local))
+}
+
 pub(super) fn classify_local_target(
     root: &Path,
     primary: &str,
@@ -210,26 +302,23 @@ pub(super) fn classify_local_target(
     let incoming = match tracking {
         PollTrackingState::Present(oid) => oid,
         PollTrackingState::RemotelyDeleted => {
-            return Ok(unchanged(PollDisposition::RemotelyDeleted, None));
+            return Ok(unchanged(
+                completed_deleted_context(root, primary, target)
+                    .unwrap_or(PollDisposition::RemotelyDeleted),
+                None,
+            ));
         }
         PollTrackingState::HistoryUnknown => {
             return Ok(unchanged(PollDisposition::HistoryUnknown, None));
         }
+        PollTrackingState::Unpublished => {
+            return Ok(unchanged(PollDisposition::Unpublished, None));
+        }
     };
-    let Ok(linked) = poll_materialized_target(root, primary, target) else {
-        return Ok(unchanged(PollDisposition::Inaccessible, None));
+    let (linked, local) = match guarded_target(root, primary, target) {
+        Ok(guarded) => guarded,
+        Err((disposition, local_oid)) => return Ok(unchanged(disposition, local_oid)),
     };
-    let Ok(local) = sync::local_oid(&linked) else {
-        return Ok(unchanged(PollDisposition::Inaccessible, None));
-    };
-    if let Err(error) = sync::require_clean_target(&linked, target) {
-        let disposition = match error {
-            SynchronizationError::WorktreeConflicted { .. } => PollDisposition::Conflicted,
-            SynchronizationError::WorktreeNotClean { .. } => PollDisposition::Dirty,
-            _ => PollDisposition::Inaccessible,
-        };
-        return Ok(unchanged(disposition, Some(local)));
-    }
     let relation = classify_relation(local, incoming, |a, b| linked.graph_descendant_of(b, a))
         .map_err(|_| SynchronizationError::RecoveryRequired)?;
     Ok(match relation {
@@ -237,13 +326,176 @@ pub(super) fn classify_local_target(
             local_oid: local,
             tracking_oid: incoming,
         },
-        PollRelation::Current => unchanged(PollDisposition::Current, Some(local)),
+        PollRelation::Current => unchanged(
+            done_on_the_primary(root, primary, target, local).unwrap_or(PollDisposition::Current),
+            Some(local),
+        ),
         PollRelation::LocalAhead => unchanged(PollDisposition::LocalAhead, Some(local)),
         PollRelation::Diverged => unchanged(PollDisposition::Diverged, Some(local)),
     })
 }
+
+fn completed_deleted_context(
+    root: &Path,
+    primary: &str,
+    target: &SynchronizationTarget,
+) -> Option<PollDisposition> {
+    use crate::repository::context_retirement::proof::{self, ProofRefusal};
+    let SynchronizationTarget::Context { kind, item_id } = target else {
+        return None;
+    };
+    let repository = git2::Repository::open(root).ok()?;
+    let primary = direct_oid(&repository, &format!("refs/heads/{primary}"))?;
+    let local = direct_oid(
+        &repository,
+        &format!(
+            "refs/heads/manyhands/{}/{item_id}",
+            crate::repository::authoring_kind_segment(kind)
+        ),
+    );
+    match kind {
+        AuthoringKind::Ticket => {
+            proof::completion(&repository, primary, *kind, item_id).ok()?;
+            // Decision 8: the closure needs the content proof as well, and
+            // only a real mismatch makes the branch `unheld`. A proof that
+            // cannot be decided, or a branch that cannot be read, keeps
+            // `closed` as before.
+            Some(
+                match local
+                    .map(|local| proof::preservation(&repository, local, primary, *kind, item_id))
+                {
+                    Some(Err(ProofRefusal::ContentMismatch)) => PollDisposition::Unheld,
+                    _ => PollDisposition::Closed,
+                },
+            )
+        }
+        AuthoringKind::Document => {
+            proof::preservation(&repository, local?, primary, *kind, item_id).ok()?;
+            Some(PollDisposition::Promoted)
+        }
+    }
+}
+
+/// A context whose remote branch is present and equal to its local one,
+/// read after the primary moved: `merged` when the local primary holds the
+/// item's done state and the branch's work, `unheld` when a ticket's closure is
+/// held but the branch holds content the primary does not. `None` is
+/// `current`. The proof runs only past a cheap check that the primary holds
+/// the item done (R-12), and a document is never `unheld`: the poll cannot
+/// tell a squash the primary moved on from an edit in progress.
+fn done_on_the_primary(
+    root: &Path,
+    primary: &str,
+    target: &SynchronizationTarget,
+    local: git2::Oid,
+) -> Option<PollDisposition> {
+    use crate::repository::context_retirement::proof::{self, ProofRefusal};
+    let SynchronizationTarget::Context { kind, item_id } = target else {
+        return None;
+    };
+    // The repository at the root, not the context's own: a linked worktree's
+    // handle does not see the common directory's `shallow` file.
+    let repository = &git2::Repository::open(root).ok()?;
+    let primary = direct_oid(repository, &format!("refs/heads/{primary}"))?;
+    let primary_tree = repository.find_commit(primary).ok()?.tree().ok()?;
+    let held = match kind {
+        AuthoringKind::Ticket => {
+            let path = format!(".manyhands/tickets/{item_id}/ticket.md");
+            let entry = primary_tree.get_path(Path::new(&path)).ok()?;
+            let blob = repository.find_blob(entry.id()).ok()?;
+            matches!(
+                canonical::parse_item(Path::new(&path), std::str::from_utf8(blob.content()).ok()?),
+                Ok(canonical::CanonicalItem::Ticket(ticket)) if ticket.closed_at.is_some()
+            )
+        }
+        AuthoringKind::Document => {
+            let local_tree = repository.find_commit(local).ok()?.tree().ok()?;
+            document_held(repository, &primary_tree, &local_tree, item_id, &mut || {})?
+        }
+    };
+    if !held {
+        return None;
+    }
+    match proof::preservation(repository, local, primary, *kind, item_id) {
+        Ok(_) => Some(PollDisposition::Merged),
+        Err(ProofRefusal::ContentMismatch) if *kind == AuthoringKind::Ticket => {
+            Some(PollDisposition::Unheld)
+        }
+        Err(_) => None,
+    }
+}
+
+/// Whether the primary holds the document `item_id` as the branch's tip does:
+/// at the path the branch has it, with the same blob. `None` when the branch
+/// holds no document by that ID.
+///
+/// It reads no whole tree (R-12): the two `docs` trees are diffed, which
+/// compares tree and blob IDs and reads only the trees that differ, and only
+/// the changed `.md` files are parsed for the ID, each at most once per side.
+/// A file the branch changed that carries the ID is the document, and it is
+/// held only if the primary has that blob at that path. When no changed file of
+/// the branch carries it, the document is in a file both trees hold alike, so
+/// it is held at its own path, unless a file the branch changed or removed
+/// carried it before, which leaves the branch with none. `read` is told of each
+/// blob read.
+fn document_held(
+    repository: &git2::Repository,
+    primary_tree: &git2::Tree<'_>,
+    local_tree: &git2::Tree<'_>,
+    item_id: &canonical::ItemId,
+    read: &mut dyn FnMut(),
+) -> Option<bool> {
+    let local_docs = repository
+        .find_tree(local_tree.get_name("docs")?.id())
+        .ok()?;
+    let primary_docs = primary_tree
+        .get_name("docs")
+        .and_then(|entry| repository.find_tree(entry.id()).ok());
+    let diff = repository
+        .diff_tree_to_tree(primary_docs.as_ref(), Some(&local_docs), None)
+        .ok()?;
+    let id = item_id.to_string();
+    let mut carries_id = |file: git2::DiffFile<'_>| -> bool {
+        if !file
+            .path()
+            .is_some_and(|path| path.extension().is_some_and(|e| e == "md"))
+        {
+            return false;
+        }
+        read();
+        repository
+            .find_blob(file.id())
+            .ok()
+            .and_then(|blob| {
+                std::str::from_utf8(blob.content())
+                    .ok()
+                    .and_then(canonical::front_matter)
+                    .and_then(|front| front.get("id").and_then(|v| v.as_str()).map(str::to_owned))
+            })
+            .is_some_and(|value| value == id)
+    };
+    for delta in diff.deltas() {
+        if delta.status() == git2::Delta::Deleted {
+            continue;
+        }
+        let file = delta.new_file();
+        let (path, blob) = (file.path()?.to_owned(), file.id());
+        if carries_id(file) {
+            let held = primary_tree
+                .get_path(&Path::new("docs").join(path))
+                .is_ok_and(|entry| entry.id() == blob);
+            return Some(held);
+        }
+    }
+    for delta in diff.deltas() {
+        if delta.status() != git2::Delta::Added && carries_id(delta.old_file()) {
+            return None;
+        }
+    }
+    Some(true)
+}
 impl RepositoryService {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(super) fn materialize_context(
         &self,
         root: &Path,
@@ -397,6 +649,16 @@ impl RepositoryService {
         )? {
             return Ok(refused(PollDisposition::Nonconforming));
         }
+        // Decision 28: a branch whose tip primary already holds, locally or as
+        // last fetched, is an older copy, so it is current and nothing is
+        // made. A started materialization goes on. After every refusal, before
+        // every effect.
+        if action == MaterializationAction::Start
+            && intent.is_none()
+            && primary_holds(repository, plan, request.oid)
+        {
+            return Ok(refused(PollDisposition::Current));
+        }
         if intent.is_none() {
             state::with_transaction(self, root, |tx, id| {
                 state::insert_materialization(
@@ -428,11 +690,7 @@ impl RepositoryService {
         let intent = intent
             .as_ref()
             .ok_or(SynchronizationError::RecoveryRequired)?;
-        self.check_failure(
-            FailurePoint::PollAfterMaterializationIntent,
-            operation,
-            root,
-        )?;
+        self.poll_boundary(FailurePoint::PollAfterMaterializationIntent, None, root)?;
         // Parent creation is part of the guarded local provisioning step, after
         // refusal/conformity/intent. No pre-existing deterministic entry is used.
         ensure_authoring_worktree_base(root, operation)?;
@@ -531,7 +789,7 @@ impl RepositoryService {
         Ok(PollMaterializationOutcome::Materialized)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(super) fn poll_fast_forward(
         &self,
         root: &Path,
@@ -699,7 +957,6 @@ impl RepositoryService {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Clone)]
 pub(super) struct PollMaterializationRequest {
     pub operation_id: crate::repository::OperationId,
@@ -708,13 +965,29 @@ pub(super) struct PollMaterializationRequest {
     pub oid: git2::Oid,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PollMaterializationOutcome {
     Materialized,
     // The caller classifies an existing context against its own tracking OID.
     Present,
     Refused(PollDisposition),
+}
+
+/// Whether primary's local branch or its tracking ref is `oid` or descends
+/// from it. A read that fails says no, so the branch materializes as before.
+fn primary_holds(repository: &git2::Repository, plan: &RemoteRefPlan, oid: git2::Oid) -> bool {
+    [
+        format!("refs/heads/{}", plan.primary_branch()),
+        plan.primary().tracking_ref().to_owned(),
+    ]
+    .iter()
+    .filter_map(|reference| repository.refname_to_id(reference).ok())
+    .any(|primary| {
+        primary == oid
+            || repository
+                .graph_descendant_of(primary, oid)
+                .unwrap_or(false)
+    })
 }
 
 fn poll_entry_present(path: &Path) -> bool {
@@ -864,8 +1137,7 @@ fn poll_retiring_directory_obstructed(
     Ok(false)
 }
 
-#[allow(dead_code)]
-pub(super) fn conforming_context_tree(
+pub(in super::super) fn conforming_context_tree(
     repository: &git2::Repository,
     tree: &git2::Tree<'_>,
     kind: AuthoringKind,
@@ -962,6 +1234,9 @@ pub enum PollIneligibility {
     Paused,
     RecoverySuspended,
     NotDue,
+    /// The registration has publication off (Wave 07 Cycle 03): nothing
+    /// polls it, so no deadline is given.
+    PublicationOff,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1010,7 +1285,6 @@ pub(super) fn eligibility(
 /// `None` means keep the stored deadline, not clear it. Busy, yield, interruption,
 /// conflict-pending and not-eligible have no outcome category and do not call this.
 /// The policy is the pre-finish policy; reservation finish still owns backoff writes.
-#[allow(dead_code)] // Consumed by reservation finish in Cycle 08 Task 2.
 pub(super) fn next_eligible(
     category: RemoteOutcomeCategory,
     invocation: RemotePollInvocation,
@@ -1040,6 +1314,25 @@ fn automatic_poll_eligibility_at(
     root: &Path,
     now: OffsetDateTime,
 ) -> Result<AutomaticPollEligibility, RepositoryError> {
+    // Before the transaction, so that not even the `NotDue` clamp is written
+    // for a registration with publication off (R-11). A registry that cannot
+    // be read here is an error, not an answer of on (the final review's I-1).
+    match service.registration_publication(root) {
+        Ok(Some(crate::repository::Publication::Off)) => {
+            return Ok(AutomaticPollEligibility::NotEligible {
+                reason: PollIneligibility::PublicationOff,
+                next_eligible_at: None,
+            });
+        }
+        Ok(Some(crate::repository::Publication::On) | None) => {}
+        Err(error) => {
+            return Err(crate::repository::publication::unreadable(
+                &error,
+                RepositoryOperation::RepositorySnapshot,
+                root,
+            ));
+        }
+    }
     state::with_transaction(service, root, |tx, id| {
         let (policy, _, next) = state::select_polling_status(tx, id)
             .map_err(|_| state::recovery_required())?
@@ -1072,7 +1365,6 @@ impl RepositoryService {
     }
 }
 
-// Task 6 contracts; behavior is introduced after the recorded regression RED.
 #[derive(Clone)]
 pub struct PollPublicationRemoteRequest {
     pub root: std::path::PathBuf,
@@ -1118,7 +1410,7 @@ impl PollTargetReport {
         self.after_oid
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct RemotePollReport {
     operation_id: crate::repository::OperationId,
     completion: PollCompletion,
@@ -1126,8 +1418,152 @@ pub struct RemotePollReport {
     next_eligible_at: Option<OffsetDateTime>,
     targets: Vec<PollTargetReport>,
     outcome: Option<RemoteOutcomeCategory>,
+    /// Whether this pass changed a target, as its executor saw: a moved branch,
+    /// or a worktree or registration that appeared or went. A stored report has
+    /// no executor, so this is no part of what makes two reports the same.
+    local_changes: bool,
 }
+impl PartialEq for RemotePollReport {
+    fn eq(&self, other: &Self) -> bool {
+        self.operation_id == other.operation_id
+            && self.completion == other.completion
+            && self.completed_at == other.completed_at
+            && self.next_eligible_at == other.next_eligible_at
+            && self.targets == other.targets
+            && self.outcome == other.outcome
+    }
+}
+impl Eq for RemotePollReport {}
 impl RemotePollReport {
+    pub(in super::super) fn decode_frozen(
+        bytes: &str,
+        plan: &RemoteRefPlan,
+    ) -> Result<Self, RepositoryError> {
+        let value: serde_json::Value =
+            serde_json::from_str(bytes).map_err(|_| state::recovery_required())?;
+        if value["version"] != 1
+            || value["completion"] != "Completed"
+            || value["outcome"] != "Completed"
+        {
+            return Err(state::recovery_required());
+        }
+        let string = |v: &serde_json::Value| {
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or_else(state::recovery_required)
+        };
+        let oid = |v: &serde_json::Value| -> Result<Option<git2::Oid>, RepositoryError> {
+            if v.is_null() {
+                return Ok(None);
+            }
+            let text = string(v)?;
+            let oid = git2::Oid::from_str(&text).map_err(|_| state::recovery_required())?;
+            if oid.is_zero() || oid.to_string() != text {
+                return Err(state::recovery_required());
+            }
+            Ok(Some(oid))
+        };
+        let time = |v: &serde_json::Value| {
+            OffsetDateTime::from_unix_timestamp(
+                v.as_i64()
+                    .filter(|at| *at >= 0)
+                    .ok_or_else(state::recovery_required)?,
+            )
+            .map_err(|_| state::recovery_required())
+        };
+        let mut targets = Vec::new();
+        for row in value["targets"]
+            .as_array()
+            .ok_or_else(state::recovery_required)?
+        {
+            let kind = match row["kind"].as_str() {
+                Some("Ticket") => Some(AuthoringKind::Ticket),
+                Some("Document") => Some(AuthoringKind::Document),
+                None if row["kind"].is_null() => None,
+                _ => return Err(state::recovery_required()),
+            };
+            let item_id = if row["item_id"].is_null() {
+                None
+            } else {
+                Some(
+                    string(&row["item_id"])?
+                        .parse::<canonical::ItemId>()
+                        .map_err(|_| state::recovery_required())?,
+                )
+            };
+            let target = if row["target"].is_null() {
+                None
+            } else {
+                Some(match (kind, item_id.as_ref()) {
+                    (Some(kind), Some(item)) => plan.context(kind, item),
+                    (None, None) => plan.primary().clone(),
+                    _ => return Err(state::recovery_required()),
+                })
+            };
+            if target
+                .as_ref()
+                .map(|t| serde_json::Value::String(t.remote_ref().into()))
+                .unwrap_or(serde_json::Value::Null)
+                != row["target"]
+            {
+                return Err(state::recovery_required());
+            }
+            let disposition = [
+                PollDisposition::Current,
+                PollDisposition::FastForwarded,
+                PollDisposition::LocalAhead,
+                PollDisposition::Diverged,
+                PollDisposition::Dirty,
+                PollDisposition::Conflicted,
+                PollDisposition::Inaccessible,
+                PollDisposition::Materialized,
+                PollDisposition::Nonconforming,
+                PollDisposition::BlockedByLocalState,
+                PollDisposition::Malformed,
+                PollDisposition::RemotelyDeleted,
+                PollDisposition::Unpublished,
+                PollDisposition::Closed,
+                PollDisposition::Promoted,
+                PollDisposition::HistoryUnknown,
+                PollDisposition::Merged,
+                PollDisposition::Unheld,
+            ]
+            .into_iter()
+            .find(|d| row["disposition"] == format!("{d:?}"))
+            .ok_or_else(state::recovery_required)?;
+            targets.push(PollTargetReport {
+                target,
+                kind,
+                item_id,
+                disposition,
+                before_oid: oid(&row["before_oid"])?,
+                after_oid: oid(&row["after_oid"])?,
+            });
+        }
+        let report = Self {
+            operation_id: crate::repository::OperationId::parse(&string(&value["operation_id"])?)
+                .map_err(|_| state::recovery_required())?,
+            completion: PollCompletion::Completed,
+            completed_at: time(&value["completed_at"])?,
+            next_eligible_at: if value["next_eligible_at"].is_null() {
+                None
+            } else {
+                Some(time(&value["next_eligible_at"])?)
+            },
+            targets,
+            outcome: Some(RemoteOutcomeCategory::Completed),
+            local_changes: value["local_changes"]
+                .as_bool()
+                .ok_or_else(state::recovery_required)?,
+        };
+        if crate::repository::context_retirement::handoff::report_image(&report)? != bytes {
+            return Err(state::recovery_required());
+        }
+        Ok(report)
+    }
+    pub(in super::super) fn local_changes(&self) -> bool {
+        self.local_changes
+    }
     pub fn operation_id(&self) -> crate::repository::OperationId {
         self.operation_id
     }
@@ -1160,6 +1596,81 @@ pub enum RemotePollResult {
     Complete(RemotePollOutcome),
     IndexPending(crate::repository::IndexPending<RemotePollOutcome>),
 }
+
+// Constructed only at the end of this call's complete primary/target pass.
+// It is not a public report, replay wrapper or caller-set eligibility flag.
+pub(super) struct FullPass<'a> {
+    targets: &'a [PollTargetReport],
+    local_changes: bool,
+}
+impl FullPass<'_> {
+    pub(super) fn report(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: i64,
+        operation_id: crate::repository::OperationId,
+        at: OffsetDateTime,
+    ) -> Result<RemotePollReport, RepositoryError> {
+        if self.targets.iter().any(|r| {
+            matches!(
+                r.disposition,
+                PollDisposition::NotReached | PollDisposition::MaterializationIncomplete
+            )
+        }) {
+            return Err(state::recovery_required());
+        }
+        let snapshot = state::read_snapshot(tx, id)?;
+        Ok(RemotePollReport {
+            operation_id,
+            completion: PollCompletion::Completed,
+            completed_at: at,
+            next_eligible_at: next_eligible(
+                RemoteOutcomeCategory::Completed,
+                RemotePollInvocation::Explicit,
+                at,
+                snapshot.polling(),
+            ),
+            targets: self.targets.to_vec(),
+            outcome: Some(RemoteOutcomeCategory::Completed),
+            local_changes: self.local_changes,
+        })
+    }
+}
+
+// Replaces transport ONLY; all reservation, observation, target, capture,
+// refresh and mutation-binding code is production code. No SSH claim.
+#[cfg(test)]
+type SyntheticFetch =
+    Result<Vec<(String, git2::Oid)>, crate::repository::transport::SshTransportError>;
+#[cfg(test)]
+thread_local! {static SYNTHETIC_FETCH:std::cell::RefCell<Option<SyntheticFetch>>=const {std::cell::RefCell::new(None)};}
+#[cfg(test)]
+pub(crate) fn synthetic_fetch(advertisement: Vec<(String, git2::Oid)>) {
+    SYNTHETIC_FETCH.with(|s| assert!(s.borrow_mut().replace(Ok(advertisement)).is_none()));
+}
+#[cfg(test)]
+pub(crate) fn synthetic_fetch_error(error: crate::repository::transport::SshTransportError) {
+    SYNTHETIC_FETCH.with(|s| assert!(s.borrow_mut().replace(Err(error)).is_none()));
+}
+
+/// Only the live completion continuation below can construct this wrapper.
+/// Public/reconstructed Complete and today's refresh flag cannot construct one.
+pub(in super::super) struct OriginalWrapper {
+    report: String,
+    complete: bool,
+}
+struct OriginalContinuation<'a> {
+    probe: Option<&'a CancellationProbe>,
+    live: &'a mut Option<crate::repository::context_retirement::handoff::Live>,
+}
+impl OriginalWrapper {
+    pub(in super::super) fn report(&self) -> &str {
+        &self.report
+    }
+    pub(in super::super) fn complete(&self) -> bool {
+        self.complete
+    }
+}
 pub enum RemotePollError {
     Repository(RepositoryError),
     Transport(crate::repository::transport::SshTransportError),
@@ -1167,6 +1678,9 @@ pub enum RemotePollError {
     PollYielding,
     Interrupted,
     ConflictPending,
+    /// The registration has publication off: nothing is polled, written or
+    /// contacted (Wave 07 Cycle 03, design Part B item 7).
+    PublicationOff,
 }
 impl std::fmt::Debug for RemotePollError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1182,6 +1696,7 @@ impl std::fmt::Display for RemotePollError {
             Self::PollYielding => "remote poll yielding",
             Self::Interrupted => "remote poll interrupted",
             Self::ConflictPending => "remote poll conflict pending",
+            Self::PublicationOff => "publication is off for this registration",
         })
     }
 }
@@ -1197,6 +1712,93 @@ impl RepositoryService {
         request: PollPublicationRemoteRequest,
         session: &mut crate::repository::keys::SessionCredentials<P>,
     ) -> Result<RemotePollResult, RemotePollError> {
+        self.poll_probed(request, session, None, None, &mut None)
+    }
+
+    /// `poll_publication_remote`, stopped by `probe` as well: a request's token
+    /// and its flag are looked at at each safe point, where the poll is asked
+    /// to stop as `cancel_remote_operation` asks it. Only the boundary has one.
+    pub(in super::super) fn poll_publication_remote_observed<
+        P: crate::repository::keys::SessionCredentialProvider,
+    >(
+        &self,
+        request: PollPublicationRemoteRequest,
+        session: &mut crate::repository::keys::SessionCredentials<P>,
+        probe: CancellationProbe,
+    ) -> Result<RemotePollResult, RemotePollError> {
+        self.poll_probed(request, session, Some(&probe), None, &mut None)
+    }
+
+    pub(in super::super) fn poll_original_retirement<
+        P: crate::repository::keys::SessionCredentialProvider,
+    >(
+        &self,
+        request: PollPublicationRemoteRequest,
+        session: &mut crate::repository::keys::SessionCredentials<P>,
+        probe: CancellationProbe,
+        accepted: &crate::repository::mutation::Accepted,
+    ) -> Result<
+        (
+            RemotePollResult,
+            Option<crate::repository::context_retirement::handoff::Live>,
+        ),
+        RemotePollError,
+    > {
+        let mut live = None;
+        let result = self.poll_probed(request, session, Some(&probe), Some(accepted), &mut live)?;
+        Ok((result, live))
+    }
+
+    /// Every poll, then the completion of a pending setup the local primary
+    /// already holds (design Part B, R-17): a CLI poll and the desktop's
+    /// direct poll both finish it. It runs only after the poll's own remote
+    /// row is final: `finish` takes the lifecycle check of remote selection,
+    /// which an active remote reservation refuses, so the plan store never
+    /// fences the poll that calls it. A `finish` that fails, or finds the
+    /// lock held or an operation in the way, changes no answer.
+    fn poll_probed<P: crate::repository::keys::SessionCredentialProvider>(
+        &self,
+        request: PollPublicationRemoteRequest,
+        session: &mut crate::repository::keys::SessionCredentials<P>,
+        probe: Option<&CancellationProbe>,
+        original: Option<&crate::repository::mutation::Accepted>,
+        live: &mut Option<crate::repository::context_retirement::handoff::Live>,
+    ) -> Result<RemotePollResult, RemotePollError> {
+        // First, before anything is read for the poll or written, the setup
+        // completion below included: a registration with publication off is
+        // never polled, whichever entry asked (R-11, R-31). An unregistered
+        // root refuses nothing: the poll's own reads answer for it as they
+        // always have. A registry that cannot be read here refuses: the
+        // setting is not read as on (the final review's I-1).
+        match self.registration_publication(&request.root) {
+            Ok(Some(crate::repository::Publication::Off)) => {
+                return Err(RemotePollError::PublicationOff);
+            }
+            Ok(Some(crate::repository::Publication::On) | None) => {}
+            Err(error) => {
+                return Err(RemotePollError::Repository(
+                    crate::repository::publication::unreadable(
+                        &error,
+                        RepositoryOperation::RepositorySnapshot,
+                        &request.root,
+                    ),
+                ));
+            }
+        }
+        let root = request.root.clone();
+        let result = self.poll_probed_inner(request, session, probe, original, live);
+        let _ = crate::repository::setup::complete::finish(self, &root);
+        result
+    }
+
+    fn poll_probed_inner<P: crate::repository::keys::SessionCredentialProvider>(
+        &self,
+        request: PollPublicationRemoteRequest,
+        session: &mut crate::repository::keys::SessionCredentials<P>,
+        probe: Option<&CancellationProbe>,
+        original: Option<&crate::repository::mutation::Accepted>,
+        live: &mut Option<crate::repository::context_retirement::handoff::Live>,
+    ) -> Result<RemotePollResult, RemotePollError> {
         use super::{
             RemoteOperationPriority, RemoteOperationTarget, RemoteReservationOutcome as R,
             reservation::RemotePollReservationOutcome as PR,
@@ -1206,6 +1808,25 @@ impl RepositoryService {
             &request.root,
             RepositoryOperation::RepositorySnapshot,
         )?;
+        // A frozen original P is already completed: either restart spelling
+        // must settle/replay that history, never reserve or restart execution.
+        // Automatic polls and active projected sources gain no recovery seam.
+        if request.invocation == RemotePollInvocation::Explicit
+            && let Some((mut report, pending)) =
+                crate::repository::context_retirement::handoff::replay_report(
+                    self,
+                    &root,
+                    request.operation_id,
+                )?
+        {
+            report.local_changes = false;
+            let outcome = RemotePollOutcome::Polled(report);
+            return Ok(if pending {
+                RemotePollResult::IndexPending(crate::repository::IndexPending::new(outcome))
+            } else {
+                RemotePollResult::Complete(outcome)
+            });
+        }
         let priority = if request.invocation == RemotePollInvocation::Automatic {
             RemoteOperationPriority::Poll
         } else {
@@ -1213,6 +1834,12 @@ impl RepositoryService {
         };
         // Terminal replay is checked before policy/endpoint/authentication work.
         let existing = state::with_transaction(self, &root, |tx, id| {
+            crate::repository::context_retirement::record::require_update_poll_id_available(
+                tx,
+                id,
+                request.operation_id,
+                priority,
+            )?;
             state::read_operation(tx, id, request.operation_id)
         })?;
         let replay_reservation = if let Some(record) = existing {
@@ -1255,10 +1882,16 @@ impl RepositoryService {
             Err(error) => {
                 session.clear_cached_passphrase();
                 state::with_transaction(self, &root, |tx, id| {
+                    crate::repository::context_retirement::record::require_update_poll_id_available(
+                        tx,
+                        id,
+                        request.operation_id,
+                        priority,
+                    )?;
                     let policy = state::read_snapshot(tx, id)?.polling().clone();
                     // Configuration fencing clears observer retry state. Full
                     // poll attention uses the pre-failure policy in this same TX.
-                    state::configure(tx, id, None, false)?;
+                    state::configure(tx, id, None, state::ConfigurationChange::Unavailable)?;
                     let now = OffsetDateTime::now_utc();
                     state::record_outcome(
                         tx,
@@ -1291,7 +1924,17 @@ impl RepositoryService {
         }
         let configuration = self.observation_configuration(&root, &plan)?;
         let may_reserve = state::with_transaction(self, &root, |tx, id| {
-            crate::repository::recovery::require_no_pending_local(tx, id)?;
+            crate::repository::context_retirement::record::require_update_poll_id_available(
+                tx,
+                id,
+                request.operation_id,
+                priority,
+            )?;
+            crate::repository::recovery::require_no_pending_local(
+                tx,
+                id,
+                &crate::repository::recovery::CallScope::of_remote(&target),
+            )?;
             if state::has_pending_conflict(tx, id)? {
                 return Ok(false);
             }
@@ -1315,55 +1958,79 @@ impl RepositoryService {
             R::PollYielding => return Err(RemotePollError::PollYielding),
             R::Replay(_) => return self.poll_stored_result(&root, request.operation_id),
         };
+        let owner = match original {
+            Some(accepted) => self.seal_original_poll_source(&root, owner, accepted)?,
+            None => owner,
+        };
         if let Some(result) = self.poll_safe_point(
             &root,
             &owner,
             super::RemoteOperationSafePoint::BeforeTransport,
+            probe,
         )? {
             return Ok(result);
         }
         let mut stopped = None;
         let mut last = None;
-        let fetched = self.with_authenticated_remote_policy_expected(
-            VerifySshTransportRequest {
-                root: root.clone(),
-                direction: SshDirection::Fetch,
-                approval: request.approval,
-            },
-            session,
-            request.invocation == RemotePollInvocation::Automatic,
-            configuration
-                .transport_expectation(SshDirection::Fetch)
-                .as_ref(),
-            |remote| {
-                remote.fetch_poll_set(&plan, |_| {
-                    if stopped.is_some() {
-                        return false;
-                    }
-                    let now = std::time::Instant::now();
-                    if last.is_some_and(|at: std::time::Instant| {
-                        now.duration_since(at) < std::time::Duration::from_millis(250)
-                    }) {
-                        return true;
-                    }
-                    last = Some(now);
-                    let decision = super::reservation::poll_progress(self, &owner)
-                        .unwrap_or(super::RemoteSafePointOutcome::Interrupted);
-                    if decision != super::RemoteSafePointOutcome::Continue {
-                        stopped = Some(decision);
-                        false
-                    } else {
-                        true
-                    }
-                })
-            },
-        );
+        let lease_busy = std::cell::Cell::new(false);
+        let fetch = || {
+            self.with_authenticated_remote_policy_expected(
+                VerifySshTransportRequest {
+                    root: root.clone(),
+                    direction: SshDirection::Fetch,
+                    approval: request.approval,
+                },
+                session,
+                request.invocation == RemotePollInvocation::Automatic,
+                configuration
+                    .transport_expectation(SshDirection::Fetch)
+                    .as_ref(),
+                |remote| {
+                    remote.fetch_poll_set_noting_lease(&plan, &lease_busy, |_| {
+                        if stopped.is_some() {
+                            return false;
+                        }
+                        let now = std::time::Instant::now();
+                        if last.is_some_and(|at: std::time::Instant| {
+                            now.duration_since(at) < POLL_PROGRESS_THROTTLE
+                        }) {
+                            return true;
+                        }
+                        last = Some(now);
+                        // The registry's flag isn't read here: a cache lock someone
+                        // holds would abort a healthy fetch. `request cancel` sets the
+                        // row's flag too, which `poll_progress` reads on a connection
+                        // of its own. The next safe point acknowledges either.
+                        let decision = if probe.is_some_and(CancellationProbe::token_asked) {
+                            super::RemoteSafePointOutcome::Cancelled
+                        } else {
+                            super::reservation::poll_progress(self, &owner)
+                                .unwrap_or(super::RemoteSafePointOutcome::Interrupted)
+                        };
+                        if decision != super::RemoteSafePointOutcome::Continue {
+                            stopped = Some(decision);
+                            false
+                        } else {
+                            true
+                        }
+                    })
+                },
+            )
+        };
+        #[cfg(not(test))]
+        let fetched = fetch();
+        #[cfg(test)]
+        let fetched = match SYNTHETIC_FETCH.with(|s| s.borrow_mut().take()) {
+            Some(result) => result,
+            None => fetch(),
+        };
         // Captured callback intent wins over libgit2's platform-specific abort code.
         if let Some(decision) = stopped {
             if let Some(result) = self.poll_safe_point(
                 &root,
                 &owner,
                 super::RemoteOperationSafePoint::AfterAdvertisement,
+                probe,
             )? {
                 return Ok(result);
             }
@@ -1375,16 +2042,29 @@ impl RepositoryService {
             };
         }
         match fetched {
-            Ok(advertised) => {
-                self.poll_after_fetch(&root, &owner, &plan, &configuration, advertised)
-            }
+            Ok(advertised) => self.poll_after_fetch_into(
+                &root,
+                &owner,
+                &plan,
+                &configuration,
+                advertised,
+                OriginalContinuation { probe, live },
+            ),
             Err(error) => {
                 if let Some(result) = self.poll_safe_point(
                     &root,
                     &owner,
                     super::RemoteOperationSafePoint::AfterAdvertisement,
+                    probe,
                 )? {
                     return Ok(result);
+                }
+                // Another's short local work, and no failure of this poll: no
+                // category is stored to replay and no backoff grows. The row is
+                // left for the same request to restart.
+                if lease_busy.get() {
+                    self.poll_interrupt(&root, &owner, None)?;
+                    return Err(RemotePollError::Busy);
                 }
                 let (decision, captured) = self.finish_remote_operation_with(
                     &root,
@@ -1404,6 +2084,7 @@ impl RepositoryService {
 
     /// Everything after a successful real fetch. Local tests supply actual ODB
     /// commits and test-installed tracking refs; this is not a transport adapter.
+    #[cfg(test)]
     pub(crate) fn poll_after_fetch(
         &self,
         root: &Path,
@@ -1412,18 +2093,57 @@ impl RepositoryService {
         configuration: &super::observation::ObservationConfiguration,
         advertised: Vec<(String, git2::Oid)>,
     ) -> Result<RemotePollResult, RemotePollError> {
+        self.poll_after_fetch_observed(root, owner, plan, configuration, advertised, None)
+    }
+
+    #[cfg(test)]
+    fn poll_after_fetch_observed(
+        &self,
+        root: &Path,
+        owner: &super::RemoteReservation,
+        plan: &RemoteRefPlan,
+        configuration: &super::observation::ObservationConfiguration,
+        advertised: Vec<(String, git2::Oid)>,
+        probe: Option<&CancellationProbe>,
+    ) -> Result<RemotePollResult, RemotePollError> {
+        let mut live = None;
+        self.poll_after_fetch_into(
+            root,
+            owner,
+            plan,
+            configuration,
+            advertised,
+            OriginalContinuation {
+                probe,
+                live: &mut live,
+            },
+        )
+    }
+
+    fn poll_after_fetch_into(
+        &self,
+        root: &Path,
+        owner: &super::RemoteReservation,
+        plan: &RemoteRefPlan,
+        configuration: &super::observation::ObservationConfiguration,
+        advertised: Vec<(String, git2::Oid)>,
+        continuation: OriginalContinuation<'_>,
+    ) -> Result<RemotePollResult, RemotePollError> {
+        let probe = continuation.probe;
         use super::{
             RemoteOperationSafePoint as S, RemoteRefClassification as C,
             RemoteSafePointOutcome as D,
         };
-        if let Some(result) = self.poll_safe_point(root, owner, S::AfterAdvertisement)? {
+        if let Some(result) = self.poll_safe_point(root, owner, S::AfterAdvertisement, probe)? {
             return Ok(result);
         }
         let repository = git2::Repository::open(root).map_err(|_| state::recovery_required())?;
         let previous = state::with_transaction(self, root, |tx, id| state::read_snapshot(tx, id))?;
         let mut observations = Vec::new();
         for (name, oid) in advertised {
-            if let Some(result) = self.poll_safe_point(root, owner, S::BetweenObservations)? {
+            if let Some(result) =
+                self.poll_safe_point(root, owner, S::BetweenObservations, probe)?
+            {
                 return Ok(result);
             }
             if let Some(observation) = super::RemoteRefObservation::from_advertisement(
@@ -1521,7 +2241,7 @@ impl RepositoryService {
                 })
             })
             .collect::<Vec<_>>();
-        if let Some(result) = self.poll_safe_point(root, owner, S::BeforeBatchCommit)? {
+        if let Some(result) = self.poll_safe_point(root, owner, S::BeforeBatchCommit, probe)? {
             return Ok(result);
         }
         if !self.poll_configuration_matches(root, plan, configuration)? {
@@ -1536,7 +2256,22 @@ impl RepositoryService {
             plan,
             &observations,
             at,
-            |tx, id| state::replace_poll_dispositions(tx, id, owner.operation_id(), &targets, at),
+            |tx, id| {
+                state::replace_poll_dispositions_with_insert_check(
+                    tx,
+                    id,
+                    owner.operation_id(),
+                    &targets,
+                    at,
+                    || {
+                        self.check_failure(
+                            crate::repository::FailurePoint::PollBeforeDispositionInsert,
+                            RepositoryOperation::RepositorySnapshot,
+                            root,
+                        )
+                    },
+                )
+            },
             |tx, id, decision| self.poll_capture_stop(tx, id, owner.operation_id(), decision, None),
         )?;
         if decision != D::Continue {
@@ -1547,6 +2282,7 @@ impl RepositoryService {
             owner,
             S::AfterBatchCommit,
             Some((&targets, false)),
+            probe,
         )? {
             return Ok(result);
         }
@@ -1557,6 +2293,7 @@ impl RepositoryService {
                 owner,
                 S::BeforeLocalMutation,
                 Some((&targets, local_changes)),
+                probe,
             )? {
                 return Ok(result);
             }
@@ -1569,8 +2306,9 @@ impl RepositoryService {
                 root,
             )?;
             let result = (|| -> Result<(), RemotePollError> {
-                let _lease =
+                let lease =
                     repository_lease(&repository, root, RepositoryOperation::RepositorySnapshot)?;
+                let cleanup = crate::repository::cleanup::ContextCleanup::holding(root, lease)?;
                 if !self.poll_configuration_matches(root, plan, configuration)? {
                     return Err(RemotePollError::Interrupted);
                 }
@@ -1597,15 +2335,9 @@ impl RepositoryService {
                             PollTrackingState::Present(o.advertised_oid())
                         }
                         Some(_) => return Err(RemotePollError::Interrupted),
-                        None if row.kind.is_some()
-                            && previous.fetch_publication_evidence_for(
-                                row.kind.expect("context"),
-                                row.item_id.as_ref().expect("context"),
-                            ) == super::RemotePublicationEvidence::ObservedPublished =>
-                        {
-                            PollTrackingState::RemotelyDeleted
-                        }
-                        None => PollTrackingState::HistoryUnknown,
+                        None => absent_tracking_state(row.kind.zip(row.item_id.as_ref()).map(
+                            |(kind, item)| previous.fetch_publication_evidence_for(kind, item),
+                        )),
                     };
                     let target = match (row.kind, row.item_id.as_ref()) {
                         (Some(kind), Some(item)) => SynchronizationTarget::Context {
@@ -1685,22 +2417,35 @@ impl RepositoryService {
                                 tracking_oid,
                             } => {
                                 self.poll_prepare_local_effect(root, owner)?;
-                                self.poll_fast_forward_unlocked(
-                                    root,
-                                    plan,
-                                    configuration,
-                                    &PollFastForward {
-                                        target,
-                                        before: local_oid,
-                                        after: tracking_oid,
-                                    },
-                                    &repository,
-                                )
-                                .map_err(poll_local_error)?
+                                let primary = matches!(target, SynchronizationTarget::Primary);
+                                let answered = self
+                                    .poll_fast_forward_unlocked(
+                                        root,
+                                        plan,
+                                        configuration,
+                                        &PollFastForward {
+                                            target,
+                                            before: local_oid,
+                                            after: tracking_oid,
+                                        },
+                                        &repository,
+                                    )
+                                    .map_err(poll_local_error)?;
+                                if primary && answered == PollDisposition::FastForwarded {
+                                    crate::repository::item_merges::record_after_move(
+                                        self,
+                                        root,
+                                        &owner.operation_id(),
+                                        local_oid,
+                                        tracking_oid,
+                                    );
+                                }
+                                answered
                             }
                         };
                     }
                     row.after_oid = direct_oid(&repository, reference.remote_ref());
+                    owner.capture_retirement_target(self, &repository, &cleanup, ordinal, &row)?;
                     let changed = newly_materialized
                         || row.before_oid != row.after_oid
                         || path.as_ref().is_some_and(|p| poll_entry_present(p)) != before_present
@@ -1709,6 +2454,11 @@ impl RepositoryService {
                         }) != before_admin;
                     state::with_transaction(self, root, |tx, id| {
                         super::reservation::owned(self, tx, id, owner)?;
+                        self.check_failure(
+                            crate::repository::FailurePoint::PollBeforeDispositionWrite,
+                            RepositoryOperation::RepositorySnapshot,
+                            root,
+                        )?;
                         state::update_poll_disposition(tx, id, owner.operation_id(), ordinal, &row)
                     })?;
                     local_changes |= changed;
@@ -1730,6 +2480,7 @@ impl RepositoryService {
                         owner,
                         S::BeforeLocalMutation,
                         Some((&targets, local_changes)),
+                        probe,
                     )? {
                         return Ok(result);
                     }
@@ -1756,6 +2507,7 @@ impl RepositoryService {
             owner,
             S::BeforeDiscovery,
             Some((&targets, local_changes)),
+            probe,
         )? {
             return Ok(result);
         }
@@ -1768,10 +2520,14 @@ impl RepositoryService {
             .map_err(|_| state::recovery_required())?;
             Ok(())
         })?;
-        let (decision, captured) = self.finish_remote_operation_with(
+        let ((decision, captured), capture) = self.finish_remote_operation_capturing(
             root,
             owner,
             RemoteOutcomeCategory::Completed,
+            Some(&FullPass {
+                targets: &targets,
+                local_changes,
+            }),
             |tx, id, decision| {
                 Ok((
                     decision,
@@ -1802,22 +2558,40 @@ impl RepositoryService {
             root: root.to_owned(),
             operation_id: crate::repository::OperationId::new(),
         });
-        if matches!(
+        let result = if matches!(
             refreshed,
             Ok(crate::repository::RefreshOutcome::Refreshed { .. })
         ) {
-            Ok(match result {
+            match result {
                 RemotePollResult::IndexPending(p) => RemotePollResult::Complete(p.authoritative),
                 other => other,
-            })
+            }
         } else {
-            Ok(match result {
+            match result {
                 RemotePollResult::Complete(o) => {
                     RemotePollResult::IndexPending(crate::repository::IndexPending::new(o))
                 }
                 other => other,
-            })
+            }
+        };
+        if let Some(capture) = capture {
+            let (complete, outcome) = match &result {
+                RemotePollResult::Complete(outcome) => (true, outcome),
+                RemotePollResult::IndexPending(p) => (false, &p.authoritative),
+            };
+            let RemotePollOutcome::Polled(report) = outcome else {
+                return Err(state::recovery_required().into());
+            };
+            *continuation.live = capture.settle(
+                self,
+                root,
+                OriginalWrapper {
+                    report: crate::repository::context_retirement::handoff::report_image(report)?,
+                    complete,
+                },
+            )?;
         }
+        Ok(result)
     }
     fn poll_prepare_local_effect(
         &self,
@@ -1875,8 +2649,9 @@ impl RepositoryService {
         root: &Path,
         owner: &super::RemoteReservation,
         point: super::RemoteOperationSafePoint,
+        probe: Option<&CancellationProbe>,
     ) -> Result<Option<RemotePollResult>, RemotePollError> {
-        self.poll_safe_point_with_targets(root, owner, point, None)
+        self.poll_safe_point_with_targets(root, owner, point, None, probe)
     }
     fn poll_safe_point_with_targets(
         &self,
@@ -1884,7 +2659,16 @@ impl RepositoryService {
         owner: &super::RemoteReservation,
         point: super::RemoteOperationSafePoint,
         targets: Option<(&[PollTargetReport], bool)>,
+        probe: Option<&CancellationProbe>,
     ) -> Result<Option<RemotePollResult>, RemotePollError> {
+        // A flag that cannot be read is an error, and is not taken for "no". A
+        // request that cannot be recorded loses nothing: the flag stands, and
+        // the next safe point reads it.
+        if let Some(probe) = probe
+            && probe.asked(self)?
+        {
+            let _ = self.request_synchronization_cancellation(root, owner);
+        }
         let (decision, captured) =
             match self.remote_safe_point_with(root, owner, point, |tx, id, decision| {
                 self.poll_capture_stop(tx, id, owner.operation_id(), decision, targets)
@@ -1939,11 +2723,12 @@ impl RepositoryService {
             },
         ))
     }
-    fn poll_stored_result(
+    pub(in super::super) fn poll_stored_result(
         &self,
         root: &Path,
         op: crate::repository::OperationId,
     ) -> Result<RemotePollResult, RemotePollError> {
+        crate::repository::context_retirement::handoff::recover_unconfirmed(self, root, op)?;
         state::with_transaction(self, root, |tx, id| {
             self.poll_result_in_transaction(tx, id, op, None)
         })?
@@ -1983,14 +2768,10 @@ impl RepositoryService {
             next_eligible_at,
             targets,
             outcome: record.outcome,
+            local_changes: original_targets.is_some_and(|(_, changed)| changed),
         });
-        let pending: bool = tx
-            .query_row(
-                "SELECT refresh_required FROM repositories WHERE id=?1",
-                [id],
-                |r| r.get(0),
-            )
-            .map_err(|_| state::recovery_required())?;
+        let pending =
+            crate::repository::index_behind(tx, id).map_err(|_| state::recovery_required())?;
         // A foreign generation fence may release this owner before it observes
         // the stop. Later index repair cannot rewrite its original handoff.
         let pending = pending
