@@ -7,7 +7,7 @@ priority: 13
 id: 01M840VBMJGV95TW747SAZ4K52
 title: 'Index reads: write the presented-problem rule once, and match transient problems by code'
 type: task
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
