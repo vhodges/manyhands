@@ -6,7 +6,7 @@ priority: 16
 id: 01M9T47MZME0WYWYZYV59Q8NEE
 title: 'factory stop: the dispatcher exits a poll interval late, and a stopped run keeps its ticket'
 type: gap
-status: review_passed
+status: merge_approved
 manyhands_managed: true
 manyhands_kind: ticket
 ---
