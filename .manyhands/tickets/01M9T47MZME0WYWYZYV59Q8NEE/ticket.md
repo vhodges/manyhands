@@ -8,7 +8,7 @@ worker_since: 2026-12-14T16:37:25Z
 id: 01M9T47MZME0WYWYZYV59Q8NEE
 title: 'factory stop: the dispatcher exits a poll interval late, and a stopped run keeps its ticket'
 type: gap
-status: merge_approved
+status: done
 manyhands_managed: true
 manyhands_kind: ticket
 ---
