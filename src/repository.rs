@@ -9195,8 +9195,12 @@ fn read_repository_snapshot(
                 .collect::<Result<Vec<_>, _>>()
         })
         .map_err(|error| snapshot_index_error_source(root, error))?;
-    let item_contexts = read::presents_item_contexts(connection, *repository_id)
+    let presentation = read::Presentation::read(connection, *repository_id)
         .map_err(|error| snapshot_index_error_source(root, error))?;
+    let stored_kinds: BTreeMap<i64, String> = contexts
+        .iter()
+        .map(|(id, kind, ..)| (*id, kind.clone()))
+        .collect();
     let contexts = contexts
         .into_iter()
         .map(|(id, stored_kind, branch, worktree, item_id, head_oid)| {
@@ -9209,7 +9213,7 @@ fn read_repository_snapshot(
             stored_context_fields(kind, branch.as_deref(), item_id.as_ref(), &worktree, root)?;
             Ok((
                 id,
-                read::presents_context(&stored_kind, item_contexts),
+                presentation.presents_context(&stored_kind),
                 DiscoveredContext {
                     kind,
                     branch,
@@ -9330,26 +9334,17 @@ fn read_repository_snapshot(
             }
         }
     }
-    // What the reads present (Table A of the fast-writes design): nothing in
-    // a context they do not present, and of an item the primary holds and
-    // its own worktree's item context holds too, the worktree's copy alone,
-    // without the primary's copy or its comments. Any other item the index
-    // holds twice is not what a store writes.
+    // What the reads present is `read::Presentation`'s rule (Table A of the
+    // fast-writes design). Any other item the index holds twice is not what a
+    // store writes.
     let presented: BTreeSet<&Path> = contexts
         .iter()
         .filter(|(_, presented, _)| *presented)
         .map(|(_, _, context)| context.worktree.as_path())
         .collect();
-    let in_own_worktree: BTreeSet<canonical::ItemId> = contexts
-        .iter()
-        .filter(|(_, presented, context)| {
-            *presented && context.kind == DiscoveryContextKind::Active
-        })
-        .filter_map(|(_, _, context)| context.item_id.clone())
-        .collect();
     items.retain(|item| {
         presented.contains(item.context.as_path())
-            && !(item.context == root && in_own_worktree.contains(&item.id))
+            && !(item.context == root && presentation.hides_primary_item(&item.id.to_string()))
     });
     for item in &items {
         if !item_ids.insert(item.id.clone()) || !insert_comment_ids(&item.comments, &mut item_ids) {
@@ -9385,39 +9380,40 @@ fn read_repository_snapshot(
         .map_err(|error| snapshot_index_error_source(root, error))?;
     let mut presented_problems = Vec::new();
     for (context_id, context, path, code, guidance, observed_at, id) in problems {
-        let stored = context_id.and_then(|context_id| {
-            contexts
-                .iter()
-                .find(|(row, _, _)| *row == context_id)
-                .map(|(_, presented, context)| (*presented, context))
-        });
+        let stored = context_id
+            .map(|context_id| {
+                contexts
+                    .iter()
+                    .find(|(row, _, _)| *row == context_id)
+                    .zip(stored_kinds.get(&context_id))
+                    .map(|((_, _, context), kind)| (kind, context))
+                    .ok_or_else(|| {
+                        snapshot_index_error(root, "stored problem names a context not stored")
+                    })
+            })
+            .transpose()?;
         // Each is presented where `index status` lists it.
         let (context, path) = match stored {
-            Some((_, context)) if context.kind == DiscoveryContextKind::Invalid => {
-                let item = context
-                    .item_id
-                    .as_ref()
-                    .expect("validated invalid context item");
-                (
-                    Some(root_path.to_owned()),
-                    Some(read::invalid_context_problem_path(
-                        &format!(".manyhands/worktrees/{item}"),
-                        path.as_deref(),
-                    )),
-                )
+            Some((kind, stored)) => {
+                match presentation.place_problem(kind, stored.worktree == root, path.as_deref()) {
+                    read::ProblemPlacement::Primary => {
+                        let item = stored
+                            .item_id
+                            .as_ref()
+                            .expect("validated invalid context item");
+                        (
+                            Some(root_path.to_owned()),
+                            Some(read::invalid_context_problem_path(
+                                &format!(".manyhands/worktrees/{item}"),
+                                path.as_deref(),
+                            )),
+                        )
+                    }
+                    read::ProblemPlacement::Hidden => continue,
+                    read::ProblemPlacement::Own => (context, path),
+                }
             }
-            Some((false, _)) => continue,
-            Some((true, stored))
-                if stored.worktree == root
-                    && path.as_deref().is_some_and(|path| {
-                        in_own_worktree
-                            .iter()
-                            .any(|item| read::is_in_item_directories(path, &item.to_string()))
-                    }) =>
-            {
-                continue;
-            }
-            _ => (context, path),
+            None => (context, path),
         };
         presented_problems.push((
             (
@@ -13995,7 +13991,7 @@ fn lifecycle_contexts(item: &canonical::ItemId) -> [ContextKey; 2] {
 /// second is known to follow it. A row still mid-write, or a context stored
 /// with no time, stays owed.
 #[derive(Debug, Default)]
-struct DirtyContexts {
+pub(crate) struct DirtyContexts {
     every: bool,
     contexts: BTreeSet<ContextKey>,
 }
