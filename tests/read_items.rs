@@ -6828,6 +6828,48 @@ fn repo_inspect_lists_the_outstanding_links_show_gives() {
     assert_git_transport_uninitialized();
 }
 
+/// An item file this user may not open degrades only the list: `repo
+/// inspect` still answers, with the list empty and a problem, while `show`
+/// keeps refusing.
+#[cfg(unix)]
+#[test]
+fn repo_inspect_with_an_unreadable_linked_item_file_lists_none_and_says_so() {
+    let (fixture, enabled) = closure_world(Primary::Open, Own::None);
+    let (service, root) = (&enabled.service, &fixture.root);
+    give_link(enabled.data_directory.path(), "ticket", TICKET_A);
+    let file = root.join(ticket_path(TICKET_A));
+    if !permissions_bind_or_skip(
+        "repo_inspect_with_an_unreadable_linked_item_file_lists_none_and_says_so",
+        &file,
+    ) {
+        return;
+    }
+    assert_eq!(outstanding(service, root).len(), 1);
+    {
+        let _unreadable = ModeGuard::set(&file, 0o000);
+        let repo = service.resolve_repository(root).unwrap();
+        assert_eq!(
+            service
+                .show_item(&repo, &item_id(TICKET_A))
+                .unwrap_err()
+                .code(),
+            ResultCode::RepositoryInaccessible
+        );
+        let inspected = service.inspect_repository(root).unwrap();
+        assert!(inspected.registered);
+        assert!(inspected.pull_requests.is_empty());
+        let codes: Vec<_> = inspected
+            .configuration
+            .problems
+            .iter()
+            .map(|problem| problem.code)
+            .collect();
+        assert_eq!(codes, [ProblemCode::PullRequestsUnreadable]);
+    }
+    assert_eq!(outstanding(service, root).len(), 1);
+    assert_git_transport_uninitialized();
+}
+
 // ---------------------------------------------------------------------
 // When an item reached the primary, and what a closed ticket's link is.
 // ---------------------------------------------------------------------

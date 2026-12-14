@@ -527,7 +527,9 @@ impl RepositoryService {
                     Err(error)
                         if matches!(
                             error.code(),
-                            ResultCode::RecoveryRequired | ResultCode::InternalError
+                            ResultCode::RecoveryRequired
+                                | ResultCode::InternalError
+                                | ResultCode::RepositoryInaccessible
                         ) =>
                     {
                         configuration.problems.push(ProblemDto {
