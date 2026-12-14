@@ -1,7 +1,7 @@
 //! Repository administration reads: the registrations, one repository's
 //! inspection, its commit identity and its remotes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use git2::{Config, ConfigLevel, Repository};
 use time::OffsetDateTime;
@@ -11,6 +11,7 @@ use super::{
     IdentityDto, IdentitySource, InitialsSource, ProblemDto, ReadError, RemoteDto, RemoteListDto,
     RepositoryInspectionDto, RepositoryListDto, RepositorySummaryDto, ResolvedRepository,
     index_state,
+    items::outstanding_pull_requests,
     pending_setup::{checkout_primary, index_shows_complete, read_setup_or_problem},
     resolve::{at_root, open_exactly, selected_repository},
     status::index_problems,
@@ -513,6 +514,34 @@ impl RepositoryService {
                     target_id: None,
                 }));
         }
+        // The links this clone gave that are still outstanding, read as
+        // `show` reads them. Like the operations, a failure leaves the list
+        // empty with a problem, and a busy or unavailable index is refused.
+        let pull_requests = match registration {
+            Some(registration) => {
+                let repo = ResolvedRepository::registered(registration, PathBuf::from(&root));
+                match self.read_session(RepositoryOperation::Read, |connection| {
+                    outstanding_pull_requests(connection, &repo)
+                }) {
+                    Ok(pull_requests) => pull_requests,
+                    Err(error)
+                        if matches!(
+                            error.code(),
+                            ResultCode::RecoveryRequired | ResultCode::InternalError
+                        ) =>
+                    {
+                        configuration.problems.push(ProblemDto {
+                            code: ProblemCode::PullRequestsUnreadable,
+                            path: None,
+                            target_id: None,
+                        });
+                        Vec::new()
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            None => Vec::new(),
+        };
         // The registry's own setting, which only a registration has.
         let publication = if registered {
             self.registration_publication(Path::new(&root))?
@@ -537,6 +566,7 @@ impl RepositoryService {
             configuration,
             setup,
             operations,
+            pull_requests,
             publication,
         })
     }

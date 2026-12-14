@@ -59,14 +59,15 @@ pub use dto::{
     InitialsSource, ItemContextDto, ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, KeyDto,
     KeyListDto, KeyOwnership, KeyPrivateSourceState, KeyPublicMetadataState, MetadataConditionDto,
     NewIdDto, OperationAction, OperationAttributionDto, OperationDto, OperationFamily,
-    OperationListDto, OperationNextAction, OperationOwner, PathObservationDto, PlanBatchDto,
-    PlanDto, PollingOutcome, PollingStatusDto, ProblemDto, PublicKeyDto, PullRequestDto,
-    QueueListDto, QueueRepositoryDto, QueueShowDto, QueueSummaryDto, QueueTicketDto, ReadinessDto,
-    ReadinessReasonCode, ReadinessReasonDto, ReadinessState, RelationshipCheckDto,
-    RelationshipRejectionDto, RemoteDto, RemoteListDto, RepositoryInspectionDto, RepositoryListDto,
-    RepositorySetupDto, RepositorySummaryDto, TakeAlternativeDto, TicketFieldsDto,
-    UnplannableReasonCode, UnplannableReasonDto, UnplannableTicketDto, UnreadableRegistrationDto,
-    WorkflowActionDto, WorkflowQueueDto, WorkflowSummaryDto,
+    OperationListDto, OperationNextAction, OperationOwner, OutstandingPullRequestDto,
+    PathObservationDto, PlanBatchDto, PlanDto, PollingOutcome, PollingStatusDto, ProblemDto,
+    PublicKeyDto, PullRequestDto, QueueListDto, QueueRepositoryDto, QueueShowDto, QueueSummaryDto,
+    QueueTicketDto, ReadinessDto, ReadinessReasonCode, ReadinessReasonDto, ReadinessState,
+    RelationshipCheckDto, RelationshipRejectionDto, RemoteDto, RemoteListDto,
+    RepositoryInspectionDto, RepositoryListDto, RepositorySetupDto, RepositorySummaryDto,
+    TakeAlternativeDto, TicketFieldsDto, UnplannableReasonCode, UnplannableReasonDto,
+    UnplannableTicketDto, UnreadableRegistrationDto, WorkflowActionDto, WorkflowQueueDto,
+    WorkflowSummaryDto,
 };
 pub use factory::DefinitionTip;
 pub use items::{
