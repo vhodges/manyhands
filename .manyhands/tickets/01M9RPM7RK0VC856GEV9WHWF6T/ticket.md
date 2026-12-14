@@ -8,7 +8,7 @@ worker_since: 2026-12-14T14:07:27Z
 id: 01M9RPM7RK0VC856GEV9WHWF6T
 title: Run the fast test tier inside a factory worker and report
 type: task
-status: review_ready
+status: review_passed
 manyhands_managed: true
 manyhands_kind: ticket
 ---
