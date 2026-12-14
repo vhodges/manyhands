@@ -3,7 +3,7 @@ slug: vh-rfhsq
 id: 01M6K07CR7HHXMXVDCSW0049NS
 title: 'Local-only lifecycle runs print progress: connecting'
 type: defect
-status: open
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
