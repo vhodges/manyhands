@@ -274,7 +274,14 @@ This section names those checks and does not repeat them.
    stop. Do not guess past it.
 5. Write the test first and commit as you go.
 6. When the work is done, run your checks, add a comment with their commands
-   and results, and set `review_ready`.
+   and results, and set `review_ready`. Your checks are the static gates across
+   the whole tree and only the tests relevant to your change, selected by exact
+   name or module filter, plus the SSH targets the Development table selects by
+   path. Never start the whole fast tier or a whole SSH target between steps or
+   to "make sure": the fast tier is not yours to run, and in earlier runs it
+   used up half a run and finished nothing. Run any long command in the
+   foreground with a timeout, never in the background: a background command
+   that outlives the run is killed with nothing to show.
 7. If the checks would outlast the run (AGENTS.md's SSH targets alone take
    about 1 h 36 min here), commit, say so in a comment and stay
    `implementing`. The next run continues.
