@@ -45,6 +45,7 @@ The file's name is the agent's name, matching `^[a-z][a-z0-9-]{0,63}$`. Front ma
 | `harness` | Required: `claude`, `codex`, `opencode` or the name of a `[harness.<name>]` table in `factory.toml`. |
 | `model` | The model the harness is asked for; leave it out for the harness's own default. |
 | `may_set` | The statuses the agent may move a ticket to, from the status it had when the run began. Absent or empty means none. Each is in `statuses` and not reserved. |
+| `take_status` | Optional. The status the dispatcher sets, in the same commit as the worker record, when it takes a ticket for this agent, so that a ticket being worked reads that status from outside while the run is on. It must be in `statuses`, not reserved (so never the approval status) and in the agent's `may_set`. Absent means a take leaves the status. A take never moves a ticket off the approval status or another reserved one, whatever the key says. `agent save` keeps the key but does not set it: edit the file. A build that does not know the key refuses the agent file as `unknown_key`. |
 | `take` | Required: a non-empty list of alternatives. A ticket is taken when it matches any one alternative, and an alternative matches when every condition in it holds. |
 
 A condition that takes a list means "any of". The conditions:
@@ -140,7 +141,7 @@ manyhands-cli --json --non-interactive queue save --repo <repo-root> --input que
 ```
 
 - Each write commits exactly one file to the primary branch and publishes nothing; `repo sync` publishes. It needs the primary branch checked out and its own file unchanged in the working tree; uncommitted changes to other paths neither block it nor enter its commit. `--prepare` and `--confirm` answer `not_confirmable`: there is no preview.
-- An agent file is written whole, in the key order `harness`, `model`, `may_set`, `take`, then the body, so comments in its front matter do not survive an `agent save`. `queue add` and `queue save` edit only that queue's `[[queue]]` table and keep every other byte of `workflow.toml`.
+- An agent file is written whole, in the key order `harness`, `model`, `may_set`, `take_status`, `take`, then the body, so comments in its front matter do not survive an `agent save`. `queue add` and `queue save` edit only that queue's `[[queue]]` table and keep every other byte of `workflow.toml`.
 - `queue add` and `queue save` need a `workflow.toml` at the primary: `queue add` answers `path_not_found` until one exists. No command writes the rest of the workflow (`statuses`, `approval`, `reserved_statuses`, `reserved_fields`, `serves`, `[actions]`) or a first `workflow.toml`: the person writes and commits it, and `repo sync` publishes it.
 - A write in a pull-request repository answers `pull_request_mode`. Read verbs work there.
 - The answer's `data` is a `definition_write`: `path`, `name`, `change` (`added` or `changed`), the file's `digest` and `approval`, which says what the write did about approval, below.

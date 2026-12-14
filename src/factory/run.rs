@@ -55,6 +55,7 @@ use super::dispatcher::{EventKind, Publisher, StopReason, is_key_code};
 use super::rails;
 use super::records::stamp;
 use super::setup::CloneFacts;
+use super::{AgentDefinition, WorkerFolders, Workflow, setup::clone_state};
 use super::{
     Candidate, ChoiceState, DISPATCHER_NAME, FACTORY_EMAIL, FactoryConfig, FactoryIdentity,
     FactoryLock, FactoryStore, HomePlan, ObserveError, OwedKind, PromptValues, RepositoryUrl,
@@ -62,7 +63,6 @@ use super::{
     StoreChoiceState, TakeAlternative, TicketChange, TicketPark, WorkerHost, WorkerRun,
     prepare_folders, record_fetch, write_pack_in,
 };
-use super::{AgentDefinition, WorkerFolders, Workflow, setup::clone_state};
 use crate::canonical::{
     self, CanonicalItem, FIELD_KEYS, ItemId, RELATIONSHIP_KEYS, Ticket,
     fields::{TicketFields, ticket_fields},
@@ -728,11 +728,7 @@ fn write_record(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut R
             run.run,
             OwedKind::WorkerRecord,
             &operation.to_string(),
-            &worker_record_arguments(
-                &run.ticket,
-                Some((&run.worker, since)),
-                status.as_deref(),
-            ),
+            &worker_record_arguments(&run.ticket, Some((&run.worker, since)), status.as_deref()),
         ),
     ) else {
         return Recorded::Waits;
@@ -767,6 +763,7 @@ pub(super) fn take_status(
 }
 
 /// Sends an owed `worker_record` with its record, or with none to remove it.
+#[allow(clippy::too_many_arguments)] // The record and the take's status travel together.
 fn send_record(
     env: &RunEnv<'_>,
     run: &RunProgress,

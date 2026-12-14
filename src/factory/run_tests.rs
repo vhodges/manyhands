@@ -1968,7 +1968,11 @@ fn writes_before_syncs(checks: &mut Checks) {
             grace,
             super::OwedKind::WorkerRecord,
             &OperationId::new().to_string(),
-            &run::worker_record_arguments(&second, Some(("Grace", OffsetDateTime::now_utc())), None),
+            &run::worker_record_arguments(
+                &second,
+                Some(("Grace", OffsetDateTime::now_utc())),
+                None,
+            ),
         )
         .unwrap();
     let seen = Rc::new(RefCell::new(None));

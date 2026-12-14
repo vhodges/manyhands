@@ -859,13 +859,10 @@ fn an_agent_body_is_what_follows_its_front_matter() {
 /// is not reserved; an agent without it keeps today's behaviour.
 #[test]
 fn a_take_status_is_a_status_the_agent_may_set() {
-    let with = |lines: &str| {
-        file(&format!(
-            "harness: claude\n{lines}take:\n  - queue: [q]\n"
-        ))
-    };
+    let with = |lines: &str| file(&format!("harness: claude\n{lines}take:\n  - queue: [q]\n"));
     let may = "may_set: [implementing, waiting]\n";
-    let cases: [(&str, String, Option<(&str, &str)>); 6] = [
+    type Case<'a> = (&'a str, String, Option<(&'a str, &'a str)>);
+    let cases: [Case; 6] = [
         ("none", with(may), None),
         (
             "may set",
@@ -884,7 +881,7 @@ fn a_take_status_is_a_status_the_agent_may_set() {
         ),
         (
             "approval",
-            with(&format!("may_set: [merge_approved]\ntake_status: merge_approved\n")),
+            with("may_set: [merge_approved]\ntake_status: merge_approved\n"),
             Some(("reserved_status", "take_status")),
         ),
         (
