@@ -279,9 +279,19 @@ This section names those checks and does not repeat them.
    name or module filter, plus the SSH targets the Development table selects by
    path. Never start the whole fast tier or a whole SSH target between steps or
    to "make sure": the fast tier is not yours to run, and in earlier runs it
-   used up half a run and finished nothing. Run any long command in the
-   foreground with a timeout, never in the background: a background command
-   that outlives the run is killed with nothing to show.
+   used up half a run and finished nothing. Never end your turn while a
+   command runs: in factory mode the run ends with the turn, and a background
+   command that outlives the run is killed with nothing to show.
+   - A command that fits under the harness's foreground limit (Claude Code's
+     `BASH_MAX_TIMEOUT_MS`, 10 minutes unless the factory raises it) runs in
+     the foreground with a timeout under that limit.
+   - A command that may outlast the limit runs in the background with its
+     output in a log file and its exit status written to a file when it ends,
+     for example `(cmd > run.log 2>&1; echo $? > run.exit) &`. Keep both files
+     outside the tree. Then wait in the foreground with repeated waits, each
+     shorter than the limit, such as an until-loop on `run.exit` with a
+     timeout under the limit. After each wait, read the log's tail and wait
+     again until the status file exists. Do not end the turn between waits.
 7. If the checks would outlast the run (AGENTS.md's SSH targets alone take
    about 1 h 36 min here), commit, say so in a comment and stay
    `implementing`. The next run continues.
