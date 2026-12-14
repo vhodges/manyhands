@@ -4,7 +4,7 @@
 use super::{ContextRetirementReport, RetirementRemoval, record, request_scope::RequestFence};
 use crate::repository::{
     self, OperationId, RefreshOutcome, RepositoryError, RepositoryOperation, RepositoryService,
-    mutation, recovery, remote::state,
+    discovery::ContextKey, mark_registered_contexts_dirty, mutation, recovery, remote::state,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use state::recovery_required;
@@ -320,11 +320,18 @@ pub(crate) fn begin(
         // that tombstone until refresh makes the abandon request's real claim;
         // relabeling it here would falsely require a spend at the fenced epoch.
         tx.execute("UPDATE operation_records SET state=CASE WHEN state='index_invalidated' THEN state ELSE 'authoritative_observed' END,completed_step='context_retirement_preserved' WHERE id=?1",[row.id]).map_err(|_|recovery_required())?;
-        tx.execute(
-            "UPDATE repositories SET refresh_required=1 WHERE id=?1",
-            [id],
-        )
-        .map_err(|_| recovery_required())?;
+        // What the retirement changed before it was abandoned is its own
+        // context's.
+        let item_id: String = tx
+            .query_row(
+                "SELECT item_id FROM context_retirement_records WHERE operation_ulid=?1",
+                [operation.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(|_| recovery_required())?;
+        let item_id = item_id.parse().map_err(|_| recovery_required())?;
+        mark_registered_contexts_dirty(tx, id, &[ContextKey::Item(item_id)])
+            .map_err(|_| recovery_required())?;
         record::audit_connection(tx)
     })?;
     drop(lease);
@@ -340,6 +347,9 @@ pub(crate) fn refresh(
     let (git, root) =
         repository::canonical_repository_root(root, RepositoryOperation::AbandonOperation)?;
     let fence = RequestFence::preserving(request, operation)?;
+    // The claim takes the row over: it records this process as the row's
+    // holder, read before the registry transaction begins.
+    let holder = recovery::Holder::this_process();
     let (id, claim) = state::with_transaction(service, &root, |tx, id| {
         record::audit_connection(tx)?;
         accepted(
@@ -368,7 +378,7 @@ pub(crate) fn refresh(
             return Ok((id, None));
         }
         let next = epoch.checked_add(1).ok_or_else(recovery_required)?;
-        if tx.execute("UPDATE operation_records SET state='indexing',index_owner_epoch=?2,observed_at=?3 WHERE id=?1 AND state IN ('authoritative_observed','indexing','failed','observed','persisted','retry','index_invalidated') AND index_owner_epoch=?4",params![local,next,service.clock.now().unix_timestamp(),epoch]).map_err(|_|recovery_required())?!=1{return Err(recovery_required());}
+        if tx.execute("UPDATE operation_records SET state='indexing',index_owner_epoch=?2,observed_at=?3,host=?5,pid=?6 WHERE id=?1 AND state IN ('authoritative_observed','indexing','failed','observed','persisted','retry','index_invalidated') AND index_owner_epoch=?4",params![local,next,service.clock.now().unix_timestamp(),epoch,holder.host,holder.pid]).map_err(|_|recovery_required())?!=1{return Err(recovery_required());}
         tx.execute(
             "INSERT INTO context_retirement_preservation_claims VALUES(?1,?2,?3)",
             params![operation.to_string(), request.attempt, next],
@@ -393,7 +403,7 @@ pub(crate) fn refresh(
         service.take_index_owner_heartbeat_hook(),
     );
     service.run_refresh_claim_hook();
-    let result = service.refresh_repository_claimed(&git, root.clone(), id, owner.clone());
+    let result = service.index_retirement(&git, root.clone(), id, owner.clone());
     drop(heartbeat);
     match result {
         Ok(result) => Ok(result),

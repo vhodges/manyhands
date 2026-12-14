@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use manyhands::{
     repository::{
         AuthoringKind, ContextMutationDto, ContextPrepareIntent, ItemDtoKind, MutationDataDto,
-        RelationshipWrite,
+        RelationshipWrite, TicketFieldsWrite,
     },
     results::{CheckpointEffect, Effects, Envelope, Outcome, ResultCode, Scope},
 };
@@ -107,6 +107,7 @@ fn writes() -> [Intent; 2] {
             body: String::new(),
             deps: RelationshipWrite::Unchanged,
             parent: RelationshipWrite::Unchanged,
+            fields: TicketFieldsWrite::default(),
             observation: "observed".to_owned(),
         },
         Intent::TicketCreate {
@@ -120,6 +121,7 @@ fn writes() -> [Intent; 2] {
             body: String::new(),
             deps: Vec::new(),
             parent: None,
+            fields: TicketFieldsWrite::default(),
         },
     ]
 }

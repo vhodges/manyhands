@@ -12,7 +12,9 @@ use gpui_kit::{
 };
 use manyhands::results::Outcome;
 
-use super::{Control, attention_text, dock_toggle_name, menu, panel_toggle_name, plan};
+use super::{
+    Control, FooterStatus, attention_text, dock_toggle_name, menu, panel_toggle_name, plan,
+};
 use crate::desktop::{
     keys::{DockPanel, OpenDockMenu},
     model::{
@@ -23,6 +25,8 @@ use crate::desktop::{
     view::{harness::Shell, settings::Shown, workspace::Region},
 };
 
+mod status;
+mod status_table;
 pub(in crate::desktop::view) mod support;
 
 use PanelKind::{Activity, Documents, Repositories, Tickets};
@@ -188,7 +192,7 @@ fn a_secondary_click_opens_the_dock_menu_with_its_side_checked(cx: &mut TestAppC
     assert_eq!(after.side_of(Activity), Some(Side::Right));
     assert!(after.is_displayed(Activity));
     assert!(shell.present(Region::Operations.id(), cx));
-    let footer = plan(&after, 0);
+    let footer = plan(&after, &FooterStatus::default());
     assert_eq!(
         footer.right[0],
         [
@@ -269,10 +273,12 @@ fn a_secondary_click_opens_the_dock_menu_with_its_side_checked(cx: &mut TestAppC
     );
 }
 
-/// Needs attention is hidden at 0, says how many, and leads to Activity,
-/// revealing it first (P20).
+/// Needs attention is hidden at 0, says how many, and opens the popover,
+/// not Activity: a press toggles it, Activity stays hidden, and the popover
+/// lists the one row that needs attention (E1, P22; `the_popover_works_with_
+/// activity_hidden` is P24).
 #[gpui_kit::test]
-fn needs_attention_counts_and_leads_to_activity(cx: &mut TestAppContext) {
+fn needs_attention_counts_and_opens_the_popover(cx: &mut TestAppContext) {
     let shell = Shell::open(Fixture::new(), cx);
     let attention = Control::Attention;
     assert_eq!(read(&shell, attention, cx), None, "hidden at 0");
@@ -285,18 +291,39 @@ fn needs_attention_counts_and_leads_to_activity(cx: &mut TestAppContext) {
     // A request that did not go wrong awaits nothing.
     finish(&shell, 2, Outcome::Success, cx);
     finish(&shell, 3, Outcome::Blocked, cx);
+    // Two failed requests of one subject count once, as the newer (N2); the
+    // plural text is `attention_text`'s own test.
     assert_eq!(
         read(&shell, attention, cx),
-        Some(("2 need attention".to_owned(), None))
+        Some(("1 needs attention".to_owned(), None))
     );
 
+    // A press opens the popover over the one row, and leaves Activity where
+    // it was: hidden.
     shell.click(Control::Panel(Activity).id(), cx);
     assert!(!shell.present(Region::Operations.id(), cx));
     shell.click(attention.id(), cx);
-    assert!(layout(&shell, cx).is_displayed(Activity));
     assert!(
-        focused(&shell, Region::Operations.id(), cx),
-        "Activity has focus"
+        shell
+            .workspace
+            .read_with(cx, |workspace, _| workspace.attention_popover_open()),
+        "a press opens the popover"
+    );
+    assert!(shell.present("needs-attention-popover", cx), "and draws it");
+    assert!(shell.present(("needs-attention-row", 0usize), cx));
+    assert!(
+        !shell.present(("needs-attention-row", 1usize), cx),
+        "one row: the failed request"
+    );
+    assert!(
+        !layout(&shell, cx).is_displayed(Activity),
+        "Activity is still hidden"
+    );
+    assert!(!shell.present(Region::Operations.id(), cx));
+    shell.click(attention.id(), cx);
+    assert!(
+        !shell.present("needs-attention-popover", cx),
+        "a second press closes it"
     );
 }
 
@@ -318,6 +345,10 @@ fn settings_opens_the_settings_page(cx: &mut TestAppContext) {
     assert_eq!(
         shown(&shell, cx),
         Shown::Settings(SettingsPage::Repositories)
+    );
+    assert!(
+        shell.holds_focus(("settings-page", 0usize), cx),
+        "W-2 lands on the page's entry (Part D)"
     );
 }
 
@@ -346,16 +377,20 @@ fn footer_controls_do_nothing_behind_a_dialog(cx: &mut TestAppContext) {
             if !sheet {
                 shell.click(control.id(), cx);
             }
-            shell.frame(cx, |window, cx| {
+            // The popover, read in the update of the press, before a draw
+            // drops it: a press behind the modal opened none.
+            let popover = shell.frame(cx, |window, cx| {
                 shell.workspace.update(cx, |workspace, cx| {
                     workspace.press(control, window, cx);
                     if let Control::Panel(kind) = control {
                         let at = gpui_kit::point(gpui_kit::px(10.), gpui_kit::px(10.));
                         workspace.open_dock_menu(kind, menu::Placement::Pointer(at), window, cx);
                     }
+                    workspace.attention_popover_open()
                 })
             });
             shell.run(cx);
+            assert!(!popover, "{control:?}, sheet {sheet}: no popover");
             assert_eq!(layout(&shell, cx), before, "{control:?}, sheet {sheet}");
         }
         // The actions, from where the modal holds focus: the menu key and a
@@ -442,7 +477,7 @@ fn toggle_names_follow_their_state(_cx: &mut TestAppContext) {
     assert_eq!(attention_text(2).as_deref(), Some("2 need attention"));
     assert_eq!(attention_text(30).as_deref(), Some("30 need attention"));
     // The default layout: the footer's groups (`02`, "Footer").
-    let default = plan(&Layout::default(), 0);
+    let default = plan(&Layout::default(), &FooterStatus::default());
     assert_eq!(
         default.left,
         [
@@ -461,5 +496,27 @@ fn toggle_names_follow_their_state(_cx: &mut TestAppContext) {
             vec![Control::Settings]
         ]
     );
-    assert_eq!(plan(&Layout::default(), 3).right[0], [Control::Attention]);
+    let three = FooterStatus {
+        attention: 3,
+        ..FooterStatus::default()
+    };
+    assert_eq!(
+        plan(&Layout::default(), &three).right[0],
+        [Control::Attention]
+    );
+}
+
+/// The footer's two status items, Update check and To share (Part G): their
+/// texts, names and choices as pure functions (one table), then in a window
+/// with polling on: Tab reaches both, Enter on To share chooses the next
+/// repository with work each time and focus stays, the only repository with
+/// work being chosen reads nothing and changes nothing, a hidden Repositories
+/// panel stays hidden, a modal refuses both, a share that empties the count
+/// moves focus on, two folders of the same name are told apart, a save
+/// before any check counts, and Update check opens Settings (P12, P15, P25,
+/// P37, P41, P44, R-38, R-39).
+#[gpui_kit::test]
+async fn status_items_say_and_choose(cx: &mut TestAppContext) {
+    status_table::table();
+    status::journey(cx).await;
 }

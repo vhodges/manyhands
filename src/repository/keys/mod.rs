@@ -6,6 +6,7 @@ mod deletion;
 pub use deletion::GeneratedKeyDeletionReview;
 mod generation;
 mod inspection;
+pub(crate) use inspection::source_may_need_passphrase;
 mod registry;
 pub mod session;
 pub use session::{
@@ -82,6 +83,22 @@ pub enum PublicKeyMetadataState {
     NotProvided,
     FingerprintAvailable,
     Unavailable,
+}
+
+/// Whether the selected key can be used without a prompt, as
+/// `RepositoryService::selected_key_readiness` judges it now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyReadiness {
+    /// No key is selected.
+    NoneSelected,
+    /// The selected key's file is not a file now.
+    Unreadable,
+    /// No passphrase: an OpenSSH key whose cipher is none.
+    Unattended,
+    /// The agent of the service's agent socket holds it.
+    HeldByAgent,
+    /// It may have a passphrase and no agent holds it.
+    NeedsPassphrase,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
