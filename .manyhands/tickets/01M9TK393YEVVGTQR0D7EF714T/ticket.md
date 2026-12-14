@@ -3,8 +3,6 @@ slug: vh-w4cqb
 assignee: Vince Hodges <vince@imbas.ca>
 queue: implementation
 priority: 21
-worker: Hopper <noreply@manyhands.invalid>
-worker_since: 2026-12-14T16:43:02Z
 id: 01M9TK393YEVVGTQR0D7EF714T
 title: 'Show that a factory ticket is being worked: it reads open until the run ends'
 type: gap
