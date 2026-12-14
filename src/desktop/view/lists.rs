@@ -85,7 +85,7 @@ impl Workspace {
         let drafts = self.services().drafts().clone();
         let unsaved: Unsaved = Rc::new(move |id, cx| {
             let held = drafts.read(cx).held_by(&repo, ItemDtoKind::Document, id);
-            row_markers(held, false, false, ClosureFilter::Open).unsaved
+            row_markers(held, false, None, ClosureFilter::Open).unsaved
         });
         let focus = self.region_focus(Region::Documents);
         pane.child(state).child(self.documents_pane().render(

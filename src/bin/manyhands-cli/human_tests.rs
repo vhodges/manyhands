@@ -19,6 +19,8 @@ fn configuration() -> ConfigurationDto {
         primary_branch: Some("main".into()),
         publication_remote: Some("origin".into()),
         problems: vec![],
+        integration: Some("direct".into()),
+        forge: None,
     }
 }
 
@@ -48,11 +50,14 @@ fn content_item() -> ItemDto {
         status: None,
         project: None,
         team: None,
+        fields: TicketFieldsDto::default(),
         closure: None,
         slug: None,
         parent: None,
         deps: vec![],
         readiness: None,
+        pull_request: None,
+        merged_at: None,
         unknown_metadata: serde_json::Map::new(),
         body: Some("\nRequested\t正文\r\n\u{1b}body without final newline".into()),
         source: Some("SOURCE_NOT_BODY".into()),
@@ -88,6 +93,8 @@ fn relationship_ticket() -> ItemDto {
             state: ClosureState::Open,
             closed_at: None,
             closed_by: None,
+            merged_at: None,
+            publication: None,
         }),
         readiness: Some(ReadinessDto {
             state: ReadinessState::Blocked,
@@ -315,6 +322,8 @@ fn content_item_lists_keep_one_line_per_entry_and_mark_lifecycle_and_nonconformi
         state: ClosureState::Closed,
         closed_at: Some("2026-10-19T12:00:00Z".into()),
         closed_by: Some("Ada\nLovelace".into()),
+        merged_at: None,
+        publication: None,
     });
     let data = ItemListDto {
         items: vec![document, ticket, nonconforming_item()],
@@ -334,6 +343,187 @@ fn content_item_lists_keep_one_line_per_entry_and_mark_lifecycle_and_nonconformi
 }
 
 #[test]
+fn ticket_show_prints_the_fields_after_team() {
+    let lines = |item: &ItemDto| -> Vec<String> {
+        item_show(item)
+            .stdout
+            .lines()
+            .skip_while(|line| !line.starts_with("Team:"))
+            .take_while(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut ticket = content_item();
+    ticket.kind = ItemDtoKind::Ticket;
+    ticket.team = Some("core".into());
+    ticket
+        .unknown_metadata
+        .insert("a".into(), serde_json::json!(1));
+
+    // All five set: in order, right after `Team:`, before `Metadata:`.
+    ticket.fields = TicketFieldsDto {
+        queue: Some("implementation".into()),
+        priority: Some(2),
+        assignee: Some("Ada Lovelace <ada@example.com>".into()),
+        worker: Some("impl-1 <noreply@manyhands.invalid>".into()),
+        worker_since: Some("2026-12-04T09:30:00Z".into()),
+    };
+    assert_eq!(
+        lines(&ticket)[..7],
+        [
+            "Team: core",
+            "Queue: implementation",
+            "Priority: 2",
+            "Assignee: Ada Lovelace <ada@example.com>",
+            "Worker: impl-1 <noreply@manyhands.invalid>",
+            "Worker since: 2026-12-04T09:30:00Z",
+            "Metadata: a = 1",
+        ]
+    );
+
+    // None set: dashes, and no worker lines.
+    ticket.fields = TicketFieldsDto::default();
+    assert_eq!(
+        lines(&ticket)[..5],
+        [
+            "Team: core",
+            "Queue: -",
+            "Priority: -",
+            "Assignee: -",
+            "Metadata: a = 1",
+        ]
+    );
+    assert!(!item_show(&ticket).stdout.contains("Worker"));
+
+    // A control character in a field is escaped as `field` escapes it.
+    ticket.fields.queue = Some("impl\nforged\u{1b}".into());
+    assert_eq!(lines(&ticket)[1], "Queue: impl\\nforged\\u{1b}");
+
+    // A document prints none of the five lines.
+    let mut document = content_item();
+    document.fields = TicketFieldsDto {
+        queue: Some("implementation".into()),
+        priority: Some(2),
+        assignee: Some("Ada".into()),
+        worker: Some("impl-1".into()),
+        worker_since: Some("2026-12-04T09:30:00Z".into()),
+    };
+    let stdout = item_show(&document).stdout;
+    for label in [
+        "Queue:",
+        "Priority:",
+        "Assignee:",
+        "Worker:",
+        "Worker since:",
+    ] {
+        assert!(!stdout.contains(label), "{label}");
+    }
+}
+
+#[test]
+fn show_names_the_publication_and_the_pull_request_link_when_it_has_them() {
+    let mut item = content_item();
+    item.kind = ItemDtoKind::Ticket;
+    item.closure = Some(ClosureDto {
+        state: ClosureState::Closing,
+        closed_at: Some("2026-10-19T12:00:00Z".into()),
+        closed_by: Some("Ada".into()),
+        merged_at: None,
+        publication: Some(ClosurePublication::Pending),
+    });
+    let link = |url: Option<&str>| PullRequestDto {
+        source: "manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FD0".into(),
+        target: "main".into(),
+        forge: Some("github".into()),
+        url: url.map(str::to_owned),
+    };
+    let lines = |item: &ItemDto| -> Vec<String> {
+        item_show(item)
+            .stdout
+            .lines()
+            .map(str::to_owned)
+            .take_while(|line| !line.is_empty())
+            .collect()
+    };
+    assert!(lines(&item).contains(&"Publication: pending".to_owned()));
+    assert!(
+        !lines(&item)
+            .iter()
+            .any(|line| line.contains("pull request"))
+    );
+
+    item.pull_request = Some(link(Some("https://github.com/o/r/pull/new/b")));
+    assert!(lines(&item).contains(&"pull request: https://github.com/o/r/pull/new/b".to_owned()));
+    item.pull_request = Some(link(None));
+    assert!(
+        lines(&item).contains(
+            &"open a pull request from manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FD0 into main"
+                .to_owned()
+        )
+    );
+    item.closure = Some(ClosureDto {
+        publication: None,
+        ..item.closure.unwrap()
+    });
+    assert!(
+        !lines(&item)
+            .iter()
+            .any(|line| line.starts_with("Publication"))
+    );
+}
+
+#[test]
+fn show_prints_merged_at_after_the_closure_lines_or_the_title_when_it_is_set() {
+    let lines = |item: &ItemDto| -> Vec<String> {
+        item_show(item)
+            .stdout
+            .lines()
+            .map(str::to_owned)
+            .take_while(|line| !line.is_empty())
+            .collect()
+    };
+    let after = |lines: &[String], previous: &str| -> Option<String> {
+        let at = lines.iter().position(|line| line.starts_with(previous))?;
+        lines.get(at + 1).cloned()
+    };
+
+    // A ticket: after the closure lines, only when its closure has a time.
+    let mut ticket = content_item();
+    ticket.kind = ItemDtoKind::Ticket;
+    ticket.closure = Some(ClosureDto {
+        state: ClosureState::Closed,
+        closed_at: Some("2026-10-19T12:00:00Z".into()),
+        closed_by: Some("Ada".into()),
+        merged_at: Some("2026-10-20T09:30:00Z".into()),
+        publication: None,
+    });
+    assert_eq!(
+        after(&lines(&ticket), "Closed by:").as_deref(),
+        Some("Merged at: 2026-10-20T09:30:00Z")
+    );
+    ticket.closure.as_mut().unwrap().merged_at = None;
+    assert!(
+        !lines(&ticket)
+            .iter()
+            .any(|line| line.starts_with("Merged at"))
+    );
+
+    // A document: after the title, and not for one without a time.
+    let mut document = content_item();
+    document.merged_at = Some("2026-10-20T09:30:00Z".into());
+    assert_eq!(
+        after(&lines(&document), "Title:").as_deref(),
+        Some("Merged at: 2026-10-20T09:30:00Z")
+    );
+    document.merged_at = None;
+    assert!(
+        !lines(&document)
+            .iter()
+            .any(|line| line.starts_with("Merged at"))
+    );
+}
+
+#[test]
 fn content_show_escapes_metadata_but_preserves_requested_body_bytes() {
     let mut item = content_item();
     item.kind = ItemDtoKind::Ticket;
@@ -345,10 +535,30 @@ fn content_show_escapes_metadata_but_preserves_requested_body_bytes() {
         state: ClosureState::Closed,
         closed_at: Some("2026-10-19T12:00:00Z".into()),
         closed_by: Some("Ada\nLovelace".into()),
+        merged_at: None,
+        publication: None,
     });
+    // Inserted out of byte order: the lines must come out sorted (P-3).
+    item.unknown_metadata
+        .insert("b".into(), serde_json::json!([1, "x"]));
+    item.unknown_metadata
+        .insert("a\u{9b}".into(), serde_json::json!("\u{9b}31m"));
     let output = item_show(&item);
     let (metadata, body) = output.stdout.split_once("\n\n").unwrap();
     assert_eq!(body, item.body.as_deref().unwrap());
+    let after_team: Vec<_> = metadata
+        .lines()
+        .skip_while(|line| !line.starts_with("Assignee:"))
+        .skip(1)
+        .take(2)
+        .collect();
+    assert_eq!(
+        after_team,
+        [
+            "Metadata: a\\u{9b} = \"\\u{9b}31m\"",
+            "Metadata: b = [1,\"x\"]"
+        ]
+    );
     for expected in [
         "ID: 01ARZ3NDEKTSV4RRFFQ69G5FD0",
         "Slug: mh-vh-k9x2b",
@@ -469,6 +679,45 @@ fn content_comment_list_indents_each_depth_and_never_prints_bodies() {
 }
 
 #[test]
+fn content_comment_list_caps_indentation_and_shows_deeper_levels_as_numbers() {
+    let comment = CommentDto {
+        id: Some("01ARZ3NDEKTSV4RRFFQ69G5FE0".into()),
+        item_id: "01ARZ3NDEKTSV4RRFFQ69G5FC0".into(),
+        parent_id: None,
+        author: Some("Ada".into()),
+        created_at: Some("2026-10-19T12:00:00Z".into()),
+        body: None,
+        path: ".manyhands/comments/comment.md".into(),
+        unknown_metadata: serde_json::Map::new(),
+        problems: vec![],
+        depth: 0,
+    };
+    let depths = [COMMENT_INDENT_LEVELS, COMMENT_INDENT_LEVELS + 1, 20_000];
+    let data = CommentListDto {
+        items: depths
+            .iter()
+            .map(|&depth| CommentDto {
+                depth,
+                ..comment.clone()
+            })
+            .collect(),
+        complete: true,
+        context: content_context(),
+        index: content_index(IndexState::Current),
+    };
+    let output = comment_list(&data);
+    let lines: Vec<_> = output.stdout.lines().collect();
+    let indent = " ".repeat(2 * COMMENT_INDENT_LEVELS as usize);
+    assert!(lines[0].starts_with(&format!("{indent}01ARZ")));
+    assert!(lines[1].starts_with(&format!(
+        "{indent}[depth {}] 01ARZ",
+        COMMENT_INDENT_LEVELS + 1
+    )));
+    assert!(lines[2].starts_with(&format!("{indent}[depth 20000] 01ARZ")));
+    assert!(lines.iter().all(|line| line.len() < 200));
+}
+
+#[test]
 fn content_empty_lists_and_each_index_and_incomplete_condition_have_exact_notes() {
     for (state, note) in [
         (IndexState::Current, None),
@@ -572,6 +821,7 @@ fn operation() -> OperationDto {
 fn repository_list_reports_each_registration_and_index_notes() {
     let mut data = RepositoryListDto {
         items: vec![RepositorySummaryDto {
+            setup: None,
             root: "/repository".into(),
             enabled_at: Some("2026-10-19T12:00:00Z".into()),
             accessibility: Accessibility::Accessible,
@@ -581,6 +831,7 @@ fn repository_list_reports_each_registration_and_index_notes() {
                 refreshed_at: None,
             },
             problem_count: 2,
+            publication: Publication::On,
         }],
         complete: false,
     };
@@ -604,6 +855,7 @@ fn repository_list_reports_each_registration_and_index_notes() {
 #[test]
 fn repository_inspection_reports_registration_configuration_and_remotes() {
     let data = RepositoryInspectionDto {
+        setup: None,
         selected_path: "/linked".into(),
         root: "/repository".into(),
         registered: false,
@@ -613,6 +865,7 @@ fn repository_inspection_reports_registration_configuration_and_remotes() {
         identity_state: IdentityAvailability::Available,
         remotes: vec![remote()],
         operations: vec![operation()],
+        publication: Some(Publication::On),
     };
     contains(
         repository_inspection(&data),
@@ -628,6 +881,55 @@ fn repository_inspection_reports_registration_configuration_and_remotes() {
             "origin",
             "[redacted]",
         ],
+    );
+}
+
+#[test]
+fn repository_inspection_names_mode_and_forge() {
+    let inspect = |integration: &str, forge: Option<ForgeDto>| {
+        repository_inspection(&RepositoryInspectionDto {
+            setup: None,
+            selected_path: "/repository".into(),
+            root: "/repository".into(),
+            registered: true,
+            head_branch: Some("main".into()),
+            local_branches: vec!["main".into()],
+            configuration: ConfigurationDto {
+                integration: Some(integration.into()),
+                forge,
+                ..configuration()
+            },
+            identity_state: IdentityAvailability::Available,
+            remotes: vec![],
+            operations: vec![],
+            publication: Some(Publication::On),
+        })
+        .stdout
+    };
+    let forge = |kind: Option<&str>, template: Option<&str>| ForgeDto {
+        kind: kind.map(Into::into),
+        web_url: None,
+        pull_request_url: template.map(Into::into),
+    };
+
+    let cloud = inspect("pull_request", Some(forge(Some("bitbucket-cloud"), None)));
+    assert!(cloud.contains("Integration: pull_request\n"), "{cloud}");
+    assert!(cloud.contains("Forge: bitbucket-cloud\n"), "{cloud}");
+
+    let direct = inspect("direct", None);
+    assert!(direct.contains("Integration: direct\n"), "{direct}");
+    assert!(!direct.contains("Forge:"), "{direct}");
+
+    let template = inspect(
+        "direct",
+        Some(forge(
+            None,
+            Some("https://git.example.com/compare?source={source}"),
+        )),
+    );
+    assert!(
+        template.contains("Forge: https://git.example.com/compare?source={source}\n"),
+        "{template}"
     );
 }
 
@@ -932,6 +1234,7 @@ fn repository_and_remote_metadata_escape_controls_at_field_boundaries() {
     escaped_metadata(
         repository_list(&RepositoryListDto {
             items: vec![RepositorySummaryDto {
+                setup: None,
                 root: CONTROL_FIELD.into(),
                 enabled_at: None,
                 accessibility: Accessibility::Accessible,
@@ -941,6 +1244,7 @@ fn repository_and_remote_metadata_escape_controls_at_field_boundaries() {
                     refreshed_at: None,
                 },
                 problem_count: 0,
+                publication: Publication::On,
             }],
             complete: true,
         }),
@@ -969,6 +1273,7 @@ fn repository_and_remote_metadata_escape_controls_at_field_boundaries() {
     });
     escaped_metadata(
         repository_inspection(&RepositoryInspectionDto {
+            setup: None,
             root: CONTROL_FIELD.into(),
             selected_path: CONTROL_FIELD.into(),
             registered: true,
@@ -978,8 +1283,9 @@ fn repository_and_remote_metadata_escape_controls_at_field_boundaries() {
             identity_state: IdentityAvailability::Available,
             remotes: vec![remote],
             operations: Vec::new(),
+            publication: Some(Publication::On),
         }),
-        11,
+        12,
         10,
     );
 }
@@ -1046,4 +1352,284 @@ fn host_and_status_metadata_escape_controls_consistently() {
         9,
         2,
     );
+}
+
+fn pending_setup(state: &str, url: Option<&str>) -> RepositorySetupDto {
+    RepositorySetupDto {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+        kind: "enable".into(),
+        state: state.into(),
+        request_id: "01BX5ZZKBKACTAV9WEVGEMMVRZ".into(),
+        branch: "manyhands/setup/01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+        remote: "origin".into(),
+        integration: "pull_request".into(),
+        pull_request: PullRequestDto {
+            source: "manyhands/setup/01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+            target: "main".into(),
+            forge: Some("github".into()),
+            url: url.map(Into::into),
+        },
+    }
+}
+
+#[test]
+fn repository_inspection_names_a_pending_setup() {
+    let inspect = |setup: Option<RepositorySetupDto>| {
+        repository_inspection(&RepositoryInspectionDto {
+            selected_path: "/repository".into(),
+            root: "/repository".into(),
+            registered: true,
+            head_branch: Some("main".into()),
+            local_branches: vec!["main".into()],
+            configuration: configuration(),
+            setup,
+            identity_state: IdentityAvailability::Available,
+            remotes: vec![],
+            operations: vec![],
+            publication: Some(Publication::On),
+        })
+        .stdout
+    };
+
+    let recorded = inspect(Some(pending_setup("recorded", None)));
+    assert!(
+        recorded.contains("Setup: recorded, not published yet\n"),
+        "{recorded}"
+    );
+    assert!(
+        recorded.contains(
+            "open a pull request from manyhands/setup/01ARZ3NDEKTSV4RRFFQ69G5FAV into main\n"
+        ),
+        "{recorded}"
+    );
+
+    let published = inspect(Some(pending_setup(
+        "published",
+        Some("https://github.com/acme/widgets/compare/main...x"),
+    )));
+    assert!(
+        published.contains(
+            "Setup: waiting for manyhands/setup/01ARZ3NDEKTSV4RRFFQ69G5FAV to merge into main\n"
+        ),
+        "{published}"
+    );
+    assert!(
+        published.contains("pull request: https://github.com/acme/widgets/compare/main...x\n"),
+        "{published}"
+    );
+
+    let none = inspect(None);
+    assert!(
+        !none.contains("Setup:") && !none.contains("pull request"),
+        "{none}"
+    );
+}
+
+#[test]
+fn repository_list_marks_a_pending_setup() {
+    let list = |setup: Option<RepositorySetupDto>| {
+        repository_list(&RepositoryListDto {
+            items: vec![RepositorySummaryDto {
+                root: "/repository".into(),
+                enabled_at: None,
+                accessibility: Accessibility::Accessible,
+                configuration: configuration(),
+                setup,
+                index: IndexStateDto {
+                    state: IndexState::Current,
+                    refreshed_at: None,
+                },
+                problem_count: 0,
+                publication: Publication::On,
+            }],
+            complete: true,
+        })
+        .stdout
+    };
+    assert!(
+        list(Some(pending_setup("published", None))).ends_with("problems=0  setup=published\n")
+    );
+    assert!(list(Some(pending_setup("recorded", None))).ends_with("problems=0  setup=recorded\n"));
+    assert!(list(None).ends_with("problems=0\n"));
+}
+
+#[test]
+fn an_off_registration_says_so() {
+    let list = |publication: Publication| {
+        repository_list(&RepositoryListDto {
+            items: vec![RepositorySummaryDto {
+                root: "/repository".into(),
+                enabled_at: None,
+                accessibility: Accessibility::Accessible,
+                configuration: configuration(),
+                setup: None,
+                index: IndexStateDto {
+                    state: IndexState::Current,
+                    refreshed_at: None,
+                },
+                problem_count: 0,
+                publication,
+            }],
+            complete: true,
+        })
+        .stdout
+    };
+    let inspect = |publication: Option<Publication>| {
+        repository_inspection(&RepositoryInspectionDto {
+            selected_path: "/repository".into(),
+            root: "/repository".into(),
+            registered: publication.is_some(),
+            head_branch: Some("main".into()),
+            local_branches: vec!["main".into()],
+            configuration: configuration(),
+            setup: None,
+            identity_state: IdentityAvailability::Available,
+            remotes: vec![],
+            operations: vec![],
+            publication,
+        })
+        .stdout
+    };
+
+    assert!(list(Publication::Off).ends_with("problems=0  publication=off\n"));
+    let off = inspect(Some(Publication::Off));
+    assert!(off.contains("\nPublication: off\n"), "{off}");
+
+    // An on registration, and a root that is not registered, are worded as
+    // they were before the setting existed.
+    assert!(list(Publication::On).ends_with("problems=0\n"));
+    assert!(!inspect(Some(Publication::On)).contains("Publication:"));
+    assert!(!inspect(None).contains("Publication:"));
+}
+
+/// `factory approve`'s diff prints line by line with every control character
+/// escaped, a carriage return before a newline included (a change of a line's
+/// ending is not a pair of identical lines), and `already_applied` says so.
+#[test]
+fn factory_approve_escapes_each_diff_line_and_says_when_nothing_is_to_do() {
+    let data = crate::approve::FactoryApproveDto {
+        factory_directory: crate::approve::FactoryDirectoryDto {
+            path: Some("/factory".into()),
+            exists: true,
+        },
+        waiting: vec![crate::approve::WaitingFileDto {
+            source: "host:org/hub".into(),
+            path: "a.md".into(),
+            digest: "d".repeat(64),
+            approved_digest: None,
+            change: "changed",
+            diff: "@@ -1 +1 @@\n-a\n+a\r\n+\u{1b}[31m\n".into(),
+            roots: vec!["/r".into()],
+        }],
+        unread: Vec::new(),
+        approved: Vec::new(),
+    };
+    let listed = factory_approve(&data, ResultCode::Ok).stdout;
+    assert!(!listed.contains("Already approved"), "{listed}");
+    assert!(
+        !listed.contains('\r') && !listed.contains('\u{1b}'),
+        "{listed:?}"
+    );
+    let lines: Vec<&str> = listed.lines().skip(2).collect();
+    assert_eq!(
+        lines,
+        vec!["  @@ -1 +1 @@", "  -a", "  +a\\r", "  +\\u{1b}[31m"],
+        "{listed}"
+    );
+    let applied = factory_approve(&data, ResultCode::AlreadyApplied).stdout;
+    assert!(
+        applied
+            .lines()
+            .any(|line| line == "Already approved: nothing to do."),
+        "{applied}"
+    );
+}
+
+/// A Unicode format character (a tag character, a right-to-left override)
+/// is not a control character, yet it hides text from the operator who
+/// reads a diff or a prompt, so the definition renderers print it escaped.
+#[test]
+fn definition_text_escapes_format_characters_in_the_approve_diff() {
+    let data = crate::approve::FactoryApproveDto {
+        factory_directory: crate::approve::FactoryDirectoryDto {
+            path: Some("/factory".into()),
+            exists: true,
+        },
+        waiting: vec![crate::approve::WaitingFileDto {
+            source: "host:org/hub".into(),
+            path: "a.md".into(),
+            digest: "d".repeat(64),
+            approved_digest: None,
+            change: "changed",
+            diff: "+a\u{e0041}b\n+c\u{202e}d\n+caf\u{e9}\n".into(),
+            roots: vec!["/r".into()],
+        }],
+        unread: Vec::new(),
+        approved: Vec::new(),
+    };
+    let listed = factory_approve(&data, ResultCode::Ok).stdout;
+    let lines: Vec<&str> = listed.lines().skip(2).collect();
+    assert_eq!(
+        lines,
+        vec!["  +a\\u{e0041}b", "  +c\\u{202e}d", "  +café"],
+        "{listed:?}"
+    );
+}
+
+#[test]
+fn definition_text_escapes_format_characters_in_the_agent_show_body() {
+    let data = AgentShowDto {
+        name: "worker".into(),
+        harness: Some("claude".into()),
+        model: None,
+        may_set: None,
+        take: None,
+        body: Some("do a\u{e0041}b\nthen c\u{202e}d\n".into()),
+        digest: None,
+        observation: None,
+        published: None,
+        valid: true,
+        problems: Vec::new(),
+    };
+    let shown = agent_show(&data).stdout;
+    assert!(
+        shown.contains("\n  do a\\u{e0041}b\n  then c\\u{202e}d\n"),
+        "{shown:?}"
+    );
+    assert!(
+        !shown.contains('\u{e0041}') && !shown.contains('\u{202e}'),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn queue_show_marks_only_a_closing_ticket() {
+    let ticket = |id: &str, closing: bool| QueueTicketDto {
+        root: "/repo".into(),
+        id: id.into(),
+        slug: Some(format!("vh-{id}")),
+        title: Some("A title".into()),
+        status: Some("open".into()),
+        readiness: ReadinessState::Ready,
+        priority: Some(5),
+        assignee: None,
+        worker: Some("Hopper".into()),
+        closing,
+    };
+    let data = QueueShowDto {
+        name: "implementation".into(),
+        tickets: vec![ticket("A", false), ticket("B", true)],
+        repositories: Vec::new(),
+        unreadable: Vec::new(),
+    };
+    let stdout = queue_show(&data).stdout;
+    let rows: Vec<&str> = stdout.lines().filter(|l| l.starts_with("ticket")).collect();
+    assert_eq!(
+        rows,
+        [
+            "ticket  A  vh-A  open  ready  priority=5  assignee=-  worker=Hopper  /repo  A title",
+            "ticket  B  vh-B  open  ready  priority=5  assignee=-  worker=Hopper  closing  /repo  A title",
+        ]
+    );
+    assert!(!stdout.contains("closing="));
 }

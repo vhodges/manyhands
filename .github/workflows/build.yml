@@ -50,7 +50,17 @@ jobs:
             libwayland-dev \
             libx11-xcb-dev \
             libxkbcommon-x11-dev \
-            pkg-config
+            pkg-config \
+            bubblewrap \
+            passt \
+            iproute2
+
+      - name: Allow unprivileged user namespaces
+        if: matrix.os == 'linux'
+        run: |
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
 
       - name: Install macOS fixture dependencies
         if: matrix.os == 'macos'

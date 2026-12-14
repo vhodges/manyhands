@@ -2672,9 +2672,12 @@ fn retirement_batch_shared_source_ordinary_children_settle_before_next_admission
         }
         let data = serde_json::to_value(response.data).unwrap();
         assert_eq!(data["completion"], "completed", "{case}: {data}");
+        // Cycle 05 decision 8: the unmatched ticket's disposition is `unheld`,
+        // which a poll never retires, so it is not a retirement child.
+        let children = if case == "unmatched_first" { 1 } else { 2 };
         assert_eq!(
             data["retirements"].as_array().unwrap().len(),
-            2,
+            children,
             "{case}: {data}"
         );
         let refusals = data["retirements"]
@@ -2685,13 +2688,22 @@ fn retirement_batch_shared_source_ordinary_children_settle_before_next_admission
             .count();
         assert_eq!(
             refusals,
-            usize::from(matches!(
-                case,
-                "dirty_first" | "unmatched_first" | "lost_all_mixed"
-            )),
+            usize::from(matches!(case, "dirty_first" | "lost_all_mixed")),
             "{case}: {data}"
         );
-        assert_eq!(order.seen, 2);
+        if case == "unmatched_first" {
+            assert!(
+                data["poll"]["targets"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|target| target["target"] == first_branch.as_str()
+                        && target["disposition"] == "unheld"),
+                "{case}: {data}"
+            );
+            assert!(git.find_reference(&first_branch).is_ok());
+        }
+        assert_eq!(order.seen, children);
         let db = f.db();
         assert_eq!(db.query_row("SELECT count(*) FROM retirement_advertisement_provenance WHERE execution_kind='poll_parent'",[],|r|r.get::<_,usize>(0)).unwrap(),1,"exactly one source, not one per child");
         assert_eq!(
@@ -2714,7 +2726,7 @@ fn retirement_batch_shared_source_ordinary_children_settle_before_next_admission
             0
         );
         if refusals == 0 {
-            assert_eq!(db.query_row("SELECT count(*) FROM retirement_observation_receipts WHERE consumer_kind='single'",[],|r|r.get::<_,usize>(0)).unwrap(),2,"K1 immutable receipt survives K2 binding same provenance");
+            assert_eq!(db.query_row("SELECT count(*) FROM retirement_observation_receipts WHERE consumer_kind='single'",[],|r|r.get::<_,usize>(0)).unwrap(),children,"K1 immutable receipt survives K2 binding same provenance");
         }
         assert_eq!(
             db.query_row(
@@ -2723,7 +2735,8 @@ fn retirement_batch_shared_source_ordinary_children_settle_before_next_admission
                 |r| r.get::<_, usize>(0)
             )
             .unwrap(),
-            refusals,
+            // The unheld ticket was never a child, so its M stays unsettled.
+            refusals + usize::from(case == "unmatched_first"),
             "D14 settles only each successful child's exact old M"
         );
         assert_eq!(git.head().unwrap().target(), Some(primary));
@@ -3593,4 +3606,636 @@ fn ordinary_retirement_index_only_resume_spends_own_request_and_preserves_recrea
             .exists([])
             .unwrap()
     );
+}
+
+/// One case of the poll retirement table: the fixture's closed ticket
+/// `ITEM` present with its branch and worktree (dirty when `dirty`, so its
+/// candidate carries a refusal), `row` of `item` seeded, then one
+/// `poll --retire-completed`. Run on its own thread: a poll refused before
+/// it fetches leaves its thread's synthetic fetch unconsumed.
+fn table_b_poll_retirement_case(row: TableBRow, item: &'static str, dirty: bool) -> String {
+    std::thread::spawn(move || {
+        let f = Fixture::new();
+        let branch = present(&f);
+        let git = git2::Repository::open(f.root.path()).unwrap();
+        let primary = git.head().unwrap().target().unwrap();
+        git.reference(
+            "refs/remotes/origin/main",
+            primary,
+            false,
+            "synthetic fetch",
+        )
+        .unwrap();
+        if dirty {
+            let ticket = f
+                .root
+                .path()
+                .join(".manyhands/worktrees")
+                .join(ITEM)
+                .join(format!(".manyhands/tickets/{ITEM}/ticket.md"));
+            let text = std::fs::read_to_string(&ticket).unwrap() + "Edited outside\n";
+            std::fs::write(ticket, text).unwrap();
+        }
+        table_b_seed(&f.service, f.root.path(), row, item, true);
+        let polls = || {
+            f.db()
+                .query_row(
+                    "SELECT count(*) FROM remote_operation_records WHERE action='poll' AND phase='completed'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        let before = polls();
+        crate::repository::remote::synthetic_fetch(vec![("refs/heads/main".into(), primary)]);
+        let answer = execute(
+            &f.service,
+            RequestId::new(),
+            Mutation::PollOnceRetiring(PollOnceInput {
+                root: f.root.path().into(),
+            }),
+        );
+        let polled = polls() > before;
+        let retired = git.find_reference(&branch).is_err();
+        let refused: bool = f
+            .db()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM context_retirement_records WHERE item_id=?1 AND phase='refused' AND final_code='worktree_not_clean')",
+                [ITEM],
+                |r| r.get(0),
+            )
+            .unwrap();
+        match (polled, retired, refused) {
+            (false, false, false) => "the poll held".to_owned(),
+            (true, true, false) => "retired".to_owned(),
+            (true, false, true) => "its refusal recorded".to_owned(),
+            (true, false, false) => "the poll ran, the retirement held".to_owned(),
+            other => format!("{other:?}, {:?}", answer.code),
+        }
+    })
+    .join()
+    .unwrap()
+}
+
+/// Table B of the fast-writes design ("Table B: what a pending row holds")
+/// at a poll's retirement pass (`poll --retire-completed`), written before
+/// the behaviour (Task 3). The pass
+/// runs the poll's guard (`poll.rs` ~1674), each candidate's capture
+/// (`source.rs` ~116), its blocking-debt question (`pass.rs` ~382) and then
+/// `retire_context_initial`: a clean present context is claimed through
+/// `claim_initial` (`authority.rs` ~401); a dirty one, whose candidate
+/// carries `worktree_not_clean`, has its refusal recorded through
+/// `refuse_fresh_scoped` (~518, with its `index_pending` check ~519). A row
+/// mid-write, and the rows of the whole repository, hold the poll; a row of
+/// the retired item that owes only its hand-off lets the poll run and holds
+/// that item's retirement, its claim and its refusal alike; such a row of
+/// another item holds nothing.
+#[test]
+fn table_b_a_poll_retirement_pass_behind_each_pending_row() {
+    table_b_a_poll_retirement_pass_behind(|row| !row.is_a_synchronization_s());
+}
+
+/// `table_b_a_poll_retirement_pass_behind_each_pending_row`, behind the rows
+/// of a synchronization's hand-off, which Task 16's hand-off rows (P-4) are
+/// written for.
+#[test]
+fn table_b_a_poll_retirement_pass_behind_each_synchronization_s_hand_off() {
+    table_b_a_poll_retirement_pass_behind(TableBRow::is_a_synchronization_s);
+}
+
+fn table_b_a_poll_retirement_pass_behind(keep: impl Fn(TableBRow) -> bool) {
+    let mut mismatches = Vec::new();
+    for dirty in [false, true] {
+        for row in TableBRow::all().into_iter().filter(|row| keep(*row)) {
+            for item in [ITEM, TABLE_B_OTHER] {
+                if item == ITEM && !row.of_an_item() {
+                    continue;
+                }
+                let got = table_b_poll_retirement_case(row, item, dirty);
+                let poll_held = matches!(
+                    row,
+                    TableBRow::MidWrite
+                        | TableBRow::RunningRefresh
+                        | TableBRow::CrashedRefresh
+                        | TableBRow::Rebuild
+                );
+                let expected = if poll_held {
+                    "the poll held"
+                } else if row.holds_retirement(item, Some(ITEM)) {
+                    "the poll ran, the retirement held"
+                } else if dirty {
+                    "its refusal recorded"
+                } else {
+                    "retired"
+                };
+                if got != expected {
+                    let whose = if !row.of_an_item() {
+                        ""
+                    } else if item == ITEM {
+                        " of the retired item"
+                    } else {
+                        " of another item"
+                    };
+                    let site = if dirty {
+                        "refuse_fresh_scoped"
+                    } else {
+                        "claim_initial"
+                    };
+                    mismatches.push(format!(
+                        "{row:?}{whose} | C3/C4 a poll's retirement pass ({site}): expected {expected}, today {got}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+// The retirement fence of a pull-request promotion (Wave 06 Cycle 04, Task
+// 4; design decision 13, table F; P13, A14), written before the behaviour.
+
+const DOCUMENT_OTHER: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+
+/// `present_with_publication_history`'s twin for a document: a document
+/// context with its branch, its worktree and an earlier fetch that saw its
+/// remote branch published, whose tip the primary holds (the commit is made
+/// on the primary and the branch is made at it).
+fn present_document(f: &Fixture) -> String {
+    let git = git2::Repository::open(f.root.path()).unwrap();
+    git.remote("origin", "ssh://fixture@127.0.0.1:1/fixture")
+        .unwrap();
+    let config = f.root.path().join(".manyhands/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap() + "publication_remote = \"origin\"\n";
+    std::fs::write(config, text).unwrap();
+    let branch = format!("refs/heads/manyhands/document/{ITEM}");
+    let path = "docs/document.md";
+    std::fs::create_dir_all(f.root.path().join(path).parent().unwrap()).unwrap();
+    std::fs::write(
+        f.root.path().join(path),
+        format!("---\nmanyhands_managed: true\nmanyhands_kind: document\nid: {ITEM}\ntitle: Fixture document\n---\nPrivate fixture body\n"),
+    )
+    .unwrap();
+    let mut index = git.index().unwrap();
+    index.add_path(Path::new(path)).unwrap();
+    index.add_path(Path::new(".manyhands/config.toml")).unwrap();
+    index.write().unwrap();
+    let tree = git.find_tree(index.write_tree().unwrap()).unwrap();
+    let parent = git.head().unwrap().peel_to_commit().unwrap();
+    let sig = git2::Signature::now("Fixture", "fixture@example.invalid").unwrap();
+    let tip = git
+        .commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            "document fixture",
+            &tree,
+            &[&parent],
+        )
+        .unwrap();
+    git.reference(&branch, tip, false, "fixture").unwrap();
+    let reference = git.find_reference(&branch).unwrap();
+    let worktree = f.root.path().join(".manyhands/worktrees").join(ITEM);
+    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+    git.worktree(
+        ITEM,
+        &worktree,
+        Some(git2::WorktreeAddOptions::new().reference(Some(&reference))),
+    )
+    .unwrap();
+    let plan = crate::repository::remote::observation::observation_plan(f.root.path()).unwrap();
+    let config = f
+        .service
+        .observation_configuration(f.root.path(), &plan)
+        .unwrap();
+    crate::repository::remote::state::with_transaction(&f.service, f.root.path(), |tx, id| {
+        use crate::repository::remote::state;
+        state::configure_endpoints(tx, id, &plan, &config.endpoint_digest())?;
+        let prior = RemoteRefObservation::from_advertisement(
+            &plan,
+            plan.context(AuthoringKind::Document, &ITEM.parse().unwrap())
+                .remote_ref(),
+            tip,
+            Some(tip),
+        )
+        .unwrap();
+        state::persist_complete_advertisement(
+            tx,
+            id,
+            &plan,
+            state::generation(tx, id)?,
+            &[prior],
+            1,
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    branch
+}
+
+/// What a document's promotion record is, for the table.
+#[derive(Clone, Copy, Debug)]
+enum Record {
+    /// A pull-request promotion at `confirmed`.
+    Confirmed,
+    /// A pull-request promotion at `context_synchronized`.
+    Synchronized,
+    /// A pull-request promotion that ended (`abandoned`, `context_gone`).
+    Ended,
+    /// A refused pull-request promotion (`external_change`).
+    Refused,
+    /// An unfinished direct promotion.
+    Direct,
+}
+
+/// Gives `item` a promotion record of `record`, as a confirm leaves it.
+fn begin_record(
+    service: &RepositoryService,
+    root: &Path,
+    item: &str,
+    record: Record,
+) -> Result<OperationId, RepositoryError> {
+    use crate::repository::promotion::{PromotionExpectation, record as rec};
+    let tip = git2::Repository::open(root)
+        .unwrap()
+        .head()
+        .unwrap()
+        .target()
+        .unwrap();
+    let item: crate::canonical::ItemId = item.parse().unwrap();
+    let operation = OperationId::new();
+    let expectation = PromotionExpectation::from_bytes([9; 32]);
+    crate::repository::remote::state::with_transaction(service, root, |tx, id| {
+        match record {
+            Record::Confirmed | Record::Synchronized | Record::Ended => {
+                rec::begin_pull_request_record(
+                    tx,
+                    id,
+                    operation,
+                    &item,
+                    expectation,
+                    Some("origin"),
+                    &rec::PullRequestBegin {
+                        consented: tip,
+                        situation: rec::PromotionSituation::First,
+                        primary_branch: "main".into(),
+                        endpoint_digest: [0; 32],
+                    },
+                )?;
+                if matches!(record, Record::Synchronized) {
+                    let mut r = rec::read_record(tx, id, operation)?.unwrap();
+                    r.context_oid = Some(tip);
+                    r.step = rec::PromotionStep::ContextSynchronized;
+                    rec::save_record(tx, id, &r)?;
+                }
+                if matches!(record, Record::Ended) {
+                    rec::abandon_branch_record(
+                        tx,
+                        id,
+                        operation,
+                        rec::PromotionAnswer::ContextGone,
+                    )?;
+                }
+            }
+            Record::Refused => {
+                rec::refuse_record_on(
+                    tx,
+                    id,
+                    operation,
+                    &item,
+                    expectation,
+                    Some("origin"),
+                    &rec::Refusal::ExternalChange,
+                    crate::canonical::Integration::PullRequest,
+                )?;
+            }
+            Record::Direct => {
+                rec::begin_record(tx, id, operation, &item, expectation, Some("origin"))?;
+            }
+        }
+        Ok(operation)
+    })
+}
+
+fn retire_of(f: &Fixture, kind: AuthoringKind) -> Mutation {
+    Mutation::ContextRetire(ContextRetireInput {
+        root: f.root.path().into(),
+        kind,
+        id: ITEM.parse().unwrap(),
+    })
+}
+
+/// What a poll's retirement pass (`poll --retire-completed`: the capture of
+/// `capture_target` and the claim of `claim_initial`) did with the context
+/// `branch` of `kind`'s item `ITEM`: `retired`, `held` (left, its candidate
+/// or its retirement refused with `recovery_required`), or what else.
+fn fenced_poll(kind: AuthoringKind, record: Option<(&'static str, Record)>) -> String {
+    std::thread::spawn(move || {
+        let f = Fixture::new();
+        let branch = match kind {
+            AuthoringKind::Ticket => present(&f),
+            AuthoringKind::Document => present_document(&f),
+        };
+        if let Some((item, record)) = record {
+            begin_record(&f.service, f.root.path(), item, record).unwrap();
+        }
+        let git = git2::Repository::open(f.root.path()).unwrap();
+        let primary = git.head().unwrap().target().unwrap();
+        git.reference("refs/remotes/origin/main", primary, true, "synthetic fetch")
+            .unwrap();
+        crate::repository::remote::synthetic_fetch(vec![("refs/heads/main".into(), primary)]);
+        let answer = execute(
+            &f.service,
+            RequestId::new(),
+            Mutation::PollOnceRetiring(PollOnceInput {
+                root: f.root.path().into(),
+            }),
+        );
+        let value = serde_json::to_value(&answer).unwrap();
+        let retired = git.find_reference(&branch).is_err();
+        let candidates: Vec<String> = f
+            .db()
+            .prepare("SELECT candidate FROM poll_retirement_candidates")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let refused = candidates.iter().any(|candidate| {
+            serde_json::from_str::<serde_json::Value>(candidate)
+                .is_ok_and(|c| c["item_id"] == ITEM && c["refusal"] == "recovery_required")
+        }) || value["data"]["retirements"]
+            .as_array()
+            .is_some_and(|retirements| {
+                retirements
+                    .iter()
+                    .any(|r| r["state"] == "refused" && r["code"] == "recovery_required")
+            });
+        if retired {
+            "retired".to_owned()
+        } else if refused {
+            "held".to_owned()
+        } else {
+            format!("left, unrefused: {value}")
+        }
+    })
+    .join()
+    .unwrap()
+}
+
+/// What `context retire` (`claim_scoped`; the desktop's retirement is the
+/// same library path) did with the context of `kind`'s item `ITEM`:
+/// `retired`, `held naming <operation>` (`recovery_required` with the
+/// holder's request), or what else. With `finish`, the record ends after
+/// the first answer and the retirement is sent again.
+fn fenced_retire(
+    kind: AuthoringKind,
+    record: Option<(&'static str, Record)>,
+    finish: bool,
+) -> String {
+    std::thread::spawn(move || {
+        let f = Fixture::new();
+        let branch = match kind {
+            AuthoringKind::Ticket => present(&f),
+            AuthoringKind::Document => present_document(&f),
+        };
+        let holder = record
+            .map(|(item, record)| begin_record(&f.service, f.root.path(), item, record).unwrap());
+        let git = git2::Repository::open(f.root.path()).unwrap();
+        let attempt = |expect_holder: Option<OperationId>| {
+            super::super::run::synthetic_advertisement(Ok(Vec::new()));
+            let answer = execute(&f.service, RequestId::new(), retire_of(&f, kind));
+            let value = serde_json::to_value(&answer).unwrap();
+            if git.find_reference(&branch).is_err() {
+                return "retired".to_owned();
+            }
+            match expect_holder {
+                Some(holder)
+                    if value["code"] == "recovery_required"
+                        && value["data"]["blocker"]["operation_id"] == holder.to_string() =>
+                {
+                    "held".to_owned()
+                }
+                _ => format!("left: {value}"),
+            }
+        };
+        let first = attempt(holder);
+        if !finish || first != "held" {
+            return first;
+        }
+        // The record finishes (it ends with a child that is gone), and the
+        // retirement is sent again.
+        crate::repository::remote::state::with_transaction(&f.service, f.root.path(), |tx, id| {
+            use crate::repository::promotion::record as rec;
+            rec::abandon_branch_record(tx, id, holder.unwrap(), rec::PromotionAnswer::ContextGone)
+        })
+        .unwrap();
+        // The pass that was refused left its synthetic advertisement
+        // unconsumed; the second attempt takes it.
+        let answer = execute(&f.service, RequestId::new(), retire_of(&f, kind));
+        let value = serde_json::to_value(&answer).unwrap();
+        if git.find_reference(&branch).is_err() {
+            "held, then retired".to_owned()
+        } else {
+            format!("held, then left: {value}")
+        }
+    })
+    .join()
+    .unwrap()
+}
+
+/// What `context retire` of a context that is absent answers: `held naming
+/// <operation>`, or the code it answers otherwise.
+fn fenced_absent_retire(record: Option<Record>) -> String {
+    std::thread::spawn(move || {
+        let f = Fixture::new();
+        let git = git2::Repository::open(f.root.path()).unwrap();
+        git.remote("origin", "ssh://fixture@127.0.0.1:1/fixture")
+            .unwrap();
+        let config = f.root.path().join(".manyhands/config.toml");
+        let text = std::fs::read_to_string(&config).unwrap() + "publication_remote = \"origin\"\n";
+        std::fs::write(config, text).unwrap();
+        let holder =
+            record.map(|record| begin_record(&f.service, f.root.path(), ITEM, record).unwrap());
+        super::super::run::synthetic_advertisement(Ok(Vec::new()));
+        let answer = execute(
+            &f.service,
+            RequestId::new(),
+            retire_of(&f, AuthoringKind::Document),
+        );
+        let value = serde_json::to_value(&answer).unwrap();
+        match holder {
+            Some(holder)
+                if value["code"] == "recovery_required"
+                    && value["data"]["blocker"]["operation_id"] == holder.to_string() =>
+            {
+                "held".to_owned()
+            }
+            _ => format!("not held: {}", value["code"]),
+        }
+    })
+    .join()
+    .unwrap()
+}
+
+/// P13, A14 and the F table (decision 13): while a pull-request promotion
+/// record of a document is unfinished (at `confirmed` and at
+/// `context_synchronized`, the only steps it has), every retirement path
+/// leaves the document's context: the poll's retirement (F1: `capture_target`
+/// skips it, `claim_initial` refuses it as a backstop), `context retire` and
+/// the desktop's retirement (F2: `claim_scoped`, and the branch that goes to
+/// `retire_context_scoped` when the context is absent), the last two with
+/// `recovery_required` naming the record's request. Once the record finishes
+/// (F4) everything retires as today. A document with no record, a record of
+/// another document, a refused or ended record, an unfinished direct record,
+/// and a ticket retire as today. This file tests those call sites already,
+/// through the production boundary (`table_b_*`, `ordinary_retirement_*`),
+/// where `tests.rs` holds only the proof's own rows.
+#[test]
+fn the_retirement_fence() {
+    use AuthoringKind::{Document, Ticket};
+    type Case = (
+        &'static str,
+        AuthoringKind,
+        Option<(&'static str, Record)>,
+        bool,
+    );
+    let table: [Case; 9] = [
+        ("a document with no record", Document, None, false),
+        (
+            "a document with a record at confirmed",
+            Document,
+            Some((ITEM, Record::Confirmed)),
+            true,
+        ),
+        (
+            "a document with a record at context_synchronized",
+            Document,
+            Some((ITEM, Record::Synchronized)),
+            true,
+        ),
+        (
+            "a document with an ended record (F4)",
+            Document,
+            Some((ITEM, Record::Ended)),
+            false,
+        ),
+        (
+            "a document with a refused record (F4)",
+            Document,
+            Some((ITEM, Record::Refused)),
+            false,
+        ),
+        (
+            "a document with an unfinished direct record",
+            Document,
+            Some((ITEM, Record::Direct)),
+            false,
+        ),
+        (
+            "a document, the record another document's",
+            Document,
+            Some((DOCUMENT_OTHER, Record::Confirmed)),
+            false,
+        ),
+        ("a ticket with no record", Ticket, None, false),
+        (
+            "a ticket, a record of a document",
+            Ticket,
+            Some((DOCUMENT_OTHER, Record::Confirmed)),
+            false,
+        ),
+    ];
+    let mut mismatches = Vec::new();
+    for (name, kind, record, held) in table {
+        let expected = if held { "held" } else { "retired" };
+        let polled = fenced_poll(kind, record);
+        if polled != expected {
+            mismatches.push(format!(
+                "F1 the poll's retirement, {name}: expected {expected}, today {polled}"
+            ));
+        }
+        let retired = fenced_retire(kind, record, false);
+        if retired != expected {
+            mismatches.push(format!(
+                "F2 context retire, {name}: expected {expected}, today {retired}"
+            ));
+        }
+    }
+    // F4: once the record finishes, the same retirement goes through.
+    let finished = fenced_retire(Document, Some((ITEM, Record::Confirmed)), true);
+    if finished != "held, then retired" {
+        mismatches.push(format!(
+            "F4 context retire, held and then the record finished: expected held, then retired, today {finished}"
+        ));
+    }
+    // The absent-context branch (`retire_context_scoped`).
+    for (name, record, expected) in [
+        ("no record", None, "not held: \"ok\""),
+        ("a record at confirmed", Some(Record::Confirmed), "held"),
+        (
+            "a record at context_synchronized",
+            Some(Record::Synchronized),
+            "held",
+        ),
+        ("an ended record", Some(Record::Ended), "not held: \"ok\""),
+    ] {
+        let answered = fenced_absent_retire(record);
+        if answered != expected
+            && !(expected.starts_with("not held") && answered.starts_with("not held"))
+        {
+            mismatches.push(format!(
+                "F2 context retire of an absent context, {name}: expected {expected}, today {answered}"
+            ));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+/// F1's backstop, `claim_initial`, and A14: a candidate captured before the
+/// record began (the capture saw no record, and the candidate holds a
+/// selected context) is met by the claim, which refuses it, and the context
+/// is left alone.
+#[test]
+fn a_candidate_captured_before_the_record_began_is_refused_at_its_claim() {
+    let outcome = std::thread::spawn(|| {
+        let f = Fixture::new();
+        let branch = present_document(&f);
+        let git = git2::Repository::open(f.root.path()).unwrap();
+        let primary = git.head().unwrap().target().unwrap();
+        git.reference("refs/remotes/origin/main", primary, true, "synthetic fetch")
+            .unwrap();
+        // Until the pass has frozen its candidates there is no record; then
+        // there is.
+        let root = f.root.path().to_owned();
+        let holder: std::rc::Rc<std::cell::Cell<Option<OperationId>>> = Default::default();
+        let began = holder.clone();
+        crate::repository::context_retirement::handoff::observe_eligible(move |service| {
+            began.set(Some(
+                begin_record(service, &root, ITEM, Record::Confirmed).unwrap(),
+            ));
+        });
+        crate::repository::remote::synthetic_fetch(vec![("refs/heads/main".into(), primary)]);
+        let answer = execute(
+            &f.service,
+            RequestId::new(),
+            Mutation::PollOnceRetiring(PollOnceInput {
+                root: f.root.path().into(),
+            }),
+        );
+        let value = serde_json::to_value(&answer).unwrap();
+        let retirement = &value["data"]["retirements"][0];
+        (
+            holder.get().is_some(),
+            git.find_reference(&branch).is_ok(),
+            retirement["state"].clone(),
+            retirement["code"].clone(),
+            value,
+        )
+    })
+    .join()
+    .unwrap();
+    assert!(outcome.0, "the record never began: {}", outcome.4);
+    assert!(outcome.1, "the context was retired: {}", outcome.4);
+    assert_eq!(outcome.2, "refused", "{}", outcome.4);
+    assert_eq!(outcome.3, "recovery_required", "{}", outcome.4);
 }

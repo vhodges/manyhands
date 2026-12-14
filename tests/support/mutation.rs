@@ -12,11 +12,16 @@ use std::{
 };
 
 use manyhands::{
+    factory::{
+        AgentFields, AgentPatch, DefinitionDigest, DefinitionWrite, TakeInput, WriteResult,
+        apply_definition_write,
+    },
     repository::{
-        CancellationToken, ConfirmationId, DocumentCreateInput, DocumentDraft, DocumentMoveInput,
-        DocumentMutationDto, DocumentSaveInput, IdentityMutationDto, KeyGenerateInput,
-        KeyMutationDto, Mutation, MutationCall, MutationDataDto, NoProgress, OperationFamily,
-        OperationId, OperationMutationDto, PrepareDataDto, PreviewDto, ProgressEvent, ProgressSink,
+        AgentAddInput, AgentSaveInput, CancellationToken, ConfirmationId, DocumentCreateInput,
+        DocumentDraft, DocumentMoveInput, DocumentMutationDto, DocumentSaveInput,
+        IdentityMutationDto, KeyGenerateInput, KeyMutationDto, Mutation, MutationCall,
+        MutationDataDto, NoProgress, OperationFamily, OperationId, OperationMutationDto,
+        PrepareDataDto, PreviewDto, ProgressEvent, ProgressSink, QueueAddInput, QueueSaveInput,
         RegisterSharedKeyOutcome, RegisterSharedKeyRequest, RelationshipWrite, RemoteMutationDto,
         RepositoryService, RequestId, ResolvedRepository, SharedKeyId, SharedKeyOwnership,
         TicketCreateInput, TicketDraft, TicketMutationDto, TicketSaveInput, TicketSlugAssignInput,
@@ -264,6 +269,34 @@ pub const DOCUMENT_NEW_PATH: &str = "docs/notes/new.md";
 /// Where a move takes `DOCUMENT`.
 pub const DOCUMENT_MOVED_PATH: &str = "docs/moved/guide.md";
 
+/// The definitions `World::with_definitions` commits.
+pub const DEFINITION_WORKFLOW_PATH: &str = ".manyhands/factory/workflow.toml";
+pub const DEFINITION_AGENT_PATH: &str = ".manyhands/factory/agents/a.md";
+pub const DEFINITION_OWNER: &str = "Alice <a@x.io>";
+pub const DEFINITION_WORKFLOW: &str = "statuses = [\"open\", \"review\"]\napproval = \"review\"\n\n[[queue]]\nname = \"build\"\nowner = \"Alice <a@x.io>\"\n";
+
+/// A configuration that works by pull requests.
+pub const PULL_REQUEST_CONFIGURATION: &str = "format_version = 2\nintegration = \"pull_request\"\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n";
+
+/// The agent `a` as `agent add` writes it.
+fn agent_a_source() -> String {
+    let write = DefinitionWrite::AgentAdd(AgentFields {
+        name: "a".to_owned(),
+        harness: "claude".to_owned(),
+        model: None,
+        may_set: None,
+        take: vec![TakeInput {
+            queue: Some(vec!["build".to_owned()]),
+            ..TakeInput::default()
+        }],
+        body: "Work on it.\n".to_owned(),
+    });
+    match apply_definition_write(None, &write).unwrap() {
+        WriteResult::Bytes(bytes) => String::from_utf8(bytes).unwrap(),
+        WriteResult::Unchanged => unreachable!("an add to nothing writes"),
+    }
+}
+
 /// A repository with two committed, indexed tickets, `TICKET_A` open and
 /// `TICKET_CLOSED` closed, and one committed, indexed document,
 /// `DOCUMENT`, none of them with an editing context.
@@ -375,6 +408,8 @@ impl World {
             deps: RelationshipWrite::Unchanged,
             parent: RelationshipWrite::Unchanged,
             observation: observation.to_owned(),
+            metadata: Default::default(),
+            fields: Default::default(),
         }
     }
 
@@ -392,6 +427,8 @@ impl World {
             deps: Vec::new(),
             parent: None,
             initials: None,
+            metadata: Default::default(),
+            fields: Default::default(),
         }
     }
 
@@ -407,6 +444,104 @@ impl World {
             observation: observation.to_owned(),
             initials: None,
         }
+    }
+
+    /// The same world with the definitions of the factory committed on
+    /// primary and indexed: a workflow with the queue `build`, owned by
+    /// `DEFINITION_OWNER`, and the agent `a`.
+    pub fn with_definitions(open: impl FnOnce(&Path) -> RepositoryService) -> Self {
+        let world = Self::with_service(open);
+        items::write(&world.root, DEFINITION_WORKFLOW_PATH, DEFINITION_WORKFLOW);
+        items::write(&world.root, DEFINITION_AGENT_PATH, &agent_a_source());
+        items::commit(
+            &world.fixture,
+            &[DEFINITION_WORKFLOW_PATH, DEFINITION_AGENT_PATH],
+            items::COMMITTED_AT + 200,
+        );
+        items::refresh_completely(&world.service, &world.root);
+        world
+    }
+
+    /// An `agent add` of the agent `name`, whose prompt is `body`.
+    pub fn agent_add(&self, name: &str, body: &str) -> Mutation {
+        Mutation::AgentAdd(AgentAddInput {
+            root: self.root.clone(),
+            agent: AgentFields {
+                name: name.to_owned(),
+                harness: "claude".to_owned(),
+                model: None,
+                may_set: None,
+                take: vec![TakeInput {
+                    queue: Some(vec!["build".to_owned()]),
+                    ..TakeInput::default()
+                }],
+                body: body.to_owned(),
+            },
+        })
+    }
+
+    /// An `agent save` of the agent `a`, read as `observation` says, to the
+    /// prompt `body`.
+    pub fn agent_save(&self, observation: &str, body: &str) -> Mutation {
+        Mutation::AgentSave(AgentSaveInput {
+            root: self.root.clone(),
+            name: "a".to_owned(),
+            observation: observation.to_owned(),
+            patch: AgentPatch {
+                body: Some(body.to_owned()),
+                ..AgentPatch::default()
+            },
+        })
+    }
+
+    pub fn queue_add(&self, name: &str, owner: &str) -> Mutation {
+        Mutation::QueueAdd(QueueAddInput {
+            root: self.root.clone(),
+            name: name.to_owned(),
+            owner: owner.to_owned(),
+        })
+    }
+
+    pub fn queue_save(&self, name: &str, owner: &str) -> Mutation {
+        Mutation::QueueSave(QueueSaveInput {
+            root: self.root.clone(),
+            name: name.to_owned(),
+            owner: owner.to_owned(),
+        })
+    }
+
+    /// The digest `agent show` would give of the committed agent `a`.
+    pub fn agent_a_observation() -> String {
+        DefinitionDigest::of(agent_a_source().as_bytes()).to_hex()
+    }
+
+    /// Commits `source` over the repository's configuration on primary, as
+    /// another writer would, touching neither the index nor the working
+    /// tree.
+    pub fn commit_configuration_as_another(root: &Path, source: &str) -> git2::Oid {
+        let repository = git2::Repository::open(root).unwrap();
+        let parent = repository.head().unwrap().peel_to_commit().unwrap();
+        let mut update = git2::build::TreeUpdateBuilder::new();
+        update.upsert(
+            ".manyhands/config.toml",
+            repository.blob(source.as_bytes()).unwrap(),
+            git2::FileMode::Blob,
+        );
+        let tree = update
+            .create_updated(&repository, &parent.tree().unwrap())
+            .unwrap();
+        let tree = repository.find_tree(tree).unwrap();
+        let signature = git2::Signature::now("Other", "other@example.invalid").unwrap();
+        repository
+            .commit(
+                Some("refs/heads/main"),
+                &signature,
+                &signature,
+                "Change the mode",
+                &tree,
+                &[&parent],
+            )
+            .unwrap()
     }
 
     pub fn execute(&self, request_id: &str, mutation: Mutation) -> Envelope<MutationDataDto> {
@@ -486,6 +621,15 @@ impl World {
 
     pub fn document_branch(id: &str) -> String {
         format!("manyhands/document/{id}")
+    }
+
+    /// A ticket's editing branch as Git makes it: at primary's head, with
+    /// no worktree.
+    pub fn git_branch(&self, id: &str) -> git2::Oid {
+        let repository = git2::Repository::open(&self.root).unwrap();
+        let head = repository.head().unwrap().peel_to_commit().unwrap();
+        repository.branch(&Self::branch(id), &head, false).unwrap();
+        head.id()
     }
 
     pub fn primary_head(&self) -> git2::Oid {
@@ -674,6 +818,10 @@ pub fn ticket_data(envelope: &Envelope<MutationDataDto>) -> &TicketMutationDto {
         MutationDataDto::LocalContextSync(_) => panic!("local synchronization data"),
         MutationDataDto::ResolveHistory(_) => panic!("a history resolution's data"),
         MutationDataDto::Blocked(_) => panic!("the operation in the request's way"),
+        MutationDataDto::Setup(_) => panic!("a setup's data"),
+        MutationDataDto::SetupPoll(_) => panic!("a setup poll's data"),
+        MutationDataDto::SetupCancel(_) => panic!("a setup cancellation's data"),
+        MutationDataDto::DefinitionWrite(_) => panic!("a definition write's data"),
         MutationDataDto::PollPolicy(_)
         | MutationDataDto::Poll(_)
         | MutationDataDto::PollRetirement(_) => {
@@ -690,12 +838,17 @@ pub fn ticket_data(envelope: &Envelope<MutationDataDto>) -> &TicketMutationDto {
         MutationDataDto::SynchronizationConflict(_) => {
             panic!("a synchronization conflict's data")
         }
+        MutationDataDto::PrimaryLocalCommits(_) => panic!("a pull-only refusal's data"),
         MutationDataDto::Identity(_) => panic!("an identity's data"),
         MutationDataDto::Host(_) => panic!("a host's data"),
         MutationDataDto::Repair(_) => panic!("a repair's data"),
         MutationDataDto::Context(_) => panic!("a context's data"),
         MutationDataDto::ContextRetirement(_) => panic!("a retirement's data"),
         MutationDataDto::Lifecycle(_) => panic!("a promotion's or a closure's data"),
+        MutationDataDto::PullRequestClosure(_) => panic!("a branch record's data"),
+        MutationDataDto::PullRequestPromotion(_) => panic!("a pull-request promote's data"),
+        MutationDataDto::PullRequestLink(_) => panic!("a pull request link's data"),
+        MutationDataDto::ContextCleanup(_) => panic!("a cleanup's data"),
     }
 }
 
@@ -705,6 +858,10 @@ pub fn document_data(envelope: &Envelope<MutationDataDto>) -> &DocumentMutationD
         MutationDataDto::LocalContextSync(_) => panic!("local synchronization data"),
         MutationDataDto::ResolveHistory(_) => panic!("a history resolution's data"),
         MutationDataDto::Blocked(_) => panic!("the operation in the request's way"),
+        MutationDataDto::Setup(_) => panic!("a setup's data"),
+        MutationDataDto::SetupPoll(_) => panic!("a setup poll's data"),
+        MutationDataDto::SetupCancel(_) => panic!("a setup cancellation's data"),
+        MutationDataDto::DefinitionWrite(_) => panic!("a definition write's data"),
         MutationDataDto::PollPolicy(_)
         | MutationDataDto::Poll(_)
         | MutationDataDto::PollRetirement(_) => {
@@ -721,12 +878,17 @@ pub fn document_data(envelope: &Envelope<MutationDataDto>) -> &DocumentMutationD
         MutationDataDto::SynchronizationConflict(_) => {
             panic!("a synchronization conflict's data")
         }
+        MutationDataDto::PrimaryLocalCommits(_) => panic!("a pull-only refusal's data"),
         MutationDataDto::Identity(_) => panic!("an identity's data"),
         MutationDataDto::Host(_) => panic!("a host's data"),
         MutationDataDto::Repair(_) => panic!("a repair's data"),
         MutationDataDto::Context(_) => panic!("a context's data"),
         MutationDataDto::ContextRetirement(_) => panic!("a retirement's data"),
         MutationDataDto::Lifecycle(_) => panic!("a promotion's or a closure's data"),
+        MutationDataDto::PullRequestClosure(_) => panic!("a branch record's data"),
+        MutationDataDto::PullRequestPromotion(_) => panic!("a pull-request promote's data"),
+        MutationDataDto::PullRequestLink(_) => panic!("a pull request link's data"),
+        MutationDataDto::ContextCleanup(_) => panic!("a cleanup's data"),
     }
 }
 
@@ -746,6 +908,7 @@ impl World {
             id: items::item_id(id),
             path: PathBuf::from(path),
             draft: Self::document_draft(),
+            metadata: Default::default(),
         })
     }
 
@@ -755,6 +918,7 @@ impl World {
             id: items::item_id(id),
             draft: Self::document_draft(),
             observation: Some(observation.to_owned()),
+            metadata: Default::default(),
         }
     }
 
@@ -840,6 +1004,10 @@ pub fn remote_data(envelope: &Envelope<MutationDataDto>) -> &RemoteMutationDto {
         MutationDataDto::LocalContextSync(_) => panic!("local synchronization data"),
         MutationDataDto::ResolveHistory(_) => panic!("a history resolution's data"),
         MutationDataDto::Blocked(_) => panic!("the operation in the request's way"),
+        MutationDataDto::Setup(_) => panic!("a setup's data"),
+        MutationDataDto::SetupPoll(_) => panic!("a setup poll's data"),
+        MutationDataDto::SetupCancel(_) => panic!("a setup cancellation's data"),
+        MutationDataDto::DefinitionWrite(_) => panic!("a definition write's data"),
         MutationDataDto::PollPolicy(_)
         | MutationDataDto::Poll(_)
         | MutationDataDto::PollRetirement(_) => {
@@ -856,12 +1024,17 @@ pub fn remote_data(envelope: &Envelope<MutationDataDto>) -> &RemoteMutationDto {
         MutationDataDto::SynchronizationConflict(_) => {
             panic!("a synchronization conflict's data")
         }
+        MutationDataDto::PrimaryLocalCommits(_) => panic!("a pull-only refusal's data"),
         MutationDataDto::Identity(_) => panic!("an identity's data"),
         MutationDataDto::Host(_) => panic!("a host's data"),
         MutationDataDto::Repair(_) => panic!("a repair's data"),
         MutationDataDto::Context(_) => panic!("a context's data"),
         MutationDataDto::ContextRetirement(_) => panic!("a retirement's data"),
         MutationDataDto::Lifecycle(_) => panic!("a promotion's or a closure's data"),
+        MutationDataDto::PullRequestClosure(_) => panic!("a branch record's data"),
+        MutationDataDto::PullRequestPromotion(_) => panic!("a pull-request promote's data"),
+        MutationDataDto::PullRequestLink(_) => panic!("a pull request link's data"),
+        MutationDataDto::ContextCleanup(_) => panic!("a cleanup's data"),
     }
 }
 
@@ -871,6 +1044,10 @@ pub fn operation_data(envelope: &Envelope<MutationDataDto>) -> &OperationMutatio
         MutationDataDto::LocalContextSync(_) => panic!("local synchronization data"),
         MutationDataDto::ResolveHistory(_) => panic!("a history resolution's data"),
         MutationDataDto::Blocked(_) => panic!("the operation in the request's way"),
+        MutationDataDto::Setup(_) => panic!("a setup's data"),
+        MutationDataDto::SetupPoll(_) => panic!("a setup poll's data"),
+        MutationDataDto::SetupCancel(_) => panic!("a setup cancellation's data"),
+        MutationDataDto::DefinitionWrite(_) => panic!("a definition write's data"),
         MutationDataDto::PollPolicy(_)
         | MutationDataDto::Poll(_)
         | MutationDataDto::PollRetirement(_) => {
@@ -887,12 +1064,17 @@ pub fn operation_data(envelope: &Envelope<MutationDataDto>) -> &OperationMutatio
         MutationDataDto::SynchronizationConflict(_) => {
             panic!("a synchronization conflict's data")
         }
+        MutationDataDto::PrimaryLocalCommits(_) => panic!("a pull-only refusal's data"),
         MutationDataDto::Identity(_) => panic!("an identity's data"),
         MutationDataDto::Host(_) => panic!("a host's data"),
         MutationDataDto::Repair(_) => panic!("a repair's data"),
         MutationDataDto::Context(_) => panic!("a context's data"),
         MutationDataDto::ContextRetirement(_) => panic!("a retirement's data"),
         MutationDataDto::Lifecycle(_) => panic!("a promotion's or a closure's data"),
+        MutationDataDto::PullRequestClosure(_) => panic!("a branch record's data"),
+        MutationDataDto::PullRequestPromotion(_) => panic!("a pull-request promote's data"),
+        MutationDataDto::PullRequestLink(_) => panic!("a pull request link's data"),
+        MutationDataDto::ContextCleanup(_) => panic!("a cleanup's data"),
     }
 }
 
@@ -902,6 +1084,10 @@ pub fn key_data(envelope: &Envelope<MutationDataDto>) -> &KeyMutationDto {
         MutationDataDto::LocalContextSync(_) => panic!("local synchronization data"),
         MutationDataDto::ResolveHistory(_) => panic!("a history resolution's data"),
         MutationDataDto::Blocked(_) => panic!("the operation in the request's way"),
+        MutationDataDto::Setup(_) => panic!("a setup's data"),
+        MutationDataDto::SetupPoll(_) => panic!("a setup poll's data"),
+        MutationDataDto::SetupCancel(_) => panic!("a setup cancellation's data"),
+        MutationDataDto::DefinitionWrite(_) => panic!("a definition write's data"),
         MutationDataDto::PollPolicy(_)
         | MutationDataDto::Poll(_)
         | MutationDataDto::PollRetirement(_) => {
@@ -918,12 +1104,17 @@ pub fn key_data(envelope: &Envelope<MutationDataDto>) -> &KeyMutationDto {
         MutationDataDto::SynchronizationConflict(_) => {
             panic!("a synchronization conflict's data")
         }
+        MutationDataDto::PrimaryLocalCommits(_) => panic!("a pull-only refusal's data"),
         MutationDataDto::Identity(_) => panic!("an identity's data"),
         MutationDataDto::Host(_) => panic!("a host's data"),
         MutationDataDto::Repair(_) => panic!("a repair's data"),
         MutationDataDto::Context(_) => panic!("a context's data"),
         MutationDataDto::ContextRetirement(_) => panic!("a retirement's data"),
         MutationDataDto::Lifecycle(_) => panic!("a promotion's or a closure's data"),
+        MutationDataDto::PullRequestClosure(_) => panic!("a branch record's data"),
+        MutationDataDto::PullRequestPromotion(_) => panic!("a pull-request promote's data"),
+        MutationDataDto::PullRequestLink(_) => panic!("a pull request link's data"),
+        MutationDataDto::ContextCleanup(_) => panic!("a cleanup's data"),
     }
 }
 
@@ -933,6 +1124,10 @@ pub fn identity_data(envelope: &Envelope<MutationDataDto>) -> &IdentityMutationD
         MutationDataDto::LocalContextSync(_) => panic!("local synchronization data"),
         MutationDataDto::ResolveHistory(_) => panic!("a history resolution's data"),
         MutationDataDto::Blocked(_) => panic!("the operation in the request's way"),
+        MutationDataDto::Setup(_) => panic!("a setup's data"),
+        MutationDataDto::SetupPoll(_) => panic!("a setup poll's data"),
+        MutationDataDto::SetupCancel(_) => panic!("a setup cancellation's data"),
+        MutationDataDto::DefinitionWrite(_) => panic!("a definition write's data"),
         MutationDataDto::PollPolicy(_)
         | MutationDataDto::Poll(_)
         | MutationDataDto::PollRetirement(_) => {
@@ -950,11 +1145,16 @@ pub fn identity_data(envelope: &Envelope<MutationDataDto>) -> &IdentityMutationD
         MutationDataDto::SynchronizationConflict(_) => {
             panic!("a synchronization conflict's data")
         }
+        MutationDataDto::PrimaryLocalCommits(_) => panic!("a pull-only refusal's data"),
         MutationDataDto::Host(_) => panic!("a host's data"),
         MutationDataDto::Repair(_) => panic!("a repair's data"),
         MutationDataDto::Context(_) => panic!("a context's data"),
         MutationDataDto::ContextRetirement(_) => panic!("a retirement's data"),
         MutationDataDto::Lifecycle(_) => panic!("a promotion's or a closure's data"),
+        MutationDataDto::PullRequestClosure(_) => panic!("a branch record's data"),
+        MutationDataDto::PullRequestPromotion(_) => panic!("a pull-request promote's data"),
+        MutationDataDto::PullRequestLink(_) => panic!("a pull request link's data"),
+        MutationDataDto::ContextCleanup(_) => panic!("a cleanup's data"),
     }
 }
 

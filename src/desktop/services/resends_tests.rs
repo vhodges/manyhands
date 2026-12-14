@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use manyhands::{
     repository::{
-        MutationDataDto, OperationAction, OperationDto, OperationFamily, OperationId,
+        ItemDtoKind, MutationDataDto, OperationAction, OperationDto, OperationFamily, OperationId,
         OperationListDto, OperationNextAction, OperationOwner, RequestId,
     },
     results::{Effects, Envelope, Outcome, RecoveryAction, RecoveryActionKind, ResultCode, Scope},
@@ -584,4 +584,349 @@ fn resume_dead_check_now() {
     assert_eq!(queued.request_id, named, "under the request that holds it");
     assert_eq!(queued.lane, Lane::User);
     assert!(queued.intent.stops_at_safe_points());
+}
+
+/// Design Part K's LP3 (R-42): after `original_request_required`, a resend
+/// is rebuilt from the row's verb, kind and item: a close and a promote as
+/// before (K107, K108), a Check now's row as the poll once (K109), and a
+/// withdraw's row as the withdraw (K111) and a cleanup's row as the cleanup of
+/// its kind (K113). A withdraw listed before its reservation row exists, with
+/// no command, is a close, which the library refuses `request_mismatch`
+/// (K112, K-11, R-42). A withdraw or a cleanup the session holds under the
+/// named request ID is found and sent again, not a second one (K111, K113).
+/// Every row is built and then judged.
+#[test]
+fn lp3_a_resend_is_rebuilt_from_the_row_s_verb() {
+    use futures::StreamExt;
+    use manyhands::repository::OperationAttributionDto;
+
+    const DOCUMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5KD0";
+    let fixture = Fixture::new();
+    let root = fixture.create_repository("a");
+    let (worker, mut events) = WorkerHandle::spawn(fixture.delaying_backend());
+    let resends = Resends::default();
+    let table = [
+        (
+            "K107 a close",
+            OperationAction::Close,
+            Some("ticket close"),
+            TICKET,
+            "close",
+        ),
+        (
+            "K108 a promote",
+            OperationAction::Promote,
+            Some("document promote"),
+            DOCUMENT,
+            "promote",
+        ),
+        (
+            "K111 a withdraw is rebuilt as the withdraw",
+            OperationAction::Close,
+            Some("ticket withdraw-closure"),
+            TICKET,
+            "withdraw",
+        ),
+        (
+            "K112 a withdraw with no command yet reads as a close (K-11)",
+            OperationAction::Close,
+            None,
+            TICKET,
+            "close",
+        ),
+        (
+            "K113 a ticket's cleanup is rebuilt as the cleanup",
+            OperationAction::Close,
+            Some("context cleanup"),
+            TICKET,
+            "cleanup of a ticket",
+        ),
+        (
+            "K113 a document's cleanup is rebuilt as the cleanup",
+            OperationAction::Promote,
+            Some("context cleanup"),
+            DOCUMENT,
+            "cleanup of a document",
+        ),
+        (
+            "K109 a Check now's row",
+            OperationAction::Poll,
+            None,
+            "",
+            "poll",
+        ),
+    ];
+    let mut failures: Vec<String> = Vec::new();
+    let mut n = 0;
+    for (name, action, command, item, expected) in table {
+        n += 1;
+        let operation = OperationId::new();
+        let row = OperationDto {
+            operation_id: Some(operation.to_string()),
+            family: OperationFamily::Remote,
+            owner: OperationOwner::Repository,
+            action,
+            state: if action == OperationAction::Poll {
+                "advertising".to_owned()
+            } else {
+                "closing".to_owned()
+            },
+            completed_step: None,
+            next_action: (action != OperationAction::Poll).then_some(OperationNextAction::Resume),
+            item_id: (!item.is_empty()).then(|| item.to_owned()),
+            key_id: None,
+            worktree: None,
+            updated_at: None,
+            failure_code: None,
+            attribution: OperationAttributionDto {
+                command: command.map(str::to_owned),
+                ..Default::default()
+            },
+        };
+        let mut operations = Operations::default();
+        let stamp = operations.load_pending(root.to_str().unwrap().to_owned());
+        let list = OperationListDto {
+            items: vec![row],
+            complete: true,
+        };
+        operations
+            .locks_mut()
+            .rows_read(root.to_str().unwrap(), &ReadResult::Ok(list.clone()));
+        operations.apply_pending(stamp, ReadResult::Ok(list));
+        let named = RequestId::new();
+        let resume = finished(
+            &mut operations,
+            n,
+            Intent::OperationResume {
+                root: root.clone(),
+                operation_id: operation,
+            },
+            RequestId::new(),
+        );
+        resends.ended(resume, &original_request(named), &operations, &worker);
+        let Some(followed) = resends.follow(resume) else {
+            failures.push(format!("{name}: nothing was sent again"));
+            continue;
+        };
+        let queued = loop {
+            match futures::executor::block_on(events.next()) {
+                Some(WorkerEvent::Queued(request)) if request.id == followed => break request,
+                Some(_) => {}
+                None => panic!("the worker hung up"),
+            }
+        };
+        let sent = match &queued.intent {
+            Intent::TicketClose { id, .. } if id.to_string() == TICKET => "close",
+            Intent::TicketWithdrawClosure { id, .. } if id.to_string() == TICKET => "withdraw",
+            Intent::DocumentPromote { id, .. } if id.to_string() == DOCUMENT => "promote",
+            Intent::ContextCleanup { id, kind, .. } if id.to_string() == TICKET => {
+                if *kind == ItemDtoKind::Ticket {
+                    "cleanup of a ticket"
+                } else {
+                    "cleanup, with the wrong kind"
+                }
+            }
+            Intent::ContextCleanup { id, kind, .. } if id.to_string() == DOCUMENT => {
+                if *kind == ItemDtoKind::Document {
+                    "cleanup of a document"
+                } else {
+                    "cleanup, with the wrong kind"
+                }
+            }
+            Intent::PollOnce { .. } => "poll",
+            _ => "something else",
+        };
+        if sent != expected {
+            failures.push(format!("{name}: sent {sent}, expected {expected}"));
+        }
+        if queued.request_id != named {
+            failures.push(format!("{name}: not under the request the answer names"));
+        }
+    }
+    // K111: the withdraw this session holds under the named request ID is
+    // found, and sent again as that request (here its worker never took it,
+    // so it cannot be queued again: the resume's answer stays shown), never
+    // a second withdraw.
+    let operation = OperationId::new();
+    let row = OperationDto {
+        operation_id: Some(operation.to_string()),
+        family: OperationFamily::Remote,
+        owner: OperationOwner::Repository,
+        action: OperationAction::Close,
+        state: "closing".to_owned(),
+        completed_step: None,
+        next_action: Some(OperationNextAction::Resume),
+        item_id: Some(TICKET.to_owned()),
+        key_id: None,
+        worktree: None,
+        updated_at: None,
+        failure_code: None,
+        attribution: OperationAttributionDto {
+            command: Some("ticket withdraw-closure".to_owned()),
+            ..Default::default()
+        },
+    };
+    let mut operations = Operations::default();
+    let stamp = operations.load_pending(root.to_str().unwrap().to_owned());
+    let list = OperationListDto {
+        items: vec![row],
+        complete: true,
+    };
+    operations
+        .locks_mut()
+        .rows_read(root.to_str().unwrap(), &ReadResult::Ok(list.clone()));
+    operations.apply_pending(stamp, ReadResult::Ok(list));
+    let held_id = RequestId::new();
+    let held = finished(
+        &mut operations,
+        900,
+        Intent::TicketWithdrawClosure {
+            root: root.clone(),
+            id: item_id(TICKET),
+        },
+        held_id,
+    );
+    operations.apply(WorkerEvent::Removed(held));
+    let resume = finished(
+        &mut operations,
+        901,
+        Intent::OperationResume {
+            root: root.clone(),
+            operation_id: operation,
+        },
+        RequestId::new(),
+    );
+    resends.ended(resume, &original_request(held_id), &operations, &worker);
+    if resends.follow(resume).is_some() {
+        failures.push("K111 a held withdraw: a second request was sent".to_owned());
+    }
+    // K113: the cleanup this session holds under the named request ID is
+    // found too, and never sent a second time.
+    let operation = OperationId::new();
+    let row = OperationDto {
+        operation_id: Some(operation.to_string()),
+        family: OperationFamily::Remote,
+        owner: OperationOwner::Repository,
+        action: OperationAction::Close,
+        state: "closing".to_owned(),
+        completed_step: None,
+        next_action: Some(OperationNextAction::Resume),
+        item_id: Some(TICKET.to_owned()),
+        key_id: None,
+        worktree: None,
+        updated_at: None,
+        failure_code: None,
+        attribution: OperationAttributionDto {
+            command: Some("context cleanup".to_owned()),
+            ..Default::default()
+        },
+    };
+    let mut operations = Operations::default();
+    let stamp = operations.load_pending(root.to_str().unwrap().to_owned());
+    let list = OperationListDto {
+        items: vec![row],
+        complete: true,
+    };
+    operations
+        .locks_mut()
+        .rows_read(root.to_str().unwrap(), &ReadResult::Ok(list.clone()));
+    operations.apply_pending(stamp, ReadResult::Ok(list));
+    let held_id = RequestId::new();
+    let held = finished(
+        &mut operations,
+        910,
+        Intent::ContextCleanup {
+            root: root.clone(),
+            id: item_id(TICKET),
+            kind: ItemDtoKind::Ticket,
+        },
+        held_id,
+    );
+    operations.apply(WorkerEvent::Removed(held));
+    let resume = finished(
+        &mut operations,
+        911,
+        Intent::OperationResume {
+            root: root.clone(),
+            operation_id: operation,
+        },
+        RequestId::new(),
+    );
+    resends.ended(resume, &original_request(held_id), &operations, &worker);
+    if resends.follow(resume).is_some() {
+        failures.push("K113 a held cleanup: a second request was sent".to_owned());
+    }
+    assert!(
+        failures.is_empty(),
+        "LP3's resend rows that fail:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// K37 (S8): a cleanup's operation, which a follow-on that waits on it reads,
+/// is its last answer's top-level `operation_id`, as every verb's is; with
+/// none named, the one operation the rows list for its item.
+#[test]
+fn a_cleanup_s_operation_is_its_answers() {
+    use super::lifecycle_operation;
+
+    const NAMED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY3";
+    const LISTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY4";
+    let root = PathBuf::from("/repo");
+    let item = item_id(TICKET);
+    let mut operations = Operations::default();
+    let cleanup = |operations: &mut Operations, n: u64, operation: Option<&str>| {
+        let id = finished(
+            operations,
+            n,
+            Intent::ContextCleanup {
+                root: root.clone(),
+                id: item.clone(),
+                kind: ItemDtoKind::Ticket,
+            },
+            RequestId::new(),
+        );
+        operations.apply(WorkerEvent::Started(id));
+        let mut envelope = answer("context cleanup", ResultCode::RecoveryRequired, vec![]);
+        envelope.operation_id = operation.map(str::to_owned);
+        operations.apply(WorkerEvent::Finished(id, Box::new(envelope)));
+        id
+    };
+    let named = cleanup(&mut operations, 1, Some(NAMED));
+    let unnamed = cleanup(&mut operations, 2, None);
+    let row = OperationDto {
+        operation_id: Some(LISTED.to_owned()),
+        family: OperationFamily::Remote,
+        owner: OperationOwner::Repository,
+        action: OperationAction::Close,
+        state: "cleaning_up".to_owned(),
+        completed_step: None,
+        next_action: Some(OperationNextAction::Resume),
+        item_id: Some(TICKET.to_owned()),
+        key_id: None,
+        worktree: None,
+        updated_at: None,
+        failure_code: None,
+        attribution: manyhands::repository::OperationAttributionDto {
+            command: Some("context cleanup".to_owned()),
+            ..Default::default()
+        },
+    };
+    operations.locks_mut().rows_read(
+        root.to_str().unwrap(),
+        &ReadResult::Ok(OperationListDto {
+            items: vec![row],
+            complete: true,
+        }),
+    );
+    assert_eq!(
+        lifecycle_operation(named, &root, &item, &operations),
+        Some(OperationId::parse(NAMED).unwrap()),
+        "K37 the answer's own operation"
+    );
+    assert_eq!(
+        lifecycle_operation(unnamed, &root, &item, &operations),
+        Some(OperationId::parse(LISTED).unwrap()),
+        "K37 an answer that names none: the one the rows list"
+    );
 }

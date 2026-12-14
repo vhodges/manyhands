@@ -16,10 +16,7 @@
 use std::path::PathBuf;
 
 use gpui_kit::{Context, FocusHandle, Window, component::WindowExt};
-use manyhands::{
-    canonical::ItemId,
-    repository::{ItemDtoKind, OperationId},
-};
+use manyhands::{canonical::ItemId, repository::OperationId};
 
 // The row moved to the model, where Activity's S9 reads it.
 pub(super) use crate::desktop::model::operations::LifecycleRow;
@@ -79,10 +76,10 @@ impl Workspace {
             None,
             None,
         );
-        let intent = match row.kind {
-            ItemDtoKind::Ticket => Intent::TicketClose { root: path, id },
-            ItemDtoKind::Document => Intent::DocumentPromote { root: path, id },
-        };
+        // The dialog of the row's verb (LP11), whose request it would send
+        // again: a withdraw's, a cleanup's with the row's kind, a close's or
+        // a promote's.
+        let intent = row.verb.request(path, id, row.kind);
         let (primary, remote) = self.known(root);
         let heading = Heading {
             kind: row.kind,

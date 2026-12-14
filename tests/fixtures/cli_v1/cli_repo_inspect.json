@@ -3,6 +3,8 @@
   "command": "repo inspect",
   "data": {
     "configuration": {
+      "forge": null,
+      "integration": "direct",
       "primary_branch": "main",
       "problems": [],
       "publication_remote": null,
@@ -37,6 +39,7 @@
         "worktree": null
       }
     ],
+    "publication": "on",
     "registered": true,
     "remotes": [
       {
@@ -48,7 +51,8 @@
       }
     ],
     "root": "<repository>",
-    "selected_path": "<repository>"
+    "selected_path": "<repository>",
+    "setup": null
   },
   "effects": {
     "checkpoint": "not_requested",

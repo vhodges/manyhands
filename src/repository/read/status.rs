@@ -15,7 +15,10 @@ use super::{
     IndexProblemDto, IndexState, IndexStatusDto, IndexStatusState, OperationAction,
     OperationAttributionDto, OperationDto, OperationFamily, OperationListDto, OperationNextAction,
     OperationOwner, PollingOutcome, PollingStatusDto, ReadError, ResolvedRepository,
-    items::{behind, effective_rows, invalid_stored_data, stored_index_state, stored_items},
+    items::{
+        behind, effective_rows, invalid_stored_data, presented_problems, stored_contexts,
+        stored_index_state, stored_items,
+    },
 };
 use crate::{
     canonical::ItemId,
@@ -27,7 +30,7 @@ use crate::{
         recovery,
         remote::state::{self, StoredRemoteOperation},
     },
-    results::{OperationFailureCode, ProblemCode, ResultCode, timestamp_string},
+    results::{OperationFailureCode, ResultCode, timestamp_string},
 };
 
 /// The longest state or step name a local operation is taken to have.
@@ -237,6 +240,7 @@ pub(crate) fn local_action(stored: &str) -> Option<OperationAction> {
         "create_and_enable" => Some(OperationAction::CreateAndEnable),
         "enable" => Some(OperationAction::Enable),
         "remove_registration" => Some(OperationAction::RemoveRegistration),
+        "cancel_setup" => Some(OperationAction::CancelSetup),
         "add_remote" => Some(OperationAction::AddRemote),
         "remove_remote" => Some(OperationAction::RemoveRemote),
         "set_publication_remote" => Some(OperationAction::SetPublicationRemote),
@@ -250,12 +254,15 @@ pub(crate) fn local_action(stored: &str) -> Option<OperationAction> {
         "submit_comment" => Some(OperationAction::SubmitComment),
         "repair_item" => Some(OperationAction::RepairItem),
         "context_sync_local" => Some(OperationAction::ContextSyncLocal),
+        "write_definition" => Some(OperationAction::WriteDefinition),
         _ => None,
     }
 }
 
 /// What the target of a refresh begins with when the refresh is the local
-/// half of a synchronization that had no remote to publish to.
+/// half of a synchronization that had no remote to publish to, as older
+/// builds bound it. This build binds such a synchronization under its index
+/// hand-off target (P-4), which is reported as a refresh.
 const LOCAL_SYNCHRONIZATION_TARGET: &str = "synchronization-local-v1/";
 
 /// Whether `text` is a full object ID as Git writes one.
@@ -299,7 +306,14 @@ fn local_operations(
     holders: &Holders<'_>,
     id: Option<&str>,
 ) -> Result<Vec<StoredOperation>, ReadError> {
-    crate::repository::local_sync::record::audit(connection)
+    // The unfinished local synchronizations are what the list shows; one
+    // shown by its ID is used whatever its state, so it is audited too.
+    crate::repository::local_sync::record::audit_unfinished(connection)
+        .and_then(|()| {
+            id.map_or(Ok(()), |id| {
+                crate::repository::local_sync::record::audit_record(connection, id)
+            })
+        })
         .map_err(|_| ReadError::new(ResultCode::RecoveryRequired))?;
     let mut statement = connection.prepare(
         "SELECT operation_ulid, action, item_id, context_path, state, completed_step,
@@ -564,6 +578,46 @@ fn remote_operation(
     })
 }
 
+/// A cleanup record's attribution names its command from the record's own
+/// action, whether or not a reservation row holds the operation: a cleanup
+/// with no publication remote has no row to say it (design §8, M9).
+fn cleanup_named(
+    mut attribution: OperationAttributionDto,
+    cleanup: bool,
+) -> OperationAttributionDto {
+    if cleanup {
+        attribution.command = Some(
+            crate::repository::mutation::command::Command::ContextCleanup
+                .name()
+                .to_owned(),
+        );
+    }
+    attribution
+}
+
+/// Whether a reservation row of the operation is still in a reservation
+/// phase: a row a lost process left holding the repository.
+fn row_holds_reservation(
+    connection: &Connection,
+    repo: &ResolvedRepository,
+    operation: &str,
+) -> Result<bool, ReadError> {
+    Ok(connection
+        .query_row(
+            &format!(
+                "SELECT phase IN {}
+                   FROM remote_operation_records
+                  WHERE repository_id = ?1 AND operation_ulid = ?2
+                  ORDER BY id DESC LIMIT 1",
+                recovery::RESERVATION_PHASES
+            ),
+            params![repo.registration_id(), operation],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
 /// Document promotion parents: the stored step is both state and completed
 /// step. Resume is offered for every parent `operation resume` would take
 /// up, by the predicate it uses: one an accepted request holds too, whose
@@ -590,12 +644,21 @@ fn promotion_operations(
         None => crate::repository::promotion::record::records(connection, repo.registration_id())
             .map_err(|_| invalid_stored_data())?,
     };
-    records
-        .into_iter()
-        .filter(|r| id.is_some() || !r.step.terminal())
-        .map(|r| {
-            Ok(StoredOperation {
-                listed: !r.step.terminal(),
+    let mut operations = Vec::new();
+    for r in records {
+        // A cleanup record that was abandoned while its reservation row is
+        // still in a reservation phase stays listed, with no resume to offer,
+        // until `operation abandon` ends the row (checkpoint section 8).
+        let stranded = r.action == crate::repository::promotion::record::PromotionAction::Cleanup
+            && r.step == crate::repository::promotion::record::PromotionStep::Abandoned
+            && row_holds_reservation(connection, repo, &r.operation_id.to_string())?;
+        let listed = !r.step.terminal() || stranded;
+        if id.is_none() && !listed {
+            continue;
+        }
+        operations.push({
+            StoredOperation {
+                listed,
                 dto: OperationDto {
                     operation_id: Some(r.operation_id.to_string()),
                     family: OperationFamily::Remote,
@@ -609,16 +672,15 @@ fn promotion_operations(
                     worktree: None,
                     updated_at: Some(stored_time(r.updated_at)?),
                     failure_code: None,
-                    attribution: holders.remote(
-                        connection,
-                        repo,
-                        &r.operation_id.to_string(),
-                        !r.step.terminal(),
-                    )?,
+                    attribution: cleanup_named(
+                        holders.remote(connection, repo, &r.operation_id.to_string(), listed)?,
+                        r.action == crate::repository::promotion::record::PromotionAction::Cleanup,
+                    ),
                 },
-            })
-        })
-        .collect()
+            }
+        });
+    }
+    Ok(operations)
 }
 
 /// Ticket closure parents, as promotion parents: the stored step, including
@@ -645,12 +707,20 @@ fn closure_operations(
         None => crate::repository::closure::record::records(connection, repo.registration_id())
             .map_err(|_| invalid_stored_data())?,
     };
-    records
-        .into_iter()
-        .filter(|r| id.is_some() || !r.step.terminal())
-        .map(|r| {
-            Ok(StoredOperation {
-                listed: !r.step.terminal(),
+    let mut operations = Vec::new();
+    for r in records {
+        // As a promotion's: an abandoned cleanup record whose row is still
+        // in a reservation phase stays listed, with no resume to offer.
+        let stranded = r.action == crate::repository::ClosureAction::Cleanup
+            && r.step == crate::repository::closure::record::ClosureStep::Abandoned
+            && row_holds_reservation(connection, repo, &r.operation_id.to_string())?;
+        let listed = !r.step.terminal() || stranded;
+        if id.is_none() && !listed {
+            continue;
+        }
+        operations.push({
+            StoredOperation {
+                listed,
                 dto: OperationDto {
                     operation_id: Some(r.operation_id.to_string()),
                     family: OperationFamily::Remote,
@@ -664,16 +734,15 @@ fn closure_operations(
                     worktree: None,
                     updated_at: Some(stored_time(r.updated_at)?),
                     failure_code: None,
-                    attribution: holders.remote(
-                        connection,
-                        repo,
-                        &r.operation_id.to_string(),
-                        !r.step.terminal(),
-                    )?,
+                    attribution: cleanup_named(
+                        holders.remote(connection, repo, &r.operation_id.to_string(), listed)?,
+                        r.action == crate::repository::ClosureAction::Cleanup,
+                    ),
                 },
-            })
-        })
-        .collect()
+            }
+        });
+    }
+    Ok(operations)
 }
 
 /// The registration's remote operations: the one with this ID, whatever
@@ -865,36 +934,24 @@ fn sort_operations(items: &mut [OperationDto]) {
     });
 }
 
-/// Every problem the index stores for the registration, with the working
-/// tree it was found in. The stored guidance is not read: it can hold a
+/// Every problem the index stores for the registration that the reads
+/// present, with the working tree it is presented in (see
+/// `presented_problems`). The stored guidance is not read: it can hold a
 /// parser's or the operating system's own words.
-fn index_problems(
+pub(super) fn index_problems(
     connection: &Connection,
     repo: &ResolvedRepository,
 ) -> Result<Vec<IndexProblemDto>, ReadError> {
-    let mut statement = connection.prepare(
-        "SELECT problems.code, problems.path, contexts.worktree_path
-           FROM problems
-           LEFT JOIN contexts ON contexts.id = problems.context_id
-          WHERE problems.repository_id = ?1
-          ORDER BY contexts.worktree_path ASC, problems.path ASC, problems.code ASC,
-                   problems.id ASC",
-    )?;
-    let mut rows = statement.query([repo.registration_id()])?;
-    let mut problems = Vec::new();
-    while let Some(row) = rows.next()? {
-        let code: String = row.get(0)?;
-        problems.push(IndexProblemDto {
-            code: ProblemCode::from_stored(&code),
+    Ok(presented_problems(connection, repo)?
+        .into_iter()
+        .map(|problem| IndexProblemDto {
+            code: problem.code,
             // A problem about the working tree itself is stored with a path
             // that is empty once made relative to it.
-            path: row
-                .get::<_, Option<String>>(1)?
-                .filter(|path| !path.is_empty()),
-            worktree: row.get(2)?,
-        });
-    }
-    Ok(problems)
+            path: problem.path.filter(|path| !path.is_empty()),
+            worktree: problem.context.map(|context| context.worktree),
+        })
+        .collect())
 }
 
 /// Fails with `repository_not_registered` when the registration was removed
@@ -925,11 +982,10 @@ impl RepositoryService {
             let stored = stored_items(connection, repo)?;
             let (items, is_behind) = effective_rows(repo, &stored);
             let index = if is_behind { behind(&index) } else { index };
-            let contexts: i64 = connection.query_row(
-                "SELECT COUNT(*) FROM contexts WHERE repository_id = ?1",
-                [repo.registration_id()],
-                |row| row.get(0),
-            )?;
+            // The contexts the reads present. An item worktree that is not
+            // a valid item context is counted as none, as it was when the
+            // index stored no row for it, and its problem is the primary's.
+            let contexts = stored_contexts(connection, repo)?.len();
             let problems = index_problems(connection, repo)?;
             let pending_operations = local_operations(connection, repo, &Holders::of(self), None)?
                 .into_iter()
@@ -942,7 +998,7 @@ impl RepositoryService {
                     IndexState::NeverRefreshed => IndexStatusState::NeverRefreshed,
                 },
                 refreshed_at: index.refreshed_at,
-                context_count: u64::try_from(contexts).ok(),
+                context_count: count(contexts),
                 item_count: count(items.len()),
                 problem_count: count(problems.len()),
                 problems,

@@ -373,6 +373,7 @@ fn readme_lists_every_skill_and_states_the_minimum_version() {
 const DESIGNED_SKILLS: &[&str] = &[
     "manyhands-comments",
     "manyhands-documents",
+    "manyhands-factory",
     "manyhands-finding-work",
     "manyhands-getting-started",
     "manyhands-keys-and-hosts",
@@ -385,7 +386,7 @@ const DESIGNED_SKILLS: &[&str] = &[
 ];
 
 #[test]
-fn the_set_is_the_eleven_designed_skills() {
+fn the_set_is_the_designed_skills() {
     let found: Vec<String> = skill_dirs()
         .iter()
         .map(|dir| dir.file_name().unwrap().to_str().unwrap().to_owned())
@@ -437,14 +438,30 @@ const AUTONOMY: &[(&str, usize, &str)] = &[
     ("repo create", 1, "`repo create`"),
     ("repo enable", 1, "`enable`"),
     ("repo identity-set", 1, "`identity-set`"),
+    ("repo setup-cancel", 1, "`repo setup-cancel`"),
     ("remote remove", 1, "`remote remove`"),
     ("document promote", 1, "`document promote`"),
+    ("context cleanup", 1, "`context cleanup`"),
     ("document repair", 1, "`document repair`"),
     ("ticket repair", 1, "`ticket repair`"),
     ("ticket close", 1, "`ticket close`"),
+    ("ticket withdraw-closure", 1, "`ticket withdraw-closure`"),
     ("item republish", 1, "`item republish`"),
     ("operation resume", 1, "`operation resume`"),
     ("context retire", 1, "`context retire`"),
+    ("context materialize", 1, "`context materialize`"),
+    ("agent add", 1, "`agent add`"),
+    ("agent save", 1, "`agent save`"),
+    ("queue add", 1, "`queue add`"),
+    ("queue save", 1, "`queue save`"),
+    // Decision 11: the operating verbs. A stop and a clear show then wait; a
+    // setup, a login and a run (the operator's standing consent to publish)
+    // are the person's.
+    ("factory stop", 1, "`factory stop`"),
+    ("factory clear", 1, "`factory clear`"),
+    ("factory setup", 2, "`factory setup`"),
+    ("factory login", 2, "`factory login`"),
+    ("factory run", 2, "`factory run`"),
     ("key delete", 2, "`key delete`"),
     ("key remove", 2, "`key remove`"),
     ("repo remove", 2, "`repo remove`"),
@@ -453,6 +470,8 @@ const AUTONOMY: &[(&str, usize, &str)] = &[
     ("remote resolve-history", 2, "`remote resolve-history`"),
     ("conflict resolve", 2, "`conflict resolve`"),
     ("context resolve-local", 2, "`context resolve-local`"),
+    // Decision 8: the owner reads the diff, then the person approves.
+    ("factory approve", 2, "`factory approve --digest`"),
 ];
 
 #[test]
@@ -468,7 +487,10 @@ fn every_mutation_sits_in_one_autonomy_column() {
     let catalog = catalog();
     let classified: BTreeSet<&str> = AUTONOMY.iter().map(|(verb, _, _)| *verb).collect();
     for (verb, entry) in &catalog {
-        if verb == "request cancel" || options(entry).contains("--prepare") {
+        if verb == "request cancel"
+            || verb == "factory approve"
+            || options(entry).contains("--prepare")
+        {
             assert!(
                 classified.contains(verb.as_str()),
                 "{verb} changes state and is in no autonomy column: classify it in autonomy.md and AUTONOMY"

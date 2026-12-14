@@ -10,9 +10,11 @@
     "head_branch",
     "local_branches",
     "configuration",
+    "setup",
     "identity_state",
     "remotes",
-    "operations"
+    "operations",
+    "publication"
   ],
   "properties": {
     "selected_path": {
@@ -36,6 +38,9 @@
     "configuration": {
       "$ref": "repository_configuration.schema.json"
     },
+    "setup": {
+      "$ref": "repository_setup.schema.json"
+    },
     "identity_state": {
       "type": "string",
       "enum": ["available", "required"]
@@ -52,6 +57,11 @@
       "items": {
         "$ref": "operation.schema.json"
       }
+    },
+    "publication": {
+      "description": "Whether the registration may publish to its remote: off for one enabled with --local-only. Null for a root that is not registered.",
+      "type": ["string", "null"],
+      "enum": ["on", "off", null]
     }
   }
 }

@@ -83,6 +83,35 @@ pub(crate) const SSH_ONLY: &str = "Only SSH addresses can be used for sharing.";
 pub(crate) const SHARE_NEEDS_IDENTITY: &str =
     "Set your name and email in Settings first, then choose how it shares.";
 
+/// How changes reach the main branch (Wave 06 Cycle 06 design Part B): the
+/// choice's two items, the forge fields a remote the library does not
+/// recognise asks for, and the line a folder that already has a
+/// configuration shows in their place (R-30: "share", never "publish").
+pub(crate) const BY_PULL_REQUEST: &str = "By pull request";
+pub(crate) const DIRECTLY: &str = "Directly";
+pub(crate) const FORGE_KIND: &str = "Kind";
+pub(crate) const FORGE_WEB: &str = "Web address (optional)";
+pub(crate) const BITBUCKET_CLOUD: &str = "Bitbucket Cloud";
+pub(crate) const BITBUCKET_DATA_CENTER: &str = "Bitbucket Data Center";
+pub(crate) const GITHUB: &str = "GitHub";
+pub(crate) const GITLAB: &str = "GitLab";
+pub(crate) const NO_FORGE: &str = "None";
+
+/// The choice's label: `primary` is the main branch.
+pub(crate) fn how_changes_reach(primary: &str) -> String {
+    format!("How changes reach {primary}")
+}
+
+/// The line for a folder already set up to use pull requests.
+pub(crate) fn reach_by_pull_request(primary: &str) -> String {
+    format!("Changes reach {primary} by pull request")
+}
+
+/// The line for a folder already set up to change the main branch directly.
+pub(crate) fn reach_directly(primary: &str) -> String {
+    format!("Changes reach {primary} directly")
+}
+
 /// The rest of the existing-folder mode (B6 items 5 to 7).
 pub(crate) const PREFIX: &str = "Short code prefix (optional)";
 pub(crate) const IDENTITY_HEADING: &str = "Your name & email";

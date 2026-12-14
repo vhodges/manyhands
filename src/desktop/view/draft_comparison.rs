@@ -81,6 +81,9 @@ pub(crate) fn field_name(field: Field) -> &'static str {
         Field::Status => "Status",
         Field::Project => "Project",
         Field::Team => "Team",
+        Field::Queue => "Queue",
+        Field::Priority => "Priority",
+        Field::Assignee => "Assignee",
         Field::Deps => "Dependencies",
         Field::Parent => "Parent",
         Field::Body => "Body",
@@ -100,6 +103,9 @@ pub(crate) fn field_value(fields: &DraftFields, field: Field) -> String {
         (DraftFields::Ticket { status, .. }, Field::Status) => status.clone(),
         (DraftFields::Ticket { project, .. }, Field::Project) => optional(project),
         (DraftFields::Ticket { team, .. }, Field::Team) => optional(team),
+        (DraftFields::Ticket { queue, .. }, Field::Queue) => optional(queue),
+        (DraftFields::Ticket { priority, .. }, Field::Priority) => optional(priority),
+        (DraftFields::Ticket { assignee, .. }, Field::Assignee) => optional(assignee),
         (DraftFields::Ticket { parent, .. }, Field::Parent) => optional(parent),
         (DraftFields::Ticket { deps, .. }, Field::Deps) if deps.is_empty() => NONE.to_owned(),
         (DraftFields::Ticket { deps, .. }, Field::Deps) => deps.join(", "),
@@ -188,11 +194,14 @@ impl DraftComparisonView {
 
 /// The ticket fields a draft's own fields name, in order, between its
 /// title and its body.
-const NAMED: [Field; 6] = [
+const NAMED: [Field; 9] = [
     Field::Type,
     Field::Status,
     Field::Project,
     Field::Team,
+    Field::Queue,
+    Field::Priority,
+    Field::Assignee,
     Field::Deps,
     Field::Parent,
 ];

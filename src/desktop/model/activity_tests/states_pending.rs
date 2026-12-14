@@ -19,7 +19,7 @@ use crate::desktop::{
         operations::Entered,
         polling::TargetKind,
     },
-    services::requests::Intent,
+    services::requests::{Intent, LifecycleVerb},
 };
 
 fn item() -> ItemId {
@@ -85,6 +85,11 @@ fn lifecycle(kind: ItemDtoKind) -> Act {
         kind,
         item: ITEM.to_owned(),
         operation: OPERATION.to_owned(),
+        // E-13: the verb the row's action gives, with no command.
+        verb: match kind {
+            ItemDtoKind::Ticket => LifecycleVerb::Close,
+            ItemDtoKind::Document => LifecycleVerb::Promote,
+        },
     }
 }
 
