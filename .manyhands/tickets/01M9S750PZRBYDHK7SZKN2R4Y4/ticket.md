@@ -6,7 +6,7 @@ assignee: Vince Hodges <vince@imbas.ca>
 id: 01M9S750PZRBYDHK7SZKN2R4Y4
 title: 'Retire the ticket loop: delete scripts/ticket-loop and the skill''s loop mode'
 type: task
-status: review_passed
+status: merge_approved
 manyhands_managed: true
 manyhands_kind: ticket
 ---
