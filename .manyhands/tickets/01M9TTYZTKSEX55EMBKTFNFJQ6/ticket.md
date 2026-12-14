@@ -8,7 +8,7 @@ worker_since: 2026-12-14T18:14:26Z
 id: 01M9TTYZTKSEX55EMBKTFNFJQ6
 title: Factory mode's long-command rule cannot hold a command longer than the harness's foreground limit
 type: defect
-status: review_ready
+status: review_passed
 manyhands_managed: true
 manyhands_kind: ticket
 ---
