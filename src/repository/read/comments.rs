@@ -19,12 +19,14 @@ use super::{
     items::{
         ContextFreshness, EffectiveCopy, ItemFileRead, behind, effective_copy, invalid_stored_data,
         is_plain_relative, item_not_found, metadata_problems, problem, read_item_file,
-        stored_index_state, stored_items, stored_problems,
+        stored_index_state_with, stored_items, stored_problems,
     },
 };
 use crate::{
     canonical::{self, ItemId},
-    repository::{RepositoryOperation, RepositoryService, discovery::UnknownMetadata},
+    repository::{
+        DirtyContexts, RepositoryOperation, RepositoryService, discovery::UnknownMetadata,
+    },
     results::{ProblemCode, ResultCode, timestamp_string},
 };
 
@@ -273,7 +275,8 @@ impl RepositoryService {
     ) -> Result<CommentListDto, ReadError> {
         let id = item.to_string();
         self.read_session(RepositoryOperation::Read, |connection| {
-            let (index, refreshed_at) = stored_index_state(connection, repo)?;
+            let owed = DirtyContexts::read(connection, repo.registration_id())?;
+            let (index, refreshed_at) = stored_index_state_with(connection, repo, &owed)?;
             let stored = stored_items(connection, repo)?;
             let EffectiveCopy {
                 row,
@@ -322,7 +325,7 @@ impl RepositoryService {
             // Newer than its context's indexing, or in a context owed one,
             // the item may no longer be what the index stored its comments
             // against.
-            let freshness = ContextFreshness::read(connection, repo, worktree)?;
+            let freshness = ContextFreshness::read(connection, repo, worktree, &owed)?;
             let mut is_behind = freshness.is_behind(&item_file, refreshed_at);
             let mut entries: BTreeMap<String, Vec<ProblemCode>> = BTreeMap::new();
             let mut sources = Vec::new();

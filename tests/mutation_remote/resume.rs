@@ -952,11 +952,6 @@ fn c4_resume_fenced_comment() -> Result<(), FixtureError> {
     Ok(())
 }
 
-/// Has the registry refuse to complete a refresh: the index hand-off of a
-/// synchronization that published, as
-/// `a_resume_runs_the_hand_off_a_published_synchronization_owes` stages it.
-const FAIL_HAND_OFF: &str = "CREATE TRIGGER fail_handoff BEFORE UPDATE ON operation_records WHEN NEW.state='completed' AND NEW.action='refresh' BEGIN SELECT RAISE(ABORT,'fixed failure'); END";
-
 /// A comment published whose publication's index hand-off failed: `comment
 /// add` answers `discovery_pending` and offers the resume of the comment's
 /// operation, which a resume now takes up (`takes_up`). The resume does

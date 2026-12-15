@@ -18,6 +18,7 @@ fn secs(seconds: u64) -> Duration {
 fn poll_row(operation: OperationId) -> manyhands::repository::OperationDto {
     use manyhands::repository::{OperationAction, OperationDto, OperationFamily, OperationOwner};
     OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(operation.to_string()),
         family: OperationFamily::Remote,
         owner: OperationOwner::Repository,

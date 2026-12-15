@@ -3167,6 +3167,11 @@ impl Dispatcher<'_> {
             if reason.is_none() && dry {
                 reason = Some(StopReason::DryRun);
             }
+            // A drain whose last run has ended and been carried forward by
+            // this tick stops now, not at the next tick.
+            if reason.is_none() && pending.is_some() && !self.in_flight() {
+                reason = pending;
+            }
             if reason.is_none() {
                 reason = if self.draining {
                     self.wait(&|| false)

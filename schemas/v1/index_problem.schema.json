@@ -39,6 +39,7 @@
         "dependency_cycle",
         "parent_cycle",
         "operations_unreadable",
+        "pull_requests_unreadable",
         "setup_unreadable",
         "primary_not_checked_out",
         "primary_dirty",

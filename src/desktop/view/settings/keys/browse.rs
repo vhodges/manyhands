@@ -5,15 +5,17 @@
 //! dismissal leaves the field as it was; after a platform failure Browse…
 //! is disabled for the page's life, the note saying why, and the fields
 //! stay usable; a choice that is not text leaves the field and the note
-//! says so, until the next Browse…. An answer that arrives after the form
-//! was hidden still fills its field, which keeps its text while hidden.
+//! says so, until the next Browse… or a submit of the form. An answer that
+//! arrives after the form was hidden still fills its field, which keeps its
+//! text while hidden.
 //!
 //! A private key chosen by Browse… fills the public field with its `.pub`,
 //! looked up off the UI thread, when that file exists and the field, when
 //! the look-up answers, is empty or holds what the page filled before. A
 //! path the page filled follows the next private choice, or empties, and
 //! empties when the person types the private path; one the person typed or
-//! chose stays.
+//! chose stays. A submit forgets the page's fill and drops a look-up still
+//! pending.
 
 use std::path::{Path, PathBuf};
 
@@ -24,7 +26,7 @@ use gpui_kit::{
 };
 
 use super::super::wrapped;
-use super::render::text;
+use super::render::note;
 use super::{
     BROWSE, BROWSE_NOT_TEXT, BROWSE_PRIVATE, BROWSE_PROMPT, BROWSE_PUBLIC, BROWSE_UNAVAILABLE,
     CHOOSING, KeysPage, PRIVATE_BROWSE, PRIVATE_FIELD, PUBLIC_BROWSE, PUBLIC_FIELD,
@@ -82,6 +84,15 @@ impl KeysPage {
     /// Browse… is disabled: the chooser is open, or the platform failed.
     fn browse_disabled(&self) -> bool {
         self.browsing.is_some() || self.browse_unavailable
+    }
+
+    /// A submit ends what Browse… left on the form it emptied: the note, the
+    /// path the page filled and a `.pub` look-up still pending. A chooser
+    /// still open stays, and fills the fresh form when it answers.
+    pub(super) fn end_browse(&mut self) {
+        self.browse_not_text = false;
+        self.public_filled = None;
+        self.public_check = None;
     }
 
     /// Browse…: asks the platform for one file for `file`.
@@ -248,7 +259,7 @@ impl KeysPage {
             div()
                 .text_xs()
                 .text_color(muted)
-                .child(text("key-import-browse-note", why)),
+                .child(note("key-import-browse-note", why)),
         )
     }
 

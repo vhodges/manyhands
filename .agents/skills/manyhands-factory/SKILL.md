@@ -45,6 +45,7 @@ The file's name is the agent's name, matching `^[a-z][a-z0-9-]{0,63}$`. Front ma
 | `harness` | Required: `claude`, `codex`, `opencode` or the name of a `[harness.<name>]` table in `factory.toml`. |
 | `model` | The model the harness is asked for; leave it out for the harness's own default. |
 | `may_set` | The statuses the agent may move a ticket to, from the status it had when the run began. Absent or empty means none. Each is in `statuses` and not reserved. |
+| `take_status` | Optional. The status the dispatcher sets, in the same commit as the worker record, when it takes a ticket for this agent, so that a ticket being worked reads that status from outside while the run is on. It must be in `statuses`, not reserved (so never the approval status) and in the agent's `may_set`. Absent means a take leaves the status. A take never moves a ticket off the approval status or another reserved one, whatever the key says. `agent save` keeps the key but does not set it: edit the file. A build that does not know the key refuses the agent file as `unknown_key`. |
 | `take` | Required: a non-empty list of alternatives. A ticket is taken when it matches any one alternative, and an alternative matches when every condition in it holds. |
 
 A condition that takes a list means "any of". The conditions:
@@ -140,7 +141,7 @@ manyhands-cli --json --non-interactive queue save --repo <repo-root> --input que
 ```
 
 - Each write commits exactly one file to the primary branch and publishes nothing; `repo sync` publishes. It needs the primary branch checked out and its own file unchanged in the working tree; uncommitted changes to other paths neither block it nor enter its commit. `--prepare` and `--confirm` answer `not_confirmable`: there is no preview.
-- An agent file is written whole, in the key order `harness`, `model`, `may_set`, `take`, then the body, so comments in its front matter do not survive an `agent save`. `queue add` and `queue save` edit only that queue's `[[queue]]` table and keep every other byte of `workflow.toml`.
+- An agent file is written whole, in the key order `harness`, `model`, `may_set`, `take_status`, `take`, then the body, so comments in its front matter do not survive an `agent save`. `queue add` and `queue save` edit only that queue's `[[queue]]` table and keep every other byte of `workflow.toml`.
 - `queue add` and `queue save` need a `workflow.toml` at the primary: `queue add` answers `path_not_found` until one exists. No command writes the rest of the workflow (`statuses`, `approval`, `reserved_statuses`, `reserved_fields`, `serves`, `[actions]`) or a first `workflow.toml`: the person writes and commits it, and `repo sync` publishes it.
 - A write in a pull-request repository answers `pull_request_mode`. Read verbs work there.
 - The answer's `data` is a `definition_write`: `path`, `name`, `change` (`added` or `changed`), the file's `digest` and `approval`, which says what the write did about approval, below.
@@ -161,20 +162,20 @@ This repository's own factory is the workflow that its prompts and skills assume
 
 | Workflow | |
 | --- | --- |
-| Statuses | `open`, `implementing`, `waiting`, `review_ready`, `changes_requested`, `review_passed`, `merge_approved`, `merge_ready` |
+| Statuses | `open`, `implementing`, `waiting`, `review_ready`, `changes_requested`, `review_passed`, `merge_approved`, `done` |
 | Approval | `merge_approved` |
 | Reserved | `priority`, with `queue`, `assignee` and the worker record always |
 | Queue | `implementation`, owned by `Vince Hodges <vince@imbas.ca>`, who is told about a ticket in it with no assignee |
-| Actions | `waiting` and `review_passed` notify; `merge_ready` closes |
+| Actions | `waiting` and `review_passed` notify; `done` closes |
 | `serves` | none |
 
 | Agent | Harness, model | May set | Takes, from the `implementation` queue |
 | --- | --- | --- | --- |
-| `implementer` | `claude`, `sonnet` | `implementing`, `waiting`, `review_ready` | `open`, `implementing` and `changes_requested`; `waiting` once the dispatcher has seen a person's comment since this agent's last run on it |
-| `reviewer` | `opencode`, `openai/gpt-6.2-sol` | `review_passed`, `changes_requested` | `review_ready` |
-| `closer` | `claude`, `sonnet` | `merge_ready`, `changes_requested` | `merge_approved` |
+| `implementer` | `claude`, `sonnet` | `implementing`, `waiting`, `review_ready`; `take_status` `implementing` | `open`, `implementing` and `changes_requested`; `waiting` once the dispatcher has seen a person's comment since this agent's last run on it |
+| `reviewer` | `opencode`, `openai/gpt-6.1-sol` | `review_passed`, `changes_requested` | `review_ready` |
+| `closer` | `claude`, `sonnet` | `done`, `changes_requested` | `merge_approved` |
 
-A ticket goes `open`, `implementing` (or `waiting`, when the implementer needs a person), `review_ready`, `review_passed`, then a person sets `merge_approved`, the closer checks and sets `merge_ready`, and the dispatcher closes the ticket. Each prompt names the role, the ticket, the worktree, `AGENTS.md`, the `working-on-a-ticket` skill's "Factory mode" by its path, and a signature line the agent ends each comment with. The workflow file, whole:
+A ticket goes `open`, `implementing` (or `waiting`, when the implementer needs a person), `review_ready`, `review_passed`, then a person sets `merge_approved`, the closer checks and sets `done`, and the dispatcher closes the ticket. Each prompt names the role, the ticket, the worktree, `AGENTS.md`, the `working-on-a-ticket` skill's "Factory mode" by its path, and a signature line the agent ends each comment with. The workflow file, whole:
 
 ```toml
 statuses = [
@@ -185,7 +186,7 @@ statuses = [
   "changes_requested",
   "review_passed",
   "merge_approved",
-  "merge_ready",
+  "done",
 ]
 approval = "merge_approved"
 reserved_statuses = []
@@ -198,7 +199,7 @@ owner = "Vince Hodges <vince@imbas.ca>"
 [actions]
 waiting = "notify"
 review_passed = "notify"
-merge_ready = "close"
+done = "close"
 ```
 
 And the implementer, whole:
@@ -208,6 +209,7 @@ And the implementer, whole:
 harness: claude
 model: sonnet
 may_set: [implementing, waiting, review_ready]
+take_status: implementing
 take:
   - queue: [implementation]
     status: [open, implementing, changes_requested]
@@ -282,8 +284,8 @@ None of these takes `--repo`: the factory verbs work on the factory directory, a
 - **`factory setup`** prints, for a repository whose `clones/<name>` is missing, the `git clone` command for it; the person runs it, and setup adopts the clone after checking that it is a plain Git working directory, on its primary branch and clean, with its publication remote named by `factory.toml`'s URL. It asks on the terminal device even with `--json`; with no terminal or with `--non-interactive` it leaves the repository waiting. It is safe to run again, and it never replaces a host's pin. `--key` is the private key file the factory registers and selects.
 - **`factory check`** says `ok`, `failed`, `missing` or `skipped` for each check, with a reason in plain words: the sandbox's tools and probes, then `harness:<name>` and `login:<name>` for each harness, `key`, and `definitions:<name>` for each repository. Before setup it creates nothing, and `key` and `definitions:<name>` are `skipped`; after setup it opens the factory's registry and store as `factory status` does, which migrates a registry an older build wrote, so run it with the build that runs the factory. `ready` is true when every sandbox check is `ok`, at least one harness has every one of its own checks `ok`, and, once set up, `key` is `ok` and at least one `definitions:<name>` is `ok`. A passphrase key that ssh-agent does not hold reads `ok`, and says that `factory run` will ask for the passphrase once, at its terminal.
 - **`factory run`** takes at most one of `--dry-run`, `--once` (stop after one run that reached the host has ended) and `--until-idle` (stop when nothing is left to do), and prints one line for each event, or one JSON object with `--json`. A key's passphrase is asked for once, at the first tick, on the terminal device, or taken from ssh-agent; a key it cannot use stops the dispatcher. Starting it is the operator's standing consent to publish what the factory does, so it is never yours, even after an OK. A dry run takes the machine's lock too, so while a dispatcher runs it answers `factory_running`: use `factory status` then.
-- **`factory stop`** asks the running dispatcher to stop after the tick in progress; `--now` also ends the runs in progress, each with a grace of 60 seconds. It answers when the request is written, with `already_applied` when no dispatcher runs.
-- **`factory clear --id <ticket>`** lists what can be cleared of that ticket and records one request, which the running dispatcher carries out at a later tick: it answers when the request is recorded, not when it is carried out, and with `already_applied` when nothing can be cleared. A conflict that parked a ticket is resolved by the person in the ticket's worktree in the factory's clone, and `factory clear` then asks the dispatcher to look again.
+- **`factory stop`** asks the running dispatcher to stop: it lets the runs in progress finish and exits as soon as the last one has ended and its work is published, not at the next tick; `--now` also ends the runs in progress, each with a grace of 60 seconds, and then exits the same way. A run a stop ends keeps its ticket and the worker's record, so after a restart that worker takes the ticket again, even ahead of a more urgent one; a stop does not free a worker for other work. It answers when the request is written, with `already_applied` when no dispatcher runs.
+- **`factory clear --id <ticket>`** lists what can be cleared of that ticket and records one request, which the running dispatcher carries out at a later tick: it answers when the request is recorded, not when it is carried out, and with `already_applied` when nothing can be cleared. A conflict that parked a ticket is resolved by the person in the ticket's worktree in the factory's clone, and `factory clear` then asks the dispatcher to look again. The clone's own `user.name` and `user.email` are the factory's, so the person gives their own identity on the command line of the merge and of any other commit the resolution makes, for example `git -c user.name='<name>' -c user.email='<email>' merge <ref>`, or the commit is recorded under the factory's name (`Manyhands Factory <noreply@manyhands.invalid>`) and a person's act reads as the factory's.
 - **`factory status`** and **`factory follow`** write nothing. `factory follow` goes on until the run it follows has ended, or until no dispatcher runs and the log has not grown for 10 seconds.
 
 ## A person's part
@@ -292,11 +294,11 @@ The factory works only on what a person puts in front of it, and only a person a
 
 1. **Put a ticket in a queue.** `ticket save` it with `queue` (and `priority`, a smaller number being more urgent) and a status an agent takes, such as `open`, then `item sync` it. The dispatcher sees it at its next poll. A blocked ticket is not taken.
 2. **Answer a `waiting` ticket.** The implementer sets `waiting` when it needs a choice or an answer, and the person is told. A `comment add` with the answer saves and publishes the ticket's branch. The implementer takes the ticket again once the dispatcher has seen that comment, a comment by a person and not by the factory.
-3. **Approve.** When the reviewer has set `review_passed`, the person looks at the branch, then `ticket save`s the approval status (`merge_approved` here) and `item sync`s. The closer then checks the branch and sets `merge_ready`, and the dispatcher closes the ticket, but only if its approval check holds: the approval must be a person's, published, and the ticket's branch must equal the approved commit merged cleanly with the primary since, apart from the ticket's fields and its comments. A later change to the branch voids the approval, and moving the status away revokes it; a void approval hands the ticket back with the reason, and the person is told. Set the approval status only when the person has said, about this ticket, that they approve the branch as it stands. A worker cannot set it.
+3. **Approve.** When the reviewer has set `review_passed`, the person looks at the branch, then `ticket save`s the approval status (`merge_approved` here) and `item sync`s. The closer then checks the branch and sets `done`, and the dispatcher closes the ticket, but only if its approval check holds: the approval must be a person's, published, and the ticket's branch must equal the approved commit merged cleanly with the primary since, apart from the ticket's fields and its comments. A later change to the branch voids the approval, and moving the status away revokes it; a void approval hands the ticket back with the reason, and the person is told. Set the approval status only when the person has said, about this ticket, that they approve the branch as it stands. A worker cannot set it.
 
 ## Rules
 
-- Never run Git, or anything else, in a worker's folder or in the factory's clones. The dispatcher checks each clone at every tick and skips a repository whose clone changed (`clone_changed`), and a worker's folder is rebuilt for each run.
+- Never run Git, or anything else, in a worker's folder or in the factory's clones. The one exception is the person's resolution of a park, in that ticket's worktree in the clone, which is never the agent's: you do not do it, and the person runs each of its commits with their own identity (`git -c user.name='<name>' -c user.email='<email>' …`), never the clone's, and `factory clear` then asks the dispatcher to look again. The dispatcher checks each clone at every tick and skips a repository whose clone changed (`clone_changed`), and a worker's folder is rebuilt for each run.
 - Never register the factory's clones in your own data directory. The factory has its own, `data/` in the factory directory, and its clones are the dispatcher's.
 - Never approve a definition, start the dispatcher or sign a harness in for the person, and never set the approval status unless the person has said, about this ticket, that they approve the branch as it stands. Never ask for or type a passphrase or a harness token.
 - Never work around `pull_request_mode` by editing a definition file by hand on the primary.
