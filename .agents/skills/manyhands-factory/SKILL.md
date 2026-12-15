@@ -171,7 +171,7 @@ This repository's own factory is the workflow that its prompts and skills assume
 
 | Agent | Harness, model | May set | Takes, from the `implementation` queue |
 | --- | --- | --- | --- |
-| `implementer` | `claude`, `sonnet` | `implementing`, `waiting`, `review_ready` | `open`, `implementing` and `changes_requested`; `waiting` once the dispatcher has seen a person's comment since this agent's last run on it |
+| `implementer` | `claude`, `sonnet` | `implementing`, `waiting`, `review_ready`; `take_status` `implementing` | `open`, `implementing` and `changes_requested`; `waiting` once the dispatcher has seen a person's comment since this agent's last run on it |
 | `reviewer` | `opencode`, `openai/gpt-6.1-sol` | `review_passed`, `changes_requested` | `review_ready` |
 | `closer` | `claude`, `sonnet` | `done`, `changes_requested` | `merge_approved` |
 
@@ -209,6 +209,7 @@ And the implementer, whole:
 harness: claude
 model: sonnet
 may_set: [implementing, waiting, review_ready]
+take_status: implementing
 take:
   - queue: [implementation]
     status: [open, implementing, changes_requested]
