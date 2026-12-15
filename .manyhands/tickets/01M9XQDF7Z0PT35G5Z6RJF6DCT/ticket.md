@@ -5,6 +5,8 @@ id: 01M9XQDF7Z0PT35G5Z6RJF6DCT
 title: 'read_contract fails on main: the skills schema''s state enum is not pinned'
 type: defect
 status: done
+closed_at: 2026-12-15T20:54:32Z
+closed_by: Vince Hodges <vince@imbas.ca>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
