@@ -1,0 +1,47 @@
+{
+ "schema_version": 1,
+ "command": "factory approve",
+ "request_id": null,
+ "operation_id": null,
+ "outcome": "success",
+ "code": "ok",
+ "message": "The request completed.",
+ "scope": {
+  "repository": null,
+  "item_id": null,
+  "branch": null,
+  "worktree": null,
+  "remote": null
+ },
+ "effects": {
+  "write": "not_requested",
+  "checkpoint": "not_requested",
+  "discovery": "not_requested",
+  "publication": "not_requested",
+  "integration": "not_requested",
+  "cleanup": "not_requested",
+  "commit_oid": null
+ },
+ "data": {
+  "factory_directory": {
+   "path": "/home/deckhand/.local/share/manyhands-factory",
+   "exists": true
+  },
+  "waiting": [
+   {
+    "source": "github.com/vhodges/manyhands",
+    "path": ".manyhands/factory/agents/reviewer.md",
+    "digest": "300dcb4d75ca723f7743916bd5a214d807342592e74882b9e5c9cb51a4e9bdf0",
+    "approved_digest": "38b2c3f63a7e1c2768a2aaef91d0fbce5c695cceb142b388b9450bcadc5911dd",
+    "change": "changed",
+    "diff": "diff --git a/.manyhands/factory/agents/reviewer.md b/.manyhands/factory/agents/reviewer.md\nindex 258aab5..6ff972d 100644\n--- a/.manyhands/factory/agents/reviewer.md\n+++ b/.manyhands/factory/agents/reviewer.md\n@@ -1,6 +1,6 @@\n ---\n harness: opencode\n-model: openai/gpt-6.2-sol\n+model: openai/gpt-6.1-sol\n may_set: [review_passed, changes_requested]\n take:\n   - queue: [implementation]\n",
+    "roots": [
+     "/home/deckhand/.local/share/manyhands-factory/clones/manyhands"
+    ]
+   }
+  ],
+  "unread": [],
+  "approved": []
+ },
+ "recovery": []
+}
