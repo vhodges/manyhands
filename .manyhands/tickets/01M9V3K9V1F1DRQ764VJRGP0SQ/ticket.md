@@ -3,10 +3,12 @@ slug: vh-gspkn
 queue: implementation
 priority: 23
 assignee: Vince Hodges <vince@imbas.ca>
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-15T10:56:09Z
 id: 01M9V3K9V1F1DRQ764VJRGP0SQ
 title: A list read still builds the presentation rule twice
 type: techdebt
-status: open
+status: implementing
 manyhands_managed: true
 manyhands_kind: ticket
 ---
