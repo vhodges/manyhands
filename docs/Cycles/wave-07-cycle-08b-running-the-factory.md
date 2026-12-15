@@ -122,7 +122,7 @@ K-10. **Amendments** (design D-1 to D-4): the RFC's "Required evidence", "Skills
 | A13 | K-9 | the full suite on main after the last merge, factory stopped; the owner's answer on native CI |  Met. The factory stopped after the last factory merge (20:22:30 UTC); the full suite on main `eb64075a`: 7,464 passed and 1,535 SSH cases passed, 5 known load-sensitive desktop tests failed and each passed alone (`task17-full-suite-summary.txt`); native CI skipped by the owner for now (decision 49). |
 | A14 | K-10 | the amendments' diffs |  Met. RFC D-1 to D-3, dated, on this Cycle's branch (`0d282c8e`); the Wave 07 document's D-4 (the journeys box split, vh-wfzzd under Related tickets). |
 | A15 | Review | an independent review of the evidence on the most capable model, which checks each claim in the ledger against main's commits, the tickets' comments, the evidence files and, by the same read-only SSH, the factory's records; `git merge-tree --write-tree HEAD origin/main` clean |  Met. The evidence review on the most capable model (2026-12-14): 0 Blocking, 7 Important, 14 Minor, all applied (`a927def5` and the ledger's Review record); `git merge-tree` with main clean. |
-| A16 | Closure | the owner's approval; status `done`; `ticket close`; the Wave document's boxes ticked after the close | |
+| A16 | Closure | the owner's approval; status `done`; `ticket close`; the Wave document's boxes ticked after the close |  Met. The owner approved on 2026-12-15; status `done`; `ticket close` merged the Cycle at `23d3ed38` (published); the Wave 07 document's "Reviewed and closed" box ticked after the close. |
 
 ## Product-Owner Decisions
 
