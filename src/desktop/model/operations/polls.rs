@@ -104,7 +104,8 @@ pub(crate) fn record_note_words(report: Report) -> &'static str {
 /// `original_request_required` and the desktop sends the original again.
 /// Without an entry (a retirement a second instance submitted, or one the
 /// record lost) Resume is offered only when all the row owes is its index
-/// hand-off, which needs no original request; otherwise only Abandon is
+/// hand-off (the library's `owes_only_index_hand_off`), which needs no
+/// original request; otherwise only Abandon is
 /// (K-27, Fact 26).
 pub(crate) fn resume_offer_among(
     operation: &OperationDto,
@@ -122,27 +123,9 @@ pub(crate) fn resume_offer_among(
     if offer == ResumeOffer::Offered
         && operation.action == OperationAction::RetireContext
         && !id.is_some_and(|id| entries.contains(&id))
-        && !owes_only_hand_off(operation)
+        && !operation.owes_only_index_hand_off
     {
         return ResumeOffer::NotOffered;
     }
     offer
-}
-
-/// Whether a retirement's row owes nothing but its index hand-off: its work
-/// is recorded as done and it has handed off to indexing, as the library
-/// judges it (`LocalRow::owes_only_its_hand_off`). A resume of such a row
-/// needs no original request.
-fn owes_only_hand_off(operation: &OperationDto) -> bool {
-    matches!(
-        operation.completed_step.as_deref(),
-        Some(
-            "context_branch_released"
-                | "context_retirement_absent"
-                | "context_retirement_preserved"
-        )
-    ) && matches!(
-        operation.state.as_str(),
-        "authoritative_observed" | "indexing" | "index_invalidated" | "failed" | "retry"
-    )
 }

@@ -238,6 +238,17 @@ pub struct IndexStateDto {
     pub refreshed_at: Option<String>,
 }
 
+/// An item whose pull request link this clone gave and which is still
+/// outstanding, by the rule `ticket show` and `document show` give
+/// `pull_request` by. `slug` is null for an item with none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OutstandingPullRequestDto {
+    pub id: String,
+    pub kind: ItemDtoKind,
+    pub slug: Option<String>,
+    pub pull_request: PullRequestDto,
+}
+
 /// `selected_path` is the canonical path the caller gave; `root` is the
 /// repository it selects, which differs for a linked worktree.
 ///
@@ -249,6 +260,14 @@ pub struct IndexStateDto {
 /// not registered, which has no remote operation to hold. When the rows
 /// cannot be read it is empty and `configuration.problems` holds
 /// `operations_unreadable`, so an empty list is not taken for none.
+///
+/// `pull_requests` lists the items whose link this clone gave and is still
+/// outstanding, ordered by kind (`document`, then `ticket`) and ID: an item for
+/// which `show` gives a `pull_request`, so a closing or withdrawn ticket and
+/// a document the primary does not hold, and no closed ticket or document the
+/// primary holds. It is empty for a repository that is not registered. When
+/// it cannot be read it is empty and `configuration.problems` holds
+/// `pull_requests_unreadable`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RepositoryInspectionDto {
     pub selected_path: String,
@@ -264,6 +283,7 @@ pub struct RepositoryInspectionDto {
     pub identity_state: IdentityAvailability,
     pub remotes: Vec<RemoteDto>,
     pub operations: Vec<OperationDto>,
+    pub pull_requests: Vec<OutstandingPullRequestDto>,
     /// The registration's publication setting, or null for a root that is
     /// not registered.
     pub publication: Option<Publication>,
@@ -1048,6 +1068,12 @@ pub struct OperationDto {
     /// had written was left where it was, and its ID is never begun
     /// again.
     pub completed_step: Option<String>,
+    /// Whether a pending local operation owes nothing but its index
+    /// hand-off: its own work is recorded as done and it has handed off to
+    /// indexing, so `operation resume` finishes it without the original
+    /// request. Always false for a remote or key-material operation, and
+    /// for a local one that is completed or still mid-write.
+    pub owes_only_index_hand_off: bool,
     /// Null when nothing is left to do. Also null for a remote operation
     /// that holds the reservation, whose store does not say whether
     /// anything is still running it, and for one that cannot be resumed.

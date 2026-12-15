@@ -341,6 +341,7 @@ async fn a_local_synchronization_offers_resume(cx: &mut TestAppContext) {
         OperationAction::SynchronizePrimary,
     ] {
         let row = OperationDto {
+            owes_only_index_hand_off: false,
             operation_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FY1".to_owned()),
             family: OperationFamily::Local,
             owner: OperationOwner::Repository,

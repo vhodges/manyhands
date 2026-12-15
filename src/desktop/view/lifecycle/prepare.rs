@@ -262,7 +262,7 @@ impl LifecycleDialog {
     /// its own: a pull-request promote of a document the primary already
     /// holds (F7-28), and a withdraw of a branch that holds no closure
     /// (F7-34).
-    fn answered_words(&self, cx: &App) -> Option<(String, String)> {
+    pub(super) fn answered_words(&self, cx: &App) -> Option<(String, String)> {
         let Phase::Answered { code, .. } = &self.phase else {
             return None;
         };

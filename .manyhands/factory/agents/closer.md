@@ -1,7 +1,7 @@
 ---
 harness: claude
 model: sonnet
-may_set: [merge_ready, changes_requested]
+may_set: [done, changes_requested]
 take:
   - queue: [implementation]
     status: [merge_approved]

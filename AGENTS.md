@@ -17,6 +17,12 @@
 - Run local and agent Rust commands through Devenv: `devenv shell -- cargo <command>`.
   Existing GitHub Actions native runners may run Cargo directly for builds and
   tests (user-approved exception, 2026-10-05).
+- In the Devenv shell, `manyhands-cli` is the pinned build of this
+  repository's flake (`devenv.yaml`'s `manyhands` input) that this project's
+  factory account runs. Do not run it on this machine's own registry, which
+  an older build may not read: use a build of current main there,
+  `target/debug/manyhands-cli`, or
+  `devenv shell -- cargo run --locked --bin manyhands-cli -- …`.
 - Before submitting Rust changes, run the static gates across the whole tree:
   ```sh
   devenv shell -- cargo check --all-features --locked
@@ -24,7 +30,7 @@
   devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warnings
   ```
   The fast tier's sandbox tests (Wave 07 Cycle 07) need Devenv's bubblewrap, passt and iproute2 and unprivileged user namespaces; under Devenv they fail rather than skip when the sandbox cannot start.
-  They cannot start inside another bubblewrap sandbox, `scripts/ticket-loop`'s box or a factory worker's, even with `/dev/net/tun` (Wave 07 Cycle 08's decision 17): there run them with `MANYHANDS_REQUIRE_SANDBOX=0`, and they skip.
+  They cannot start inside another bubblewrap sandbox, such as a factory worker's, even with `/dev/net/tun` (Wave 07 Cycle 08's decision 17): there run them with `MANYHANDS_REQUIRE_SANDBOX=0`, and they skip.
 - Then run the local test gate (owner decision, 2026-11-02). The full suite
   takes over two hours, and about 1 h 36 min of that is the SSH-harness
   targets, so a change runs the fast tier always and the SSH tier only where
@@ -192,8 +198,7 @@ Also:
   `01M6KD8E25BWXQKF4REYM1DZMC`; C5 decision 9). Saving status text `closed` is not
   lifecycle closure.
 - Exception: `working-on-a-ticket` status edits and closure keep that skill's
-  own procedure until it is revised. Its loop runs in sandbox clones without
-  the main checkout's registration; C3 does not change that skill.
+  own procedure until it is revised.
 - Perform all implementation work for a Cycle in the ticket's worktree and on
   its branch. Exception (owner decision, 2026-11-02, D4 only): D4's Lanes A,
   B and C may run in local lane worktrees branched from the ticket branch and

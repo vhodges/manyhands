@@ -8,7 +8,7 @@ statuses = [
   "changes_requested",
   "review_passed",
   "merge_approved",
-  "merge_ready",
+  "done",
 ]
 approval = "merge_approved"
 reserved_statuses = []
@@ -21,4 +21,4 @@ owner = "Vince Hodges <vince@imbas.ca>"
 [actions]
 waiting = "notify"
 review_passed = "notify"
-merge_ready = "close"
+done = "close"

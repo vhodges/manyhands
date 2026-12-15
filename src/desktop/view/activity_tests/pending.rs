@@ -34,6 +34,7 @@ pub(in crate::desktop::view) fn waiting(
     item: Option<&str>,
 ) -> OperationDto {
     OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(id.to_owned()),
         family: OperationFamily::Local,
         owner: OperationOwner::Repository,
