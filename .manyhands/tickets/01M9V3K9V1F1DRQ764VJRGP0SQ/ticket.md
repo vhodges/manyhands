@@ -3,8 +3,6 @@ slug: vh-gspkn
 queue: implementation
 priority: 23
 assignee: Vince Hodges <vince@imbas.ca>
-worker: Lovelace <noreply@manyhands.invalid>
-worker_since: 2026-12-15T12:37:06Z
 id: 01M9V3K9V1F1DRQ764VJRGP0SQ
 title: A list read still builds the presentation rule twice
 type: techdebt
