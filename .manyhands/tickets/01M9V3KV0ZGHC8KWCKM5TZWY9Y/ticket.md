@@ -3,8 +3,6 @@ slug: vh-c8nt0
 queue: implementation
 priority: 24
 assignee: Vince Hodges <vince@imbas.ca>
-worker: Hamilton <noreply@manyhands.invalid>
-worker_since: 2026-12-15T10:56:40Z
 id: 01M9V3KV0ZGHC8KWCKM5TZWY9Y
 title: Three test targets inline the hand-off failure trigger
 type: techdebt
