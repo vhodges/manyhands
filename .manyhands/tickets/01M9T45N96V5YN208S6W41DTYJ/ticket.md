@@ -8,7 +8,7 @@ worker_since: 2026-12-15T14:10:44Z
 id: 01M9T45N96V5YN208S6W41DTYJ
 title: Nothing tells an agent that skills/ is the published source of the installed skills
 type: gap
-status: implementing
+status: waiting
 manyhands_managed: true
 manyhands_kind: ticket
 ---
