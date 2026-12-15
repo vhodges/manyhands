@@ -1221,6 +1221,13 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
                 .to_vec(),
         ),
         (
+            "skills.schema.json",
+            "skills.items.state",
+            manyhands::skills::State::ALL
+                .map(manyhands::skills::State::as_str)
+                .to_vec(),
+        ),
+        (
             "lifecycle_mutation.schema.json",
             "type",
             LifecycleMutationType::ALL
