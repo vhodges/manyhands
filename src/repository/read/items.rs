@@ -921,6 +921,7 @@ pub(super) struct ObservedRows {
 pub(super) fn substitute_observed(
     connection: &Connection,
     repo: &ResolvedRepository,
+    presentation: &Presentation,
     stored: &mut Vec<StoredItem>,
     observed: &[(ContextKey, ContextObservation)],
 ) -> Result<ObservedRows, ReadError> {
@@ -937,11 +938,10 @@ pub(super) fn substitute_observed(
     stored.retain(|row| {
         stored_context_key(repo, &row.context.worktree).is_none_or(|key| !replaced.contains(&key))
     });
-    let item_contexts = presents_item_contexts(connection, repo.registration_id())?;
     let mut put = ObservedRows::default();
     let mut row_id = 0;
     for (_, observation) in observed {
-        if !presents_context(context_kind_name(observation.context.kind), item_contexts) {
+        if !presentation.presents_context(context_kind_name(observation.context.kind)) {
             continue;
         }
         for item in &observation.items {
@@ -1557,13 +1557,23 @@ fn stored_relationships(
 }
 
 /// Every stored problem that has a path and a context, as the reads present
-/// it (see `presented_problems`), in context, path, code and then insertion
+/// it (see `presented_problems_with`), in context, path, code and then insertion
 /// order.
 pub(super) fn stored_problems(
     connection: &Connection,
     repo: &ResolvedRepository,
 ) -> Result<Vec<StoredProblem>, ReadError> {
-    Ok(presented_problems(connection, repo)?
+    let presentation = Presentation::read(connection, repo.registration_id())?;
+    stored_problems_with(connection, repo, &presentation)
+}
+
+/// `stored_problems`, under the rule `presentation` that a caller read.
+pub(super) fn stored_problems_with(
+    connection: &Connection,
+    repo: &ResolvedRepository,
+    presentation: &Presentation,
+) -> Result<Vec<StoredProblem>, ReadError> {
+    Ok(presented_problems_with(connection, repo, presentation)?
         .into_iter()
         .filter_map(|problem| {
             Some(StoredProblem {
@@ -1583,7 +1593,8 @@ pub(super) struct PresentedProblem {
     pub(super) code: ProblemCode,
 }
 
-/// Every stored problem the reads present, in context, path, code and then
+/// Every stored problem the reads present, under the rule `presentation` that
+/// a caller read, in context, path, code and then
 /// insertion order. The stored guidance is not read: it can hold a parser's
 /// or the operating system's own words.
 ///
@@ -1601,15 +1612,6 @@ pub(super) struct PresentedProblem {
 ///   presented: that worktree's are. Which worktrees those are is what the
 ///   index holds, so one it still holds after it was removed outside
 ///   Manyhands hides them until the next refresh.
-pub(super) fn presented_problems(
-    connection: &Connection,
-    repo: &ResolvedRepository,
-) -> Result<Vec<PresentedProblem>, ReadError> {
-    let presentation = Presentation::read(connection, repo.registration_id())?;
-    presented_problems_with(connection, repo, &presentation)
-}
-
-/// `presented_problems`, under the rule `presentation` that a caller read.
 pub(super) fn presented_problems_with(
     connection: &Connection,
     repo: &ResolvedRepository,
@@ -3002,8 +3004,9 @@ impl RepositoryService {
     ) -> Result<ItemListDto, ReadError> {
         self.read_session(RepositoryOperation::Read, |connection| {
             let (index, _) = stored_index_state(connection, repo)?;
-            let stored = stored_items(connection, repo)?;
-            let problems = stored_problems(connection, repo)?;
+            let presentation = Presentation::read(connection, repo.registration_id())?;
+            let stored = stored_items_with(connection, repo, &presentation)?;
+            let problems = stored_problems_with(connection, repo, &presentation)?;
             let (rows, is_behind) = effective_rows(repo, &stored);
             let index = if is_behind { behind(&index) } else { index };
             let comments = stored_comment_targets(connection, repo, &rows)?;
