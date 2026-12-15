@@ -7,6 +7,8 @@ id: 01M9V3K9V1F1DRQ764VJRGP0SQ
 title: A list read still builds the presentation rule twice
 type: techdebt
 status: done
+closed_at: 2026-12-15T12:41:41Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
