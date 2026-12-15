@@ -7,7 +7,7 @@ wave: '07'
 id: 01M9N86QJSJ10BE2TRAESHVF84
 title: 'Wave 07 Cycle 08b: Running this project''s factory, the journeys, and retiring the ticket loop'
 type: cycle
-status: in_progress
+status: review
 project: manyhands
 team: core
 manyhands_managed: true
