@@ -3167,6 +3167,93 @@
         ],
         "repository": "refused",
         "summary": "Print the log of a factory run and follow it as it grows, with Claude's output rendered and every control character removed."
+      },
+      {
+        "available": true,
+        "command": "skills list",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--source",
+            "required": false,
+            "summary": "The directory that holds the skills. Default: skills/ next to the executable, Resources/skills of the macOS app, or skills/ of the invocation directory or one above it.",
+            "value": "dir"
+          }
+        ],
+        "repository": "refused",
+        "summary": "List the published skills in the source directory and the files of each."
+      },
+      {
+        "available": true,
+        "command": "skills install",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--source",
+            "required": false,
+            "summary": "The directory that holds the skills. Default: skills/ next to the executable, Resources/skills of the macOS app, or skills/ of the invocation directory or one above it.",
+            "value": "dir"
+          },
+          {
+            "name": "--dest",
+            "required": false,
+            "summary": "The directory to install into or compare with, relative to the invocation directory. Give this or --target.",
+            "value": "dir"
+          },
+          {
+            "name": "--target",
+            "required": false,
+            "summary": "The harness whose skills directory is meant: claude (.claude/skills) or agents (.agents/skills). Give this or --dest.",
+            "value": "harness"
+          },
+          {
+            "name": "--scope",
+            "required": false,
+            "summary": "With --target: project (under the invocation directory, the default) or user (under the home directory).",
+            "value": "scope"
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Write the installation. Without it, show what would change and write nothing.",
+            "value": null
+          }
+        ],
+        "repository": "refused",
+        "summary": "Copy the whole set of published skills into a harness's skills directory or any directory, replacing each skill that is missing or differs; shows the change and writes only with --confirm."
+      },
+      {
+        "available": true,
+        "command": "skills check",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--source",
+            "required": false,
+            "summary": "The directory that holds the skills. Default: skills/ next to the executable, Resources/skills of the macOS app, or skills/ of the invocation directory or one above it.",
+            "value": "dir"
+          },
+          {
+            "name": "--dest",
+            "required": false,
+            "summary": "The directory to install into or compare with, relative to the invocation directory. Give this or --target.",
+            "value": "dir"
+          },
+          {
+            "name": "--target",
+            "required": false,
+            "summary": "The harness whose skills directory is meant: claude (.claude/skills) or agents (.agents/skills). Give this or --dest.",
+            "value": "harness"
+          },
+          {
+            "name": "--scope",
+            "required": false,
+            "summary": "With --target: project (under the invocation directory, the default) or user (under the home directory).",
+            "value": "scope"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Compare the installed skills with the published ones, skill by skill; answers ok whatever it finds and says in current whether they are in line."
       }
     ]
   },

@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 skills",
+  "description": "The answer of skills list, skills install and skills check: the published skills in the source directory and, for install and check, their state in the destination. A read: the answer is ok whatever the findings, and a script reads `current`. skills install writes only when it is given --confirm, and then `applied` is true. Nothing is written when every skill is current: install --confirm answers already_applied.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "source",
+    "destination",
+    "skills",
+    "current",
+    "applied"
+  ],
+  "properties": {
+    "source": {
+      "description": "The directory the skills were read from.",
+      "type": "string"
+    },
+    "destination": {
+      "description": "The directory compared with or installed into. Null for skills list.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "skills": {
+      "description": "Every skill of the source, by name.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "files",
+          "state"
+        ],
+        "properties": {
+          "name": {
+            "description": "The skill's directory name.",
+            "type": "string"
+          },
+          "files": {
+            "description": "Every file of the skill, relative to its directory, sorted.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "state": {
+            "description": "missing: the destination has no such directory. current: the same files with the same bytes. differs: a file differs, is extra or is missing. The state before the copy, for an applied install. Null for skills list.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "missing",
+              "current",
+              "differs",
+              null
+            ]
+          }
+        }
+      }
+    },
+    "current": {
+      "description": "Every skill is current in the destination, or the install that was confirmed made them so. Null for skills list.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "applied": {
+      "description": "skills install --confirm wrote the destination.",
+      "type": "boolean"
+    }
+  }
+}

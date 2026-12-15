@@ -484,6 +484,7 @@ pub const CLI_CASES: &[&str] = &[
     "factory_setup",
     "factory_status",
     "factory_stop",
+    "skills_install_preview",
 ];
 pub const CLI_TEXT_CASES: &[&str] = &[
     "factory_approve_list_text",
