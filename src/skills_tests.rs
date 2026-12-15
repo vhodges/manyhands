@@ -77,6 +77,45 @@ fn list_install_replace_and_compare() {
     assert!(!destination.join(".a.installing").exists());
 }
 
+/// A sibling that looks like staging survives an install, and an installed
+/// skill that holds a link differs and is replaced without following it.
+#[test]
+fn install_keeps_siblings_and_replaces_a_skill_holding_a_link() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    write(&source, "one/SKILL.md", "one");
+    let destination = temp.path().join("dest");
+    write(&destination, ".one.installing/valuable.txt", "mine");
+    write(&destination, "one/SKILL.md", "old");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        temp.path().join("nowhere"),
+        destination.join("one/extra-link"),
+    )
+    .unwrap();
+
+    assert_eq!(
+        states(&compare(&source, &destination).unwrap()),
+        [("one", "differs")]
+    );
+    install(&source, &destination).unwrap();
+    assert_eq!(
+        states(&compare(&source, &destination).unwrap()),
+        [("one", "current")]
+    );
+    assert!(!destination.join("one/extra-link").exists());
+    assert_eq!(
+        fs::read_to_string(destination.join(".one.installing/valuable.txt")).unwrap(),
+        "mine"
+    );
+    let leftovers: Vec<_> = fs::read_dir(&destination)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with(".one.installing-"))
+        .collect();
+    assert_eq!(leftovers, Vec::<String>::new());
+}
+
 #[test]
 fn harness_directories_and_default_source() {
     let project = Path::new("/p");

@@ -9,6 +9,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    process,
 };
 
 /// What an installed skill is, against the source's.
@@ -164,7 +165,14 @@ fn state_of(source: &Path, destination: &Path, skill: &Skill) -> io::Result<Stat
     if fs::symlink_metadata(&installed).is_err() {
         return Ok(State::Missing);
     }
-    if !installed.is_dir() || files_under(&installed)? != skill.files {
+    // An installed skill that holds a link or another unsupported entry
+    // differs: it is replaced whole, without following the entry.
+    let held = match files_under(&installed) {
+        Ok(held) => held,
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(State::Differs),
+        Err(error) => return Err(error),
+    };
+    if !installed.is_dir() || held != skill.files {
         return Ok(State::Differs);
     }
     for file in &skill.files {
@@ -186,6 +194,21 @@ pub fn compare(source: &Path, destination: &Path) -> io::Result<Vec<Entry>> {
         .collect()
 }
 
+/// A new, empty staging directory beside the installed skills. It is created
+/// exclusively under a name of its own, so it never reuses or removes an
+/// entry this invocation did not make.
+fn create_staging(destination: &Path, name: &str) -> io::Result<PathBuf> {
+    for attempt in 0u32.. {
+        let staging = destination.join(format!(".{name}.installing-{}-{attempt}", process::id()));
+        match fs::create_dir(&staging) {
+            Ok(()) => return Ok(staging),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("the attempts are unbounded")
+}
+
 /// Copies every skill that is missing or differs into `destination`, each
 /// replaced whole: a file the source no longer has goes with the old copy.
 /// Gives the comparison made before the copy.
@@ -194,16 +217,20 @@ pub fn install(source: &Path, destination: &Path) -> io::Result<Vec<Entry>> {
     fs::create_dir_all(destination)?;
     for entry in entries.iter().filter(|entry| entry.state != State::Current) {
         let name = &entry.skill.name;
-        let staging = destination.join(format!(".{name}.installing"));
-        if staging.exists() {
-            fs::remove_dir_all(&staging)?;
-        }
-        for file in &entry.skill.files {
-            let target = staging.join(file);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
+        let staging = create_staging(destination, name)?;
+        let copied = (|| -> io::Result<()> {
+            for file in &entry.skill.files {
+                let target = staging.join(file);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::copy(source.join(name).join(file), &target)?;
             }
-            fs::copy(source.join(name).join(file), &target)?;
+            Ok(())
+        })();
+        if let Err(error) = copied {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error);
         }
         let installed = destination.join(name);
         if fs::symlink_metadata(&installed).is_ok() {
