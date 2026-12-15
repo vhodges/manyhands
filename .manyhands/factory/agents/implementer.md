@@ -2,6 +2,7 @@
 harness: claude
 model: sonnet
 may_set: [implementing, waiting, review_ready]
+take_status: implementing
 take:
   - queue: [implementation]
     status: [open, implementing, changes_requested]
