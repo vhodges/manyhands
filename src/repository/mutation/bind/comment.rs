@@ -482,7 +482,7 @@ pub(super) fn resumed(
 /// without merging the primary into it, because that conflicts.
 fn primary_merge_conflict_of(ran: &Ran) -> Option<PrimaryMergeConflictDto> {
     match &ran.answer.data {
-        Some(MutationDataDto::PrimaryMergeConflict(warning)) => Some(warning.clone()),
+        Some(MutationDataDto::PrimaryMergeConflict(warning)) => Some((**warning).clone()),
         _ => None,
     }
 }

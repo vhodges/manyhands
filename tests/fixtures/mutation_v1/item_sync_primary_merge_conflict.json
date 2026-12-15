@@ -5,6 +5,7 @@
     "paths": [
       "shared"
     ],
+    "pull_request": null,
     "type": "primary_merge_conflict"
   },
   "effects": {

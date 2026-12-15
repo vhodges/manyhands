@@ -1,10 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Manyhands JSON v1 primary merge conflict data",
-  "description": "The data of an item sync envelope, or of the envelope of an operation resume that took one up, that published an item's branch without merging the primary into it, because that merge conflicts. The branch is published as it stood, the merge is left to whoever works the branch next, and nothing remembers the conflict: the next synchronization tries the merge again and warns again. The same warning is the primary_merge_conflict of a comment add's data. It names the conflicted paths and holds no content. A pull request link that the same item sync would have given is given by the next one.",
+  "description": "The data of an item sync envelope, or of the envelope of an operation resume that took one up, that published an item's branch without merging the primary into it, because that merge conflicts. The branch is published as it stood, the merge is left to whoever works the branch next, and nothing remembers the conflict: the next synchronization tries the merge again and warns again. The same warning is the primary_merge_conflict of a comment add's data. It names the conflicted paths and holds no content. It carries, as pull_request, the pull request link that the same item sync would have given, or null.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["type", "paths"],
+  "required": ["type", "paths", "pull_request"],
   "properties": {
     "type": {
       "description": "The one value that tells this data apart.",
@@ -17,6 +17,10 @@
       "items": {
         "type": "string"
       }
+    },
+    "pull_request": {
+      "description": "The pull request link the item sync would have given in the warning's place, as in pull_request_link.schema.json; null when it gives none.",
+      "$ref": "pull_request.schema.json"
     }
   }
 }

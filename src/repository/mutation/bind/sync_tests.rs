@@ -1167,6 +1167,38 @@ fn a_branch_that_conflicts_with_the_primary_is_published_with_a_warning() {
     );
 }
 
+/// The warning of a branch published past a primary conflict keeps the pull
+/// request link the answer would have given, and the stored answer reads
+/// back whole.
+#[test]
+fn the_primary_merge_warning_keeps_the_pull_request_link() {
+    let closing = Closing::new(PULL_REQUEST, OPEN_TICKET, CLOSED_TICKET);
+    let (mut ran, _) = closing.finished(&closing.binding(Closing::ticket()), &closing.published());
+    let Some(MutationDataDto::PullRequestLink(link)) = ran.answer.data.clone() else {
+        panic!("{:?}", ran.answer.data)
+    };
+    warn_of_primary_merge(&mut ran, vec!["a.txt".to_owned()]);
+    let Some(MutationDataDto::PrimaryMergeConflict(warning)) = &ran.answer.data else {
+        panic!("{:?}", ran.answer.data)
+    };
+    assert_eq!(warning.paths, ["a.txt"]);
+    assert_eq!(warning.pull_request.as_deref(), Some(&link.pull_request));
+    let stored = serde_json::to_value(warning).unwrap();
+    assert_eq!(
+        PrimaryMergeConflictDto::from_stored(&stored).as_ref(),
+        Some(&**warning)
+    );
+
+    // Without a link the field is null.
+    let plain = Closing::new(DIRECT, OPEN_TICKET, OPEN_TICKET);
+    let (mut ran, _) = plain.finished(&plain.binding(Closing::ticket()), &plain.published());
+    warn_of_primary_merge(&mut ran, vec![]);
+    let Some(MutationDataDto::PrimaryMergeConflict(warning)) = &ran.answer.data else {
+        panic!()
+    };
+    assert_eq!(warning.pull_request, None);
+}
+
 /// Whether a synchronization of a branch that needs none was answered, as
 /// `item sync` answers one: done or already done.
 fn settled(code: ResultCode) -> bool {

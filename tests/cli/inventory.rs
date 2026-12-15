@@ -245,6 +245,7 @@ const DATA: &[(&str, &[&str])] = &[
             "synchronization_mutation",
             "synchronization_conflict_mutation",
             "pull_request_link",
+            "primary_merge_conflict",
         ],
     ),
     (

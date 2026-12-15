@@ -974,12 +974,10 @@ impl SyncBinding {
             Ok(result) => {
                 let mut ran = self.finished(service, accepted, &result);
                 // A branch published without the primary merged into it is
-                // warned of in the data, before the pull request link: the
-                // link is given again by the next `item sync`.
+                // warned of in the data, which carries the pull request
+                // link the answer would have given.
                 if let Some(paths) = watch.primary_merge_skipped.take() {
-                    ran.answer.data = Some(MutationDataDto::PrimaryMergeConflict(
-                        PrimaryMergeConflictDto::of(paths),
-                    ));
+                    warn_of_primary_merge(&mut ran, paths);
                 }
                 return (Some(Ok(result)), ran);
             }
@@ -1791,6 +1789,18 @@ impl Binding for SyncBinding {
             true,
         ))
     }
+}
+
+/// Warns, in `ran`'s answer, of a branch published without the primary
+/// merged into it. The warning takes the place of the answer's data and
+/// carries the pull request link that data held.
+fn warn_of_primary_merge(ran: &mut Ran, paths: Vec<String>) {
+    let link = match &ran.answer.data {
+        Some(MutationDataDto::PullRequestLink(link)) => Some(link.as_ref()),
+        _ => None,
+    };
+    let warning = PrimaryMergeConflictDto::of(paths).with_link(link);
+    ran.answer.data = Some(MutationDataDto::PrimaryMergeConflict(Box::new(warning)));
 }
 
 #[cfg(test)]

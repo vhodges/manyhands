@@ -19958,6 +19958,49 @@ mod publishing_past_a_primary_conflict {
             .unwrap();
     }
 
+    /// What a finish that never integrates again (a recorded push verified
+    /// on a retry or a resume) tells of a primary merge passed over: read
+    /// back from the recorded steps, and only for a conflict.
+    #[test]
+    fn the_skipped_merge_is_read_back_from_the_recorded_steps() {
+        struct Told(Option<Vec<String>>);
+        impl SynchronizationObserver for Told {
+            fn safe_point(&mut self, _: RemoteOperationSafePoint) -> SafePointRequest {
+                SafePointRequest::Continue
+            }
+            fn primary_merge_skipped(&mut self, paths: Vec<String>) {
+                self.0 = Some(paths);
+            }
+        }
+        let told = |pass: &ContextPass| {
+            let mut observer = Told(None);
+            pass.service
+                .recorded_primary_skip(
+                    pass.root.path(),
+                    &pass.owner,
+                    "main",
+                    &pass.target,
+                    &mut observer,
+                )
+                .unwrap();
+            observer.0
+        };
+
+        let pass = primary_conflict();
+        pass.integrate_with(true).unwrap();
+        assert_eq!(told(&pass), Some(vec![CODE.to_owned()]));
+
+        // A clean merge made a commit: nothing was passed over.
+        let pass = ContextPass::with_base(
+            (CODE, b"base\n"),
+            ("other.txt", b"primary\n"),
+            None,
+            (CODE, b"branch\n"),
+        );
+        pass.integrate_with(true).unwrap();
+        assert_eq!(told(&pass), None);
+    }
+
     #[test]
     fn a_clean_merge_and_a_context_conflict_are_as_they_were() {
         // A clean primary merge is made and nothing is reported.

@@ -558,7 +558,7 @@ fn c4_merging_context_merged_then_primary_conflict_is_passed_over() -> Result<()
     let data = serde_json::to_value(&published.data).map_err(|_| FixtureError)?;
     assert_eq!(
         data,
-        serde_json::json!({"type": "primary_merge_conflict", "paths": ["shared"]})
+        serde_json::json!({"type": "primary_merge_conflict", "paths": ["shared"], "pull_request": null})
     );
     s.assert_merge(merge, local, incoming)?;
     // Nothing of the primary's merge is left, and nothing is remembered.

@@ -4448,6 +4448,58 @@ impl RepositoryService {
         }
         error
     }
+    /// The paths of a primary merge this operation passed over, read back
+    /// from its recorded steps: the Primary step applied with no change,
+    /// whose incoming commit the head does not hold. It is what a finish
+    /// that never integrates again (a recorded push verified on a retry or
+    /// resume) tells `observer`, so that the answer warns as the
+    /// interrupted one would have.
+    fn recorded_primary_skip(
+        &self,
+        root: &Path,
+        owner: &RemoteReservation,
+        primary_branch: &str,
+        target: &SynchronizationTarget,
+        observer: &mut dyn SynchronizationObserver,
+    ) -> Result<(), SynchronizationError> {
+        let step = state::with_transaction(self, root, |tx, id| {
+            let record = reservation::owned(self, tx, id, owner)?;
+            let window = state::latest_integration_window(tx, &record)?;
+            for ordinal in 0..=1 {
+                if let Some(step) =
+                    state::integration_step_in_window(tx, record.id, window.number, ordinal)?
+                    && step.intent.stage == merge::IntegrationStage::Primary
+                {
+                    return Ok(Some(step));
+                }
+            }
+            Ok(None)
+        })?;
+        let Some(step) = step else {
+            return Ok(());
+        };
+        let local = step.intent.local_oid;
+        if step.phase != state::IntegrationStepPhase::Applied || step.result_oid != Some(local) {
+            return Ok(());
+        }
+        let repository = local_target(self, root, primary_branch, target)?;
+        let incoming = step.intent.incoming_oid;
+        if repository
+            .graph_descendant_of(local, incoming)
+            .unwrap_or(true)
+            || local == incoming
+        {
+            return Ok(());
+        }
+        let path = repository
+            .workdir()
+            .ok_or(SynchronizationError::RecoveryRequired)?;
+        let paths = prepare::conflicted_paths(path, local, incoming)?;
+        if !paths.is_empty() {
+            observer.primary_merge_skipped(paths);
+        }
+        Ok(())
+    }
     /// The head `integrated` ended at, telling `observer` of a primary merge
     /// it passed over.
     fn integrated(
@@ -7146,6 +7198,15 @@ impl RepositoryService {
                 {
                     return Err(SynchronizationError::RecoveryRequired);
                 }
+                if settings.publish_past_primary_conflict {
+                    self.recorded_primary_skip(
+                        &root,
+                        &owner,
+                        &config.primary_branch,
+                        &request.target,
+                        observer,
+                    )?;
+                }
                 // A pull-only operation verified only that the push
                 // endpoint holds its candidate: it published nothing.
                 return self.finish_synchronization_publication(
@@ -7173,6 +7234,15 @@ impl RepositoryService {
                     // kind comes from the same stored evidence as the
                     // uninterrupted path, never from when the crash happened.
                     let authority = self.synchronization_publication_authority(&root, &owner)?;
+                    if settings.publish_past_primary_conflict {
+                        self.recorded_primary_skip(
+                            &root,
+                            &owner,
+                            &config.primary_branch,
+                            &request.target,
+                            observer,
+                        )?;
+                    }
                     return self.finish_synchronization_publication(
                         &request,
                         &owner,

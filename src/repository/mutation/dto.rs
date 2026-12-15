@@ -1278,7 +1278,7 @@ pub enum MutationDataDto {
     PullRequestLink(Box<PullRequestLinkDataDto>),
     /// Of an `item sync` or an `operation resume` that published a branch
     /// without merging the primary into it, because that merge conflicts.
-    PrimaryMergeConflict(PrimaryMergeConflictDto),
+    PrimaryMergeConflict(Box<PrimaryMergeConflictDto>),
     PollPolicy(PollPolicyMutationDto),
     Poll(PollMutationDto),
     PollRetirement(PollRetirementMutationDto),
@@ -2095,11 +2095,14 @@ contract_enum!(
 /// the data of an `item sync` or `operation resume`, and the
 /// `primary_merge_conflict` of a `comment add`. It names the conflicted
 /// paths, sorted, and holds no content. Nothing remembers it: the next
-/// synchronization tries the merge again and warns again.
+/// synchronization tries the merge again and warns again. It carries the
+/// pull request link the same `item sync` would have given as its data, or
+/// null, so that the warning never takes the link's place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PrimaryMergeConflictDto {
     pub r#type: PrimaryMergeConflictType,
     pub paths: Vec<String>,
+    pub pull_request: Option<Box<crate::repository::PullRequestDto>>,
 }
 
 impl PrimaryMergeConflictDto {
@@ -2107,26 +2110,40 @@ impl PrimaryMergeConflictDto {
         Self {
             r#type: PrimaryMergeConflictType::PrimaryMergeConflict,
             paths,
+            pull_request: None,
         }
     }
 
-    /// The data as a finished record stored it: a closed object of its two
-    /// keys.
+    /// The warning, with the link of the answer it takes the data of.
+    pub(crate) fn with_link(mut self, link: Option<&PullRequestLinkDataDto>) -> Self {
+        self.pull_request = link.map(|link| Box::new(link.pull_request.clone()));
+        self
+    }
+
+    /// The data as a finished record stored it: a closed object of its
+    /// three keys.
     pub(crate) fn from_stored(stored: &serde_json::Value) -> Option<Self> {
-        if stored.as_object()?.len() != 2
+        if stored.as_object()?.len() != 3
             || stored.get("type")?.as_str()?
                 != PrimaryMergeConflictType::PrimaryMergeConflict.as_str()
         {
             return None;
         }
-        Some(Self::of(
-            stored
+        Some(Self {
+            r#type: PrimaryMergeConflictType::PrimaryMergeConflict,
+            paths: stored
                 .get("paths")?
                 .as_array()?
                 .iter()
                 .map(|path| path.as_str().map(str::to_owned))
                 .collect::<Option<_>>()?,
-        ))
+            pull_request: match stored.get("pull_request")? {
+                serde_json::Value::Null => None,
+                link => Some(Box::new(crate::repository::PullRequestDto::from_stored(
+                    link,
+                )?)),
+            },
+        })
     }
 }
 
@@ -3841,7 +3858,8 @@ impl MutationDataDto {
                 if stored.get("type").and_then(|t| t.as_str())
                     == Some(PrimaryMergeConflictType::PrimaryMergeConflict.as_str()) =>
             {
-                PrimaryMergeConflictDto::from_stored(stored).map(Self::PrimaryMergeConflict)
+                PrimaryMergeConflictDto::from_stored(stored)
+                    .map(|data| Self::PrimaryMergeConflict(Box::new(data)))
             }
             // A resume reports data only of a synchronization it took
             // up: the host that synchronization stopped for, or the

@@ -72,7 +72,7 @@
       "description": "Set when the synchronization published the comment's branch without merging the primary into it, because that merge conflicts: the branch is published as it stood, and the merge is left to whoever works it next. Null otherwise.",
       "type": ["object", "null"],
       "additionalProperties": false,
-      "required": ["type", "paths"],
+      "required": ["type", "paths", "pull_request"],
       "properties": {
         "type": {
           "description": "primary_merge_conflict: the one value that tells this data apart, as in primary_merge_conflict.schema.json.",
@@ -84,6 +84,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "pull_request": {
+          "description": "The pull request link the synchronization would have given, as in primary_merge_conflict.schema.json; null when it gives none.",
+          "$ref": "pull_request.schema.json"
         }
       }
     }
