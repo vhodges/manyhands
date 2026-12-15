@@ -6,7 +6,7 @@ assignee: Vince Hodges <vince@imbas.ca>
 id: 01M9V3KV0ZGHC8KWCKM5TZWY9Y
 title: Three test targets inline the hand-off failure trigger
 type: techdebt
-status: review_passed
+status: merged_approved
 manyhands_managed: true
 manyhands_kind: ticket
 ---
