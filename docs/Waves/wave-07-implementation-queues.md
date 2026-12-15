@@ -145,7 +145,7 @@ Split from Cycle 08 on 2026-12-12 (Cycle 08's decision 1). Depends on Cycle 08.
 - [x] Cycle 07b's measurements of the real harnesses (U-2, Claude's exit status at a usage limit, not seen: carried to vh-wfzzd)
 - [x] `scripts/ticket-loop` and loop mode removed (vh-yqtms, closed by the factory)
 - [x] vh-0ry0a proposed for closure as superseded (RFC decision 18); the owner closed it
-- [ ] Reviewed and closed
+- [x] Reviewed and closed (merged 2026-12-15 at `23d3ed38`)
 
 ## Related tickets
 
