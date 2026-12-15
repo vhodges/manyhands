@@ -9,6 +9,17 @@
 - Put domain logic shared by both front ends in `src/lib.rs`. It must not
   depend on GPUI or GPUI Kit; those dependencies belong only to the desktop
   binary and desktop-only modules.
+- Published skills: `skills/` is the canonical set that releases ship;
+  `.agents/skills/` (which `.claude/skills` links to) holds the installed copy
+  that agents in this repository read, plus the project-only skills
+  (`implementing-a-cycle`, `planning-a-cycle`, `review-cycle-docs`,
+  `working-on-a-ticket`), which exist only there. Never edit a published
+  skill's installed copy. Edit it under `skills/`, then refresh the installed
+  copies and commit both:
+  `devenv shell -- cargo run --locked --bin manyhands-cli -- skills install --target agents --scope project --confirm`
+  (without `--confirm` it only shows what differs). A library unit test
+  (`skills::tests::installed_skills_of_this_repository_match_the_published_set`)
+  fails when they drift.
 - Desktop code depends directly on `gpui-kit` only. It supplies the compatible GPUI API through `gpui_kit::*`; a separate direct `gpui` dependency is forbidden.
 - Initialize GPUI Kit with `gpui_kit::init(cx)` inside `app.run` before using components, and make `Root` the first view created for each window.
 
