@@ -887,7 +887,7 @@ fn c4_merging_index_refresh_fails_after_publication() -> Result<(), FixtureError
         let (local, incoming) = s.diverge()?;
         let pushes = accepted(&s.w.server);
         let db = s.w.db()?;
-        fixed(db.execute_batch("CREATE TRIGGER fail_handoff BEFORE UPDATE ON operation_records WHEN NEW.state='completed' AND NEW.action='refresh' BEGIN SELECT RAISE(ABORT,'fixed failure'); END"))?;
+        fixed(db.execute_batch(FAIL_HAND_OFF))?;
         let partial = s.execute(REQUEST_1);
         let merge = s.local_tip()?;
         assert_eq!(partial.code, ResultCode::DiscoveryPending);

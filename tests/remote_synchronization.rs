@@ -2343,7 +2343,7 @@ fn index_pending(publish: bool, flag_failure: bool) -> Result<(), FixtureError> 
     if flag_failure {
         fixed(db.execute_batch("CREATE TRIGGER fail_handoff BEFORE UPDATE OF index_pending ON remote_operation_records WHEN NEW.index_pending=0 BEGIN SELECT RAISE(ABORT,'fixed failure'); END"))?;
     } else {
-        fixed(db.execute_batch("CREATE TRIGGER fail_handoff BEFORE UPDATE ON operation_records WHEN NEW.state='completed' AND NEW.action='refresh' BEGIN SELECT RAISE(ABORT,'fixed failure'); END"))?;
+        fixed(db.execute_batch(FAIL_HAND_OFF))?;
     }
     let scans = Arc::new(AtomicUsize::new(0));
     let observed = scans.clone();
