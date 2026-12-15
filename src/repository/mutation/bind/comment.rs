@@ -588,6 +588,34 @@ impl CommentAddBinding {
             approval: None,
             confirmed_identity: None,
         };
+        // A request on a ticket that has not committed its comment, new or
+        // rerun (a rerun that wrote nothing, or stopped before its commit,
+        // checkpoints once): the
+        // remote's primary may show the ticket closed, which the local
+        // primary does not yet (a fetch that cannot be made shows nothing).
+        // Local work that refuses the write is the domain's refusal, which
+        // opens no connection.
+        if matches!(self.kind, AuthoringKind::Ticket)
+            && !service.comment_has_checkpoint(&accepted.root(), accepted.operation_id)
+            && !service.local_work_refuses_write(
+                accepted.operation_id,
+                &accepted.root(),
+                &self.kind,
+                &self.id,
+                RepositoryOperation::SubmitComment,
+            )
+            && call
+                .session
+                .remote_closes_ticket(service, &accepted.root(), &self.id)
+        {
+            let closed = crate::repository::RepositoryError::new(
+                RepositoryOperation::SubmitComment,
+                Some(accepted.root()),
+                crate::repository::RepositoryErrorKind::TicketClosed,
+                "the ticket is closed",
+            );
+            return self.refused(service, accepted, &closed.into());
+        }
         let mut child = None;
         let submitted = service.submit_comment_with_metadata(
             request,

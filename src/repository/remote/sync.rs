@@ -4566,6 +4566,58 @@ impl RepositoryService {
         )
     }
 
+    /// Whether the publication remote's primary shows the ticket `item`
+    /// closed, as of a fetch of that one ref into its tracking ref. The
+    /// fetch holds no reservation and changes no local branch. A repository
+    /// with no publication remote shows nothing. Any failure of the fetch is
+    /// the caller's to read as "could not tell".
+    pub(in super::super) fn remote_primary_closes_ticket<P: SessionCredentialProvider>(
+        &self,
+        root: &Path,
+        item: &crate::canonical::ItemId,
+        session: &mut SessionCredentials<P>,
+    ) -> Result<bool, SynchronizationError> {
+        // Publication off asks nothing of the remote, and a setting that
+        // cannot be read is not read as on.
+        if !matches!(
+            self.registration_publication(root),
+            Ok(Some(crate::repository::Publication::On) | None)
+        ) {
+            return Ok(false);
+        }
+        let ConfigurationInspection::Valid(config) = read_configuration(root)? else {
+            return Ok(false);
+        };
+        let Some(remote) = config.publication_remote.as_deref() else {
+            return Ok(false);
+        };
+        let plan = RemoteRefPlan::from_configuration(remote, &config.primary_branch)
+            .map_err(|_| SynchronizationError::RecoveryRequired)?;
+        let expected = self.observation_configuration(root, &plan)?;
+        self.with_scoped_action_remote(
+            VerifySshTransportRequest {
+                root: root.to_owned(),
+                direction: SshDirection::Fetch,
+                approval: None,
+            },
+            session,
+            &plan,
+            &expected,
+            |_| Ok(()),
+            |r| r.fetch_exact(&plan, &SynchronizationTarget::Primary),
+        )?;
+        let repository =
+            git2::Repository::open(root).map_err(|_| SynchronizationError::RecoveryRequired)?;
+        let Ok(tip) = repository.refname_to_id(plan.primary().tracking_ref()) else {
+            return Ok(false);
+        };
+        Ok(prepare::primary_holds_closure(
+            &repository,
+            tip,
+            &crate::repository::closure::observe::ticket_path(item),
+        )?)
+    }
+
     /// `with_synchronization_remote`, for a call whose operation runs more
     /// than one step on the call's connection: see `with_scoped_action_call`.
     fn with_synchronization_call<P: SessionCredentialProvider, T>(

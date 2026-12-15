@@ -252,6 +252,20 @@ pub(crate) trait Session {
         observer: &mut dyn SynchronizationObserver,
     ) -> Option<Result<SynchronizationResult, SynchronizationError>>;
 
+    /// Whether the publication remote's primary shows the ticket `item`
+    /// closed, as of a fetch of that ref made with the session's
+    /// credentials; see `RepositoryService::remote_primary_closes_ticket`.
+    /// `false` when it could not tell: no credentials, or in use, or the
+    /// fetch failed. A later synchronization still refuses a closed ticket.
+    fn remote_closes_ticket(
+        &self,
+        _service: &RepositoryService,
+        _root: &std::path::Path,
+        _item: &crate::canonical::ItemId,
+    ) -> bool {
+        false
+    }
+
     /// Pushes a remotely deleted item branch again, at the commit its
     /// owner consented to, with the session's credentials (R-18); see
     /// `RepositoryService::republish_context`. `None` when the session has
@@ -510,6 +524,20 @@ impl<P: SessionCredentialProvider> Session for CallSession<'_, P> {
     ) -> Option<Result<SynchronizationResult, SynchronizationError>> {
         let mut credentials = self.credentials.try_borrow_mut().ok()?;
         Some(service.synchronize_remote_observed(request, &mut credentials, settings, observer))
+    }
+
+    fn remote_closes_ticket(
+        &self,
+        service: &RepositoryService,
+        root: &std::path::Path,
+        item: &crate::canonical::ItemId,
+    ) -> bool {
+        let Ok(mut credentials) = self.credentials.try_borrow_mut() else {
+            return false;
+        };
+        service
+            .remote_primary_closes_ticket(root, item, &mut credentials)
+            .unwrap_or(false)
     }
 
     fn republish(
