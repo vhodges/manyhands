@@ -550,6 +550,13 @@ pub fn comment_list(data: &CommentListDto) -> Human {
                 .push_str(&nonconforming(&comment.path, &comment.problems));
         }
     }
+    for problem in &data.problems {
+        output.stdout.push_str(&format!(
+            "Problem: {} {}\n",
+            problem.code.as_str(),
+            optional(problem.path.as_deref())
+        ));
+    }
     index_note(&mut output, data.index.state.as_str());
     incomplete(&mut output, data.complete);
     output
