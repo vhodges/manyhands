@@ -83,3 +83,5 @@ ticket save vh-7dmf7 done 01M9VNFH44Z4DEYA3ZYX4TD2WM
 poll once 01M9VNFMS9NGNM8BXVSX0VQ5T1 (before vh-7dmf7 close)
 ticket close vh-7dmf7 confirm 01M9VNG3XV1NFBH5MF3VAQYAZN 01M9VNGY4CXQHBEJ40D8G6GH3J
 poll once 01M9WNWFB35MEHDJTMC9EK054E (take_status check)
+document save Cycle 08b acceptance table 01M9WNYWNV1A7B0JN1HAN900ZT
+item sync Cycle 08b document 01M9WNZ1TJS8NVB8N1H9B7KW2D
