@@ -7,6 +7,8 @@ id: 01M9V3HNV3PVVYKE0XSZZ4DP16
 title: A person cannot publish a factory ticket whose branch conflicts with main
 type: gap
 status: done
+closed_at: 2026-12-15T23:14:33Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
