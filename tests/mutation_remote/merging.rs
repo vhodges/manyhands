@@ -29,8 +29,8 @@ pub(crate) const CASES: &[ssh_harness::Case] = &[
         c4_merging_canonical_conflict,
     ),
     (
-        "c4_merging_context_merged_then_primary_conflicts",
-        c4_merging_context_merged_then_primary_conflicts,
+        "c4_merging_context_merged_then_primary_conflict_is_passed_over",
+        c4_merging_context_merged_then_primary_conflict_is_passed_over,
     ),
     (
         "c4_merging_noncanonical_conflict",
@@ -292,6 +292,16 @@ impl Synced {
         Ok(())
     }
 
+    /// Asserts that no merge state is left in the worktree, whose branch is at
+    /// `tip`: a merge that was passed over leaves none.
+    fn assert_merge_left_none(&self, tip: git2::Oid) -> Result<(), FixtureError> {
+        assert_eq!(self.local_tip()?, tip);
+        let worktree = fixed(git2::Repository::open(self.worktree()))?;
+        assert!(!worktree.path().join("MERGE_HEAD").exists());
+        assert!(!fixed(worktree.index())?.has_conflicts());
+        Ok(())
+    }
+
     /// Asserts that the merge the synchronization began is left in its
     /// worktree, with the branch where the merge began.
     fn assert_merge_left(&self, local: git2::Oid) -> Result<(), FixtureError> {
@@ -502,7 +512,7 @@ fn c4_merging_canonical_conflict() -> Result<(), FixtureError> {
     Ok(())
 }
 
-fn c4_merging_context_merged_then_primary_conflicts() -> Result<(), FixtureError> {
+fn c4_merging_context_merged_then_primary_conflict_is_passed_over() -> Result<(), FixtureError> {
     let mut w = World::new()?;
     approve(&w)?;
     // A file primary and the item's branch share from the start.
@@ -533,23 +543,35 @@ fn c4_merging_context_merged_then_primary_conflicts() -> Result<(), FixtureError
     push_peer(&s.w.peer, &s.w.server, "refs/heads/main")?;
     let pushes = accepted(&s.w.server);
 
-    let stopped = s.execute(REQUEST_1);
-    assert_conflict(&stopped, ConflictNextAction::ExternalRepair)?;
-    // The stage-0 merge commit is durable.
-    assert_eq!(stopped.outcome, Outcome::Partial);
-    assert_eq!(
-        actions(&stopped),
-        [
-            RecoveryActionKind::RequestRetry,
-            RecoveryActionKind::RepoInspect
-        ]
-    );
+    // The remote's copy of the branch is merged (stage 0), and the merge of
+    // primary, which conflicts, is passed over: the stage-0 merge is
+    // published, with a warning naming the path.
+    let published = s.execute(REQUEST_1);
+    assert_eq!(published.code, ResultCode::Ok);
+    assert_eq!(published.outcome, Outcome::Success);
     let merge = s.local_tip()?;
+    assert_eq!(
+        published.effects,
+        self::merged(super::published(merge), merge)
+    );
+    assert!(published.recovery.is_empty());
+    let data = serde_json::to_value(&published.data).map_err(|_| FixtureError)?;
+    assert_eq!(
+        data,
+        serde_json::json!({"type": "primary_merge_conflict", "paths": ["shared"], "pull_request": null})
+    );
     s.assert_merge(merge, local, incoming)?;
-    s.assert_merge_left(merge)?;
+    // Nothing of the primary's merge is left, and nothing is remembered.
+    s.assert_merge_left_none(merge)?;
     assert!(!reserved(&s.w));
-    assert_eq!(s.served_tip()?, incoming);
-    assert_eq!(accepted(&s.w.server), pushes);
+    assert_eq!(s.served_tip()?, merge);
+    assert_eq!(accepted(&s.w.server), pushes + 1);
+    assert_golden(
+        &s.w,
+        "item_sync_primary_merge_conflict",
+        Some(PRIMARY_MERGE_CONFLICT_SCHEMA),
+        &published,
+    );
     Ok(())
 }
 

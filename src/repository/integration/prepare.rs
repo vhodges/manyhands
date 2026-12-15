@@ -72,6 +72,46 @@ pub(in super::super) fn prepare_clean_merge(
     prepare_clean_merge_in(&worker, path, local, incoming)
 }
 
+/// The paths `local` and `incoming` conflict in, sorted, and never their
+/// contents, as an in-memory merge finds them. As `prepare_clean_merge`, it
+/// writes nothing to the repository.
+pub(in super::super) fn conflicted_paths(
+    path: &Path,
+    local: Oid,
+    incoming: Oid,
+) -> Result<Vec<String>, Error> {
+    let worker = git2::Repository::open(path).map_err(|_| Error::RecoveryRequired)?;
+    let odb = worker.odb().map_err(|_| Error::RecoveryRequired)?;
+    let _mempack = odb
+        .add_new_mempack_backend(1000)
+        .map_err(|_| Error::RecoveryRequired)?;
+    let local = worker
+        .find_commit(local)
+        .map_err(|_| Error::RecoveryRequired)?;
+    let incoming = worker
+        .find_commit(incoming)
+        .map_err(|_| Error::RecoveryRequired)?;
+    let index = worker
+        .merge_commits(&local, &incoming, None)
+        .map_err(|_| Error::RecoveryRequired)?;
+    let mut paths = index
+        .conflicts()
+        .map_err(|_| Error::RecoveryRequired)?
+        .map(|conflict| {
+            let conflict = conflict.map_err(|_| Error::RecoveryRequired)?;
+            let entry = conflict
+                .our
+                .or(conflict.their)
+                .or(conflict.ancestor)
+                .ok_or(Error::RecoveryRequired)?;
+            Ok(String::from_utf8_lossy(&entry.path).into_owned())
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
 /// The caller MUST install a priority-1000 memory backend first. Incoming may
 /// itself be an unreferenced in-memory preview commit. `path` identifies the
 /// persistent ODB used only to distinguish stored from generated objects.

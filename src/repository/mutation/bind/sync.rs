@@ -92,9 +92,9 @@ use super::{
         context::context_names,
         dto::{
             ConflictNextAction, ConflictNextDto, LocalCommitDto, MutationDataDto,
-            PrimaryLocalCommitsDto, PrimaryLocalCommitsType, PullRequestLinkDataDto,
-            SynchronizationConflictMutationDto, SynchronizationConflictType,
-            SynchronizationMutationDto,
+            PrimaryLocalCommitsDto, PrimaryLocalCommitsType, PrimaryMergeConflictDto,
+            PullRequestLinkDataDto, SynchronizationConflictMutationDto,
+            SynchronizationConflictType, SynchronizationMutationDto,
         },
         evidence::Position,
         identity::{FieldValue, IntentDigestBuilder, RequestId},
@@ -163,6 +163,7 @@ impl From<RepoSyncInput> for SyncBinding {
 /// it: it refuses divergence, and is answered `merge_required`.
 pub(super) const MERGING: SynchronizationSettings = SynchronizationSettings {
     refuse_divergence: false,
+    publish_past_primary_conflict: true,
 };
 
 /// The stage a synchronization is at when it reaches `point`: what it is
@@ -389,6 +390,9 @@ pub(super) struct Watch<'a> {
     /// What the domain said of the commit, from what the push endpoint
     /// advertised.
     verified: Option<Publication>,
+    /// The paths of a primary merge the domain passed over to publish: it
+    /// conflicts.
+    primary_merge_skipped: Option<Vec<String>>,
 }
 
 impl<'a> Watch<'a> {
@@ -419,6 +423,7 @@ impl<'a> Watch<'a> {
             asked_at: None,
             pushed: false,
             verified: None,
+            primary_merge_skipped: None,
         }
     }
 }
@@ -465,6 +470,10 @@ impl Watch<'_> {
 }
 
 impl SynchronizationObserver for Watch<'_> {
+    fn primary_merge_skipped(&mut self, paths: Vec<String>) {
+        self.primary_merge_skipped = Some(paths);
+    }
+
     fn safe_point(&mut self, point: RemoteOperationSafePoint) -> SafePointRequest {
         if point == RemoteOperationSafePoint::AfterPushReturn {
             self.pushed = true;
@@ -764,6 +773,7 @@ impl SyncBinding {
             republish: None,
             settings: SynchronizationSettings {
                 refuse_divergence: true,
+                publish_past_primary_conflict: false,
             },
         }
     }
@@ -962,7 +972,13 @@ impl SyncBinding {
         };
         let error = match result {
             Ok(result) => {
-                let ran = self.finished(service, accepted, &result);
+                let mut ran = self.finished(service, accepted, &result);
+                // A branch published without the primary merged into it is
+                // warned of in the data, which carries the pull request
+                // link the answer would have given.
+                if let Some(paths) = watch.primary_merge_skipped.take() {
+                    warn_of_primary_merge(&mut ran, paths);
+                }
                 return (Some(Ok(result)), ran);
             }
             Err(error) => error,
@@ -1773,6 +1789,18 @@ impl Binding for SyncBinding {
             true,
         ))
     }
+}
+
+/// Warns, in `ran`'s answer, of a branch published without the primary
+/// merged into it. The warning takes the place of the answer's data and
+/// carries the pull request link that data held.
+fn warn_of_primary_merge(ran: &mut Ran, paths: Vec<String>) {
+    let link = match &ran.answer.data {
+        Some(MutationDataDto::PullRequestLink(link)) => Some(link.as_ref()),
+        _ => None,
+    };
+    let warning = PrimaryMergeConflictDto::of(paths).with_link(link);
+    ran.answer.data = Some(MutationDataDto::PrimaryMergeConflict(Box::new(warning)));
 }
 
 #[cfg(test)]

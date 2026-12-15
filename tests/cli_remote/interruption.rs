@@ -1168,7 +1168,7 @@ mod pressed {
             "{stderr}"
         );
         assert!(
-            stderr.contains("Pending reason: synchronization\nPublication: pending\n"),
+            stderr.contains("Pending reason: synchronization\nPrimary merge conflict: none\nPublication: pending\n"),
             "{stderr}"
         );
         assert!(stderr.ends_with(PUBLICATION_NOTE), "{stderr}");
@@ -1364,7 +1364,7 @@ mod pressed {
             "{stderr}"
         );
         assert!(
-            stderr.contains("Pending reason: synchronization\nPublication: pending\n"),
+            stderr.contains("Pending reason: synchronization\nPrimary merge conflict: none\nPublication: pending\n"),
             "{stderr}"
         );
         assert!(stderr.ends_with(PUBLICATION_NOTE), "{stderr}");

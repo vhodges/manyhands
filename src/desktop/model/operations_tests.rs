@@ -1425,6 +1425,7 @@ fn lp1_every_lifecycle_answer_is_kept() {
             publication: PublicationEffect::Published,
             pending_reason: None,
             conflict: None,
+            primary_merge_conflict: None,
         })
     };
     let local_sync = || {

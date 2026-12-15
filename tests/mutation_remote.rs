@@ -420,6 +420,7 @@ impl SynchronizationObserver for Points {
 
 const REFUSING: SynchronizationSettings = SynchronizationSettings {
     refuse_divergence: true,
+    publish_past_primary_conflict: false,
 };
 
 fn observed(
@@ -808,6 +809,7 @@ fn call_before_the_stores_hold_anything(
             Some("primary_local_commits") => PRIMARY_LOCAL_COMMITS_SCHEMA,
             Some("pull_request_closure") => PULL_REQUEST_CLOSURE_SCHEMA,
             Some("pull_request_link") => PULL_REQUEST_LINK_SCHEMA,
+            Some("primary_merge_conflict") => PRIMARY_MERGE_CONFLICT_SCHEMA,
             _ => SYNCHRONIZATION_SCHEMA,
         };
         schema::check_published(data_schema, &value["data"])
@@ -838,6 +840,7 @@ const PRIMARY_LOCAL_COMMITS_SCHEMA: &str = "primary_local_commits.schema.json";
 const HOST_SCHEMA: &str = "host_mutation.schema.json";
 const PULL_REQUEST_CLOSURE_SCHEMA: &str = "pull_request_closure_mutation.schema.json";
 const PULL_REQUEST_LINK_SCHEMA: &str = "pull_request_link.schema.json";
+const PRIMARY_MERGE_CONFLICT_SCHEMA: &str = "primary_merge_conflict.schema.json";
 
 /// Checks an envelope against its golden fixture under
 /// `tests/fixtures/mutation_v1`, as every target of the boundary does.

@@ -841,8 +841,8 @@ use crate::{
         NoProgress,
         keys::SessionCredentials,
         mutation::{
-            CancellationToken, ItemSyncInput, Mutation, MutationCall, MutationDataDto,
-            PollOnceInput, TicketCreateInput,
+            CancellationToken, CommentAddInput, ItemSyncInput, Mutation, MutationCall,
+            MutationDataDto, PollOnceInput, TicketCreateInput,
         },
         transport::local_remote::{NoPassphrase, RemoteWorld},
     },
@@ -1105,6 +1105,98 @@ fn the_factory_sync_never_merges() {
     .map(|(row, _)| row)
     .collect();
     assert!(failed.is_empty(), "rows failed: {failed:?}");
+}
+
+/// A ticket whose branch added `conflict.txt` while the primary added it
+/// differently: merging the primary into the branch conflicts.
+fn a_branch_that_conflicts_with_the_primary() -> (RemoteWorld, git2::Oid) {
+    let world = published_ticket();
+    let branch_tip = clone_commits(&world, "conflict.txt");
+    world.peer_pushes("conflict.txt", "from the primary\n");
+    (world, branch_tip)
+}
+
+#[test]
+fn a_branch_that_conflicts_with_the_primary_is_published_with_a_warning() {
+    // `item sync` publishes the branch as it stands and warns of the paths.
+    let (world, branch_tip) = a_branch_that_conflicts_with_the_primary();
+    let answer = ordinary_sync(&world, RequestId::new());
+    assert_eq!(answer.code, ResultCode::Ok, "{answer:?}");
+    assert_eq!(answer.effects.publication, PublicationEffect::Published);
+    let Some(MutationDataDto::PrimaryMergeConflict(warning)) = &answer.data else {
+        panic!("no warning: {answer:?}");
+    };
+    assert_eq!(warning.paths, ["conflict.txt"]);
+    assert_eq!(world.bare_tip(&factory_branch()), Some(branch_tip));
+    // Nothing of the merge is left in the worktree, or remembered.
+    let repository = git2::Repository::open(ticket_worktree(&world)).unwrap();
+    assert_eq!(repository.head().unwrap().target(), Some(branch_tip));
+    assert_eq!(repository.state(), git2::RepositoryState::Clean);
+    // The next synchronization tries the merge again, and warns again.
+    let again = ordinary_sync(&world, RequestId::new());
+    assert!(
+        matches!(again.data, Some(MutationDataDto::PrimaryMergeConflict(_))),
+        "{again:?}"
+    );
+
+    // `comment add` publishes past it the same way. The world is the only
+    // one the seam redirects to, so the first goes first.
+    drop(world);
+    let (world, _) = a_branch_that_conflicts_with_the_primary();
+    let answer = world.execute(Mutation::CommentAdd(CommentAddInput {
+        root: world.root.clone(),
+        kind: AuthoringKind::Ticket,
+        id: factory_ticket(),
+        comment_id: ItemId::generate(),
+        parent_id: None,
+        body: "A comment.\n".to_owned(),
+        created_by: None,
+        metadata: Default::default(),
+    }));
+    assert_eq!(answer.code, ResultCode::Ok, "{answer:?}");
+    assert_eq!(answer.effects.publication, PublicationEffect::Published);
+    let Some(MutationDataDto::Comment(comment)) = &answer.data else {
+        panic!("no comment data: {answer:?}");
+    };
+    assert_eq!(
+        comment
+            .primary_merge_conflict
+            .as_ref()
+            .map(|w| &w.paths[..]),
+        Some(&["conflict.txt".to_owned()][..])
+    );
+}
+
+/// The warning of a branch published past a primary conflict keeps the pull
+/// request link the answer would have given, and the stored answer reads
+/// back whole.
+#[test]
+fn the_primary_merge_warning_keeps_the_pull_request_link() {
+    let closing = Closing::new(PULL_REQUEST, OPEN_TICKET, CLOSED_TICKET);
+    let (mut ran, _) = closing.finished(&closing.binding(Closing::ticket()), &closing.published());
+    let Some(MutationDataDto::PullRequestLink(link)) = ran.answer.data.clone() else {
+        panic!("{:?}", ran.answer.data)
+    };
+    warn_of_primary_merge(&mut ran, vec!["a.txt".to_owned()]);
+    let Some(MutationDataDto::PrimaryMergeConflict(warning)) = &ran.answer.data else {
+        panic!("{:?}", ran.answer.data)
+    };
+    assert_eq!(warning.paths, ["a.txt"]);
+    assert_eq!(warning.pull_request.as_deref(), Some(&link.pull_request));
+    let stored = serde_json::to_value(warning).unwrap();
+    assert_eq!(
+        PrimaryMergeConflictDto::from_stored(&stored).as_ref(),
+        Some(&**warning)
+    );
+
+    // Without a link the field is null.
+    let plain = Closing::new(DIRECT, OPEN_TICKET, OPEN_TICKET);
+    let (mut ran, _) = plain.finished(&plain.binding(Closing::ticket()), &plain.published());
+    warn_of_primary_merge(&mut ran, vec![]);
+    let Some(MutationDataDto::PrimaryMergeConflict(warning)) = &ran.answer.data else {
+        panic!()
+    };
+    assert_eq!(warning.pull_request, None);
 }
 
 /// Whether a synchronization of a branch that needs none was answered, as

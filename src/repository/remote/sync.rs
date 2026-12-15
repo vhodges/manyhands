@@ -331,6 +331,13 @@ pub trait SynchronizationObserver {
     /// about to stop the synchronization at that safe point learns it
     /// here.
     fn verified(&mut self, _commit: git2::Oid, _published: bool) {}
+
+    /// Told once, when a synchronization that publishes past a conflict
+    /// (`SynchronizationSettings::publish_past_primary_conflict`) found that
+    /// merging the primary into the branch conflicts, and went on without the
+    /// merge. `paths` are the conflicted paths, sorted, never their contents.
+    /// Nothing remembers it: a later synchronization tries the merge again.
+    fn primary_merge_skipped(&mut self, _paths: Vec<String>) {}
 }
 
 /// The observer of a synchronization nothing observes.
@@ -352,6 +359,13 @@ pub struct SynchronizationSettings {
     /// begun without this setting, is `RecoveryRequired` and is not
     /// continued.
     pub refuse_divergence: bool,
+    /// When merging the primary into a context's branch conflicts, publish
+    /// the branch as it stands, without the merge, and tell the observer
+    /// (`primary_merge_skipped`), instead of stopping on a pending conflict.
+    /// The merge is left to whoever works the branch next. Only the primary
+    /// stage of a context target is passed over: a conflict with the remote
+    /// copy of the branch still stops, since pushing would not fast-forward.
+    pub publish_past_primary_conflict: bool,
 }
 
 #[derive(Debug)]
@@ -3652,6 +3666,17 @@ struct DivergenceInputs<'a> {
     selected_tracking: Option<git2::Oid>,
     context: Option<git2::Oid>,
     primary: git2::Oid,
+    /// `SynchronizationSettings::publish_past_primary_conflict`.
+    publish_past_primary_conflict: bool,
+}
+
+/// What `integrate_divergence` came to.
+#[derive(Debug)]
+struct Integrated {
+    /// The head the target ended at.
+    local: git2::Oid,
+    /// The conflicted paths of a primary merge that was passed over.
+    skipped_primary: Option<Vec<String>>,
 }
 
 /// Re-observe every input that was frozen after Fetch before mutating the
@@ -3684,7 +3709,7 @@ fn recheck_divergence_inputs(
 fn integrate_divergence(
     service: &RepositoryService,
     input: DivergenceInputs<'_>,
-) -> Result<git2::Oid, SynchronizationError> {
+) -> Result<Integrated, SynchronizationError> {
     let DivergenceInputs {
         root,
         primary_branch,
@@ -3693,8 +3718,10 @@ fn integrate_divergence(
         owner,
         context,
         primary,
+        publish_past_primary_conflict,
         ..
     } = input;
+    let mut skipped_primary = None;
     let target_repository = local_target(service, root, primary_branch, target)?;
     let path = target_repository
         .workdir()
@@ -3958,6 +3985,35 @@ fn integrate_divergence(
                         tree.id(),
                     )?;
                     local = candidate;
+                } else if publish_past_primary_conflict
+                    && stage == merge::IntegrationStage::Primary
+                    && matches!(target, SynchronizationTarget::Context { .. })
+                {
+                    // The merge is passed over, as an effect that changed
+                    // nothing, as for an incoming commit already integrated:
+                    // no conflict is installed or recorded, and the branch
+                    // is published as it stands.
+                    let paths = prepare::conflicted_paths(&path, local, incoming)?;
+                    service.begin_synchronization_integration_effect_in_window(
+                        root,
+                        owner,
+                        window.number,
+                        ordinal,
+                        None,
+                    )?;
+                    let tree = repository
+                        .find_commit(local)
+                        .map_err(|_| SynchronizationError::RecoveryRequired)?
+                        .tree_id();
+                    service.observe_synchronization_integration_effect_in_window(
+                        root,
+                        owner,
+                        window.number,
+                        ordinal,
+                        local,
+                        tree,
+                    )?;
+                    skipped_primary = Some(paths);
                 } else {
                     service.begin_synchronization_integration_effect_in_window(
                         root,
@@ -3997,7 +4053,10 @@ fn integrate_divergence(
             }
         }
     }
-    Ok(local)
+    Ok(Integrated {
+        local,
+        skipped_primary,
+    })
 }
 
 /// Task 6's injected child seam executes the real local synchronization stack;
@@ -4121,8 +4180,10 @@ fn promotion_test_drive_local_inner(
             selected_tracking: Some(incoming),
             context,
             primary,
+            publish_past_primary_conflict: false,
         },
     )
+    .map(|integrated| integrated.local)
 }
 
 /// Classify a fresh Push-direction advertisement against one recorded intent
@@ -4386,6 +4447,70 @@ impl RepositoryService {
             return SynchronizationError::RecoveryRequired;
         }
         error
+    }
+    /// The paths of a primary merge this operation passed over, read back
+    /// from its recorded steps: the Primary step applied with no change,
+    /// whose incoming commit the head does not hold. It is what a finish
+    /// that never integrates again (a recorded push verified on a retry or
+    /// resume) tells `observer`, so that the answer warns as the
+    /// interrupted one would have.
+    fn recorded_primary_skip(
+        &self,
+        root: &Path,
+        owner: &RemoteReservation,
+        primary_branch: &str,
+        target: &SynchronizationTarget,
+        observer: &mut dyn SynchronizationObserver,
+    ) -> Result<(), SynchronizationError> {
+        let step = state::with_transaction(self, root, |tx, id| {
+            let record = reservation::owned(self, tx, id, owner)?;
+            let window = state::latest_integration_window(tx, &record)?;
+            for ordinal in 0..=1 {
+                if let Some(step) =
+                    state::integration_step_in_window(tx, record.id, window.number, ordinal)?
+                    && step.intent.stage == merge::IntegrationStage::Primary
+                {
+                    return Ok(Some(step));
+                }
+            }
+            Ok(None)
+        })?;
+        let Some(step) = step else {
+            return Ok(());
+        };
+        let local = step.intent.local_oid;
+        if step.phase != state::IntegrationStepPhase::Applied || step.result_oid != Some(local) {
+            return Ok(());
+        }
+        let repository = local_target(self, root, primary_branch, target)?;
+        let incoming = step.intent.incoming_oid;
+        if repository
+            .graph_descendant_of(local, incoming)
+            .unwrap_or(true)
+            || local == incoming
+        {
+            return Ok(());
+        }
+        let path = repository
+            .workdir()
+            .ok_or(SynchronizationError::RecoveryRequired)?;
+        let paths = prepare::conflicted_paths(path, local, incoming)?;
+        if !paths.is_empty() {
+            observer.primary_merge_skipped(paths);
+        }
+        Ok(())
+    }
+    /// The head `integrated` ended at, telling `observer` of a primary merge
+    /// it passed over.
+    fn integrated(
+        &self,
+        integrated: Integrated,
+        observer: &mut dyn SynchronizationObserver,
+    ) -> git2::Oid {
+        if let Some(paths) = integrated.skipped_primary {
+            observer.primary_merge_skipped(paths);
+        }
+        integrated.local
     }
     /// The tail of a publishing synchronization, from R-30's push decision
     /// to the push: a ticket context does not push a head whose ticket lacks
@@ -6777,8 +6902,10 @@ impl RepositoryService {
                         selected_tracking,
                         context: frozen_context,
                         primary: frozen_primary,
+                        publish_past_primary_conflict: settings.publish_past_primary_conflict,
                     },
                 )?;
+                let merged = self.integrated(merged, observer);
                 evidence.local_oid = Some(merged);
                 // The frozen pass is this call's local update, whichever of
                 // its stages it applied.
@@ -7071,6 +7198,15 @@ impl RepositoryService {
                 {
                     return Err(SynchronizationError::RecoveryRequired);
                 }
+                if settings.publish_past_primary_conflict {
+                    self.recorded_primary_skip(
+                        &root,
+                        &owner,
+                        &config.primary_branch,
+                        &request.target,
+                        observer,
+                    )?;
+                }
                 // A pull-only operation verified only that the push
                 // endpoint holds its candidate: it published nothing.
                 return self.finish_synchronization_publication(
@@ -7098,6 +7234,15 @@ impl RepositoryService {
                     // kind comes from the same stored evidence as the
                     // uninterrupted path, never from when the crash happened.
                     let authority = self.synchronization_publication_authority(&root, &owner)?;
+                    if settings.publish_past_primary_conflict {
+                        self.recorded_primary_skip(
+                            &root,
+                            &owner,
+                            &config.primary_branch,
+                            &request.target,
+                            observer,
+                        )?;
+                    }
                     return self.finish_synchronization_publication(
                         &request,
                         &owner,
@@ -7227,8 +7372,10 @@ impl RepositoryService {
                         selected_tracking: evidence.tracking_oid,
                         context,
                         primary: primary.ok_or(SynchronizationError::PrimaryMissing)?,
+                        publish_past_primary_conflict: settings.publish_past_primary_conflict,
                     },
                 )?;
+                let merged = self.integrated(merged, observer);
                 evidence.local_oid = Some(merged);
                 if merged != local {
                     updated = vec![hand_off_context(&request.target)];

@@ -73,6 +73,16 @@ pub struct Seen {
 }
 
 const RESERVATION_NOTE: &str = "the refused request keeps its reservation until it is cancelled; sending it again then ends it and releases the reservation.";
+/// What a synchronization that published past a conflict with the primary
+/// tells (the branch is left to whoever works it next).
+fn primary_merge_note(paths: &[String]) -> String {
+    let paths: Vec<String> = paths.iter().map(|path| field(path)).collect();
+    format!(
+        "published without merging the primary: it conflicts with this branch in {}; merge it before the branch is closed.",
+        paths.join(", ")
+    )
+}
+
 /// What a published comment also publishes (design, Human Output).
 const PUBLICATION_NOTE: &str = "publishing the comment also publishes this item's other checkpointed work; unsaved drafts are not included.";
 /// A pull-only refusal that lists the newest of the local commits only.
@@ -282,10 +292,28 @@ impl Lines {
                 };
                 lines.data.push(field(&link.human_line()));
             }
+            // A branch published without the primary merged into it, in
+            // place of the fields.
+            Some(MutationDataDto::PrimaryMergeConflict(data)) => {
+                lines.replaces_fields = true;
+                if let Some(pull_request) = &data.pull_request {
+                    let link = manyhands::forge::PullRequestLink {
+                        source: pull_request.source.clone(),
+                        target: pull_request.target.clone(),
+                        forge: None,
+                        url: pull_request.url.clone(),
+                    };
+                    lines.data.push(field(&link.human_line()));
+                }
+                lines.notes.push(primary_merge_note(&data.paths));
+            }
             Some(MutationDataDto::Comment(comment)) => {
                 // Only a checkpointed comment is published, so only a
                 // result that carries one has something to say about it.
                 lines.notes.push(PUBLICATION_NOTE.into());
+                if let Some(warning) = &comment.primary_merge_conflict {
+                    lines.notes.push(primary_merge_note(&warning.paths));
+                }
                 if let Some(next) = &comment.conflict {
                     step(&mut lines, next);
                 }

@@ -626,6 +626,7 @@ fn divergence_recheck_refuses_configuration_and_tracking_changes_before_mutation
                 selected_tracking: Some(incoming),
                 context: None,
                 primary: incoming,
+                publish_past_primary_conflict: false,
             },
         );
         assert!(
@@ -5132,8 +5133,10 @@ impl PassFixture {
                 selected_tracking: Some(incoming),
                 context: None,
                 primary: incoming,
+                publish_past_primary_conflict: false,
             },
         )
+        .map(|integrated| integrated.local)
     }
 
     fn reconcile(
@@ -6165,10 +6168,11 @@ fn released_checkpoint_descendant_after_old_push_intent_opens_a_continuation_att
             selected_tracking: None,
             context: None,
             primary: incoming,
+            publish_past_primary_conflict: false,
         },
     )
     .unwrap();
-    assert_eq!(integrated, descendant);
+    assert_eq!(integrated.local, descendant);
     let mut working = record().sync_evidence;
     working.local_oid = Some(descendant);
     service
@@ -7610,11 +7614,12 @@ fn new_refs_append_window_immutable_evidence() {
                 selected_tracking: Some(incoming),
                 context: None,
                 primary: incoming,
+                publish_past_primary_conflict: false,
             },
         )
         .unwrap();
-        assert_eq!(merged, incoming);
-        evidence.local_oid = Some(merged);
+        assert_eq!(merged.local, incoming);
+        evidence.local_oid = Some(merged.local);
         service
             .checkpoint_synchronization_merge_applied(root.path(), &owner, &evidence)
             .unwrap();
@@ -14293,6 +14298,13 @@ impl ContextPass {
 
     /// The production ordered pass: fetched context first, then primary.
     fn integrate(&self) -> Result<git2::Oid, SynchronizationError> {
+        self.integrate_with(false)
+            .map(|integrated| integrated.local)
+    }
+
+    /// `integrate`, as a synchronization that publishes past a primary
+    /// conflict (`publish`) or not.
+    fn integrate_with(&self, publish: bool) -> Result<Integrated, SynchronizationError> {
         let configuration = self
             .service
             .observation_configuration(self.root.path(), &self.plan)
@@ -14315,6 +14327,7 @@ impl ContextPass {
                 selected_tracking: Some(self.context_incoming),
                 context: Some(self.context_incoming),
                 primary: self.primary_incoming,
+                publish_past_primary_conflict: publish,
             },
         )
     }
@@ -19885,6 +19898,141 @@ fn o11_o12_o13_the_mode_is_inserted_once_and_read_back() {
             .is_err()
     );
     assert_eq!(stored_pull_only(data.path(), poll), 0);
+}
+
+/// Publishing past a conflict with the primary: merging the primary into a
+/// context's branch conflicts, and a synchronization that publishes anyway
+/// goes on without the merge.
+mod publishing_past_a_primary_conflict {
+    use super::*;
+
+    const CODE: &str = "src/code.rs";
+
+    /// The branch changed `CODE` from its base, and so did the fetched
+    /// primary; the fetched context is already integrated.
+    fn primary_conflict() -> ContextPass {
+        ContextPass::with_base(
+            (CODE, b"base\n"),
+            (CODE, b"primary\n"),
+            None,
+            (CODE, b"branch\n"),
+        )
+    }
+
+    #[test]
+    fn a_primary_conflict_is_passed_over_only_when_asked() {
+        // Without the setting the conflict stops the pass, as it always did.
+        let pass = primary_conflict();
+        assert!(matches!(
+            pass.integrate(),
+            Err(SynchronizationError::ConflictPending {
+                stage: SynchronizationStage::Primary,
+                ..
+            })
+        ));
+        assert_eq!(pass.repository.state(), git2::RepositoryState::Merge);
+
+        // With it, the branch stays as it was: no merge, no conflict state,
+        // and a step recorded as applied with no change.
+        let pass = primary_conflict();
+        let integrated = pass.integrate_with(true).unwrap();
+        assert_eq!(integrated.local, pass.local);
+        assert_eq!(integrated.skipped_primary, Some(vec![CODE.to_owned()]));
+        assert_eq!(pass.head(), pass.local);
+        assert_eq!(pass.repository.state(), git2::RepositoryState::Clean);
+        assert!(!pass.repository.index().unwrap().has_conflicts());
+        let stage = pass.stage(1).unwrap();
+        assert_eq!(stage.intent.stage, merge::IntegrationStage::Primary);
+        assert_eq!(stage.phase, state::IntegrationStepPhase::Applied);
+        assert_eq!(stage.result_oid, Some(pass.local));
+        // The synchronization can go on to publish the unmerged head.
+        let mut evidence = state::SynchronizationEvidence {
+            expected_oid: Some(pass.local),
+            local_oid: Some(pass.local),
+            ..Default::default()
+        };
+        evidence.tracking_oid = Some(pass.context_incoming);
+        evidence.primary_tracking_oid = Some(pass.primary_incoming);
+        pass.service
+            .checkpoint_synchronization_merge_applied(pass.root.path(), &pass.owner, &evidence)
+            .unwrap();
+    }
+
+    /// What a finish that never integrates again (a recorded push verified
+    /// on a retry or a resume) tells of a primary merge passed over: read
+    /// back from the recorded steps, and only for a conflict.
+    #[test]
+    fn the_skipped_merge_is_read_back_from_the_recorded_steps() {
+        struct Told(Option<Vec<String>>);
+        impl SynchronizationObserver for Told {
+            fn safe_point(&mut self, _: RemoteOperationSafePoint) -> SafePointRequest {
+                SafePointRequest::Continue
+            }
+            fn primary_merge_skipped(&mut self, paths: Vec<String>) {
+                self.0 = Some(paths);
+            }
+        }
+        let told = |pass: &ContextPass| {
+            let mut observer = Told(None);
+            pass.service
+                .recorded_primary_skip(
+                    pass.root.path(),
+                    &pass.owner,
+                    "main",
+                    &pass.target,
+                    &mut observer,
+                )
+                .unwrap();
+            observer.0
+        };
+
+        let pass = primary_conflict();
+        pass.integrate_with(true).unwrap();
+        assert_eq!(told(&pass), Some(vec![CODE.to_owned()]));
+
+        // A clean merge made a commit: nothing was passed over.
+        let pass = ContextPass::with_base(
+            (CODE, b"base\n"),
+            ("other.txt", b"primary\n"),
+            None,
+            (CODE, b"branch\n"),
+        );
+        pass.integrate_with(true).unwrap();
+        assert_eq!(told(&pass), None);
+    }
+
+    #[test]
+    fn a_clean_merge_and_a_context_conflict_are_as_they_were() {
+        // A clean primary merge is made and nothing is reported.
+        let pass = ContextPass::with_base(
+            (CODE, b"base\n"),
+            ("other.txt", b"primary\n"),
+            None,
+            (CODE, b"branch\n"),
+        );
+        let integrated = pass.integrate_with(true).unwrap();
+        assert_eq!(integrated.skipped_primary, None);
+        assert_eq!(
+            pass.parents(integrated.local),
+            [pass.local, pass.primary_incoming]
+        );
+
+        // A conflict with the remote copy of the branch still stops: pushing
+        // past it would not fast-forward.
+        let pass = ContextPass::with_files(
+            ("remote-primary.txt", b"primary\n"),
+            (CODE, b"theirs\n"),
+            Some((CODE, b"ours\n")),
+        );
+        assert!(matches!(
+            pass.integrate_with(true),
+            Err(SynchronizationError::ConflictPending {
+                stage: SynchronizationStage::Context,
+                ..
+            })
+        ));
+        assert_eq!(pass.repository.state(), git2::RepositoryState::Merge);
+    }
 }
 
 /// R-30 and Part G in a ticket context's remote synchronization: the closure
