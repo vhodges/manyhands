@@ -296,6 +296,15 @@ impl Lines {
             // place of the fields.
             Some(MutationDataDto::PrimaryMergeConflict(data)) => {
                 lines.replaces_fields = true;
+                if let Some(pull_request) = &data.pull_request {
+                    let link = manyhands::forge::PullRequestLink {
+                        source: pull_request.source.clone(),
+                        target: pull_request.target.clone(),
+                        forge: None,
+                        url: pull_request.url.clone(),
+                    };
+                    lines.data.push(field(&link.human_line()));
+                }
                 lines.notes.push(primary_merge_note(&data.paths));
             }
             Some(MutationDataDto::Comment(comment)) => {
