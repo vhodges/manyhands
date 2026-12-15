@@ -5018,6 +5018,48 @@ impl RepositoryService {
         Ok(())
     }
 
+    /// Whether local work the registry holds already refuses a write of the
+    /// item `item_id`: a synchronization merge that owns its context, or a
+    /// pending local row in its way. Such a write is refused without a
+    /// connection, and a caller that would open one first leaves it to that
+    /// refusal. A registry that cannot be read says no.
+    fn local_work_refuses_write(
+        &self,
+        root: &Path,
+        kind: &AuthoringKind,
+        item_id: &canonical::ItemId,
+        operation: RepositoryOperation,
+    ) -> bool {
+        if self
+            .reject_pending_synchronization_target(root, kind, item_id, operation)
+            .is_err()
+        {
+            return true;
+        }
+        let Ok(_cache_guard) = cache_read_guard(&self.registry_path, root, operation) else {
+            return false;
+        };
+        let Ok(connection) = self.open_migrated_registry(operation) else {
+            return false;
+        };
+        let Ok(root_path) = registry_root_key(root, operation) else {
+            return false;
+        };
+        let repository_id: Option<i64> = connection
+            .query_row(
+                "SELECT id FROM repositories WHERE root_path=?1",
+                [root_path],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        repository_id.is_some_and(|id| {
+            recovery::require_no_pending_local(&connection, id, &recovery::CallScope::item(item_id))
+                .is_err()
+        })
+    }
+
     /// The branch record that holds the ticket (R-17), read from the
     /// registry. A repository the registry does not know has none.
     fn branch_hold_of(

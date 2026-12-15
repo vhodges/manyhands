@@ -591,8 +591,16 @@ impl CommentAddBinding {
         // A new request on a ticket, before anything is committed: the
         // remote's primary may show the ticket closed, which the local
         // primary does not yet (a fetch that cannot be made shows nothing).
+        // Local work that refuses the write is the domain's refusal, which
+        // opens no connection.
         if !restart
             && matches!(self.kind, AuthoringKind::Ticket)
+            && !service.local_work_refuses_write(
+                &accepted.root(),
+                &self.kind,
+                &self.id,
+                RepositoryOperation::SubmitComment,
+            )
             && call
                 .session
                 .remote_closes_ticket(service, &accepted.root(), &self.id)
