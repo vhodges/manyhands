@@ -560,6 +560,15 @@ impl PrimaryClosures {
     }
 }
 
+/// Whether the primary has closed the ticket while the copy read, `row`, is
+/// still its item's active context: that copy is stale until the context is
+/// retired. Among every stored row, `stored`.
+pub(super) fn retire_pending(row: &StoredItem, stored: &[StoredItem]) -> bool {
+    row.kind == ItemDtoKind::Ticket
+        && row.context.kind == ItemContextKind::Active
+        && row.closure_state(&PrimaryClosures::of(stored)) == ClosureState::Closed
+}
+
 /// Whether a copy is the primary's: read in a context outside every item
 /// worktree, the root or one the index cannot verify, and not an item's.
 fn is_primary_copy(context: &StoredContext) -> bool {
@@ -1977,6 +1986,10 @@ pub(super) fn show_item_in(
     };
     item.observation = Some(observation);
     fill_complete_read(connection, repo, &mut item)?;
+    if retire_pending(row, &stored) {
+        item.problems
+            .push(problem(ProblemCode::RetirePending, &item.path));
+    }
     Ok(item)
 }
 

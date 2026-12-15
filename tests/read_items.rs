@@ -7301,3 +7301,28 @@ fn with_entry(ids: &[Option<String>]) -> Vec<Option<String>> {
     all.sort();
     all
 }
+
+#[test]
+fn a_closed_ticket_whose_worktree_is_still_active_reads_retire_pending() {
+    let pending = |problems: &[manyhands::repository::ProblemDto]| {
+        problems
+            .iter()
+            .any(|problem| problem.code == ProblemCode::RetirePending)
+    };
+    for (primary, own, expected) in [
+        (Primary::Closed, Own::Open, true),
+        (Primary::Open, Own::Open, false),
+        (Primary::Open, Own::Closed, false),
+    ] {
+        let (fixture, enabled) = closure_world(primary, own);
+        let service = &enabled.service;
+        let repo = service.resolve_repository(&fixture.root).unwrap();
+        let item = service.show_item(&repo, &item_id(TICKET_A)).unwrap();
+        let comments = service.list_comments(&repo, &item_id(TICKET_A)).unwrap();
+        assert_eq!(pending(&item.problems), expected, "show");
+        assert_eq!(pending(&comments.problems), expected, "comments");
+        if expected {
+            assert_eq!(item.context.kind, ItemContextKind::Active);
+        }
+    }
+}

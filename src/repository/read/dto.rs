@@ -773,6 +773,9 @@ pub struct CommentListDto {
     pub items: Vec<CommentDto>,
     pub complete: bool,
     pub context: ItemContextDto,
+    /// `retire_pending` when the item is a ticket the primary has closed and
+    /// the copy read is its still-active context; empty otherwise.
+    pub problems: Vec<ProblemDto>,
     pub index: IndexStateDto,
 }
 
