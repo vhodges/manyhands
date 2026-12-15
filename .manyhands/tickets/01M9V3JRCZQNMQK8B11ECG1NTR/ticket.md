@@ -3,10 +3,12 @@ slug: vh-0rzwt
 assignee: Vince Hodges <vince@imbas.ca>
 queue: implementation
 priority: 27
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2026-12-15T12:39:01Z
 id: 01M9V3JRCZQNMQK8B11ECG1NTR
 title: Nothing drops an unpublished local commit from a closed ticket's branch
 type: gap
-status: open
+status: implementing
 manyhands_managed: true
 manyhands_kind: ticket
 ---
