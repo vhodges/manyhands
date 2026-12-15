@@ -24,10 +24,10 @@ use super::{
     ReadinessState, ResolvedRepository, TicketFilter, UnplannableReasonCode, UnplannableReasonDto,
     UnplannableTicketDto,
     items::{
-        ObservedRows, PrimaryClosures, Related, StoredItem, behind, effective_rows,
+        ObservedRows, Presentation, PrimaryClosures, Related, StoredItem, behind, effective_rows,
         is_completely_observed, item_not_found, presented_comments, stored_comment_targets,
-        stored_comments_among, stored_index_state, stored_item_dto, stored_items, stored_problems,
-        substitute_observed, ticket_list_order, ticket_priority_order,
+        stored_comments_among, stored_index_state, stored_item_dto, stored_items_with,
+        stored_problems_with, substitute_observed, ticket_list_order, ticket_priority_order,
     },
 };
 use crate::{
@@ -1033,10 +1033,11 @@ impl RepositoryService {
     ) -> Result<T, ReadError> {
         self.read_session(RepositoryOperation::Read, |connection| {
             let (index, _) = stored_index_state(connection, repo)?;
-            let mut stored = stored_items(connection, repo)?;
+            let presentation = Presentation::read(connection, repo.registration_id())?;
+            let mut stored = stored_items_with(connection, repo, &presentation)?;
             let observed = match moved {
                 Some(MovedContexts(moved)) => {
-                    substitute_observed(connection, repo, &mut stored, moved)?
+                    substitute_observed(connection, repo, &presentation, &mut stored, moved)?
                 }
                 None => ObservedRows::default(),
             };
@@ -1047,8 +1048,10 @@ impl RepositoryService {
             comments.extend(stored_comments_among(connection, repo, &rows, &named)?);
             comments.extend(presented_comments(&rows, observed.comments));
             let related = Related::of(&rows, PrimaryClosures::of(&stored), &comments);
-            let complete =
-                is_completely_observed(ItemDtoKind::Ticket, &stored_problems(connection, repo)?);
+            let complete = is_completely_observed(
+                ItemDtoKind::Ticket,
+                &stored_problems_with(connection, repo, &presentation)?,
+            );
             read(&Tickets {
                 complete,
                 by_id: rows

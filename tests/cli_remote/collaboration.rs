@@ -44,14 +44,14 @@ pub const CASES: &[ssh_harness::Case] = &[
     ),
 ];
 
-const R1: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR1";
-const R2: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR2";
-const R3: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR3";
-const R4: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR4";
-const R5: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR5";
-const R6: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR6";
-const C1: &str = "01ARZ3NDEKTSV4RRFFQ69G5FC1";
-const C2: &str = "01ARZ3NDEKTSV4RRFFQ69G5FC2";
+pub(super) const R1: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR1";
+pub(super) const R2: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR2";
+pub(super) const R3: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR3";
+pub(super) const R4: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR4";
+pub(super) const R5: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR5";
+pub(super) const R6: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR6";
+pub(super) const C1: &str = "01ARZ3NDEKTSV4RRFFQ69G5FC1";
+pub(super) const C2: &str = "01ARZ3NDEKTSV4RRFFQ69G5FC2";
 const C3: &str = "01ARZ3NDEKTSV4RRFFQ69G5FC3";
 const C4: &str = "01ARZ3NDEKTSV4RRFFQ69G5FC4";
 /// A comment body no output may hold: a case that uses it never lists it.
