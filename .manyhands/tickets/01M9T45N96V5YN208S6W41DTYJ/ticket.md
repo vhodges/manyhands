@@ -3,10 +3,12 @@ slug: vh-0vtgn
 assignee: Vince Hodges <vince@imbas.ca>
 queue: implementation
 priority: 29
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2026-12-15T15:39:51Z
 id: 01M9T45N96V5YN208S6W41DTYJ
 title: Nothing tells an agent that skills/ is the published source of the installed skills
 type: gap
-status: waiting
+status: implementing
 manyhands_managed: true
 manyhands_kind: ticket
 ---
