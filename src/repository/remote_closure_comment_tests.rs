@@ -167,3 +167,28 @@ fn a_retry_that_wrote_nothing_checks_the_remote_too() {
     assert_eq!(refused.code, ResultCode::TicketClosed, "{refused:?}");
     assert_eq!(world.clone_tip(&branch_ref()), before, "nothing committed");
 }
+
+#[test]
+fn a_retry_stopped_before_its_commit_checks_the_remote_too() {
+    use crate::repository::FailurePoint;
+    let (world, open) = published_world();
+    let before = world.clone_tip(&branch_ref());
+    let request = RequestId::new();
+    *world.service.failure_point.lock().unwrap() = Some(FailurePoint::BeforeCheckpointCommit);
+    let stopped = comment_as(&world, request);
+    assert_ne!(stopped.code, ResultCode::Ok, "{stopped:?}");
+    assert_eq!(world.clone_tip(&branch_ref()), before, "not yet committed");
+    let file = world
+        .root
+        .join(".manyhands/worktrees")
+        .join(TICKET)
+        .join(".manyhands/comments")
+        .join(TICKET)
+        .join("01ARZ3NDEKTSV4RRFFQ69G5FCC.md");
+    assert!(file.exists(), "the written file is kept");
+    peer_pushes(&world, &closed_text(&open));
+    let refused = comment_as(&world, request);
+    assert_eq!(refused.code, ResultCode::TicketClosed, "{refused:?}");
+    assert_eq!(world.clone_tip(&branch_ref()), before, "nothing committed");
+    assert!(file.exists(), "the written file is not discarded");
+}

@@ -589,14 +589,16 @@ impl CommentAddBinding {
             confirmed_identity: None,
         };
         // A request on a ticket that has not committed its comment, new or
-        // rerun (a rerun of one that wrote nothing writes once): the
+        // rerun (a rerun that wrote nothing, or stopped before its commit,
+        // checkpoints once): the
         // remote's primary may show the ticket closed, which the local
         // primary does not yet (a fetch that cannot be made shows nothing).
         // Local work that refuses the write is the domain's refusal, which
         // opens no connection.
         if matches!(self.kind, AuthoringKind::Ticket)
-            && !service.comment_is_bound(&accepted.root(), accepted.operation_id)
+            && !service.comment_has_checkpoint(&accepted.root(), accepted.operation_id)
             && !service.local_work_refuses_write(
+                accepted.operation_id,
                 &accepted.root(),
                 &self.kind,
                 &self.id,

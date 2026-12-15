@@ -5022,9 +5022,11 @@ impl RepositoryService {
     /// item `item_id`: a synchronization merge that owns its context, or a
     /// pending local row in its way. Such a write is refused without a
     /// connection, and a caller that would open one first leaves it to that
-    /// refusal. A registry that cannot be read says no.
+    /// refusal. A pending row of `own`, the operation asking, is its retry's
+    /// own and refuses nothing. A registry that cannot be read says no.
     fn local_work_refuses_write(
         &self,
+        own: OperationId,
         root: &Path,
         kind: &AuthoringKind,
         item_id: &canonical::ItemId,
@@ -5056,7 +5058,11 @@ impl RepositoryService {
             .flatten();
         repository_id.is_some_and(|id| {
             recovery::require_no_pending_local(&connection, id, &recovery::CallScope::item(item_id))
-                .is_err()
+                .is_err_and(|error| {
+                    error
+                        .blocker()
+                        .is_none_or(|blocker| blocker.operation_id != own)
+                })
         })
     }
 
