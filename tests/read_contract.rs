@@ -744,9 +744,10 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
         LifecyclePlannedIntegration, LifecyclePlannedPublication,
         LifecyclePublicationPendingReason, LifecyclePublicationState, LifecycleRecording,
         LocalBranch, PollMadeReadyState, PollMutationCompletion, PollTargetDisposition,
-        Publication, PullRequestClosureAction, PullRequestClosureMutationType,
-        PullRequestClosurePreviewType, PullRequestClosurePublication, PullRequestClosureRecording,
-        PullRequestLinkDataType, PullRequestPromotionMutationType, PullRequestPromotionPreviewType,
+        PrimaryMergeConflictType, Publication, PullRequestClosureAction,
+        PullRequestClosureMutationType, PullRequestClosurePreviewType,
+        PullRequestClosurePublication, PullRequestClosureRecording, PullRequestLinkDataType,
+        PullRequestPromotionMutationType, PullRequestPromotionPreviewType,
         PullRequestPromotionPublication, PullRequestPromotionSituation, RemoteBranch,
         SetupCancelType, SetupPollOutcome, SetupPollType,
     };
@@ -1211,6 +1212,13 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             "pending",
             ContextCleanupPending::ALL
                 .map(ContextCleanupPending::as_str)
+                .to_vec(),
+        ),
+        (
+            "primary_merge_conflict.schema.json",
+            "type",
+            PrimaryMergeConflictType::ALL
+                .map(PrimaryMergeConflictType::as_str)
                 .to_vec(),
         ),
         (
