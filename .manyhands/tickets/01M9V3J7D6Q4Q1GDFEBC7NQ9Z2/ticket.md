@@ -3,6 +3,8 @@ slug: vh-n6vpd
 assignee: Vince Hodges <vince@imbas.ca>
 queue: implementation
 priority: 26
+worker: Lovelace <noreply@manyhands.invalid>
+worker_since: 2026-12-15T16:51:40Z
 id: 01M9V3J7D6Q4Q1GDFEBC7NQ9Z2
 title: A src/factory/ ticket can be approved before its outside-the-factory run is reported
 type: gap
