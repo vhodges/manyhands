@@ -3,6 +3,8 @@ slug: vh-0vtgn
 assignee: Vince Hodges <vince@imbas.ca>
 queue: implementation
 priority: 29
+worker: Dijkstra <noreply@manyhands.invalid>
+worker_since: 2026-12-15T15:41:43Z
 id: 01M9T45N96V5YN208S6W41DTYJ
 title: Nothing tells an agent that skills/ is the published source of the installed skills
 type: gap
