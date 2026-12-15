@@ -329,3 +329,4 @@ Task 18.
   - M13 (two observations with neither ticket nor ruling): fixed in the ledger: two rulings in Findings.
   - M14 (the Wave 07 document's vh-0ry0a line): the Wave 07 document's vh-0ry0a line updated.
 - Task 18 step 2: the Cycle document's acceptance table filled with `document save` (A1 to A15, from the evidence review's proposals brought up to date; A16 at the close), published.
+- Task 18 step 3: status `review` and the review-ready comment published (2026-12-15). Step 4: the owner approved ("Approved, go ahead with the close"); status `done`, then `ticket close` with the owner's go-ahead. After the close: A16 in the Cycle document, the Wave 07 document's "Reviewed and closed" box, and the promotion of the Cycle document, design, plan and Wave document, each shown to the owner first.
