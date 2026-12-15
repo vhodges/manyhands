@@ -7,6 +7,8 @@ id: 01M9T45N96V5YN208S6W41DTYJ
 title: Nothing tells an agent that skills/ is the published source of the installed skills
 type: gap
 status: done
+closed_at: 2026-12-15T17:00:58Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
