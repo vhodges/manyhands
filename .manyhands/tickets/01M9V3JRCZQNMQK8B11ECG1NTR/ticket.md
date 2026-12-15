@@ -8,7 +8,7 @@ worker_since: 2026-12-15T17:37:29Z
 id: 01M9V3JRCZQNMQK8B11ECG1NTR
 title: Nothing drops an unpublished local commit from a closed ticket's branch
 type: gap
-status: merge_approved
+status: done
 manyhands_managed: true
 manyhands_kind: ticket
 ---
