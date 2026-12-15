@@ -25,6 +25,8 @@ pub enum State {
 }
 
 impl State {
+    pub const ALL: [State; 3] = [State::Missing, State::Current, State::Differs];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             State::Missing => "missing",
