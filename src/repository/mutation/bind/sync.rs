@@ -163,6 +163,7 @@ impl From<RepoSyncInput> for SyncBinding {
 /// it: it refuses divergence, and is answered `merge_required`.
 pub(super) const MERGING: SynchronizationSettings = SynchronizationSettings {
     refuse_divergence: false,
+    publish_past_primary_conflict: true,
 };
 
 /// The stage a synchronization is at when it reaches `point`: what it is
@@ -764,6 +765,7 @@ impl SyncBinding {
             republish: None,
             settings: SynchronizationSettings {
                 refuse_divergence: true,
+                publish_past_primary_conflict: false,
             },
         }
     }

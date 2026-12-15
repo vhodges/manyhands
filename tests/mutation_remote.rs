@@ -420,6 +420,7 @@ impl SynchronizationObserver for Points {
 
 const REFUSING: SynchronizationSettings = SynchronizationSettings {
     refuse_divergence: true,
+    publish_past_primary_conflict: false,
 };
 
 fn observed(

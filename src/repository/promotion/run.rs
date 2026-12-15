@@ -201,6 +201,7 @@ impl<P: SessionCredentialProvider> PromotionIo for Direct<'_, P> {
             self.0,
             SynchronizationSettings {
                 refuse_divergence: true,
+                publish_past_primary_conflict: false,
             },
             context,
             observer,
