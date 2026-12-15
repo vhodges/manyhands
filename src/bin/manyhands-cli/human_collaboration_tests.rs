@@ -127,6 +127,7 @@ fn comment(value: &Value) -> CommentMutationDto {
                 .unwrap()
         }),
         conflict: (!value["conflict"].is_null()).then(|| next_step(&value["conflict"])),
+        primary_merge_conflict: None,
     }
 }
 

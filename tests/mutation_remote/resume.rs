@@ -284,6 +284,7 @@ fn c4_resume_comment_publication() -> Result<(), FixtureError> {
                 publication: PublicationEffect::Published,
                 pending_reason: None,
                 conflict: None,
+                primary_merge_conflict: None,
             }
         );
         assert!(served(w)?);

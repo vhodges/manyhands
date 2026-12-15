@@ -92,9 +92,9 @@ use super::{
         context::context_names,
         dto::{
             ConflictNextAction, ConflictNextDto, LocalCommitDto, MutationDataDto,
-            PrimaryLocalCommitsDto, PrimaryLocalCommitsType, PullRequestLinkDataDto,
-            SynchronizationConflictMutationDto, SynchronizationConflictType,
-            SynchronizationMutationDto,
+            PrimaryLocalCommitsDto, PrimaryLocalCommitsType, PrimaryMergeConflictDto,
+            PullRequestLinkDataDto, SynchronizationConflictMutationDto,
+            SynchronizationConflictType, SynchronizationMutationDto,
         },
         evidence::Position,
         identity::{FieldValue, IntentDigestBuilder, RequestId},
@@ -390,6 +390,9 @@ pub(super) struct Watch<'a> {
     /// What the domain said of the commit, from what the push endpoint
     /// advertised.
     verified: Option<Publication>,
+    /// The paths of a primary merge the domain passed over to publish: it
+    /// conflicts.
+    primary_merge_skipped: Option<Vec<String>>,
 }
 
 impl<'a> Watch<'a> {
@@ -420,6 +423,7 @@ impl<'a> Watch<'a> {
             asked_at: None,
             pushed: false,
             verified: None,
+            primary_merge_skipped: None,
         }
     }
 }
@@ -466,6 +470,10 @@ impl Watch<'_> {
 }
 
 impl SynchronizationObserver for Watch<'_> {
+    fn primary_merge_skipped(&mut self, paths: Vec<String>) {
+        self.primary_merge_skipped = Some(paths);
+    }
+
     fn safe_point(&mut self, point: RemoteOperationSafePoint) -> SafePointRequest {
         if point == RemoteOperationSafePoint::AfterPushReturn {
             self.pushed = true;
@@ -964,7 +972,15 @@ impl SyncBinding {
         };
         let error = match result {
             Ok(result) => {
-                let ran = self.finished(service, accepted, &result);
+                let mut ran = self.finished(service, accepted, &result);
+                // A branch published without the primary merged into it is
+                // warned of in the data, before the pull request link: the
+                // link is given again by the next `item sync`.
+                if let Some(paths) = watch.primary_merge_skipped.take() {
+                    ran.answer.data = Some(MutationDataDto::PrimaryMergeConflict(
+                        PrimaryMergeConflictDto::of(paths),
+                    ));
+                }
                 return (Some(Ok(result)), ran);
             }
             Err(error) => error,
