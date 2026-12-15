@@ -4,7 +4,7 @@ assignee: Vince Hodges <vince@imbas.ca>
 id: 01M9T45029QHAJQCZBSZM5E5P3
 title: Factory agents sign their comments with the agent's name twice
 type: defect
-status: review
+status: done
 manyhands_managed: true
 manyhands_kind: ticket
 ---
