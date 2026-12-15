@@ -315,6 +315,20 @@ it stood.
    `changes_requested`.
 2. `git merge-tree --write-tree HEAD main` must be clean, and your checks
    must pass.
+   - **Outside-the-factory run.** If `git diff --name-only main...HEAD` lists
+     a path under `src/factory/` or `src/bin/manyhands-cli/` that holds the
+     CLI's factory, agent or queue verbs, AGENTS.md ("Factory workers")
+     requires those tests to have run outside the factory before approval.
+     Find a comment by a person (`created_by` not at `manyhands.invalid`)
+     that records that run as passed, names the commit it ran on and gives
+     the result (tests run, tests skipped). The run counts only if the
+     branch still has that commit's code: `git diff <commit> HEAD --
+     src tests Cargo.toml Cargo.lock` is empty, or touches nothing the run
+     exercised. A merge of main that brings in no change to those paths
+     does not void it. If there is no such comment, or the code moved since,
+     the approval came before the run was reported: add a comment that says
+     which is missing, set `changes_requested` and stop. Do not wait for the
+     run, and do not run it yourself: it cannot run in the sandbox.
 3. Change nothing else. Any other change voids the approval.
 4. On a pass, add a comment with the evidence and set `done`. The
    dispatcher closes the ticket. On a failure, add a comment and set

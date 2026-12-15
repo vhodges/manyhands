@@ -19,7 +19,8 @@ use super::{
     items::{
         ContextFreshness, EffectiveCopy, ItemFileRead, Presentation, behind, effective_copy,
         invalid_stored_data, is_plain_relative, item_not_found, metadata_problems, problem,
-        read_item_file, stored_index_state_with, stored_items_with, stored_problems_with,
+        read_item_file, retire_pending, stored_index_state_with, stored_items_with,
+        stored_problems_with,
     },
 };
 use crate::{
@@ -411,6 +412,11 @@ impl RepositoryService {
                 items,
                 complete,
                 context: row.context.dto(),
+                problems: if retire_pending(row, &stored) {
+                    vec![problem(ProblemCode::RetirePending, &row.path)]
+                } else {
+                    Vec::new()
+                },
                 index: if is_behind { behind(&index) } else { index },
             })
         })
