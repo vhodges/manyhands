@@ -335,6 +335,13 @@ impl RepositoryService {
         )
     }
 
+    /// Whether the request has a binding: it began its write, so it is past
+    /// the point where the remote's closure is checked. A binding that
+    /// cannot be read, or is refused, is the submission's own to answer.
+    pub(crate) fn comment_is_bound(&self, root: &Path, id: OperationId) -> bool {
+        !matches!(self.read_comment_binding(root, id), Ok(None))
+    }
+
     #[doc(hidden)]
     pub fn submit_comment_with_identity_config_for_testing<P: SessionCredentialProvider>(
         &self,

@@ -4577,6 +4577,14 @@ impl RepositoryService {
         item: &crate::canonical::ItemId,
         session: &mut SessionCredentials<P>,
     ) -> Result<bool, SynchronizationError> {
+        // Publication off asks nothing of the remote, and a setting that
+        // cannot be read is not read as on.
+        if !matches!(
+            self.registration_publication(root),
+            Ok(Some(crate::repository::Publication::On) | None)
+        ) {
+            return Ok(false);
+        }
         let ConfigurationInspection::Valid(config) = read_configuration(root)? else {
             return Ok(false);
         };

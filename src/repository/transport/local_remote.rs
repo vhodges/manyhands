@@ -265,9 +265,19 @@ impl RemoteWorld {
 
     /// One call of the service, for a person who is never asked to unlock a key.
     pub(crate) fn execute(&self, mutation: Mutation) -> Envelope<MutationDataDto> {
+        self.execute_as(RequestId::new(), mutation)
+    }
+
+    /// `execute`, as the request `request_id`: a second call with the same
+    /// ID is the retry of the first.
+    pub(crate) fn execute_as(
+        &self,
+        request_id: RequestId,
+        mutation: Mutation,
+    ) -> Envelope<MutationDataDto> {
         self.service.execute(
             MutationCall {
-                request_id: RequestId::new(),
+                request_id,
                 confirmation: None,
                 mutation,
             },

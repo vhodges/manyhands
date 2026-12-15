@@ -588,13 +588,14 @@ impl CommentAddBinding {
             approval: None,
             confirmed_identity: None,
         };
-        // A new request on a ticket, before anything is committed: the
+        // A request on a ticket that has not committed its comment, new or
+        // rerun (a rerun of one that wrote nothing writes once): the
         // remote's primary may show the ticket closed, which the local
         // primary does not yet (a fetch that cannot be made shows nothing).
         // Local work that refuses the write is the domain's refusal, which
         // opens no connection.
-        if !restart
-            && matches!(self.kind, AuthoringKind::Ticket)
+        if matches!(self.kind, AuthoringKind::Ticket)
+            && !service.comment_is_bound(&accepted.root(), accepted.operation_id)
             && !service.local_work_refuses_write(
                 &accepted.root(),
                 &self.kind,

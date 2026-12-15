@@ -6,7 +6,9 @@ use std::fs;
 use super::{AuthoringKind, TicketDraft, TicketFieldsWrite, transport::local_remote::RemoteWorld};
 use crate::{
     canonical::{ItemId, metadata::MetadataPatch},
-    repository::mutation::{CommentAddInput, ItemSyncInput, Mutation, TicketCreateInput},
+    repository::mutation::{
+        CommentAddInput, ItemSyncInput, Mutation, RequestId, TicketCreateInput,
+    },
     results::ResultCode,
 };
 
@@ -71,16 +73,26 @@ fn peer_pushes(world: &RemoteWorld, text: &str) {
 fn comment(
     world: &RemoteWorld,
 ) -> crate::results::Envelope<crate::repository::mutation::MutationDataDto> {
-    world.execute(Mutation::CommentAdd(CommentAddInput {
-        root: world.root.clone(),
-        kind: AuthoringKind::Ticket,
-        id: ticket(),
-        comment_id: "01ARZ3NDEKTSV4RRFFQ69G5FCC".parse().unwrap(),
-        parent_id: None,
-        body: "A comment.\n".into(),
-        created_by: None,
-        metadata: MetadataPatch::default(),
-    }))
+    comment_as(world, RequestId::new())
+}
+
+fn comment_as(
+    world: &RemoteWorld,
+    request_id: RequestId,
+) -> crate::results::Envelope<crate::repository::mutation::MutationDataDto> {
+    world.execute_as(
+        request_id,
+        Mutation::CommentAdd(CommentAddInput {
+            root: world.root.clone(),
+            kind: AuthoringKind::Ticket,
+            id: ticket(),
+            comment_id: "01ARZ3NDEKTSV4RRFFQ69G5FCC".parse().unwrap(),
+            parent_id: None,
+            body: "A comment.\n".into(),
+            created_by: None,
+            metadata: MetadataPatch::default(),
+        }),
+    )
 }
 
 #[test]
@@ -106,4 +118,52 @@ fn a_closure_only_the_remote_primary_shows_refuses_before_a_commit() {
     peer_pushes(&world, &open);
     let saved = comment(&world);
     assert_eq!(saved.code, ResultCode::Ok, "{saved:?}");
+}
+
+fn closed_text(open: &str) -> String {
+    let closed = open.replacen(
+        "\n---\n",
+        "\nclosed_at: 2026-10-02T12:34:56Z\nclosed_by: Peer <peer@example.invalid>\n---\n",
+        1,
+    );
+    assert_ne!(closed, open);
+    closed
+}
+
+#[test]
+fn publication_off_asks_nothing_of_the_remote() {
+    let (world, open) = published_world();
+    peer_pushes(&world, &closed_text(&open));
+    let registry = world.service.registry_path.clone();
+    rusqlite::Connection::open(registry)
+        .unwrap()
+        .execute("UPDATE repositories SET publication = 'off'", ())
+        .unwrap();
+    // The remote's closure is not read: the comment is saved.
+    let saved = comment(&world);
+    assert_eq!(saved.code, ResultCode::Ok, "{saved:?}");
+}
+
+#[test]
+fn a_retry_that_wrote_nothing_checks_the_remote_too() {
+    let (world, open) = published_world();
+    let before = world.clone_tip(&branch_ref());
+    let repository = git2::Repository::open(&world.root).unwrap();
+    let mut config = repository.config().unwrap();
+    let (name, email) = (
+        config.get_string("user.name").unwrap(),
+        config.get_string("user.email").unwrap(),
+    );
+    config.remove("user.name").unwrap();
+    config.remove("user.email").unwrap();
+    let request = RequestId::new();
+    let stopped = comment_as(&world, request);
+    assert_eq!(stopped.code, ResultCode::IdentityRequired, "{stopped:?}");
+    // A peer closes the ticket, and the identity comes back.
+    peer_pushes(&world, &closed_text(&open));
+    config.set_str("user.name", &name).unwrap();
+    config.set_str("user.email", &email).unwrap();
+    let refused = comment_as(&world, request);
+    assert_eq!(refused.code, ResultCode::TicketClosed, "{refused:?}");
+    assert_eq!(world.clone_tip(&branch_ref()), before, "nothing committed");
 }
