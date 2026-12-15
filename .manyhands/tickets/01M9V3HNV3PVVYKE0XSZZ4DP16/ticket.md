@@ -8,7 +8,7 @@ worker_since: 2026-12-15T12:35:57Z
 id: 01M9V3HNV3PVVYKE0XSZZ4DP16
 title: A person cannot publish a factory ticket whose branch conflicts with main
 type: gap
-status: implementing
+status: waiting
 manyhands_managed: true
 manyhands_kind: ticket
 ---
