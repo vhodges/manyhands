@@ -275,6 +275,10 @@ pub(crate) struct TicketRow {
     /// which the details sheet suggests as people (R-6).
     pub assignee: Option<String>,
     pub closed_by: Option<String>,
+    /// The factory worker holding it and since when, as the worker record
+    /// gives them; `None` for a ticket no worker holds.
+    pub worker: Option<String>,
+    pub worker_since: Option<String>,
     /// `None` for a nonconforming entry, which has no closure.
     pub lifecycle: Option<Lifecycle>,
     pub changed_at: Option<String>,
@@ -313,6 +317,8 @@ impl TicketRow {
             team: item.team.clone(),
             queue: item.fields.queue.clone(),
             assignee: item.fields.assignee.clone(),
+            worker: item.fields.worker.clone(),
+            worker_since: item.fields.worker_since.clone(),
             closed_by: item
                 .closure
                 .as_ref()
@@ -349,6 +355,8 @@ impl TicketRow {
             team: None,
             queue: None,
             assignee: None,
+            worker: None,
+            worker_since: None,
             closed_by: None,
             lifecycle: None,
             changed_at: None,

@@ -448,6 +448,7 @@ mod tests {
     /// A row as a look that found its holder live read it.
     fn seen() -> Box<super::super::OperationDto> {
         Box::new(super::super::OperationDto {
+            owes_only_index_hand_off: false,
             operation_id: None,
             family: OperationFamily::Local,
             owner: super::super::OperationOwner::Repository,

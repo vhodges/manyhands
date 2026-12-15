@@ -866,3 +866,108 @@ fn an_unreadable_setup_degrades_the_reads() {
         }
     }
 }
+
+/// The rows Table A of the fast-writes design names, through the one rule
+/// the reads and the index store's check share.
+#[test]
+fn presentation_applies_table_a_to_each_kind_of_row() {
+    const OWN: &str = "01OWN";
+    const OTHER: &str = "01OTHER";
+    let contexts = [
+        ("primary", None),
+        ("active", Some(OWN)),
+        ("invalid", Some("01BAD")),
+    ];
+    let own_ticket = format!(".manyhands/tickets/{OWN}/ticket.md");
+    let own_comment = format!(".manyhands/comments/{OWN}/01C.md");
+    let other_ticket = format!(".manyhands/tickets/{OTHER}/ticket.md");
+    // (name, item contexts presented, kind, in the primary, path, placement)
+    let problems = [
+        (
+            "the primary's, in the item's own worktree",
+            true,
+            "primary",
+            true,
+            own_ticket.as_str(),
+            ProblemPlacement::Hidden,
+        ),
+        (
+            "the primary's, in the item's comments",
+            true,
+            "primary",
+            true,
+            own_comment.as_str(),
+            ProblemPlacement::Hidden,
+        ),
+        (
+            "the primary's, in an item that has no worktree",
+            true,
+            "primary",
+            true,
+            other_ticket.as_str(),
+            ProblemPlacement::Own,
+        ),
+        (
+            "the primary's, about no path",
+            true,
+            "primary",
+            true,
+            "",
+            ProblemPlacement::Own,
+        ),
+        (
+            "the item context's own",
+            true,
+            "active",
+            false,
+            own_ticket.as_str(),
+            ProblemPlacement::Own,
+        ),
+        (
+            "an item context's, while none is presented",
+            false,
+            "active",
+            false,
+            own_ticket.as_str(),
+            ProblemPlacement::Hidden,
+        ),
+        (
+            "the primary's, while no item context is presented",
+            false,
+            "primary",
+            true,
+            own_ticket.as_str(),
+            ProblemPlacement::Own,
+        ),
+        (
+            "an invalid item worktree's",
+            true,
+            "invalid",
+            false,
+            "ticket.md",
+            ProblemPlacement::Primary,
+        ),
+    ];
+    for (name, item_contexts, kind, in_primary, path, expected) in problems {
+        let presentation = Presentation::new(item_contexts, contexts);
+        let path = (!path.is_empty()).then_some(path);
+        assert_eq!(
+            presentation.place_problem(kind, in_primary, path),
+            expected,
+            "{name}"
+        );
+    }
+
+    // Items: a context's presentation, and which of the primary's copies an
+    // item context's hides.
+    for (item_contexts, own_context, other_context, hides_own) in
+        [(true, true, false, true), (false, false, false, false)]
+    {
+        let presentation = Presentation::new(item_contexts, contexts);
+        assert!(presentation.presents_context("primary"));
+        assert_eq!(presentation.presents_context("active"), own_context);
+        assert_eq!(presentation.presents_context("invalid"), other_context);
+        assert_eq!(presentation.hides_primary_item(OWN), hides_own);
+        assert!(!presentation.hides_primary_item(OTHER));
+    }
+}

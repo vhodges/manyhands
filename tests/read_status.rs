@@ -541,6 +541,7 @@ fn the_three_stores_appear_in_one_list_ordered_by_operation_id() {
             "started_at": null,
             "comment_id": null,
             "live": null,
+            "owes_only_index_hand_off": false,
         })
     );
     assert_eq!(remote.family, OperationFamily::Remote);
@@ -590,6 +591,7 @@ fn the_three_stores_appear_in_one_list_ordered_by_operation_id() {
             "started_at": null,
             "comment_id": null,
             "live": null,
+            "owes_only_index_hand_off": false,
         })
     );
     assert_eq!(
@@ -1690,6 +1692,65 @@ fn a_local_operation_carries_the_item_and_working_tree_its_record_holds() {
     assert_eq!(value["worktree"], json!(worktree.to_str().unwrap()));
     assert!(value.get("context").is_none());
     assert_git_transport_uninitialized();
+}
+
+#[test]
+fn a_local_operation_says_whether_it_owes_only_its_index_hand_off() {
+    let (_fixture, enabled, repo) = enabled();
+    let (service, data) = (&enabled.service, enabled.data_directory.path());
+    // (state, step, owes only the hand-off): a retirement whose work is
+    // recorded and that has handed off owes only it; one still mid-write,
+    // one recorded but not yet handed off, and a refresh that failed with
+    // no work of its own recorded owe more.
+    let rows = [
+        (
+            "retire_context",
+            "indexing",
+            Some("context_branch_released"),
+            true,
+        ),
+        (
+            "retire_context",
+            "retry",
+            Some("context_retirement_absent"),
+            true,
+        ),
+        (
+            "retire_context",
+            "created",
+            Some("worktree_observed"),
+            false,
+        ),
+        (
+            "retire_context",
+            "created",
+            Some("context_branch_released"),
+            false,
+        ),
+        ("refresh", "failed", None, false),
+    ];
+    for (index, (action, state, step, _)) in rows.iter().enumerate() {
+        let id = format!("01J00000000000000000000{:03}", index);
+        insert_local(data, Some(&id), action, state, *step);
+    }
+
+    let list = service.list_operations(&repo).unwrap();
+
+    assert_eq!(list.items.len(), rows.len(), "{list:?}");
+    for (index, (action, state, step, owes)) in rows.iter().enumerate() {
+        let id = format!("01J00000000000000000000{:03}", index);
+        let operation = list
+            .items
+            .iter()
+            .find(|operation| operation.operation_id.as_deref() == Some(&id))
+            .unwrap();
+        assert_eq!(
+            operation.owes_only_index_hand_off, *owes,
+            "{action} {state} {step:?}"
+        );
+        let value = serde_json::to_value(operation).unwrap();
+        assert_eq!(value["owes_only_index_hand_off"], json!(owes));
+    }
 }
 
 #[test]
