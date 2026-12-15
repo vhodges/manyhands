@@ -942,7 +942,7 @@ fn sort_operations(items: &mut [OperationDto]) {
 
 /// Every problem the index stores for the registration that the reads
 /// present, with the working tree it is presented in (see
-/// `presented_problems`). The stored guidance is not read: it can hold a
+/// `presented_problems_with`). The stored guidance is not read: it can hold a
 /// parser's or the operating system's own words.
 pub(super) fn index_problems(
     connection: &Connection,
