@@ -157,6 +157,21 @@ pub fn repository_inspection(data: &RepositoryInspectionDto) -> Human {
             .stdout
             .push_str(&format!("Operation: {}", operation_line(operation)));
     }
+    for outstanding in &data.pull_requests {
+        let link = forge::PullRequestLink {
+            source: outstanding.pull_request.source.clone(),
+            target: outstanding.pull_request.target.clone(),
+            forge: None,
+            url: outstanding.pull_request.url.clone(),
+        };
+        output.stdout.push_str(&format!(
+            "Pull request: {} {} {}: {}\n",
+            outstanding.kind.as_str(),
+            field(&outstanding.id),
+            optional(outstanding.slug.as_deref()),
+            field(&link.human_line())
+        ));
+    }
     output
 }
 
