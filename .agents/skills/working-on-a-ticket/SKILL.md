@@ -245,7 +245,7 @@ This section names those checks and does not repeat them.
     person files it.
 - **Statuses:** only your role's. The implementer sets `implementing`,
   `waiting` and `review_ready`. The reviewer sets `review_passed` and
-  `changes_requested`. The closer sets `merge_ready` and
+  `changes_requested`. The closer sets `done` and
   `changes_requested`. `merge_approved` is a person's.
 - **Before you stop, commit everything you changed.** Work that is not
   committed is lost: the next run starts from a new clone, the ticket's status
@@ -274,7 +274,24 @@ This section names those checks and does not repeat them.
    stop. Do not guess past it.
 5. Write the test first and commit as you go.
 6. When the work is done, run your checks, add a comment with their commands
-   and results, and set `review_ready`.
+   and results, and set `review_ready`. Your checks are the static gates across
+   the whole tree and only the tests relevant to your change, selected by exact
+   name or module filter, plus the SSH targets the Development table selects by
+   path. Never start the whole fast tier or a whole SSH target between steps or
+   to "make sure": the fast tier is not yours to run, and in earlier runs it
+   used up half a run and finished nothing. Never end your turn while a
+   command runs: in factory mode the run ends with the turn, and a background
+   command that outlives the run is killed with nothing to show.
+   - A command that fits under the harness's foreground limit (Claude Code's
+     `BASH_MAX_TIMEOUT_MS`, 10 minutes unless the factory raises it) runs in
+     the foreground with a timeout under that limit.
+   - A command that may outlast the limit runs in the background with its
+     output in a log file and its exit status written to a file when it ends,
+     for example `(cmd > run.log 2>&1; echo $? > run.exit) &`. Keep both files
+     outside the tree. Then wait in the foreground with repeated waits, each
+     shorter than the limit, such as an until-loop on `run.exit` with a
+     timeout under the limit. After each wait, read the log's tail and wait
+     again until the status file exists. Do not end the turn between waits.
 7. If the checks would outlast the run (AGENTS.md's SSH targets alone take
    about 1 h 36 min here), commit, say so in a comment and stay
    `implementing`. The next run continues.
@@ -299,7 +316,7 @@ it stood.
 2. `git merge-tree --write-tree HEAD main` must be clean, and your checks
    must pass.
 3. Change nothing else. Any other change voids the approval.
-4. On a pass, add a comment with the evidence and set `merge_ready`. The
+4. On a pass, add a comment with the evidence and set `done`. The
    dispatcher closes the ticket. On a failure, add a comment and set
    `changes_requested`.
 

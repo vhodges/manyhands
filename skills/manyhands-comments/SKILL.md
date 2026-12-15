@@ -19,7 +19,7 @@ manyhands-cli --json comment list --repo <repo-root> --id <ITEM_ID>
 
 `data.items[]` is one flat list, each entry with `id`, `parent_id` (null for a root comment), `author` (`Name <email>`), `created_at`, `body`, `depth` (0 for a root, 1 for a reply, 2 for a reply to a reply) and `path`, and `problems` (empty for a sound comment). A reply follows its parent. `data.context` names the item's branch and worktree, and `data.index.state` says whether the index is current. An item with none gives an empty list; an ID that is not an item gives `item_not_found`. There is no verb to show a single comment.
 
-Read with `--json`. The human output prints only the thread (id, author, time, indented by depth) and no body.
+Read with `--json`. The human output prints only the thread (id, author, time, indented by depth up to 8 levels, then `[depth N]`) and no body.
 
 If every comment shows a problem `missing_comment_item`, with `index.state` `stale`, the item has an unresolved conflict. The entries then show `id` null and `body` null, and the CLI's problem text says "Restore the item the comment belongs to, or remove the comment": ignore the "remove". The comments are not lost. Find the conflict (a sync answered `recovery_required` with `data.conflict`; if that answer is gone, `operation list` shows the operation ID and its `item_id`) and resolve it first, in [sharing and sync](../manyhands-sharing-and-sync/SKILL.md).
 
