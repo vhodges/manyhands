@@ -642,6 +642,9 @@ pub fn dispatch(
         "agent check" => return crate::factory::agent_check(service, session, args),
         "queue list" => return crate::factory::queue_list(service, session),
         "queue show" => return crate::factory::queue_show(service, session, args),
+        "skills list" => return crate::skills::run(session, "list", args),
+        "skills install" => return crate::skills::run(session, "install", args),
+        "skills check" => return crate::skills::run(session, "check", args),
         "factory approve" => return crate::approve::factory_approve(service, session, args),
         "factory setup" => {
             return crate::dispatcher::factory_setup(

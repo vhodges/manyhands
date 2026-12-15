@@ -117,6 +117,8 @@ fn verb_command(spec: &CommandSpec) -> Command {
                         .value_parser(["down", "up", "both"])
                         .default_value("down"),
                     "as" => arg.value_parser(["publish", "release"]),
+                    "target" => arg.value_parser(["claude", "agents"]),
+                    "scope" => arg.value_parser(["project", "user"]),
                     "depth" => arg.value_parser(clap::value_parser!(u32)),
                     _ => arg,
                 };

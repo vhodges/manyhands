@@ -87,6 +87,36 @@ const fn repeatable(spec: OptionSpec) -> OptionSpec {
     }
 }
 
+const SKILLS_SOURCE: OptionSpec = option(
+    "--source",
+    Some("dir"),
+    false,
+    "The directory that holds the skills. Default: skills/ next to the executable, Resources/skills of the macOS app, or skills/ of the invocation directory or one above it.",
+);
+const SKILLS_DEST: OptionSpec = option(
+    "--dest",
+    Some("dir"),
+    false,
+    "The directory to install into or compare with, relative to the invocation directory. Give this or --target.",
+);
+const SKILLS_TARGET: OptionSpec = option(
+    "--target",
+    Some("harness"),
+    false,
+    "The harness whose skills directory is meant: claude (.claude/skills) or agents (.agents/skills). Give this or --dest.",
+);
+const SKILLS_SCOPE: OptionSpec = option(
+    "--scope",
+    Some("scope"),
+    false,
+    "With --target: project (under the invocation directory, the default) or user (under the home directory).",
+);
+const SKILLS_CONFIRM: OptionSpec = option(
+    "--confirm",
+    None,
+    false,
+    "Write the installation. Without it, show what would change and write nothing.",
+);
 const REPO: OptionSpec = option(
     "--repo",
     Some("path"),
@@ -1609,6 +1639,39 @@ pub const COMMANDS: &[CommandSpec] = &[
         availability: Availability::Available("C5"),
         repo: Some(Refused),
         options: &[WORKER],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "skills",
+        verb: "list",
+        summary: "List the published skills in the source directory and the files of each.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[SKILLS_SOURCE],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "skills",
+        verb: "install",
+        summary: "Copy the whole set of published skills into a harness's skills directory or any directory, replacing each skill that is missing or differs; shows the change and writes only with --confirm.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[
+            SKILLS_SOURCE,
+            SKILLS_DEST,
+            SKILLS_TARGET,
+            SKILLS_SCOPE,
+            SKILLS_CONFIRM,
+        ],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "skills",
+        verb: "check",
+        summary: "Compare the installed skills with the published ones, skill by skill; answers ok whatever it finds and says in current whether they are in line.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[SKILLS_SOURCE, SKILLS_DEST, SKILLS_TARGET, SKILLS_SCOPE],
         kind: Kind::Read,
     },
 ];
