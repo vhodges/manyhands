@@ -5,6 +5,8 @@ id: 01M9T45029QHAJQCZBSZM5E5P3
 title: Factory agents sign their comments with the agent's name twice
 type: defect
 status: done
+closed_at: 2026-12-15T15:46:46Z
+closed_by: Vince Hodges <vince@imbas.ca>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
