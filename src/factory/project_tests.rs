@@ -203,7 +203,7 @@ fn this_projects_definitions() {
             "AGENTS.md".to_owned(),
             ".agents/skills/working-on-a-ticket/SKILL.md".to_owned(),
             "\"Factory mode\"".to_owned(),
-            format!("the line: — {name}, AGENT-NAME, WORKER-NAME"),
+            "the line: — AGENT-NAME, WORKER-NAME".to_owned(),
         ] {
             assert!(prompt.contains(&expected), "{name}: {expected}");
         }
