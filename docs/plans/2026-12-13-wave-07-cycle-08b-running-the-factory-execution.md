@@ -293,6 +293,10 @@ Defects and gaps the runs and this Cycle's planning show, each with its ticket I
 
 Task 17.
 
+- Step 1: the Cycle's last factory merge was vh-d78af (run 105, 19:28:21 UTC); with the owner's OK the factory stopped at 20:22:30 (Runs). `poll once`: the main checkout already at the published main `eb64075a`, clean.
+- Step 2: the full suite on `eb64075a` in the main checkout, the factory stopped: `devenv shell -- cargo test --all-features --locked --no-fail-fast`, 20:25:02 to 00:46:11 UTC (15,669 s, 4 h 21 min), exit 101. 32 libtest binaries and doc-test runs: 7,464 passed, 5 failed, 2 ignored; 11 SSH-harness targets: 1,535 SSH cases passed, none failed (`mutation_remote` 811, `cli_remote` 167, `ssh_transport` 124 …). `--lib` took 5,675 s (with the `repository::local_sync::` tests); `editor_feasibility` 9 passed; the doc-tests ran. The 5 failures are all in `--bin manyhands` (2,106 passed): `attention_answer_tests::check_now_failure_becomes_attention`, `attention_tests::unlock_after_cancelled_prompt`, `entity_tests::the_stored_outcome_and_shared_copy_are_kept`, `loop_tests::user_job_waits_for_retirement` (under `desktop::services::scheduler::`) and `desktop::view::keyboard_tests::shell::polling_journey::polling_keyboard`; each passed alone by exact name afterwards (on `0438b4b8`, a README-only commit after `eb64075a`). Four are the known load-sensitive desktop tests, also failing under load in S-4's run 40; `the_stored_outcome_and_shared_copy_are_kept` is new to that list. [summary](2026-12-13-wave-07-cycle-08b-running-the-factory-evidence/task17-full-suite-summary.txt).
+- Main moved once during the suite: the owner's README screenshot, `0438b4b8` (README only), pushed at the owner's word.
+
 ## Review and closure
 
 Task 18.
