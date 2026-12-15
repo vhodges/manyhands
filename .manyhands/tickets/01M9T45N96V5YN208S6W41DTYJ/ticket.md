@@ -1,6 +1,8 @@
 ---
 slug: vh-0vtgn
 assignee: Vince Hodges <vince@imbas.ca>
+queue: implementation
+priority: 29
 id: 01M9T45N96V5YN208S6W41DTYJ
 title: Nothing tells an agent that skills/ is the published source of the installed skills
 type: gap
@@ -20,3 +22,5 @@ Options (the owner chooses; they combine):
 4. One copy: each published skill's `.agents/skills/<name>` becomes a link to `skills/<name>`, so there is nothing to keep in line. Check first what the release packaging and `.claude/skills` make of links.
 
 Option 2 needs the owner at each difference, so this ticket is worked in normal mode, not by the factory.
+
+Decided (owner, 2026-12-15, comment): `skills/` is the canonical set. When a ticket changes a skill there, the installed copies are refreshed from it as a maintenance chore, and the two must never drift. Add a small feature, a skill or a new CLI command with verbs or both, that installs the skills from `skills/` into a project-local directory (such as `.agents/skills` or `.claude/skills`) or into a harness-specific location. Keep it as generic as possible: perhaps it lists the source folder (and its contents) in the platform's way and lets the harness or agent choose where to install them. This direction replaces Options 1 to 4. The design questions it leaves (a skill, a command or both; its verbs and inputs; where each harness looks) go to the owner in a comment before the implementation.
