@@ -17,9 +17,9 @@ use rusqlite::Connection;
 use super::{
     CommentDto, CommentListDto, ReadError, ResolvedRepository,
     items::{
-        ContextFreshness, EffectiveCopy, ItemFileRead, behind, effective_copy, invalid_stored_data,
-        is_plain_relative, item_not_found, metadata_problems, problem, read_item_file,
-        stored_index_state_with, stored_items, stored_problems,
+        ContextFreshness, EffectiveCopy, ItemFileRead, Presentation, behind, effective_copy,
+        invalid_stored_data, is_plain_relative, item_not_found, metadata_problems, problem,
+        read_item_file, stored_index_state_with, stored_items_with, stored_problems_with,
     },
 };
 use crate::{
@@ -277,7 +277,8 @@ impl RepositoryService {
         self.read_session(RepositoryOperation::Read, |connection| {
             let owed = DirtyContexts::read(connection, repo.registration_id())?;
             let (index, refreshed_at) = stored_index_state_with(connection, repo, &owed)?;
-            let stored = stored_items(connection, repo)?;
+            let presentation = Presentation::read(connection, repo.registration_id())?;
+            let stored = stored_items_with(connection, repo, &presentation)?;
             let EffectiveCopy {
                 row,
                 file: item_file,
@@ -299,7 +300,7 @@ impl RepositoryService {
             // comments, and whether it could look at all of them.
             let mut stored_codes: BTreeMap<String, Vec<ProblemCode>> = BTreeMap::new();
             let mut complete = true;
-            for stored in stored_problems(connection, repo)? {
+            for stored in stored_problems_with(connection, repo, &presentation)? {
                 if &stored.context.worktree != worktree {
                     continue;
                 }
