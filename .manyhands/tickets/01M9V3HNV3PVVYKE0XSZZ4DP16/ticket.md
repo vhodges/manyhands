@@ -1,6 +1,8 @@
 ---
 slug: vh-zt1hj
 assignee: Vince Hodges <vince@imbas.ca>
+queue: implementation
+priority: 25
 id: 01M9V3HNV3PVVYKE0XSZZ4DP16
 title: A person cannot publish a factory ticket whose branch conflicts with main
 type: gap
