@@ -1,6 +1,8 @@
 ---
 slug: vh-0rzwt
 assignee: Vince Hodges <vince@imbas.ca>
+queue: implementation
+priority: 27
 id: 01M9V3JRCZQNMQK8B11ECG1NTR
 title: Nothing drops an unpublished local commit from a closed ticket's branch
 type: gap
