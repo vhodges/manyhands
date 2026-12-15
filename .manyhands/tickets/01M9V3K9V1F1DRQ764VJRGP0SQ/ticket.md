@@ -6,7 +6,7 @@ assignee: Vince Hodges <vince@imbas.ca>
 id: 01M9V3K9V1F1DRQ764VJRGP0SQ
 title: A list read still builds the presentation rule twice
 type: techdebt
-status: review_passed
+status: merged_approved
 manyhands_managed: true
 manyhands_kind: ticket
 ---
