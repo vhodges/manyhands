@@ -3265,6 +3265,13 @@ impl RepositoryService {
             };
             item.observation = Some(observation);
             fill_complete_read(connection, repo, &mut item)?;
+            // The stale copy is the one the index lists at this path.
+            if row.is_some_and(|row| {
+                item.id.as_deref() == Some(row.id.as_str()) && retire_pending(row, &stored)
+            }) {
+                item.problems
+                    .push(problem(ProblemCode::RetirePending, path));
+            }
             Ok(item)
         })
     }

@@ -7324,5 +7324,14 @@ fn a_closed_ticket_whose_worktree_is_still_active_reads_retire_pending() {
         if expected {
             assert_eq!(item.context.kind, ItemContextKind::Active);
         }
+        // By path, only the active context's copy is stale; the primary's is not.
+        let file = ticket_path(TICKET_A);
+        let own = context_worktree(&fixture.root, TICKET_A);
+        let by_own = service
+            .show_path(&repo, Some(&own), Path::new(&file))
+            .unwrap();
+        assert_eq!(pending(&by_own.problems), expected, "show --path, own");
+        let by_primary = service.show_path(&repo, None, Path::new(&file)).unwrap();
+        assert!(!pending(&by_primary.problems), "show --path, primary");
     }
 }
