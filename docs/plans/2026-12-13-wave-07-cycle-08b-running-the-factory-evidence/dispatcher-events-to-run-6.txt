@@ -1,0 +1,145 @@
+2026-12-13T14:59:52.027485832Z started pid=1410853 directory="/home/deckhand/.local/share/manyhands-factory" repositories=["manyhands"] workers=["Hopper","Dijkstra","Lovelace"] dry_run=false
+2026-12-13T14:59:52.027532149Z polled repository="manyhands" code="ok"
+2026-12-13T14:59:52.027532149Z would_take worker="Hopper" agent="implementer" repository="manyhands" ticket="01M98Y33A9XWTGT5AVCRQC1VZ1" slug="vh-yh1jn" title="Human comment list output grows with the square of reply depth"
+2026-12-13T14:59:52.027532149Z idle worker="Dijkstra" agent="reviewer" reason="nothing_matches"
+2026-12-13T14:59:52.027532149Z idle worker="Lovelace" agent="closer" reason="nothing_matches"
+2026-12-13T14:59:52.027532149Z polled repository="manyhands" code="ok"
+2026-12-13T14:59:52.027532149Z recorded repository="manyhands" commits=1 comments=0 changes=0
+2026-12-13T14:59:52.027532149Z run_started worker="Hopper" agent="implementer" repository="manyhands" ticket="01M98Y33A9XWTGT5AVCRQC1VZ1" run=1
+2026-12-13T15:04:58.085756284Z polled repository="manyhands" code="ok"
+2026-12-13T15:07:39.869424626Z polled repository="manyhands" code="ok"
+2026-12-13T15:07:39.869424626Z recorded repository="manyhands" commits=5 comments=0 changes=1
+2026-12-13T15:07:39.869424626Z published repository="manyhands" ticket="01M98Y33A9XWTGT5AVCRQC1VZ1" run=1 commits=5
+2026-12-13T15:07:39.869424626Z polled repository="manyhands" code="ok"
+2026-12-13T15:07:39.869424626Z recorded repository="manyhands" commits=1 comments=0 changes=0
+2026-12-13T15:07:39.869424626Z let_go worker="Hopper" repository="manyhands" ticket="01M98Y33A9XWTGT5AVCRQC1VZ1"
+2026-12-13T15:07:39.869424626Z run_ended worker="Hopper" run=1 end="exited:0" outcome="published"
+2026-12-13T15:07:39.869424626Z idle worker="Hopper" agent="implementer" reason="nothing_matches"
+2026-12-13T15:07:39.869424626Z would_take worker="Dijkstra" agent="reviewer" repository="manyhands" ticket="01M98Y33A9XWTGT5AVCRQC1VZ1" slug="vh-yh1jn" title="Human comment list output grows with the square of reply depth"
+2026-12-13T15:07:39.869424626Z polled repository="manyhands" code="ok"
+2026-12-13T15:07:39.869424626Z recorded repository="manyhands" commits=1 comments=0 changes=0
+2026-12-13T15:07:39.869424626Z run_started worker="Dijkstra" agent="reviewer" repository="manyhands" ticket="01M98Y33A9XWTGT5AVCRQC1VZ1" run=2
+2026-12-13T15:08:40.002231652Z polled repository="manyhands" code="ok"
+2026-12-13T15:08:40.002231652Z run_ended worker="Dijkstra" run=2 end="exited:1" outcome="no_change"
+2026-12-13T15:08:40.002231652Z polled repository="manyhands" code="ok"
+2026-12-13T15:08:40.002231652Z run_started worker="Dijkstra" agent="reviewer" repository="manyhands" ticket="01M98Y33A9XWTGT5AVCRQC1VZ1" run=3
+2026-12-13T15:09:13.316294980Z polled repository="manyhands" code="ok"
+2026-12-13T15:09:13.316294980Z recorded repository="manyhands" commits=1 comments=0 changes=0
+2026-12-13T15:09:13.316294980Z stuck repository="manyhands" ticket="01M98Y33A9XWTGT5AVCRQC1VZ1" run=3 reason="no_commits"
+2026-12-13T15:09:13.316294980Z let_go worker="Dijkstra" repository="manyhands" ticket="01M98Y33A9XWTGT5AVCRQC1VZ1"
+2026-12-13T15:09:13.316294980Z run_ended worker="Dijkstra" run=3 end="exited:1" outcome="no_change"
+2026-12-13T15:09:13.316294980Z idle worker="Dijkstra" agent="reviewer" reason="nothing_matches"
+2026-12-13T15:09:13.316294980Z notice subject="stuck:manyhands:01M98Y33A9XWTGT5AVCRQC1VZ1:3" reason="no_commits" outcome="logged"
+2026-12-13T15:09:13.316294980Z notice subject="stuck:manyhands:01M98Y33A9XWTGT5AVCRQC1VZ1:3" reason="no_commits" outcome="logged"
+2026-12-13T15:14:14.222456152Z polled repository="manyhands" code="ok"
+2026-12-13T15:19:15.020977455Z polled repository="manyhands" code="ok"
+2026-12-13T15:24:15.691259371Z polled repository="manyhands" code="ok"
+2026-12-13T15:29:16.505417035Z polled repository="manyhands" code="ok"
+2026-12-13T15:34:17.153289006Z polled repository="manyhands" code="ok"
+2026-12-13T15:39:17.956604264Z polled repository="manyhands" code="ok"
+2026-12-13T15:39:17.956604264Z recorded repository="manyhands" commits=1 comments=0 changes=0
+2026-12-13T15:44:18.061679240Z polled repository="manyhands" code="ok"
+2026-12-13T15:44:18.061679240Z recorded repository="manyhands" commits=2 comments=0 changes=1
+2026-12-13T15:49:18.573621938Z polled repository="manyhands" code="ok"
+2026-12-13T15:49:18.573621938Z recorded repository="manyhands" commits=2 comments=1 changes=0
+2026-12-13T15:54:18.768723146Z polled repository="manyhands" code="ok"
+2026-12-13T15:59:19.683234021Z polled repository="manyhands" code="ok"
+2026-12-13T15:59:19.683234021Z recorded repository="manyhands" commits=5 comments=0 changes=0
+2026-12-13T15:59:19.683234021Z paused agent="reviewer" repository="manyhands" reason="agent_waiting"
+2026-12-13T15:59:19.683234021Z would_take worker="Hopper" agent="implementer" repository="manyhands" ticket="01M98Y320YWRV7NWKMAR3STDR8" slug="vh-bctbr" title="validate_context spreads a comment's invalidity down its reply chain in quadratic time"
+2026-12-13T15:59:19.683234021Z idle worker="Dijkstra" agent="reviewer" reason="paused"
+2026-12-13T15:59:19.683234021Z polled repository="manyhands" code="ok"
+2026-12-13T15:59:19.683234021Z recorded repository="manyhands" commits=1 comments=0 changes=0
+2026-12-13T15:59:19.683234021Z run_started worker="Hopper" agent="implementer" repository="manyhands" ticket="01M98Y320YWRV7NWKMAR3STDR8" run=4
+2026-12-13T15:59:19.683234021Z notice subject="pause:reviewer:manyhands" reason="agent_waiting" outcome="logged"
+2026-12-13T16:04:27.585065494Z polled repository="manyhands" code="ok"
+2026-12-13T16:09:28.080465707Z polled repository="manyhands" code="ok"
+2026-12-13T16:14:28.670134235Z polled repository="manyhands" code="ok"
+2026-12-13T16:19:29.110905958Z polled repository="manyhands" code="ok"
+2026-12-13T16:24:29.532846080Z polled repository="manyhands" code="ok"
+2026-12-13T16:29:30.116591635Z polled repository="manyhands" code="ok"
+2026-12-13T16:34:30.577485559Z polled repository="manyhands" code="ok"
+2026-12-13T16:39:31.059855647Z polled repository="manyhands" code="ok"
+2026-12-13T16:44:31.719366180Z polled repository="manyhands" code="ok"
+2026-12-13T16:49:32.213933037Z polled repository="manyhands" code="ok"
+2026-12-13T16:54:11.081142839Z polled repository="manyhands" code="ok"
+2026-12-13T16:54:11.081142839Z recorded repository="manyhands" commits=6 comments=0 changes=1
+2026-12-13T16:54:11.081142839Z published repository="manyhands" ticket="01M98Y320YWRV7NWKMAR3STDR8" run=4 commits=6
+2026-12-13T16:54:11.081142839Z polled repository="manyhands" code="ok"
+2026-12-13T16:54:11.081142839Z recorded repository="manyhands" commits=1 comments=0 changes=0
+2026-12-13T16:54:11.081142839Z let_go worker="Hopper" repository="manyhands" ticket="01M98Y320YWRV7NWKMAR3STDR8"
+2026-12-13T16:54:11.081142839Z run_ended worker="Hopper" run=4 end="exited:0" outcome="published"
+2026-12-13T16:54:11.081142839Z idle worker="Hopper" agent="implementer" reason="nothing_matches"
+2026-12-13T16:59:25.649200019Z polled repository="manyhands" code="ok"
+2026-12-13T17:04:26.398635905Z polled repository="manyhands" code="ok"
+2026-12-13T17:09:27.229295523Z polled repository="manyhands" code="ok"
+2026-12-13T17:14:27.824603965Z polled repository="manyhands" code="ok"
+2026-12-13T17:19:28.566498553Z polled repository="manyhands" code="ok"
+2026-12-13T17:24:29.281248546Z polled repository="manyhands" code="ok"
+2026-12-13T17:29:30.016524379Z polled repository="manyhands" code="ok"
+2026-12-13T17:34:30.515020564Z polled repository="manyhands" code="ok"
+2026-12-13T17:39:31.287045106Z polled repository="manyhands" code="ok"
+2026-12-13T17:44:31.897360182Z polled repository="manyhands" code="ok"
+2026-12-13T17:49:32.542811372Z polled repository="manyhands" code="ok"
+2026-12-13T17:54:32.638296144Z polled repository="manyhands" code="ok"
+2026-12-13T17:59:33.083863109Z polled repository="manyhands" code="ok"
+2026-12-13T18:04:33.965755722Z polled repository="manyhands" code="ok"
+2026-12-13T18:09:34.713108968Z polled repository="manyhands" code="ok"
+2026-12-13T18:14:35.245040802Z polled repository="manyhands" code="ok"
+2026-12-13T18:19:35.958551231Z polled repository="manyhands" code="ok"
+2026-12-13T18:24:36.770898562Z polled repository="manyhands" code="ok"
+2026-12-13T18:29:37.489206254Z polled repository="manyhands" code="ok"
+2026-12-13T18:34:38.239774066Z polled repository="manyhands" code="ok"
+2026-12-13T18:39:38.971181803Z polled repository="manyhands" code="ok"
+2026-12-13T18:44:39.743661564Z polled repository="manyhands" code="ok"
+2026-12-13T18:49:40.381467918Z polled repository="manyhands" code="ok"
+2026-12-13T18:54:41.056047726Z polled repository="manyhands" code="ok"
+2026-12-13T18:59:41.728282059Z polled repository="manyhands" code="ok"
+2026-12-13T19:04:42.203519837Z polled repository="manyhands" code="ok"
+2026-12-13T19:09:42.972838369Z polled repository="manyhands" code="ok"
+2026-12-13T19:14:43.793229298Z polled repository="manyhands" code="ok"
+2026-12-13T19:19:44.502303363Z polled repository="manyhands" code="ok"
+2026-12-13T19:24:45.195903732Z polled repository="manyhands" code="ok"
+2026-12-13T19:29:45.711215818Z polled repository="manyhands" code="ok"
+2026-12-13T19:34:45.855238052Z polled repository="manyhands" code="ok"
+2026-12-13T19:39:46.358350189Z polled repository="manyhands" code="ok"
+2026-12-13T19:44:47.200628060Z polled repository="manyhands" code="ok"
+2026-12-13T19:49:47.867479535Z polled repository="manyhands" code="ok"
+2026-12-13T19:54:48.425008909Z polled repository="manyhands" code="ok"
+2026-12-13T19:59:49.204071220Z polled repository="manyhands" code="ok"
+2026-12-13T20:04:49.838370669Z polled repository="manyhands" code="ok"
+2026-12-13T20:09:50.620729724Z polled repository="manyhands" code="ok"
+2026-12-13T20:14:50.768691787Z polled repository="manyhands" code="ok"
+2026-12-13T20:19:51.354783759Z polled repository="manyhands" code="ok"
+2026-12-13T20:24:52.112267296Z polled repository="manyhands" code="ok"
+2026-12-13T20:29:52.834927076Z polled repository="manyhands" code="ok"
+2026-12-13T20:34:53.558487213Z polled repository="manyhands" code="ok"
+2026-12-13T20:39:53.908782661Z polled repository="manyhands" code="ok"
+2026-12-13T20:44:54.557047953Z polled repository="manyhands" code="ok"
+2026-12-13T20:49:55.291987466Z polled repository="manyhands" code="ok"
+2026-12-13T20:54:55.957571923Z polled repository="manyhands" code="ok"
+2026-12-13T20:59:56.635634323Z polled repository="manyhands" code="ok"
+2026-12-13T21:04:57.290587670Z polled repository="manyhands" code="ok"
+2026-12-13T21:09:58.143257392Z polled repository="manyhands" code="ok"
+2026-12-13T21:14:58.975975563Z polled repository="manyhands" code="ok"
+2026-12-13T21:19:59.587878710Z polled repository="manyhands" code="ok"
+2026-12-13T21:25:00.233678138Z polled repository="manyhands" code="ok"
+2026-12-13T21:30:00.990630796Z polled repository="manyhands" code="ok"
+2026-12-13T21:30:00.990630796Z cleared repository="manyhands" ticket="01M98Y33A9XWTGT5AVCRQC1VZ1" request=1 cleared=["stuck"] result="cleared"
+2026-12-13T21:30:00.990630796Z unpaused agent="reviewer" repository="manyhands"
+2026-12-13T21:30:00.990630796Z would_take worker="Dijkstra" agent="reviewer" repository="manyhands" ticket="01M98Y33A9XWTGT5AVCRQC1VZ1" slug="vh-yh1j
+2026-12-13T21:30:00.990630796Z polled repository="manyhands" code="ok"
+2026-12-13T21:30:00.990630796Z recorded repository="manyhands" commits=2 comments=0 changes=0
+2026-12-13T21:30:00.990630796Z run_started worker="Dijkstra" agent="reviewer" repository="manyhands" ticket="01M98Y33A9XWTGT5AVCRQC1VZ1" run=6
+2026-12-13T21:31:28.383358187Z polled repository="manyhands" code="ok"
+2026-12-13T21:31:28.383358187Z recorded repository="manyhands" commits=2 comments=0 changes=0
+2026-12-13T21:31:28.383358187Z published repository="manyhands" ticket="01M98Y33A9XWTGT5AVCRQC1VZ1" run=6 commits=2
+2026-12-13T21:31:28.383358187Z polled repository="manyhands" code="ok"
+2026-12-13T21:31:28.383358187Z recorded repository="manyhands" commits=1 comments=0 changes=0
+2026-12-13T21:31:28.383358187Z let_go worker="Dijkstra" repository="manyhands" ticket="01M98Y33A9XWTGT5AVCRQC1VZ1"
+2026-12-13T21:31:28.383358187Z run_ended worker="Dijkstra" run=6 end="exited:0" outcome="published"
+2026-12-13T21:31:28.383358187Z would_take worker="Dijkstra" agent="reviewer" repository="manyhands" ticket="01M98Y320YWRV7NWKMAR3STDR8" slug="vh-bctb
+2026-12-13T21:31:28.383358187Z polled repository="manyhands" code="ok"
+2026-12-13T21:31:28.383358187Z recorded repository="manyhands" commits=1 comments=0 changes=0
+2026-12-13T21:31:28.383358187Z run_started worker="Dijkstra" agent="reviewer" repository="manyhands" ticket="01M98Y320YWRV7NWKMAR3STDR8" run=7
+2026-12-13T21:31:28.383358187Z notice subject="notify:manyhands:01M98Y33A9XWTGT5AVCRQC1VZ1:6" reason="notify" outcome="logged"

@@ -158,6 +158,12 @@ fn this_projects_definitions() {
         assert_eq!(definition.harness, harness, "{name}");
         assert_eq!(definition.model.as_deref(), Some(model), "{name}");
         assert_eq!(definition.may_set, strings(may_set), "{name}");
+        // Only the implementer marks a ticket it takes (vh-w4cqb, vh-7dmf7).
+        assert_eq!(
+            definition.take_status.as_deref(),
+            (name == "implementer").then_some("implementing"),
+            "{name}"
+        );
         assert_eq!(takes(definition), expected, "{name}");
 
         // The parser does not check a take's queue; every one is the
