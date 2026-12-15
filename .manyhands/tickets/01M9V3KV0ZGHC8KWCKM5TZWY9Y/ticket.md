@@ -8,7 +8,7 @@ worker_since: 2026-12-15T11:58:37Z
 id: 01M9V3KV0ZGHC8KWCKM5TZWY9Y
 title: Three test targets inline the hand-off failure trigger
 type: techdebt
-status: review_ready
+status: review_passed
 manyhands_managed: true
 manyhands_kind: ticket
 ---
