@@ -4,7 +4,7 @@ assignee: Vince Hodges <vince@imbas.ca>
 id: 01M9T45029QHAJQCZBSZM5E5P3
 title: Factory agents sign their comments with the agent's name twice
 type: defect
-status: open
+status: in_progress
 manyhands_managed: true
 manyhands_kind: ticket
 ---
@@ -20,3 +20,5 @@ Options (the owner chooses):
 2. "— {worker} ({agent})": "— Hopper (implementer)".
 3. "— {worker}, {agent}": "— Hopper, implementer".
 4. Drop the line: the comment's author already names the worker, and only the role is lost.
+
+Decided (owner, 2026-12-15): Option 1, "— {agent}, {worker}" ("— implementer, Hopper"). Worked by the agent in normal mode; the test edit is `src/factory/project_tests.rs`, whose expected prompt line changes the same way.
