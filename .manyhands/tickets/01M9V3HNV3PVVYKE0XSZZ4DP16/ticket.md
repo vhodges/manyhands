@@ -3,10 +3,12 @@ slug: vh-zt1hj
 assignee: Vince Hodges <vince@imbas.ca>
 queue: implementation
 priority: 25
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-15T22:43:15Z
 id: 01M9V3HNV3PVVYKE0XSZZ4DP16
 title: A person cannot publish a factory ticket whose branch conflicts with main
 type: gap
-status: changes_requested
+status: implementing
 manyhands_managed: true
 manyhands_kind: ticket
 ---
