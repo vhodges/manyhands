@@ -588,6 +588,23 @@ impl CommentAddBinding {
             approval: None,
             confirmed_identity: None,
         };
+        // A new request on a ticket, before anything is committed: the
+        // remote's primary may show the ticket closed, which the local
+        // primary does not yet (a fetch that cannot be made shows nothing).
+        if !restart
+            && matches!(self.kind, AuthoringKind::Ticket)
+            && call
+                .session
+                .remote_closes_ticket(service, &accepted.root(), &self.id)
+        {
+            let closed = crate::repository::RepositoryError::new(
+                RepositoryOperation::SubmitComment,
+                Some(accepted.root()),
+                crate::repository::RepositoryErrorKind::TicketClosed,
+                "the ticket is closed",
+            );
+            return self.refused(service, accepted, &closed.into());
+        }
         let mut child = None;
         let submitted = service.submit_comment_with_metadata(
             request,

@@ -55,6 +55,8 @@ mod definition_write_tests;
 mod factory_writes;
 #[cfg(test)]
 mod factory_writes_tests;
+#[cfg(test)]
+mod remote_closure_comment_tests;
 pub use comment_publication::*;
 mod blocker;
 #[cfg(test)]
