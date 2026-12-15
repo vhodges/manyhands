@@ -663,6 +663,7 @@ fn content_comment_list_indents_each_depth_and_never_prints_bodies() {
         ],
         complete: true,
         context: content_context(),
+        problems: Vec::new(),
         index: content_index(IndexState::Current),
     };
     let output = comment_list(&data);
@@ -703,6 +704,7 @@ fn content_comment_list_caps_indentation_and_shows_deeper_levels_as_numbers() {
             .collect(),
         complete: true,
         context: content_context(),
+        problems: Vec::new(),
         index: content_index(IndexState::Current),
     };
     let output = comment_list(&data);
@@ -747,6 +749,7 @@ fn content_empty_lists_and_each_index_and_incomplete_condition_have_exact_notes(
                     items: vec![],
                     complete,
                     context: content_context(),
+                    problems: Vec::new(),
                     index: content_index(state),
                 }),
             ] {
