@@ -114,6 +114,44 @@ fn install_keeps_siblings_and_replaces_a_skill_holding_a_link() {
         .filter(|name| name.starts_with(".one.installing-"))
         .collect();
     assert_eq!(leftovers, Vec::<String>::new());
+
+    // The skill's own entry may be a file or a link: both differ, and the
+    // link's target is neither followed nor changed.
+    let target = temp.path().join("target");
+    write(&target, "SKILL.md", "one");
+    for root_is_link_to in [
+        None,
+        Some(target.clone()),
+        Some(temp.path().join("nowhere")),
+    ] {
+        let destination = temp.path().join("roots");
+        let _ = fs::remove_dir_all(&destination);
+        fs::create_dir_all(&destination).unwrap();
+        match &root_is_link_to {
+            None => fs::write(destination.join("one"), "a file").unwrap(),
+            #[cfg(unix)]
+            Some(to) => std::os::unix::fs::symlink(to, destination.join("one")).unwrap(),
+            #[cfg(not(unix))]
+            Some(_) => continue,
+        }
+        assert_eq!(
+            states(&compare(&source, &destination).unwrap()),
+            [("one", "differs")]
+        );
+        install(&source, &destination).unwrap();
+        assert!(
+            !fs::symlink_metadata(destination.join("one"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(destination.join("one").is_dir());
+        assert_eq!(
+            states(&compare(&source, &destination).unwrap()),
+            [("one", "current")]
+        );
+        assert_eq!(fs::read_to_string(target.join("SKILL.md")).unwrap(), "one");
+    }
 }
 
 #[test]

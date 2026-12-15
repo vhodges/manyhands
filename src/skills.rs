@@ -162,8 +162,13 @@ pub fn list(source: &Path) -> io::Result<Vec<Skill>> {
 
 fn state_of(source: &Path, destination: &Path, skill: &Skill) -> io::Result<State> {
     let installed = destination.join(&skill.name);
-    if fs::symlink_metadata(&installed).is_err() {
-        return Ok(State::Missing);
+    match fs::symlink_metadata(&installed) {
+        Ok(metadata) if metadata.file_type().is_dir() => {}
+        // A file or a link in the skill's place differs: it is replaced
+        // without following it.
+        Ok(_) => return Ok(State::Differs),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(State::Missing),
+        Err(error) => return Err(error),
     }
     // An installed skill that holds a link or another unsupported entry
     // differs: it is replaced whole, without following the entry.
@@ -172,7 +177,7 @@ fn state_of(source: &Path, destination: &Path, skill: &Skill) -> io::Result<Stat
         Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(State::Differs),
         Err(error) => return Err(error),
     };
-    if !installed.is_dir() || held != skill.files {
+    if held != skill.files {
         return Ok(State::Differs);
     }
     for file in &skill.files {
