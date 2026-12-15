@@ -3,10 +3,12 @@ slug: vh-8t0q1
 assignee: Vince Hodges <vince@imbas.ca>
 queue: implementation
 priority: 28
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-15T13:12:16Z
 id: 01M9T46A2K0KG06VZJ84N6RY47
 title: A person's clone keeps a factory-closed ticket's old state until it is retired
 type: gap
-status: changes_requested
+status: implementing
 manyhands_managed: true
 manyhands_kind: ticket
 ---
