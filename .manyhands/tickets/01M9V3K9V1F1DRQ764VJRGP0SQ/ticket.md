@@ -8,7 +8,7 @@ worker_since: 2026-12-15T10:56:09Z
 id: 01M9V3K9V1F1DRQ764VJRGP0SQ
 title: A list read still builds the presentation rule twice
 type: techdebt
-status: implementing
+status: review_ready
 manyhands_managed: true
 manyhands_kind: ticket
 ---
