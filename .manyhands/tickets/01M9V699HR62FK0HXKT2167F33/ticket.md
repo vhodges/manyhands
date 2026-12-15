@@ -4,7 +4,7 @@ assignee: Vince Hodges <vince@imbas.ca>
 id: 01M9V699HR62FK0HXKT2167F33
 title: Move the factory's pinned build to current main, then give the implementer take_status
 type: task
-status: review
+status: done
 manyhands_managed: true
 manyhands_kind: ticket
 ---
