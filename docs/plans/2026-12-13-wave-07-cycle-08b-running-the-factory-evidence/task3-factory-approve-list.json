@@ -1,0 +1,80 @@
+{
+ "schema_version": 1,
+ "command": "factory approve",
+ "request_id": null,
+ "operation_id": null,
+ "outcome": "success",
+ "code": "ok",
+ "message": "The request completed.",
+ "scope": {
+  "repository": null,
+  "item_id": null,
+  "branch": null,
+  "worktree": null,
+  "remote": null
+ },
+ "effects": {
+  "write": "not_requested",
+  "checkpoint": "not_requested",
+  "discovery": "not_requested",
+  "publication": "not_requested",
+  "integration": "not_requested",
+  "cleanup": "not_requested",
+  "commit_oid": null
+ },
+ "data": {
+  "factory_directory": {
+   "path": "/home/deckhand/.local/share/manyhands-factory",
+   "exists": true
+  },
+  "waiting": [
+   {
+    "source": "github.com/vhodges/manyhands",
+    "path": ".manyhands/factory/agents/closer.md",
+    "digest": "6709b4c7f9dab9422537cae9d42b93ad4d2bee43df5a8c5601db3b7965360366",
+    "approved_digest": null,
+    "change": "added",
+    "diff": "diff --git a/.manyhands/factory/agents/closer.md b/.manyhands/factory/agents/closer.md\nindex e69de29..b6b8047 100644\n--- a/.manyhands/factory/agents/closer.md\n+++ b/.manyhands/factory/agents/closer.md\n@@ -0,0 +1,14 @@\n+---\n+harness: claude\n+model: sonnet\n+may_set: [merge_ready, changes_requested]\n+take:\n+  - queue: [implementation]\n+    status: [merge_approved]\n+    readiness: ready\n+---\n+You are the closer in this project's factory: agent {agent}, worker {worker}.\n+\n+Close ticket {slug} ({ticket}), \"{title}\", in the repository {repo}. Your working directory is the ticket's worktree, {worktree}.\n+\n+Read AGENTS.md there, then follow .agents/skills/working-on-a-ticket/SKILL.md, section \"Factory mode\", as the closer. End every comment you add with the line: \u2014 closer, {agent}, {worker}\n",
+    "roots": [
+     "/home/deckhand/.local/share/manyhands-factory/clones/manyhands"
+    ]
+   },
+   {
+    "source": "github.com/vhodges/manyhands",
+    "path": ".manyhands/factory/agents/implementer.md",
+    "digest": "9f0ab842ab9275cd4453fbbdfd83ce8c6cb5da3934e3a2694b5dcdb2ecd0fceb",
+    "approved_digest": null,
+    "change": "added",
+    "diff": "diff --git a/.manyhands/factory/agents/implementer.md b/.manyhands/factory/agents/implementer.md\nindex e69de29..7e5de2c 100644\n--- a/.manyhands/factory/agents/implementer.md\n+++ b/.manyhands/factory/agents/implementer.md\n@@ -0,0 +1,18 @@\n+---\n+harness: claude\n+model: sonnet\n+may_set: [implementing, waiting, review_ready]\n+take:\n+  - queue: [implementation]\n+    status: [open, implementing, changes_requested]\n+    readiness: ready\n+  - queue: [implementation]\n+    status: [waiting]\n+    readiness: ready\n+    person_commented_since: true\n+---\n+You are the implementer in this project's factory: agent {agent}, worker {worker}.\n+\n+Work on ticket {slug} ({ticket}), \"{title}\", in the repository {repo}. Your working directory is the ticket's worktree, {worktree}.\n+\n+Read AGENTS.md there, then follow .agents/skills/working-on-a-ticket/SKILL.md, section \"Factory mode\", as the implementer. End every comment you add with the line: \u2014 implementer, {agent}, {worker}\n",
+    "roots": [
+     "/home/deckhand/.local/share/manyhands-factory/clones/manyhands"
+    ]
+   },
+   {
+    "source": "github.com/vhodges/manyhands",
+    "path": ".manyhands/factory/agents/reviewer.md",
+    "digest": "38b2c3f63a7e1c2768a2aaef91d0fbce5c695cceb142b388b9450bcadc5911dd",
+    "approved_digest": null,
+    "change": "added",
+    "diff": "diff --git a/.manyhands/factory/agents/reviewer.md b/.manyhands/factory/agents/reviewer.md\nindex e69de29..258aab5 100644\n--- a/.manyhands/factory/agents/reviewer.md\n+++ b/.manyhands/factory/agents/reviewer.md\n@@ -0,0 +1,14 @@\n+---\n+harness: opencode\n+model: openai/gpt-6.2-sol\n+may_set: [review_passed, changes_requested]\n+take:\n+  - queue: [implementation]\n+    status: [review_ready]\n+    readiness: ready\n+---\n+You are the reviewer in this project's factory: agent {agent}, worker {worker}.\n+\n+Review ticket {slug} ({ticket}), \"{title}\", in the repository {repo}. Your working directory is the ticket's worktree, {worktree}.\n+\n+Read AGENTS.md there, then follow .agents/skills/working-on-a-ticket/SKILL.md, section \"Factory mode\", as the reviewer. End every comment you add with the line: \u2014 reviewer, {agent}, {worker}\n",
+    "roots": [
+     "/home/deckhand/.local/share/manyhands-factory/clones/manyhands"
+    ]
+   },
+   {
+    "source": "github.com/vhodges/manyhands",
+    "path": ".manyhands/factory/workflow.toml",
+    "digest": "1362ffe7ced6069ca807eee9bbe248eb01208cd46ff92a5e636db8b6c2ff12dd",
+    "approved_digest": null,
+    "change": "added",
+    "diff": "diff --git a/.manyhands/factory/workflow.toml b/.manyhands/factory/workflow.toml\nindex e69de29..941faaf 100644\n--- a/.manyhands/factory/workflow.toml\n+++ b/.manyhands/factory/workflow.toml\n@@ -0,0 +1,24 @@\n+# This project's factory workflow (PRD MH-WORKFLOW-003). The dispatcher reads\n+# it from the published primary; the manyhands-factory skill explains each key.\n+statuses = [\n+  \"open\",\n+  \"implementing\",\n+  \"waiting\",\n+  \"review_ready\",\n+  \"changes_requested\",\n+  \"review_passed\",\n+  \"merge_approved\",\n+  \"merge_ready\",\n+]\n+approval = \"merge_approved\"\n+reserved_statuses = []\n+reserved_fields = [\"priority\"]\n+\n+[[queue]]\n+name = \"implementation\"\n+owner = \"Vince Hodges <vince@imbas.ca>\"\n+\n+[actions]\n+waiting = \"notify\"\n+review_passed = \"notify\"\n+merge_ready = \"close\"\n",
+    "roots": [
+     "/home/deckhand/.local/share/manyhands-factory/clones/manyhands"
+    ]
+   }
+  ],
+  "unread": [],
+  "approved": []
+ },
+ "recovery": []
+}
