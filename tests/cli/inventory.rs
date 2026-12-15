@@ -121,6 +121,10 @@ const NO_INPUT: &[&str] = &[
     "factory login",
     // Wave 07 Cycle 07b: the following of a run's log.
     "factory follow",
+    // vh-0vtgn: the installation of the published skills.
+    "skills list",
+    "skills install",
+    "skills check",
 ];
 
 /// The output schemas a verb's `data` is published by: a read's, a mutation's
@@ -397,6 +401,10 @@ const DATA: &[(&str, &[&str])] = &[
     // Wave 07 Cycle 07b: the following of a run's log; a worker the file does
     // not name or a file that does not read carries no data or factory run's.
     ("factory follow", &["factory_follow", "factory_run"]),
+    // vh-0vtgn: one schema for the three verbs of the published skills.
+    ("skills list", &["skills"]),
+    ("skills install", &["skills"]),
+    ("skills check", &["skills"]),
 ];
 
 fn manifest() -> &'static Path {
@@ -530,7 +538,7 @@ fn the_catalog_and_the_rfc_taxonomies_name_the_same_verbs() {
         extra.is_empty(),
         "in an RFC table, not catalogued: {extra:?}"
     );
-    assert_eq!(catalogued.len(), 103);
+    assert_eq!(catalogued.len(), 106);
 }
 
 #[test]

@@ -335,6 +335,23 @@ impl RepositoryService {
         )
     }
 
+    /// Whether the request already has its checkpoint, so it is past the
+    /// point where the remote's closure is checked. A binding alone does
+    /// not show one: an interruption between the file write and the commit
+    /// leaves a binding that a retry still checkpoints. A binding that
+    /// cannot be read, or whose checkpoint is recorded, is the submission's
+    /// own to answer.
+    pub(crate) fn comment_has_checkpoint(&self, root: &Path, id: OperationId) -> bool {
+        match self.read_comment_binding(root, id) {
+            Ok(None) => false,
+            Ok(Some(binding)) => {
+                binding.checkpoint_oid.is_some()
+                    || self.prove_comment_receipt(root, &binding, None).is_ok()
+            }
+            Err(_) => true,
+        }
+    }
+
     #[doc(hidden)]
     pub fn submit_comment_with_identity_config_for_testing<P: SessionCredentialProvider>(
         &self,

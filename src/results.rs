@@ -894,6 +894,8 @@ problem_codes! {
         "The root checkout is not on the primary branch, so polls do not bring merges in, and a setup does not activate, until it is: check out the primary branch.";
     PrimaryDirty => "primary_dirty", None,
         "The root checkout has changes or an operation in progress, so polls do not bring merges in, and a setup does not activate, until it is clean: commit, move or remove them.";
+    RetirePending => "retire_pending", None,
+        "The primary has closed this ticket, and this clone's copy is out of date until its context is retired: run poll once --retire-completed, or context retire --kind ticket.";
     UnknownProblem => "unknown_problem", None,
         "Refresh the index; if the problem remains, inspect the file.";
 }

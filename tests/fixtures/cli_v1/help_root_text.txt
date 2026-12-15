@@ -21,6 +21,7 @@ Commands:
   agent      
   queue      
   factory    
+  skills     
 
 Options:
       --json             Write a JSON result.
@@ -132,5 +133,8 @@ Command catalog:
   factory login  Sign a harness in, at this terminal and in a login sandbox, and keep its login for the factory's runs. Available now.
   factory clear  List what can be cleared of a ticket in the factory's store and record a request for the running dispatcher to clear it. Available now.
   factory follow  Print the log of a factory run and follow it as it grows, with Claude's output rendered and every control character removed. Available now.
+  skills list  List the published skills in the source directory and the files of each. Available now.
+  skills install  Copy the whole set of published skills into a harness's skills directory or any directory, replacing each skill that is missing or differs; shows the change and writes only with --confirm. Available now.
+  skills check  Compare the installed skills with the published ones, skill by skill; answers ok whatever it finds and says in current whether they are in line. Available now.
 
 MANYHANDS_DATA_DIR: advanced/testing data-directory override; relative paths use the invocation directory.

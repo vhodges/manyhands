@@ -209,6 +209,15 @@ fn primary_closure(
     Ok(ticket_in(repository, primary, ticket)?.and_then(|held| held.closed_at.zip(held.closed_by)))
 }
 
+/// Whether `primary` holds a closure for the ticket.
+pub(in super::super) fn primary_holds_closure(
+    repository: &git2::Repository,
+    primary: Oid,
+    ticket: &Path,
+) -> Result<bool, Error> {
+    Ok(primary_closure(repository, primary, ticket)?.is_some())
+}
+
 /// Whether the ticket of `head` lacks the closure `primary` holds (R-30): the
 /// primary holds one, and the head's ticket holds another or none. A head
 /// that holds no canonical ticket there is the validators' to refuse.
