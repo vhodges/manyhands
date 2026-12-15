@@ -1143,12 +1143,18 @@ mod pressed {
         let a = &p.a;
         private_body();
         let pushes = remote_world::accepted(&p.server);
-        let hold = p.server.hold_advertisement()?;
+        // The comment's first connection is the closed-ticket check's fetch,
+        // before anything is committed; the press is on the second, the
+        // synchronization's.
+        let check = p.server.hold_advertisement()?;
         let mut pty = at_a_terminal(
             &a.env,
             &comment_args(a, ITEM, R1),
             &comment_input(C1, None, PRIVATE_BODY),
         );
+        check.wait_until_held()?;
+        let hold = p.server.hold_advertisement()?;
+        check.release()?;
         pressed_while_held(&mut pty, hold)?;
         let stderr = cancelled(pty);
         let checkpoint = a.tip(CONTEXT)?.ok_or(FixtureError)?;
