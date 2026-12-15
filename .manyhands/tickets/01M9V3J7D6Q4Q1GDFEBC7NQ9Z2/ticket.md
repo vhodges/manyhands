@@ -6,7 +6,7 @@ priority: 26
 id: 01M9V3J7D6Q4Q1GDFEBC7NQ9Z2
 title: A src/factory/ ticket can be approved before its outside-the-factory run is reported
 type: gap
-status: review_passed
+status: merge_approved
 manyhands_managed: true
 manyhands_kind: ticket
 ---
