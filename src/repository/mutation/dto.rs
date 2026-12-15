@@ -2408,9 +2408,8 @@ pub struct CommentMutationDto {
     /// it stopped on one.
     pub conflict: Option<ConflictNextDto>,
     /// Set when the synchronization published the comment's branch without
-    /// merging the primary into it, because that merge conflicts. Absent
+    /// merging the primary into it, because that merge conflicts. Null
     /// otherwise, and in a record stored before it existed.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub primary_merge_conflict: Option<PrimaryMergeConflictDto>,
 }
 
@@ -2450,7 +2449,7 @@ impl CommentMutationDto {
                 conflict => Some(ConflictNextDto::from_stored(conflict)?),
             },
             primary_merge_conflict: match stored.get("primary_merge_conflict") {
-                None => None,
+                None | Some(serde_json::Value::Null) => None,
                 Some(warning) => Some(PrimaryMergeConflictDto::from_stored(warning)?),
             },
         })

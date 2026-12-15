@@ -13,7 +13,8 @@
     "synchronization_id",
     "publication",
     "pending_reason",
-    "conflict"
+    "conflict",
+    "primary_merge_conflict"
   ],
   "properties": {
     "type": {
@@ -68,8 +69,23 @@
       }
     },
     "primary_merge_conflict": {
-      "description": "Present only when the synchronization published the comment's branch without merging the primary into it, because that merge conflicts: the branch is published as it stood, and the merge is left to whoever works it next. Absent otherwise, and in a record stored before it existed.",
-      "$ref": "primary_merge_conflict.schema.json"
+      "description": "Set when the synchronization published the comment's branch without merging the primary into it, because that merge conflicts: the branch is published as it stood, and the merge is left to whoever works it next. Null otherwise.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["type", "paths"],
+      "properties": {
+        "type": {
+          "description": "primary_merge_conflict: the one value that tells this data apart, as in primary_merge_conflict.schema.json.",
+          "type": "string"
+        },
+        "paths": {
+          "description": "The paths the merge conflicts in, sorted. A path is the repository's own text: a consumer escapes it as a field.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
     }
   }
 }
