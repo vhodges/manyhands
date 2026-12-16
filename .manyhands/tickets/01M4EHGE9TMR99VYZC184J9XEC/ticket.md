@@ -1,13 +1,13 @@
 ---
+wave: '03'
+id: 01M4EHGE9TMR99VYZC184J9XEC
+title: Discovery entry caps are reached by ordinary use
+type: defect
+status: superseded
+project: manyhands
+team: core
 manyhands_managed: true
 manyhands_kind: ticket
-id: "01M4EHGE9TMR99VYZC184J9XEC"
-title: "Discovery entry caps are reached by ordinary use"
-type: "defect"
-status: "open"
-project: "manyhands"
-team: "core"
-wave: "03"
 ---
 
 Discovery bounds its traversal with fixed constants in `src/repository.rs`
