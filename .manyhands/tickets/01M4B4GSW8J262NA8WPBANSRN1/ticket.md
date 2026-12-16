@@ -1,12 +1,12 @@
 ---
+id: 01M4B4GSW8J262NA8WPBANSRN1
+title: Discovery scanner must ignore nested worktree bases
+type: defect
+status: superseded
+project: manyhands
+team: core
 manyhands_managed: true
 manyhands_kind: ticket
-id: "01M4B4GSW8J262NA8WPBANSRN1"
-title: "Discovery scanner must ignore nested worktree bases"
-type: "defect"
-status: "open"
-project: "manyhands"
-team: "core"
 ---
 
 The discovery scanner/indexer has a gap around nested Manyhands worktree bases.
