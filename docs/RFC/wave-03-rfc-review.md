@@ -50,7 +50,7 @@ pushing or merging the planning branch.
 
 | ID | Decision or remaining risk | State / owner / gate |
 | --- | --- | --- |
-| W3-01 | Rich-text editing with Markdown source mode; preserve unsupported constructs and untouched source. Carry forward the charter's minor preference for `zorite-editor`, with extraction from Velotype as the alternative. | Product-owner mode direction recorded 2026-10-05; candidate preference comes from the charter. Technical Lead must evaluate pinned candidates for a single compatible GPUI graph, fidelity, host integration and native input before editor Cycle planning. No library selection is approved yet. |
+| W3-01 | Rich-text editing with Markdown source mode; preserve unsupported constructs and untouched source. Carry forward the charter's minor preference for `zorite-editor`, with extraction from Velotype as the alternative. | Product-owner mode direction recorded 2026-10-05; candidate preference comes from the charter. Technical Lead must evaluate pinned candidates for a single compatible GPUI graph, fidelity, host integration and native input before editor Cycle planning. The product owner selected `zorite-editor` on 2026-10-07; on the same date the product owner accepted the byte changes of its recorded load normalization, and the desktop/editor and canonical RFCs are amended to bound that exception. |
 | W3-02 | Background polling/indexing runs in a desktop-owned worker. CLI daemon mode is removed; explicit one-shot poll/refresh remains. No separate executable, shared singleton or IPC. | Product-owner clarification adopted in PRD 0.5 on 2026-10-05; supersedes the earlier daemon unlock/restart choice. |
 | W3-03 | A clean worktree can have unsaved in-memory drafts. Use protected crash-recovery files, base observations and explicit stale-edit review. | Approved with the RFC set on 2026-10-05; Technical Lead must verify persistence failures and the stated crash guarantee during editor work. |
 | W3-04 | Ticket branches can contain code; resolve canonical Markdown in-app and provide explicit external-tool guidance for other conflicts. | Product-owner direction recorded 2026-10-05. Keep the owned-path boundary and prove safe re-observation after external repair. |
@@ -61,7 +61,7 @@ pushing or merging the planning branch.
 | W3-09 | Repair/adoption, folder creation, identity configuration, key public export and confirmation previews need an API audit. UI controls cannot manufacture safe missing domain behavior. | Technical Lead must map to existing operations or propose narrowly scoped additions in Wave 03 Cycles. |
 | W3-10 | Build CI is not proof of keyboard, IME, rich-text fidelity or end-to-end desktop use. | Product owner selected Linux-first work and confirmed early beta testers have Windows and Mac machines on 2026-10-05. Release Owner tracks specific assignments, architecture coverage and scheduling; the complete native evidence matrix remains a Wave exit requirement. |
 | W3-11 | A ticket close integrates the full context branch and can remove a worktree containing non-item files. | Effect preview must enumerate paths and preserve dirty/unexpected work; reconcile with Wave 02 closure preflight before close UI planning. |
-| W3-12 | Short-ID research is not an approved replacement for canonical ULIDs. | Keep full IDs for mutation and copy controls. Aliases need a separate collision/ambiguity contract if requested. |
+| W3-12 | Short-ID research is not an approved replacement for canonical ULIDs. | Keep full IDs for mutation and copy controls. On 2026-10-07 the product owner requested a human short code; the [ticket relationships and short codes RFC](ticket-relationships-and-short-codes.md) is its collision/ambiguity contract. It is a search key, not an identity or a mutation selector. |
 
 Approval resolves the design decisions above. Editor dependency selection,
 transport shutdown feasibility, the Wave 02 API audit and native evidence
@@ -156,5 +156,9 @@ desktop layout and read-only CLI work now have approved RFC contracts.
 Individual Cycles still require planning and authorization. Editor fidelity
 and recovery must be proved before polishing rich interactions.
 End-to-end/native evidence should accumulate throughout the Wave
-rather than wait for its final Cycle. The Wave's thirteen-Cycle allocation is
-approved; each Cycle still requires its own detailed planning and review.
+rather than wait for its final Cycle. The Wave's original thirteen-Cycle
+allocation was approved on 2026-10-05 and replanned on 2026-10-07 into a
+two-Cycle foundation, parallel CLI and desktop tracks and one joint gate; see
+[Tracks And Cycles](../Waves/wave-03-dogfooding.md#tracks-and-cycles). Each
+Cycle still requires its own detailed planning and review. The `W3-NN`
+identifiers in this register name decisions, not Cycles, and are unaffected.
