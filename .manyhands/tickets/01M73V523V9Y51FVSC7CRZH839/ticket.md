@@ -3,7 +3,7 @@ slug: vh-fcpb6
 id: 01M73V523V9Y51FVSC7CRZH839
 title: Let tests drive a real context retirement without SSH
 type: gap
-status: open
+status: superseded
 project: manyhands
 team: core
 manyhands_managed: true
