@@ -9,16 +9,19 @@ submitting Rust changes, require success from:
 devenv shell -- cargo check --all-features --locked
 devenv shell -- cargo fmt --check
 devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warnings
+devenv shell -- sh scripts/check-toolchain.sh
+devenv shell -- sh scripts/check-cli-no-gpui.sh
 ```
 
-Then run AGENTS.md's local test gate: the fast tier, plus the SSH-harness
-targets its table selects for the changed paths. Don't run a bare full
-`cargo test`; the full suite runs after merge.
+Then, at review-ready, run AGENTS.md's local CI tier (the static gates and
+`devenv shell -- cargo test --locked --test e2e`) and the area's own tests its
+table names for the changed paths. Don't run a bare full `cargo test`; the
+regression suite runs nightly on main.
 
 Follow AGENTS.md's Testing Strategy. During each task, run only the tests you
-changed, by exact name, and never a whole SSH target. Run the test gate once,
-on the final amended Rust tree. Don't repeat it for unchanged code or for
-ticket-only bookkeeping.
+changed, by exact name, and never a whole SSH target. Run the review-ready
+tests once, on the final amended Rust tree. Don't repeat them for unchanged
+code or for ticket-only bookkeeping.
 Commit lockfiles when their dependencies change. Preserve the library/desktop
 boundary and GPUI toolchain rules in `AGENTS.md`.
 
@@ -41,9 +44,10 @@ print secret buffers. Preserve production checks when fixing test assumptions.
 Obtain independent whole-branch review against the approved requirements.
 Resolve findings and verify fixes; retain the evidence and any stated limits.
 
-A Cycle is review-ready and mergeable on its local Devenv gates once
-`git merge-tree --write-tree HEAD origin/main` shows that it merges cleanly.
-Native CI is not a gate before merge.
+A Cycle is review-ready once its local gates pass,
+`git merge-tree --write-tree HEAD origin/main` shows that it merges cleanly,
+and the latest CI run that covers its last change CI does not ignore is green
+(AGENTS.md, Development).
 
 When push/PR is authorized:
 
@@ -53,35 +57,40 @@ When push/PR is authorized:
   authorization.
 - Write PR prose to a body file or pass it as a structured argument.
 - Describe the problem, the resulting behavior, the scope and the
-  verification, and say that native CI runs after merge.
+  verification, link the green CI run, and say that the regression suite runs
+  nightly after merge.
 
-## Native CI, after merge
+## CI and Build
 
-Native CI runs after merge, on main (owner decision, 2026-10-17). The Build
-workflow runs only when dispatched by hand. Each dispatch needs the owner's
-approval; approval for one run does not carry over to the next. Dispatch it
-with `gh workflow run build.yml --ref <branch>`. A full run covers four
-targets and can take more than two hours.
+Every push of the branch that CI does not ignore runs the CI workflow (the
+static gates and `e2e` on Linux x86_64; AGENTS.md, "CI"). Watch it with
+`gh run view <id> --json status,conclusion,jobs`, and read a failure with
+`gh run view <id> --log-failed`. A red run that looks flaky is rerun once
+(`gh run rerun <id> --failed`). Inspect the actual results on the intended
+commit. Record exact commit and run links. Never report pending jobs as
+passed.
 
-The workflow's native runners may run Cargo directly; local commands stay in
-Devenv. A new integration test target runs on the native targets only once it
-is in the workflow's test list. Inspect the actual build and test results on
-the intended commit. Record exact commit and run links. Never report pending
-jobs as passed.
+The Regression workflow runs every test target nightly on main. Build runs
+only when dispatched:
+`gh workflow run build.yml --ref <branch> --field suite=ci|regression --field platforms=all|<target>`.
+Each dispatch of Build or Regression needs the owner's approval; approval for
+one run does not carry over to the next. The workflows run Cargo directly;
+local commands stay in Devenv. Add a new integration test target to AGENTS.md's
+area table.
 
-A native failure found after merge is follow-on work in a separate session.
-Do not hold or reopen the merged Cycle for it. In that session:
+A red nightly run, or a Build failure, found after merge is follow-on work in
+a separate session, filed as a ticket with the owner's go-ahead. Do not hold
+or reopen the merged Cycle for it. In that session:
 
 - Obtain the job logs. Tell compilation, library-test, integration-test and
   infrastructure failures apart. An early failure can hide later failing
   targets.
 - Follow AGENTS.md's platform-failure steps:
-  1. Narrow the matrix to the failing platform, in a commit of its own.
+  1. Dispatch Build for the failing platform only.
   2. Fix the demonstrated cause, and add or keep a covering regression test.
   3. Run only the affected tests locally, through Devenv.
-  4. Push and dispatch again.
-  5. Once that run is green, restore the full matrix in a commit of its own
-     and run it once more.
+  4. Dispatch Build for that platform again.
+  5. Once that run is green, dispatch it once more with `platforms=all`.
 - Preserve existing platform and artifact coverage. Do not disable failing
   tests to make CI green.
 

@@ -105,8 +105,9 @@ layout differ, follow the repo. The plan needs:
 - **Global Constraints:**
   - Cargo through Devenv;
   - AGENTS.md's Testing Strategy: between tasks, only the tests a task
-    changed, by exact name; AGENTS.md's local test gate (fast tier plus the
-    SSH targets its table selects) once at the end, never the full suite;
+    changed, by exact name; AGENTS.md's local CI tier and the area's own
+    tests once at review-ready, with a green CI run on the branch, never the
+    full suite;
   - each new test at the cheapest layer that catches the regression, with
     the reason recorded for any new SSH-harness case;
   - `--features desktop` on its own for desktop work;
@@ -129,7 +130,7 @@ layout differ, follow the repo. The plan needs:
   `cargo tree --bin` passes vacuously, and Cargo takes one test filter.
 - Find the existing tests that pin behavior this Cycle changes. List each one
   as a named edit. "No other test edits" is a claim, so prove it.
-- Add any new test target to the CI workflow's test list.
+- Add any new test target to AGENTS.md's area table, under its area.
 - Scan for placeholders.
 - Make names, counts, and decision and ruling numbers agree across the three
   documents.

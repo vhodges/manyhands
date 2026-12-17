@@ -125,6 +125,16 @@ Estimate: each warm job spends about one to two minutes on the crate here, so a 
 
 - `mutation_remote`'s keys and transport row tightened: `pin` (15, 3 `retirement_f2_` neighbours, from "mapping" and "pins") became `_pin` (13, 1 neighbour), and `replac` (9, 7 of them retirement "replacement" cases) was dropped, since `host_` already selects its two host-key cases. Coverage unchanged: 761 of 811 cases match some filter before and after; 50 match none, as the design says. `cli_remote`: 152 of 167 match some filter.
 
+### Task 5b: the other regime text (K-6)
+
+- `.github/CONTRIBUTING.md` and `README.md`: the static gates with the toolchain and no-GPUI checks and `cargo test --locked --test e2e` instead of a bare `cargo test --all-features --locked`, pointing to AGENTS.md's "The area's own tests"; the whole suite runs nightly. `packaging/README.md`'s Build line: Build tests on Windows but builds no release binaries; Release does.
+- Project-only skills: `implementing-a-cycle` (its opening, §3, and `verification-and-delivery.md`'s local evidence, review-ready rule, PR line, and "Native CI, after merge" rewritten as "CI and Build" with the one-platform dispatch procedure); `planning-a-cycle` (Global Constraints, the new-target line, `approval-and-handoff.md`'s authority and binding rules, `reviewer-briefs.md`'s key places, target table and AGENTS.md authority); `review-cycle-docs` (`review-matrix.md`'s platform and verification rows; `SKILL.md:30`, "Inspect source and CI only where they test a document claim", states no regime and stays); `working-on-a-ticket` (the opening's AGENTS.md exception, §4's testing block with the local CI tier and the desktop release lint, a new §7 step 2 for the green CI run (decision 8), factory mode's implementer checks with the note that it cannot see its CI run, step 7 without "1 h 36 min", "Never" without native CI; `formats.md`'s review-ready comment, reviewer brief and PR body).
+- The plan's `grep` over AGENTS.md, `.github`, `README.md`, `packaging/README.md`, `.agents/skills` and `skills`: five hits, none a rule of the old regime: AGENTS.md's transition rule ("A ticket whose acceptance still names the old fast tier or SSH tier runs this regime instead"), two "found after merge" lines about the nightly run, "runs nightly after merge", and `packaging/README.md:39` ("After merge, with owner approval for the native run"), which is Release's dispatch and stays true. Published skills: no hit; `skills/` unchanged.
+
+### Task 5c: published skills (K-8)
+
+- Nothing to correct: Task 0 found every record step as the published skills state (departure 4). `skills/` is unchanged, so the drift test is not affected; the two clarity points stay proposed follow-ups.
+
 ## Corrections
 
 ## Rulings

@@ -16,8 +16,8 @@ every run:
 4. ends with one line saying where it stopped.
 
 This is the ticket-sized variant of `implementing-a-cycle`. AGENTS.md
-governs, including the exception it records for this skill's targeted
-testing. Formats for comments, the reviewer brief and the PR body are in
+governs, including its test regime. Formats for comments, the reviewer brief
+and the PR body are in
 [references/formats.md](references/formats.md).
 
 ## Choose the operating mode
@@ -124,17 +124,22 @@ authorized ticket-branch commits. `comment add` itself saves and publishes.
   behavior, watch it fail, then make it pass.
 - **Checkpoints:** commit and push after every step, so a run that is cut off
   loses at most one step. Add a checkpoint comment at milestones.
-- **Testing:** targeted only, the AGENTS.md exception for this skill:
+- **Testing:** between steps, only the tests a step wrote or changed, by
+  exact name. Once, at review-ready, the local CI tier and the area's own
+  tests from AGENTS.md's table, by its filters:
   ```sh
   devenv shell -- cargo fmt --check
   devenv shell -- cargo check --all-features --locked
   devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warnings
+  devenv shell -- sh scripts/check-toolchain.sh
+  devenv shell -- sh scripts/check-cli-no-gpui.sh
+  devenv shell -- cargo test --locked --test e2e
   devenv shell -- cargo test --all-features --locked --test <target> <filter>
   ```
   - Use `--lib <filter>` for library unit tests.
-  - For desktop changes, also run `check` and `clippy` with
-    `--features desktop` on its own.
-  - Never run the full suite, and never dispatch native CI.
+  - For desktop changes, also run the desktop release lint,
+    `devenv shell -- cargo clippy --locked --features desktop --bin manyhands -- -D warnings`.
+  - Never run the full suite, and never dispatch a workflow.
 - **Scope:** keep to the ticket. List anything out of scope that doesn't
   block as a proposed follow-up. Don't fix it, and don't file tickets.
 - **Commit messages:** follow the repo's style (`fix: …`, `test: …`,
@@ -175,13 +180,16 @@ subagent is available, say so in the PR.
 
 1. Run `git merge-tree --write-tree HEAD origin/main`. If main has moved,
    merge it and re-run the affected tests.
-2. Commit intended implementation changes, set the status to `review_ready`,
+2. Check the branch's CI run: the latest run that covers the last change CI
+   does not ignore must be green (`gh run list --branch manyhands/ticket/<id>`).
+   A ticket whose changes CI ignores entirely needs none.
+3. Commit intended implementation changes, set the status to `review_ready`,
    then add the review-ready comment. Inspect the resulting branch/HEAD and
    publication state before pushing remaining authorized commits.
-3. If no PR exists, create one:
+4. If no PR exists, create one:
    `gh pr create --base main --head manyhands/ticket/<id> --title "<ticket title>" --body-file <file>`.
    Stop: `review_ready PR #n`.
-4. Once the owner approves, use `manyhands-tickets` to save the resolution and
+5. Once the owner approves, use `manyhands-tickets` to save the resolution and
    prepare close. Show the lifecycle preview and wait for approval before
    confirming. Close merges into main, publishes and removes the context; do
    not merge the PR separately. Verify the result and PR state from outside
@@ -274,12 +282,14 @@ This section names those checks and does not repeat them.
    stop. Do not guess past it.
 5. Write the test first and commit as you go.
 6. When the work is done, run your checks, add a comment with their commands
-   and results, and set `review_ready`. Your checks are the static gates across
-   the whole tree and only the tests relevant to your change, selected by exact
-   name or module filter, plus the SSH targets the Development table selects by
-   path. Never start the whole fast tier or a whole SSH target between steps or
-   to "make sure": the fast tier is not yours to run, and in earlier runs it
-   used up half a run and finished nothing. Never end your turn while a
+   and results, and set `review_ready`. Your checks are the local CI tier (the
+   static gates across the whole tree and `cargo test --locked --test e2e`)
+   and the area's own tests, by AGENTS.md's table and case filters. Never
+   start a whole SSH target between steps, or every target to "make sure":
+   in earlier runs a broad run used up half a run and finished nothing. You
+   cannot see the branch's CI run: the dispatcher publishes the branch after
+   `review_ready`, and the person who sets `merge_approved` checks that run
+   first. Never end your turn while a
    command runs: in factory mode the run ends with the turn, and a background
    command that outlives the run is killed with nothing to show.
    - A command that fits under the harness's foreground limit (Claude Code's
@@ -292,8 +302,7 @@ This section names those checks and does not repeat them.
      shorter than the limit, such as an until-loop on `run.exit` with a
      timeout under the limit. After each wait, read the log's tail and wait
      again until the status file exists. Do not end the turn between waits.
-7. If the checks would outlast the run (AGENTS.md's SSH targets alone take
-   about 1 h 36 min here), commit, say so in a comment and stay
+7. If the checks would outlast the run, commit, say so in a comment and stay
    `implementing`. The next run continues.
 
 **Reviewer.** Change no file of the work.
@@ -339,7 +348,7 @@ it stood.
 - rebase or force-push;
 - push to or merge into main manually, or merge the PR (`ticket close` in
   normal mode is the explicitly approved lifecycle operation, not a manual merge);
-- dispatch native CI;
+- dispatch a workflow;
 - close the ticket before approval;
 - post PR comments;
 - edit another ticket's worktree;
