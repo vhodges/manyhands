@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 02 design](2026-12-17-wave-08-cycle-02-ci-and-regime-design.md), under the [Cycle document](../Cycles/wave-08-cycle-02-ci-and-regime.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
 
-Status: **draft**, revision 3, 2026-12-17. Revision 1 had two independent reviews; revision 2 applied them and the owner's decisions 8 to 14 and had a scoped re-review; revision 3 applies that re-review's findings and has not been independently reviewed. Nothing has been run.
+Status: **approved**, 2026-12-17 (decision 15): revision 3 (Cycle document `2f6727e7`, design `94e1d5de`, plan `bf001680`), with the approval's edits in revision 4. Revision 1 had two independent reviews and revision 2 a scoped re-review; revisions 3 and 4 have not been independently reviewed. No named edit to an existing test. Execution: inline, by a session (decision 15). Implementation: authorized, 2026-12-17, to start once Cycle 01 has merged (decision 16). Nothing has been run yet.
 
 ## Global Constraints
 
