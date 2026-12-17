@@ -34,6 +34,19 @@ Estimate: each warm job spends about one to two minutes on the crate here, so a 
 - `devenv shell -- sh scripts/check-toolchain.sh`: exit 0. With `RUST_VERSION=0.0.0`: exit 1, "rustc 1.98.1 is not the pinned 0.0.0 (packaging/tool-versions.env)."; the file restored, its diff only the comment. A CRLF pin line reads as `1.98.1` after `tr -d '\r'`.
 - AGENTS.md's static gates gain `devenv shell -- sh scripts/check-toolchain.sh` and `devenv shell -- sh scripts/check-cli-no-gpui.sh` (the latter: exit 0). The rest of AGENTS.md waits for Task 5a.
 
+### Task 2: the CI workflow (K-1, K-5)
+
+- `.github/workflows/ci.yml` as design Part A, the `e2e` job's steps written out (checkout without credentials; apt `git`, `openssl`, `libssl-dev`, `pkg-config`; the pinned tools, Rust with no components, the toolchain check; rust-cache `ci-e2e-<rust>`, saved only on main). The apt lists are one package per line, as Build's. `nix run nixpkgs#actionlint -- .github/workflows/*.yml` (actionlint 1.7.12): no finding, the YAML anchor included (U-6, locally).
+- Commit `9035a25e`, published by `item sync` (`published`). The push started CI run [50179348059](https://github.com/vhodges/manyhands/actions/runs/50179348059) at 23:04:17Z: **green on the first run**, 333 s from creation to the last job's end. GitHub accepted the anchor (U-6 settled). No cache was found by either job (none saved yet: R-5); the cold numbers:
+
+| Job | Total | Main steps |
+| --- | --- | --- |
+| Lint (Linux x86_64) | 329 s | apt 19 s, Rust 10 s, toolchain check 0 s, `cargo fmt --check` 40 s, no-GPUI check 2 s, clippy 247 s (dependencies and the crate) |
+| End-to-end journeys (Linux x86_64) | 147 s | apt 24 s, Rust 8 s, toolchain check 0 s, `cargo test --locked --test e2e` 100 s: build about 84 s, `5 passed`, finished in 15.51 s |
+
+- Against Task 0's estimate: the cold run already fits in ten minutes (5 min 33 s); the warm run, with dependencies restored, should be shorter still (the crate alone was 111 s and 60.5 s here). The warm number comes from main's second run after the close (K-5).
+- R-3 settled: the `e2e` job's short apt list was enough. U-2 settled: Build's apt list (less the sandbox packages) is enough for `clippy --all-features` on Linux.
+
 ## Corrections
 
 ## Rulings
