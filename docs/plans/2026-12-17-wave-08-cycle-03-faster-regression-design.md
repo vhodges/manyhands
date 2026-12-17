@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-necew (`01M6RAA5FF2FN3M52QS8TW409W`). Cycle document: [Cycle 03](../Cycles/wave-08-cycle-03-faster-regression.md). Plan: [Cycle 03 implementation plan](2026-12-17-wave-08-cycle-03-faster-regression-implementation.md).
 
-Status: **draft**, revision 3, 2026-12-17. Revision 1 had two independent reviews; revision 2 applied them and the owner's decisions 7 to 10 and had a scoped re-review; revision 3 applies that re-review's findings and has not been independently reviewed. Nothing has been run.
+Status: **approved**, 2026-12-17 (decision 11): revision 3 (Cycle document `b17b3641`, design `832de728`, plan `2769346e`), with the approval's edits in revision 4. Revision 1 had two independent reviews and revision 2 a scoped re-review; revisions 3 and 4 have not been independently reviewed. Named edit E-1 approved. Execution: inline, by a session (decision 11). Implementation: authorized, 2026-12-17, to start once Cycle 02 has merged (decision 12). Nothing has been run yet.
 
 ## Intent And Approval Boundary
 
