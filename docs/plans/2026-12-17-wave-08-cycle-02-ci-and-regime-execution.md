@@ -135,6 +135,23 @@ Estimate: each warm job spends about one to two minutes on the crate here, so a 
 
 - Nothing to correct: Task 0 found every record step as the published skills state (departure 4). `skills/` is unchanged, so the drift test is not affected; the two clarity points stay proposed follow-ups.
 
+### Task 6: the evidence runs (K-2, K-3)
+
+- The owner approved both dispatches in chat (recorded in a ticket comment). Dispatched at 23:36Z on `93b96de4`: Build (ci, all) [50184686463](https://github.com/vhodges/manyhands/actions/runs/50184686463) and Build (regression, all) [50184697828](https://github.com/vhodges/manyhands/actions/runs/50184697828). The `run-name`, the `matrix` job (four entries) and the inputs worked; every job checked out without credentials, installed the pinned Rust 1.98.1 and passed the toolchain check, Windows' through `shell: bash` (no CRLF trouble).
+- Build (ci, all), cold, completed 23:56Z, red. Per platform:
+
+| Platform | Job | fmt | no-GPUI | clippy `--all-features` | `e2e` | desktop release lint |
+| --- | --- | --- | --- | --- | --- | --- |
+| Linux x86_64 | success, 9.2 min | pass, 0.7 min | pass | pass, 4.9 min | pass, 1.9 min | pass, 0.9 min |
+| Linux aarch64 | success, 4.6 min | (Linux x86_64 only) | pass | pass, 2.2 min | pass, 1.1 min | pass, 0.5 min |
+| macOS aarch64 | failure, 7.9 min | | pass | **fail**, 4.1 min | pass, 2.0 min | pass, 1.2 min |
+| Windows x86_64 | failure, 19.1 min | | pass | **fail**, 12.5 min | **fail**, 3.7 min | **fail**, 1.8 min |
+
+- Classified by design R-14; none is this Cycle's (no workflow or script step failed):
+  - macOS clippy, the old code: two macOS-only lint errors in the library's tests, `unused_mut` at `src/factory/config_tests.rs:1708` and dead code `MissingTool::find_on` at `src/factory/sandbox.rs:53`. Follow-on ticket.
+  - Windows clippy and desktop release lint, the old code (decision 14, larger than its count): the library fails with 13 Windows-only errors (dead code in `src/repository/transport/agent.rs`, unused imports `BTreeMap` and `NOTICE_ENVIRONMENT`, `large_enum_variant`, two `while_let_loop`), and the library's tests with 29 (more dead code, two `unused_mut`, two `set_readonly(false)`). Follow-on ticket.
+  - Windows `e2e`, `e2e`'s (decision 13): 4 of 5 journeys pass; `collaborator::two_clones_share_and_retire` fails at `tests/e2e/collaborator.rs:112`: B's `poll once --retire-completed` answers `ok` but its one retirement is `refused`, `recovery_required`, `worktree_removal` `none`, `branch_removal` `none`. Follow-on ticket against `e2e` or the Windows retirement it found.
+
 ### Task 7: local checks and review round 1
 
 - Local, at `93b96de4` (the Rust tree unchanged since `397e8372`), through Devenv, one command at a time: `cargo check --all-features --locked` 0 (44 s); `cargo fmt --check` 0; `cargo clippy --all-targets --all-features --locked -- -D warnings` 0 (68 s); `sh scripts/check-toolchain.sh` 0; `sh scripts/check-cli-no-gpui.sh` 0; `cargo test --locked --test e2e` 5 passed (9.92 s); the skills area's own tests, `cargo test --all-features --locked --lib skills::` 4 passed and `--test cli skills::` 9 passed. `git merge-tree --write-tree HEAD origin/main` clean; `origin/main` (`729062f9`) an ancestor of HEAD.
