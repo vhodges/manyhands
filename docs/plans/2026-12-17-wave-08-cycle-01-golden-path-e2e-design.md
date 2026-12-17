@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-4nrmr (`01MA27VT2WFKFC4HW19T9J51Q1`). Cycle document: [Cycle 01](../Cycles/wave-08-cycle-01-golden-path-e2e.md). Plan: [Cycle 01 implementation plan](2026-12-17-wave-08-cycle-01-golden-path-e2e-implementation.md).
 
-Status: **draft**, revision 2, 2026-12-17. Revision 1 had two independent reviews; revision 2 applies them and the owner's decisions 7 to 9, and has not yet been re-reviewed. Nothing has been run.
+Status: **draft**, revision 3, 2026-12-17. Revision 1 had two independent reviews; revision 2 applied them and the owner's decisions 7 to 9 and had a scoped re-review; revision 3 applies that re-review's findings and has not been independently reviewed. Nothing has been run.
 
 ## Intent And Approval Boundary
 
@@ -20,7 +20,7 @@ This design says how the Cycle document's contract K-1 to K-10 is built. It adds
 - "The server" is the journey's `SshRemoteFixture`; "the bare repository" is `server.repository_path()`.
 - "A checkout" is a Git working copy made by the test, plus the `CliEnv` (home and data directory) the CLI runs with for it: one person on one machine.
 - Every CLI call runs as `manyhands-cli --json --non-interactive <verb> …` through the driver of Part B.
-- **Stop steps and record steps** (Cycle decision 8). A *stop step* expects what a skill states as verified, or what an existing test cited here asserts: if the CLI answers otherwise, the implementer stops (R-10). A *record step* expects what a skill itself marks "not verified" or "expected", or what no test has run yet; it is marked **(record)** below: the journey asserts what the CLI actually answers and the implementer records it (R-10). Every step not marked **(record)** is a stop step.
+- **Stop steps and record steps** (Cycle decision 8). A *stop step* expects what a skill states as verified, or what an existing test cited here asserts: if the CLI answers otherwise, the implementer stops (R-10). A *record step* expects what a skill itself marks "not verified" or "expected"; it is marked **(record)** below: the journey asserts what the CLI actually answers and the implementer records it (R-10). Every step not marked **(record)** is a stop step.
 - "J1.4" is journey 1, step 4. Ruling numbers R-n are this design's.
 
 ## Baseline Facts
@@ -128,7 +128,7 @@ The exact names (R-11): `golden_path::the_golden_path`, `new_repository::a_new_r
 - `Checkout::confirmed(&self, args, input) -> Value` runs `args` with `--prepare` (`ok`, exit 0), then with `--request-id <new> --confirm <data.confirmation_id>` (`ok`, exit 0), and returns the confirm's answer. `Checkout::prepared(&self, args, input) -> Value` runs only the prepare, for a step that confirms by hand.
 - `Checkout::repo(&self) -> &str` is the root as a string, for `--repo`.
 - `new_id() -> String` (`ItemId::generate()`) and `new_request() -> String` (`RequestId::new()`) (R-7).
-- `Checkout::onboard_fresh(&self, server) -> Value`, for a checkout whose main has no Manyhands configuration (R-12): `key import` of `server.client_key_path()` and `key select` (R-4); `repo enable` with `primary_branch` `main` and an identity, confirmed; `repo inspect` (`data.identity_state` `available`); `remote select` `origin` (`ok`); `host observe` (`presented_fingerprint` is `server.host_identity().sha256`, `pinned_fingerprint` null), then `host approve` confirmed with its values (R-5); `poll once`, whose main target (`refs/heads/main`) is `local_ahead` (the enable and the select each committed on main); `repo sync` (publication `published`, as the cited polling test asserts it). Returns the poll's answer.
+- `Checkout::onboard_fresh(&self, server) -> Value`, for a checkout whose main has no Manyhands configuration (R-12): `key import` of `server.client_key_path()` and `key select` (R-4); `repo enable` with `primary_branch` `main` and an identity, confirmed; `repo inspect` (`data.identity_state` `available`); `remote select` `origin` (`ok`); `host observe` (`presented_fingerprint` is `server.host_identity().sha256`, `pinned_fingerprint` null), then `host approve` confirmed with its values (R-5); `poll once`, whose main target (`refs/heads/main`) is `local_ahead` (the enable and the select each committed on main); `repo sync` (`effects.publication` `published`, and the server's main equals the checkout's: `repo sync` has no `data.publication`, `tests/cli_remote/collaboration.rs:768-771`, `tests/cli_remote/journeys_c5.rs:678`). Returns the poll's answer.
 - `Checkout::onboard_clone(&self, server) -> Value`, for a checkout whose main already holds a configuration that selects `origin`: `key import` and `key select`; `repo enable` with an identity, confirmed; `repo inspect` (`data.identity_state` `required`); `repo identity-set` with the same identity, confirmed; `remote select` `origin` (`already_applied`); `host observe` and `host approve` as above; `poll once`, whose main target is `current`. No `repo sync`. Returns the poll's answer.
 - `Remote<'a>(&'a SshRemoteFixture)` reads the bare repository by path (R-9): `branch(name) -> Option<git2::Oid>`, `file(branch, path) -> Option<String>`.
 
@@ -187,7 +187,7 @@ Each journey starts its own server with `SshRemoteFixture::start()?` and makes i
 1. `Checkout::git(&server, "a")`; `repo enable` with an identity and no `publication_remote`, confirmed; no key, no remote selected.
 2. `ticket create` T, then `ticket close` T: its prepare has `details.publication` `pending_no_remote`; its confirm has `data.publication` `pending` and `data.publication_pending` `no_publication_remote`.
 3. `document create` D, then `document promote` D confirmed (publication `pending`).
-4. `key import`, `key select`, `remote select` `origin` (`ok`), `host observe`, `host approve` confirmed, `poll once` (main `local_ahead`), then `repo sync` (publication `published`), as `tests/cli_remote/journeys_c5.rs:577-730`.
+4. `key import`, `key select`, `remote select` `origin` (`ok`), `host observe`, `host approve` confirmed, `poll once` (main `local_ahead`), then `repo sync` (`effects.publication` `published`), as `tests/cli_remote/journeys_c5.rs:577-730`.
 5. The server's main holds T with `closed_at:` and D at its path.
 
 **Journey 4, `collaborator` (K-5).**
@@ -216,9 +216,9 @@ After the five journeys pass, with no other cargo command running in the clone, 
 2. `touch src/lib.rs` (its time only: no content changes, K-7), then time `cargo test --all-features --locked --test e2e`: the time from a library change to the result, build and run together.
 3. Time the same command twice more, with nothing changed: the run alone. Record libtest's `finished in` too.
 4. Time each journey by exact name once.
-5. Time `cargo test --all-features --locked --test e2e -- --test-threads=1` once: what parallelism buys. Skipped under R-1's fallback.
+5. Time `cargo test --all-features --locked --test e2e -- --test-threads=1` once: what parallelism buys. Skipped under R-1's fallback, whose runner also prints no `finished in`: wall-clock times only.
 
-The plan gives the exact command. Record the times, the commit, and the conditions (a factory sandbox; any other worker running, if known) in one ticket comment, and note that `--all-features` makes `cargo test` link the desktop binary too (Cycle 02's budget). Bash's `time` keyword is used; `/usr/bin/time` is not installed on the owner's machine.
+The plan gives the exact command. Record the times, the commit, and the conditions (a factory sandbox; any other worker running, if known) in one ticket comment, and note two things for Cycle 02: `--all-features` makes `cargo test` link the desktop binary too, and a `touch` with no content change lets rustc's incremental cache reuse almost everything, so step 2 is a lower bound on a real library change. Bash's `time` keyword is used; `/usr/bin/time` is not installed on the owner's machine.
 
 ## Part E: The List (K-9)
 
@@ -236,12 +236,12 @@ None. The Cycle adds `tests/e2e.rs` and files under `tests/e2e/`, and edits no e
 
 ## Document Amendments
 
-- AGENTS.md: the fast-tier list gains `--test e2e` (Part E). Cycle 02 rewrites the section and adds the target to the Build workflow.
+- AGENTS.md: the fast-tier list gains `--test e2e` (Part E), unless R-1's fallback was taken. Cycle 02 rewrites the section and adds the target to the Build workflow.
 - Wave 08 document: Cycle 01's boxes are ticked by the owner, or a session at the owner's request, after the close; the factory's closer changes no file.
 
 ## Rulings
 
-R-1. **A libtest target, with the owner's fallback** (Cycle decision 7). The journeys run as ordinary `#[test]`s, in parallel, so the target needs no custom runner and Cycle 03's nextest runs it as it is. If Task 1's checkpoint shows the fixture failing under libtest for a reason F-5 explains (an EINTR, a hang at a pipe or wait, a Git transport error in the test process), the worker takes the fallback without asking: `Cargo.toml` gains `[[test]] name = "e2e"`, `harness = false`; `tests/e2e.rs` gets a `main` that calls `ssh_harness::initialize()` and `ssh_harness::run(&CASES)`, exactly as `tests/cli_remote.rs:103-126`; each journey becomes a `Case` named with Part A's exact test name, so the plan's `--exact` filters still select it; the runner prints `test <name> ... ok` and `N SSH cases passed` instead of libtest's `N passed`; Part D step 5 is skipped; and Part E puts the target in the SSH tier. The Task 1 comment records why, and the review-ready comment says so for Cycles 02 and 03. Cost if the libtest choice is wrong: Task 1 rework, and five serial journeys.
+R-1. **A libtest target, with the owner's fallback** (Cycle decision 7). The journeys run as ordinary `#[test]`s, in parallel, so the target needs no custom runner and Cycle 03's nextest runs it as it is. If any run of the target before review-ready shows the fixture failing under libtest for a reason F-5 explains (an EINTR, a hang at a pipe or wait, a Git transport error in the test process): the first journey alone at Task 1, the first parallel run of three journeys at Task 3, or the whole target at Task 6, the worker takes the fallback without asking: `Cargo.toml` gains `[[test]] name = "e2e"`, `harness = false`; `tests/e2e.rs` gets a `main` that calls `ssh_harness::initialize()` and `ssh_harness::run(&CASES)`, exactly as `tests/cli_remote.rs:103-126`; each journey becomes a `Case` named with Part A's exact test name, so the plan's `--exact` filters still select it; the runner prints `test <name> ... ok` and `N SSH cases passed` instead of libtest's `N passed`; the harness kills a case after 100 seconds (`tests/support/ssh_harness.rs:237`), and J1 and J5 make some 35 to 45 CLI calls each, so a kill there is the watchdog, not a stop step; Part D step 5 is skipped; and Part E puts the target in the SSH tier. Taken after AGENTS.md's line was committed, the line is reverted. The Task 1 comment records why, and the review-ready comment says so for Cycles 02 and 03. Cost if the libtest choice is wrong: Task 1 rework, and five serial journeys.
 
 R-2. **Signal guard and Git home.** Each journey calls `crate::support::git_home::isolated()` first and runs its body inside `crate::ssh_harness::signals::run_case`, as the SSH harness runs each case (F-5, F-6). Cost if wrong: EINTR flakes in a CLI child's pipes or waits, or the developer's Git configuration in the test's own Git calls.
 
@@ -275,12 +275,12 @@ R-15. **The record.** The factory implements this Cycle, so its record is the ti
 
 Each is checked at the step named; R-10 says what a different answer means.
 
-- U-1. That the server runs under libtest's threads with R-2's guard (Task 1; R-1's fallback if not).
+- U-1. That the server runs under libtest's threads with R-2's guard: alone at Task 1, in parallel with other journeys at Task 3 and Task 6 (R-1's fallback if not).
 - U-2. The empty remote's first poll reporting main `history_unknown` (J2.4, record).
 - U-3. The poll after the person's push reading main `current` (J2.6, record).
 - U-4. B's onboarding poll materializing a ticket that exists only on A's published branch (J4.4, record).
 - U-5. `comment add` with the protected key answering `partial`, `unlock_required`, exit 4, the comment saved (J5.4, record).
-- U-6. `made_ready` naming Q, a ticket that exists only on its own branch (J5.3; the existing test's dependent is on main, `tests/cli_remote/journeys_c5.rs:757-764`; a stop step, since the tickets skill states `made_ready`).
+- U-6. `made_ready` naming Q, a ticket that exists only on its own branch (J5.3; the existing test's dependent is on main, `tests/cli_remote/journeys_c5.rs:748-754`; a stop step, since the tickets skill states `made_ready`).
 - U-7. Selecting the protected key fences the repository (`src/repository/keys/registry.rs:515-517`); since vh-hyksw a credentials fence forgets nothing (`src/repository/remote/state.rs:2709`), so X's next publication should still be accepted, while `tests/support/cli_pair.rs:20-23` still describes an older `history_unknown`. If J5.4's `comment add` answers `recovery_required` instead, that is a stop, and the comment names this.
 - U-8. The run time (K-8).
 
