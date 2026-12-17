@@ -52,6 +52,13 @@ Estimate: each warm job spends about one to two minutes on the crate here, so a 
 - `.github/workflows/regression.yml` as design Part B: cron `17 5 * * *` and dispatch; read-only; no cancelling; `timeout-minutes: 345`; `MANYHANDS_REQUIRE_SANDBOX=1`; Build's full apt list and AppArmor step; the pinned tools, Rust with clippy, the toolchain check; rust-cache `regression-<rust>`, saved only on main, `cache-on-failure: true`; `cargo test --all-features --locked --no-fail-fast`, then the desktop release lint under `!cancelled()`, with Build's comment on why it is not `--all-features`. `actionlint`: no finding.
 - It cannot run before merge (F-11, departure 5): Task 6's Build `suite: regression` runs the same commands on this branch.
 
+### Task 4: the Build workflow (K-3, K-8)
+
+- `.github/workflows/build.yml` as design Part C: inputs `suite` (`ci`, `regression`) and `platforms` (`all` or one target); a `matrix` job that writes `include` with `python3` (the input passed through `env`, not interpolated into the script; an unknown value fails the job); the build job reads it with `fromJSON`, `fail-fast: false`; `timeout-minutes` 345 for regression, 120 for CI; checkout without credentials; `actions/setup-python@v5` (3.12, as Release) and `python -B scripts/release/workflow.py tools`; the pinned Rust with the target, clippy and rustfmt; the toolchain check with `shell: bash`; no cache; `MANYHANDS_REQUIRE_SANDBOX` 1 only for the regression suite on Linux. F-1's platform steps kept as they were. The release build, its check and the two old test steps removed.
+- CI suite steps, each `!cancelled() && inputs.suite == 'ci'`: `cargo fmt --check` (Linux x86_64 only), the no-GPUI check, clippy `--all-features` for the target, `cargo test --locked --target <t> --test e2e` (K-8: `e2e` in Build). Regression suite: `cargo test --all-features --locked --no-fail-fast --target <t>`. The desktop release lint is one step under `!cancelled()`, so both suites run it.
+- Additions not named by the design: `run-name: Build (<suite>, <platforms>)`, so the run list tells the two dispatches apart, and the `matrix` job's `timeout-minutes: 5`.
+- `actionlint` (and again with `shellcheck` 0.11.0 on the path, which lints the `run` scripts): no finding; `shellcheck scripts/check-toolchain.sh`: no finding. The `matrix` script, run locally for `all`, `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `bogus`: four entries, one, one, and exit 1 with "unknown platform: bogus".
+
 ## Corrections
 
 ## Rulings
