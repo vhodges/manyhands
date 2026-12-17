@@ -1,59 +1,39 @@
 ---
 slug: vh-x0fx2
+deps:
+- 01MA27VT2WFKFC4HW19T9J51Q1
+cycle: '02'
+wave: '08'
 id: 01M4R1K5VRSRXFM58VQCTQ9F3W
-title: Shorten the native CI feedback loop
-type: task
+title: 'Wave 08 Cycle 02: CI and the new test regime'
+type: cycle
 status: open
 project: manyhands
 team: core
 manyhands_managed: true
 manyhands_kind: ticket
 ---
+Wave 08 Cycle 02 (docs/Waves/wave-08-fast-feedback.md). The Wave has no PRD or RFC: the owner's decisions of 2026-12-17, recorded in the Wave document (decisions 1 to 8), are the design authority. Depends on Cycle 01 (vh-4nrmr), whose `e2e` target the CI tier runs.
 
-Native CI runs take close to an hour on some platforms, and getting one platform
-green often takes several full rounds. This ticket proposes a shorter loop: a
-critical-subset scope for the Build workflow first, with test selection from
-changed paths as a possible later step, and some measurements to take before
-choosing further changes.
+Filed on 2026-10-12 as "Shorten the native CI feedback loop", proposing a `critical | full` scope input for the Build workflow. Rewritten on 2026-12-17 as this Cycle (decision 8): the owner chose a CI tier of the static gates and the end-to-end journeys instead of a critical subset of the old suite.
 
-## Today
+Today: the Build workflow (`.github/workflows/build.yml`) runs only on dispatch. It builds release binaries, then runs `--lib`, 36 integration targets and `--bin manyhands-cli` in one debug `cargo test` step, then lints and tests the desktop. Its Rust is unpinned stable, while the release workflow pins 1.98.1 (`packaging/tool-versions.env`), and every recent lint failure came from a new clippy lint. The last run (2026-11-23) took 226 to 320 minutes per platform; the last green run was 2026-10-20. No job has a timeout.
 
-The Build workflow runs only on manual dispatch. Its matrix covers five targets:
-Linux x86_64 and aarch64, Windows x86_64 and aarch64, and macOS aarch64.
+Scope:
 
-Each job builds release binaries and then runs the library tests plus a fixed
-list of integration test targets in one cargo test step. On main that list names
-23 integration test targets.
+- A CI workflow on push and pull request, Linux x86_64 only (decision 5): the static gates (`cargo fmt --check`, `cargo clippy --all-targets --all-features --locked -D warnings`, `cargo check --all-features --locked`), the `scripts/check-cli-no-gpui.sh` check and `cargo test --all-features --locked --test e2e`, with caching, in under ten minutes.
+- A nightly regression workflow on main, Linux x86_64, that runs every test target (decision 6), and the Build workflow reworked to run the CI tier on all four platforms on dispatch and before a release, with no release build in front of the tests.
+- One pinned Rust toolchain shared by CI and release, and explicit job timeouts.
+- The new regime written down (decisions 1 and 7): AGENTS.md's Development, Testing Strategy, Native CI and Factory workers sections; `.github/CONTRIBUTING.md`; the published skills under `skills/` and their installed copies, and the project-only skills (`implementing-a-cycle`, `planning-a-cycle`, `working-on-a-ticket`, `review-cycle-docs`). The SSH-tier path table becomes a table from changed paths to the tests of that code.
+- vh-fdp7z's stale AGENTS.md timing line, replaced by the new text.
 
-A full run takes close to an hour on some platforms (the product owner's
-observation, 2026-10-12). When one platform fails, the working procedure is to
-narrow the matrix to that platform, fix, test the affected tests locally, push
-and rerun, then widen to all five and rerun. Each round costs a full job on that
-platform.
+Out of scope: the `e2e` target itself (Cycle 01); nextest and the SSH harness's parallel runner (Cycle 03), which changes the regression command once it lands.
 
-Wave 02 Cycle 08 and Wave 03 Cycle F2 both spent several rounds getting Windows
-green.
+Acceptance:
 
-## Proposed direction
+- The CI workflow runs green on a push of this Cycle's branch, in under ten minutes, with the timings recorded; or the gap is reported with numbers.
+- One dispatched run of the reworked Build workflow, with the owner's approval as AGENTS.md requires, and one run of the regression workflow, each with its result recorded. A failure in the old suite found there becomes a follow-on ticket (decision 6) and does not hold this Cycle.
+- AGENTS.md, CONTRIBUTING and every skill name the new regime, and no text still asks for the old fast tier or SSH path table; the skills drift test passes.
+- The static gates pass. Reviewed and closed.
 
-First step: a fixed critical subset. Add a workflow input (for example
-`scope: critical | full`) that runs the library tests plus the integration
-targets that have failed on a native platform before, on a chosen subset of
-platforms. This needs no path map to maintain. A full run stays required before
-a Cycle is closed.
-
-Possible second step: choose test targets from the changed paths.
-
-Other things worth measuring before choosing:
-
-- how the hour divides between the release build, test compilation and test
-  execution;
-- whether the release build is needed for a test run;
-- cache hits per target;
-- whether the slow SSH-harness targets can run in parallel jobs.
-
-## Open points for planning
-
-- Which targets belong in the critical subset, and who keeps the list current.
-- Whether an input to choose platforms replaces editing the matrix in a commit.
-- What must still pass on all five targets before a merge.
+Plan it with the planning-a-cycle skill against current main, once Cycle 01's plan fixes the `e2e` command.
