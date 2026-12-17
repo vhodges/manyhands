@@ -322,3 +322,13 @@ impl Remote<'_> {
         Some(String::from_utf8_lossy(blob.content()).into_owned())
     }
 }
+
+/// The IDs of a list answer's items, in order.
+pub fn listed(answer: &Value) -> Vec<String> {
+    answer["data"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no items: {answer}"))
+        .iter()
+        .map(|item| string(&item["id"]).to_owned())
+        .collect()
+}
