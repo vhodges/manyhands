@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 02 design](2026-12-17-wave-08-cycle-02-ci-and-regime-design.md), under the [Cycle document](../Cycles/wave-08-cycle-02-ci-and-regime.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
 
-Status: **draft**, revision 2, 2026-12-17. Revision 1 had two independent reviews; revision 2 applies them and the owner's decisions 8 to 14, and has not yet been re-reviewed. Nothing has been run.
+Status: **draft**, revision 3, 2026-12-17. Revision 1 had two independent reviews; revision 2 applied them and the owner's decisions 8 to 14 and had a scoped re-review; revision 3 applies that re-review's findings and has not been independently reviewed. Nothing has been run.
 
 ## Global Constraints
 
@@ -52,7 +52,7 @@ Status: **draft**, revision 2, 2026-12-17. Revision 1 had two independent review
 | `.github/workflows/ci.yml` | 2 |
 | `.github/workflows/regression.yml` | 3 |
 | `.github/workflows/build.yml` | 4 |
-| `AGENTS.md` | 1 (one static-gate line), 5a |
+| `AGENTS.md` | 1 (two static-gate lines), 5a |
 | `.github/CONTRIBUTING.md`, `README.md`, `packaging/README.md`, `.agents/skills/{implementing-a-cycle,planning-a-cycle,review-cycle-docs,working-on-a-ticket}/` | 5b |
 | `skills/…` and its installed copy | 5c, only for design Part G's corrections |
 | the execution ledger | every task |
@@ -62,7 +62,7 @@ Status: **draft**, revision 2, 2026-12-17. Revision 1 had two independent review
 - [ ] `git fetch origin`; in the worktree, `git merge origin/main` (it brings Cycle 01). Record the base SHA in the ledger.
 - [ ] Read vh-4nrmr's comments: whether its serial fallback was taken; its measurements; each record step's answer. List the design Part G corrections that follow.
 - [ ] Check the design's Baseline Facts against the merged tree (F-1's and F-10's lines especially) and Cycle 01's `e2e` command. A changed citation that changes the design is a question for the owner.
-- [ ] A local estimate of the warm CI jobs (decision 12): with dependencies built, `devenv shell -- cargo clean -p manyhands`, then time `devenv shell -- cargo clippy --all-targets --all-features --locked -j4 -- -D warnings`; `cargo clean -p manyhands` again, then time `devenv shell -- cargo test --locked --test e2e -j4`. `-j4` stands for the runner's four cores. Record both in the ledger.
+- [ ] A local estimate of the warm CI jobs (decision 12): with dependencies built, `devenv shell -- cargo clean -p manyhands`, then time `devenv shell -- cargo clippy --all-targets --all-features --locked -j4 -- -D warnings`; run `devenv shell -- cargo test --locked --test e2e --no-run` (untimed, so the no-feature dependencies are built), `cargo clean -p manyhands` again, then time `devenv shell -- cargo test --locked --test e2e -j4`. `-j4` stands for the runner's four cores. Record both in the ledger.
 - [ ] Save the ticket's status `in_progress`; comment the baseline and the estimate.
 
 ### Task 1: The Toolchain Check (design Part D; K-4)
@@ -87,7 +87,7 @@ Status: **draft**, revision 2, 2026-12-17. Revision 1 had two independent review
 
 ### Task 4: The Build Workflow (design Part C; K-3, K-8)
 
-- [ ] Rework `.github/workflows/build.yml` as design Part C: the two inputs, the `matrix` job and its output shape, timeouts, `setup-python`, the pinned toolchain and check, the cache key with `save-if: false`, the sandbox variable, the CI and regression suites with their step conditions; remove the release build, its check, and the two old test steps. Keep every platform step of F-1.
+- [ ] Rework `.github/workflows/build.yml` as design Part C: the two inputs, the `matrix` job and its output shape, timeouts, `setup-python`, the checkout without persisted credentials, the pinned toolchain and check, no cache step, the sandbox variable, the CI and regression suites with their step conditions; remove the release build, its check, and the two old test steps. Keep every platform step of F-1.
 - [ ] `actionlint` it. Commit `ci: dispatch Build with a suite and platforms`; publish.
 
 ### Task 5a: AGENTS.md And The Area Table (design Parts E, F; K-6, K-7, K-9)
@@ -100,7 +100,7 @@ Status: **draft**, revision 2, 2026-12-17. Revision 1 had two independent review
 
 - [ ] `.github/CONTRIBUTING.md`, `README.md` and `packaging/README.md:344`: design Part F.
 - [ ] The project-only skills, at design F-10's lines: design Part F.
-- [ ] `grep -rn -e "fast tier" -e "SSH tier" -e "SSH-tier" -e "local test gate" -e "after merge" -e "native CI" -e "Development table" -e "1 h 36" -e "local Devenv gates" AGENTS.md .github README.md packaging/README.md .agents/skills skills` finds no rule of the old regime (a dated decision quoted as history may stay, marked so).
+- [ ] `grep -rni -e "fast tier" -e "SSH tier" -e "SSH-tier" -e "local test gate" -e "after merge" -e "native CI" -e "Development table" -e "1 h 36" -e "local Devenv gates" -e "test list" AGENTS.md .github README.md packaging/README.md .agents/skills skills` finds no rule of the old regime (a dated decision quoted as history may stay, marked so).
 - [ ] Commit `docs: the new test regime in the skills and contributor guides`; publish; comment.
 
 ### Task 5c: Published Skills From Cycle 01's Findings (design Part G; K-8)
@@ -118,12 +118,12 @@ Status: **draft**, revision 2, 2026-12-17. Revision 1 had two independent review
 ### Task 7: Review-Ready, Review And Close
 
 - [ ] Merge `origin/main` if it moved; `git merge-tree --write-tree HEAD origin/main` clean.
-- [ ] Locally: the static gates (with the toolchain and no-GPUI checks), `devenv shell -- cargo test --locked --test e2e`, and the skills area's own tests (`--lib skills` and `--test cli skills::`, as Part E's row, plus the drift test if Task 5c changed a skill).
+- [ ] Locally: the static gates (with the toolchain and no-GPUI checks), `devenv shell -- cargo test --locked --test e2e`, and the skills area's own tests (`--lib skills::` and `--test cli skills::`, as Part E's row, plus the drift test if Task 5c changed a skill).
 - [ ] The latest CI run covering the last change CI does not ignore is green (decision 8, design R-1).
 - [ ] Save status `review`; the review-ready comment: K-1 to K-9 with their evidence (the Cycle document's acceptance table), the run links, the times, the follow-on tickets, what is left for after the close.
 - [ ] An independent review of the diff against the three documents (a fresh reviewer with the design and the diff); fix its findings in a wave and re-review the fixes.
 - [ ] After the owner's approval: status `done`; comment on vh-fdp7z (K-9); prepare `ticket close`, show the owner the preview, and confirm on their OK.
-- [ ] After the close: record main's second CI run's times (the warm number, K-5) and, once dispatched with the owner's approval or run nightly, the first Regression run on main (K-2) in comments on this ticket; apply decision 12 if the warm run is over ten minutes, in a follow-on ticket; tick Cycle 02's boxes in the Wave 08 document.
+- [ ] After the close: record main's second CI run's times (the warm number, K-5) and, once dispatched with the owner's approval or run nightly, the first Regression run on main (K-2) in comments on this ticket; if the warm run is over ten minutes, propose the follow-on ticket of K-5; tick Cycle 02's boxes in the Wave 08 document as K-5 says.
 
 ## Plan Self-Review
 
