@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 03 design](2026-12-17-wave-08-cycle-03-faster-regression-design.md), under the [Cycle document](../Cycles/wave-08-cycle-03-faster-regression.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
 
-Status: **draft**, revision 2, 2026-12-17. Revision 1 had two independent reviews; revision 2 applies them and the owner's decisions 7 to 10, and has not been independently reviewed. Nothing has been run.
+Status: **draft**, revision 3, 2026-12-17. Revision 1 had two independent reviews; revision 2 applied them and the owner's decisions 7 to 10 and had a scoped re-review; revision 3 applies that re-review's findings and has not been independently reviewed. Nothing has been run.
 
 ## Global Constraints
 
@@ -82,8 +82,8 @@ Status: **draft**, revision 2, 2026-12-17. Revision 1 had two independent review
 
 - [ ] Search for existing tickets on the known flakes (`ticket list`, `ticket find`); propose to the owner the two tickets of the Cycle document's notes (or link the existing ones) and file them on the owner's go-ahead. Record their slugs.
 - [ ] Write `.config/nextest.toml` as design Part B, with the slugs in the flakes' comments.
-- [ ] Check the configuration: `devenv shell -- cargo nextest show-config test-groups --profile regression --all-features` lists the interruption group's members; `cargo nextest list --profile regression --all-features --locked -E '<each override's filter>'` lists exactly the run-alone cases of F-4 (20) and the flakes of F-7 (7). Record the lists.
-- [ ] The count check (design Part G): nextest's JSON list per binary against Task 0's SSH baseline and each libtest binary's own `--list --format terse`; record the counts and every name difference. A difference is a stop.
+- [ ] Check the configuration: `devenv shell -- cargo nextest show-config test-groups --profile regression --all-features --locked` lists the interruption group's 40 members; `devenv shell -- cargo nextest list --profile regression --all-features --locked -E '<each override's filter>'` lists exactly the run-alone cases of F-4 (26 on Linux) and the flakes of F-7 (7). Record the lists.
+- [ ] The count check (design Part G): nextest's JSON list per binary (written to a file inside `devenv shell -- sh -c '…'`, every `testcases` entry counted) against Task 0's SSH baseline plus any case main added since, and each libtest binary's own `--list --format terse`; record the counts and every name difference. A difference that is not a case main added is a stop.
 - [ ] Write `scripts/slowest-tests.py` as design Part E.
 - [ ] Commit `test: the regression profile for nextest`; publish; comment with the lists and counts.
 
@@ -91,8 +91,8 @@ Status: **draft**, revision 2, 2026-12-17. Revision 1 had two independent review
 
 - [ ] Ask the owner to stop the factory for the measurement window (decision 10), and confirm nothing else is building or testing.
 - [ ] Build, timed: `devenv shell -- cargo nextest run --profile regression --all-features --locked --no-run`.
-- [ ] The eleven SSH targets, first at 16 threads (decision 9; Long runs): `devenv shell -- cargo nextest run --profile regression --all-features --locked --no-fail-fast --test-threads 16 -E 'binary_id(manyhands::ssh_fixture) | binary_id(manyhands::cli_remote) | binary_id(manyhands::ssh_transport) | binary_id(manyhands::remote_observation) | binary_id(manyhands::remote_synchronization) | binary_id(manyhands::remote_merge_recovery) | binary_id(manyhands::mutation_remote) | binary_id(manyhands::comment_publication) | binary_id(manyhands::remote_polling) | binary_id(manyhands::document_promotion) | binary_id(manyhands::ticket_closure)'`. Record nextest's reported run time and the peak memory seen.
-- [ ] If memory stayed comfortable (design Part G), the same run without `--test-threads`. The gate (25 minutes or less) is judged on the better run.
+- [ ] The eleven SSH targets, first at 16 threads (decision 9; Long runs): `devenv shell -- cargo nextest run --profile regression --all-features --locked --no-fail-fast --test-threads 16 -E 'binary_id(manyhands::ssh_fixture) | binary_id(manyhands::cli_remote) | binary_id(manyhands::ssh_transport) | binary_id(manyhands::remote_observation) | binary_id(manyhands::remote_synchronization) | binary_id(manyhands::remote_merge_recovery) | binary_id(manyhands::mutation_remote) | binary_id(manyhands::comment_publication) | binary_id(manyhands::remote_polling) | binary_id(manyhands::document_promotion) | binary_id(manyhands::ticket_closure)'`. Record nextest's reported run time and the memory seen (`free -g`, `vmstat`), and copy the JUnit file aside.
+- [ ] If memory stayed comfortable (design Part G: swap use did not grow, more than 20 GB available throughout), the same run without `--test-threads`, its JUnit file copied aside too. The gate (25 minutes or less) is judged on the better run.
 - [ ] If over 25 minutes on both: run `scripts/slowest-tests.py` on the JUnit file for what dominates; apply design U-1's remedies in order, or stop and ask the owner. Record every run.
 - [ ] The whole local regression suite, at the thread count that passed: the nextest command without `-E`, then `devenv shell -- cargo test --doc --all-features --locked`. Record both times, with the build time, against F-9.
 - [ ] Tell the owner the factory may restart. Paste `scripts/slowest-tests.py target/nextest/regression/junit.xml 40` into the ledger. Comment: the conditions, the times against the gate, the dominating tests.
