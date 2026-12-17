@@ -5,6 +5,10 @@ pub use manyhands::{repository, runtime};
 mod driver;
 #[path = "e2e/golden_path.rs"]
 mod golden_path;
+#[path = "e2e/new_repository.rs"]
+mod new_repository;
+#[path = "e2e/offline.rs"]
+mod offline;
 #[path = "support/ssh_harness.rs"]
 mod ssh_harness;
 #[path = "support/ssh_privacy.rs"]
