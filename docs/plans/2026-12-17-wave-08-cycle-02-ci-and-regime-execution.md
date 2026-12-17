@@ -28,6 +28,12 @@ In the ticket's worktree, its own cold `target/`, Devenv's Rust (`rustc 1.98.1 (
 
 Estimate: each warm job spends about one to two minutes on the crate here, so a warm CI run is expected well under ten minutes, with the margin depending on the runner's speed and the setup steps. Task 2's cold run and main's second run after the close give the real numbers (K-5).
 
+### Task 1: the toolchain check (K-4)
+
+- `scripts/check-toolchain.sh` as design Part D, mode 755; `packaging/tool-versions.env` gains "Devenv's Rust must match; scripts/check-toolchain.sh checks it." (`scripts/release/workflow.py`, `notices.py` and `packaging/nix/package.nix` all skip `#` lines; `workflow.py tools` still writes `rust=1.98.1`, `cargo-about=0.9.3`).
+- `devenv shell -- sh scripts/check-toolchain.sh`: exit 0. With `RUST_VERSION=0.0.0`: exit 1, "rustc 1.98.1 is not the pinned 0.0.0 (packaging/tool-versions.env)."; the file restored, its diff only the comment. A CRLF pin line reads as `1.98.1` after `tr -d '\r'`.
+- AGENTS.md's static gates gain `devenv shell -- sh scripts/check-toolchain.sh` and `devenv shell -- sh scripts/check-cli-no-gpui.sh` (the latter: exit 0). The rest of AGENTS.md waits for Task 5a.
+
 ## Corrections
 
 ## Rulings
