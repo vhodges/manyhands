@@ -53,7 +53,8 @@
      ```sh
      devenv shell -- cargo test --all-features --locked --lib --bins \
        --test canonical_foundation --test cli --test discovery_rebuild \
-       --test drafts --test journal_rejection --test key_material \
+       --test drafts --test e2e --test journal_rejection \
+       --test key_material \
        --test key_storage --test local_authoring --test mutation_bridges \
        --test mutation_confirmation --test mutation_contract \
        --test mutation_relationships --test mutation_replay \
