@@ -50,13 +50,13 @@ Filed and rewritten on 2026-12-17. Cycle 02 depends on Cycle 01, and Cycle 03 on
 
 ### Cycle 01, vh-4nrmr: Golden-path end-to-end suite
 
-- [ ] An `e2e` target whose journeys drive the CLI binary against the in-process SSH server, in parallel, with no sleeps
-- [ ] The golden path through the twelve flows, from a clone of an existing remote, the remote checked with Git
-- [ ] A new repository, shared the documented way (decision 9)
-- [ ] The edge cases of decision 2
-- [ ] Build and run time measured; the run under two minutes on the owner's machine, or the gap reported
-- [ ] vh-fcpb6 closed as superseded
-- [ ] Reviewed and closed
+- [x] An `e2e` target whose journeys drive the CLI binary against the in-process SSH server, in parallel, with no sleeps
+- [x] The golden path through the twelve flows, from a clone of an existing remote, the remote checked with Git
+- [x] A new repository, shared the documented way (decision 9)
+- [x] The edge cases of decision 2
+- [x] Build and run time measured; the run under two minutes on the owner's machine, or the gap reported (about 9 s; 22 s from a library change to the result)
+- [x] vh-fcpb6 closed as superseded
+- [x] Reviewed and closed (merged 2026-12-17 at `397e8372`)
 
 ### Cycle 02, vh-x0fx2: CI and the new test regime
 
