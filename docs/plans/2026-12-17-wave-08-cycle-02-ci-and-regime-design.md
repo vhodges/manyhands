@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-x0fx2 (`01M4R1K5VRSRXFM58VQCTQ9F3W`). Cycle document: [Cycle 02](../Cycles/wave-08-cycle-02-ci-and-regime.md). Plan: [Cycle 02 implementation plan](2026-12-17-wave-08-cycle-02-ci-and-regime-implementation.md).
 
-Status: **draft**, revision 3, 2026-12-17. Revision 1 had two independent reviews; revision 2 applied them and the owner's decisions 8 to 14 and had a scoped re-review; revision 3 applies that re-review's findings and has not been independently reviewed. Nothing has been run.
+Status: **approved**, 2026-12-17 (decision 15): revision 3 (Cycle document `2f6727e7`, design `94e1d5de`, plan `bf001680`), with the approval's edits in revision 4. Revision 1 had two independent reviews and revision 2 a scoped re-review; revisions 3 and 4 have not been independently reviewed. No named edit to an existing test. Execution: inline, by a session (decision 15). Implementation: authorized, 2026-12-17, to start once Cycle 01 has merged (decision 16). Nothing has been run yet.
 
 ## Intent And Approval Boundary
 
