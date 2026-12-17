@@ -5,7 +5,7 @@
 use manyhands::{
     repository::{
         DocumentFolderDto, DocumentFolderListDto, IndexState, IndexStateDto, ItemContextDto,
-        ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, ProblemDto,
+        ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, ProblemDto, TicketFieldsDto,
     },
     results::{ProblemCode, ResultCode},
 };
@@ -52,11 +52,14 @@ fn document(path: &str, id: Option<&str>) -> ItemDto {
         status: None,
         project: None,
         team: None,
+        fields: TicketFieldsDto::default(),
         closure: None,
         slug: None,
         parent: None,
         deps: Vec::new(),
         readiness: None,
+        pull_request: None,
+        merged_at: None,
         unknown_metadata: serde_json::Map::new(),
         body: None,
         source: None,

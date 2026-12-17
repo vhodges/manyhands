@@ -1,7 +1,7 @@
 use manyhands::repository::ClosureFilter;
 
 use super::{Markers, row_markers};
-use crate::desktop::model::polling::retire_loop::Held;
+use crate::desktop::model::{polling::retire_loop::Held, tickets::Lifecycle};
 
 /// R-8: only a draft known to be held is unsaved work, so an unreadable
 /// store marks no row; a closed row is marked only under All, where it
@@ -84,11 +84,12 @@ fn markers_follow_drafts_conflicts_and_closure() {
     ] {
         let (unsaved, conflict_marked, closed_marked) = wanted;
         assert_eq!(
-            row_markers(held, conflict, closed, closure),
+            row_markers(held, conflict, closed.then_some(Lifecycle::Closed), closure),
             Markers {
                 unsaved,
                 conflict: conflict_marked,
                 closed: closed_marked,
+                closing: false,
             },
             "{name}"
         );

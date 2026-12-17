@@ -1,6 +1,6 @@
 # Retiring completed contexts
 
-After another clone closes a ticket or promotes a document, this clone still holds the item's old local branch and worktree (its "context"). `context retire` removes one such context; `poll once --retire-completed` does the same for every item the poll reports `closed` or `promoted`. Both change local files and branches, so they are show-then-wait ([autonomy](../../manyhands-overview/references/autonomy.md)). Neither takes `--prepare` (`not_confirmable`), so tell the person in words which item's worktree and branch will go.
+After another clone closes a ticket or promotes a document, this clone still holds the item's old local branch and worktree (its "context"). `context retire` removes one such context; `poll once --retire-completed` does the same for every item the poll reports `closed` or `promoted`. Both change local files and branches, so they are show-then-wait ([autonomy](../../manyhands-overview/references/autonomy.md)). Neither takes `--prepare` (`not_confirmable`), so tell the person in words which item's worktree and branch will go. They act on `closed` and `promoted` only: a context the poll reports `merged` or `unheld` is ended by `context cleanup`, which has a preview ([sharing and sync](../../manyhands-sharing-and-sync/SKILL.md), "After a merge: cleanup"), and a context that an unfinished `context cleanup` holds is refused naming it.
 
 ## What is removed, and what never is
 

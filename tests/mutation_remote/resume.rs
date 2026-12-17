@@ -157,6 +157,7 @@ fn add(w: &World) -> Mutation {
         parent_id: None,
         body: COMMENT_BODY.to_owned(),
         created_by: None,
+        metadata: Default::default(),
     })
 }
 
@@ -283,6 +284,7 @@ fn c4_resume_comment_publication() -> Result<(), FixtureError> {
                 publication: PublicationEffect::Published,
                 pending_reason: None,
                 conflict: None,
+                primary_merge_conflict: None,
             }
         );
         assert!(served(w)?);
@@ -888,7 +890,15 @@ fn c4_resume_cancelled_with_work_owed() -> Result<(), FixtureError> {
     );
     assert_eq!(left.effects, Effects::not_requested());
     assert!(left.data.is_none());
-    assert_eq!(actions(&left), [RecoveryActionKind::RepoInspect]);
+    // Its abandon lets the work it owes go.
+    assert_eq!(
+        actions(&left),
+        [
+            RecoveryActionKind::RepoInspect,
+            RecoveryActionKind::OperationAbandon
+        ]
+    );
+    assert_eq!(left.recovery[1].operation_id, Some(operation.to_string()));
     assert_no_record_of(&w, LATER, &left);
     assert_eq!(phase(&w, operation)?, "cancelled");
     assert_eq!(connections(&w), opened);
@@ -942,11 +952,6 @@ fn c4_resume_fenced_comment() -> Result<(), FixtureError> {
     assert!(!served(&w)?);
     Ok(())
 }
-
-/// Has the registry refuse to complete a refresh: the index hand-off of a
-/// synchronization that published, as
-/// `a_resume_runs_the_hand_off_a_published_synchronization_owes` stages it.
-const FAIL_HAND_OFF: &str = "CREATE TRIGGER fail_handoff BEFORE UPDATE ON operation_records WHEN NEW.state='completed' AND NEW.action='refresh' BEGIN SELECT RAISE(ABORT,'fixed failure'); END";
 
 /// A comment published whose publication's index hand-off failed: `comment
 /// add` answers `discovery_pending` and offers the resume of the comment's
