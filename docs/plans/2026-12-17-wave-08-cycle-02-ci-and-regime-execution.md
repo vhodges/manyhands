@@ -152,6 +152,10 @@ Estimate: each warm job spends about one to two minutes on the crate here, so a 
   10. Minor: "never dispatch a workflow" in working-on-a-ticket could forbid AGENTS.md's one rerun of a flaky run. Now "never dispatch Build or Regression", with the rerun named as no dispatch.
   11. Minor: `tests/fixtures/editor/` and `tests/fixtures/drafts/` match no row (a gap in design Part E; "when unsure, include it" covers them). Not added: a new row would widen the table. Proposed to the owner.
 
+### Task 7: review round 2 (re-review of `9b22e585`)
+
+- Findings 1, 2, 4 and 6 to 10 resolved; 5 and 11 accepted as follow-ups for the reasons given. Three new Minor findings, all fixed: (3, partly resolved) the two big targets also run whole when a `tests/support/` file they mount changes, not only `ssh_*` (the other-support row already makes such a file's users its own targets); a ragged wrap in that paragraph, reflowed; working-on-a-ticket §1's "then return to `review_ready`" was redundant with §7, removed.
+
 ## Corrections
 
 ## Rulings

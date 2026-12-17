@@ -53,7 +53,7 @@ Read these four things:
 | PR merged but the ticket is not closed | Pause (§5). |
 | `waiting` | Look for an owner answer newer than your question. If there is one, set `implementing` and resume. If not, stop: `waiting`. |
 | `review_ready`, and the owner approved | Close the ticket (§7). |
-| `review_ready`, with new PR feedback | Set `implementing`, address it (§4–7), then return to `review_ready`. |
+| `review_ready`, with new PR feedback | Set `implementing` and address it (§4–7). |
 | `review_ready`, with nothing new | Stop: `review_ready PR #n`. |
 | `implementing` | Resume after the last checkpoint comment. |
 | anything else, e.g. `open` | Start (§2). |

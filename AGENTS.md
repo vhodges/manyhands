@@ -126,11 +126,10 @@ for the module or area the change touches.
 **`mutation_remote` and `cli_remote`**, the two big SSH-harness targets
 (about 52 and 13 minutes whole), run at review-ready only through the case
 filters below, never whole, unless their top-level file
-(`tests/mutation_remote.rs`, `tests/cli_remote.rs`) or a `tests/support/ssh_*`
-file changed. A change to one
-of their module files runs that module's case prefix. The SSH runner takes one
-filter per run, a substring of the case name, so an area with several filters
-runs each in turn:
+(`tests/mutation_remote.rs`, `tests/cli_remote.rs`) or a `tests/support/` file
+they mount changed. A change to one of their module files runs that module's
+case prefix. The SSH runner takes one filter per run, a substring of the case
+name, so an area with several filters runs each in turn:
 `devenv shell -- cargo test --all-features --locked --test mutation_remote <filter>`.
 
 | Area | `mutation_remote` filters | `cli_remote` filters |
