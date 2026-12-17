@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-necew (`01M6RAA5FF2FN3M52QS8TW409W`), branch `manyhands/ticket/01M6RAA5FF2FN3M52QS8TW409W`. Wave: [Wave 08](../Waves/wave-08-fast-feedback.md). Design: [Cycle 03 design](../plans/2026-12-17-wave-08-cycle-03-faster-regression-design.md). Plan: [Cycle 03 implementation plan](../plans/2026-12-17-wave-08-cycle-03-faster-regression-implementation.md). Predecessors: Cycle 01, vh-4nrmr (review passed 2026-12-17, not yet merged), and Cycle 02, vh-x0fx2 (approved 2026-12-17, not yet implemented).
 
-Status: **draft**, revision 2, 2026-12-17. Revision 1 (Cycle document `65a382b2`, design `d754c476`, plan `3fe5d715`) had two independent reviews; revision 2 applies them and decisions 7 to 10, and has not been independently reviewed. Nothing has been run.
+Status: **draft**, revision 3, 2026-12-17. Revision 1 (Cycle document `65a382b2`, design `d754c476`, plan `3fe5d715`) had two independent reviews; revision 2 (`ed255853`, `4aa266f1`, `7e023ff2`) applied them and decisions 7 to 10 and had a scoped re-review; revision 3 applies that re-review's findings and has not been independently reviewed. Nothing has been run.
 
 ## Purpose And Authority
 
@@ -58,7 +58,7 @@ K-1. **The SSH harness and nextest.** `tests/support/ssh_harness.rs` accepts `--
 
 K-2. **nextest in Devenv.** `devenv.nix` gains `cargo-nextest` from its nixpkgs (0.9.143 at the current lock).
 
-K-3. **`.config/nextest.toml`**, a `regression` profile: no fail-fast; a slow-test warning and a per-test hard stop; JUnit output; `nextest-version` 0.9.143; the SSH cases with tight wall-time bounds or PTY deadlines run with nothing beside them and start first; `cli_remote`'s interruption cases one at a time (decision 8); each filter clause with the lines it protects; retries (up to two) for the named known flakes only, each with its ticket (decision 3).
+K-3. **`.config/nextest.toml`**, a `regression` profile: no fail-fast; a slow-test warning and a per-test hard stop; JUnit output; `nextest-version` 0.9.143; the SSH cases with tight wall-time bounds, PTY deadlines or closed-output deadlines run with nothing beside them, and early; `cli_remote`'s interruption cases one at a time (decision 8); each filter clause with the lines it protects; retries (up to two) for the named known flakes only, each with its ticket (decision 3).
 
 K-4. **The regression suite with nextest.** The regression command becomes `cargo nextest run --profile regression --all-features --locked --no-fail-fast` followed by `cargo test --doc --all-features --locked`, in `.github/workflows/regression.yml`, Build's `regression` suite (all four platforms, with `--target`, nextest installed at the same version) and AGENTS.md. The workflows upload the JUnit file. Timeouts stay at 345 minutes until each platform has a measured GitHub time, then are set per platform.
 
@@ -66,7 +66,7 @@ K-5. **The slowest tests.** `scripts/slowest-tests.py <junit.xml> [N]` prints th
 
 K-6. **Times** (decisions 5, 9, 10), recorded in a ticket comment: with the factory stopped, after a separate build, the eleven SSH targets under the regression profile on the owner's machine in **25 minutes or less** of nextest's reported run time (from 101 minutes serial), judged on the better of a 16-thread run and, if memory allowed, a full-thread run; Windows' Build `regression` run **finishing before its timeout**, whatever its test results; the whole local regression run and the GitHub runs, before and after, reported.
 
-K-7. **No test lost.** Each SSH target's case count under nextest equals its count on the merged base before the harness change (1,535 in all), counted line by line; each libtest binary's count under nextest equals its own list's. Every name difference is listed.
+K-7. **No test lost.** Each SSH target's case count under nextest equals its count on the merged base before the harness change (Task 0's, 1,535 in all at planning), plus any case main adds since, each named, counted line by line; each libtest binary's count under nextest equals its own list's. Every name difference is listed.
 
 ## Acceptance And Exit Evidence
 
@@ -100,7 +100,7 @@ K-7. **No test lost.** Each SSH target's case count under nextest equals its cou
 - L-2. nextest runs each test in its own process: per-process setup, such as the real-sandbox start check (three scratch sandboxes), is paid per test.
 - L-3. A retried flake is still a flake; its ticket stays open until it is fixed.
 - L-4. Tests of different binaries run at the same time for the first time; shared state between them, if any, is found by the first run (design R-13).
-- L-5. The run-alone cases extend the SSH run by their serial length, about nine minutes by the old times.
+- L-5. The run-alone cases (26 on Linux) extend the SSH run by their serial length, about ten minutes by the old times.
 
 ## Open Questions
 
@@ -126,3 +126,4 @@ None.
 | Review round 1, source and feasibility, at revision 1 | 0 Blocking, 7 Important, 12 Minor | settled, except decisions 8 and 9 | One-thread groups do not shield from load (decision 8); PTY deadlines added (design F-4); GitHub timeouts kept at 345 until measured, per platform through the matrix; Build's doctests with `--target`; `--exact` failure only under nextest (R-1); a TIMEOUT a configuration finding (R-6); the count check against a pre-change baseline, counted raw (K-7). Minor: 47 interruption cases; the JUnit path; Build's step gating; `nextest-version` (Release's parser refuses a new key in `tool-versions.env`); 16 physical cores; the factory stopped; `show-config test-groups`; the flake tickets aligned; E-1's exit check; the script before its use; a binary-cache check; `cleanup_failure` as a candidate flake | the reviewer's report; `scripts/release/workflow.py:20-36` |
 | Review round 1, contract and consistency, at revision 1 | 1 Blocking, 15 Important, 10 Minor | settled, except decisions 7, 9 and 10 | Blocking: K-7 against the pre-change lists (Task 0). Important: departures 1 to 7 recorded (decision 7); the timing groups (decision 8); reasons per clause; Cycle 01's hand-off; timeouts; measurement conditions (decisions 9, 10); threads on the command line (R-7); GitHub's baseline from Cycle 02's runs; Windows' "finishes before its timeout" with a stop; the review-ready rule (design Testing); shared state between binaries (R-13); the local-run sentence dropped and the owner's OK for a retry entry; the area-table row (departure 6); the flake tickets; Build's doctest target. Minor: names aligned, `origin/main`, task order, the precondition, a grep for the old command, Review Record rows, the desktop lint step, the long-run exception, R-11's guard (E-1) | the reviewer's report |
 | Review round 1, owner questions | Timing cases, departures, threads, measuring conditions | decision | Decisions 7 to 10 | the owner's answers in chat |
+| Review round 2, scoped re-review, at revision 2 | 0 Blocking, 3 Important, 8 Minor | settled | All applied in revision 3: the run-alone list corrected (`c4_conflicts_republish_ctrl_c_at_consent` for the non-PTY case, `no_passphrase_reaches_the_transcript_the_data_or_the_home` added, all six lost-stdout cases run alone) and counted (26 on Linux); one override per binary, each with the lines it protects; the memory condition on swap growth, not swap use; E-1's case count from a static the child mode sets, distinct names, and libtest's behaviour pinned without `NEXTEST`; the priority comment; the numbers; Regression's gating; the `show-config` commands; the JSON count method; K-7's baseline as Task 0's plus main's additions; the `cli` target's PTY tests named in R-13; a JUnit copy per run | the reviewer's report |
