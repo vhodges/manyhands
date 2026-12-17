@@ -47,6 +47,11 @@ Estimate: each warm job spends about one to two minutes on the crate here, so a 
 - Against Task 0's estimate: the cold run already fits in ten minutes (5 min 33 s); the warm run, with dependencies restored, should be shorter still (the crate alone was 111 s and 60.5 s here). The warm number comes from main's second run after the close (K-5).
 - R-3 settled: the `e2e` job's short apt list was enough. U-2 settled: Build's apt list (less the sandbox packages) is enough for `clippy --all-features` on Linux.
 
+### Task 3: the regression workflow (K-2)
+
+- `.github/workflows/regression.yml` as design Part B: cron `17 5 * * *` and dispatch; read-only; no cancelling; `timeout-minutes: 345`; `MANYHANDS_REQUIRE_SANDBOX=1`; Build's full apt list and AppArmor step; the pinned tools, Rust with clippy, the toolchain check; rust-cache `regression-<rust>`, saved only on main, `cache-on-failure: true`; `cargo test --all-features --locked --no-fail-fast`, then the desktop release lint under `!cancelled()`, with Build's comment on why it is not `--all-features`. `actionlint`: no finding.
+- It cannot run before merge (F-11, departure 5): Task 6's Build `suite: regression` runs the same commands on this branch.
+
 ## Corrections
 
 ## Rulings
