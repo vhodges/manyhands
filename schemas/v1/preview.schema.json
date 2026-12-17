@@ -32,7 +32,7 @@
       "description": "The command's own fields. For repo create and repo enable: the repository's root, the primary branch, the identity that will author the initialization commit, and the short code prefix.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["root", "primary_branch", "identity", "slug_prefix"],
+      "required": ["root", "primary_branch", "identity", "slug_prefix", "publication"],
       "properties": {
         "root": {
           "type": "string"
@@ -73,6 +73,11 @@
         "slug_prefix": {
           "description": "The short code prefix the configuration will hold. Null when the request supplies none.",
           "type": ["string", "null"]
+        },
+        "publication": {
+          "description": "The publication setting the registration will have: off for repo enable --local-only, null for every other request.",
+          "type": ["string", "null"],
+          "enum": ["on", "off", null]
         }
       }
     }

@@ -305,6 +305,7 @@ impl Pair {
                 }
                 Err(FixtureError)
             }
+            DocumentPromotionPreflight::PrimaryHolds => Err(FixtureError),
         }
     }
     fn promote(&self) -> Result<DocumentPromotionOutcome, FixtureError> {
@@ -316,6 +317,10 @@ impl Pair {
             DocumentPromotionResult::Complete(outcome) => Ok(outcome),
             DocumentPromotionResult::IndexPending(_) => {
                 ssh_harness::observation(&[801]);
+                Err(FixtureError)
+            }
+            // A direct fixture never answers as a pull-request promotion.
+            DocumentPromotionResult::Branch(_) | DocumentPromotionResult::BranchIndexPending(_) => {
                 Err(FixtureError)
             }
         }
@@ -890,6 +895,8 @@ const ROW_POLICY: privacy_rows::RowPolicy<'static> = privacy_rows::RowPolicy {
     ],
     required: "document_promotions",
     exempt: &[("title", TITLE.as_bytes())],
+    // The probes hold no commit identity: no author value is accepted.
+    authors: &[],
 };
 fn scan_workflow_rows(db: &rusqlite::Connection, probes: &[Vec<u8>]) -> Result<(), FixtureError> {
     privacy_rows::scan_workflow_rows(db, probes, &ROW_POLICY)

@@ -4,6 +4,8 @@ Manyhands is a local-first, Git-backed project management and documentation
 tool. It keeps Markdown-backed tickets, managed documents, and their
 collaboration history in repositories that users already control.
 
+![The Manyhands desktop app: a repository's documents, an open PRD, the ticket list and the activity feed](brand/manyhands.png)
+
 The project provides a Rust desktop application and a headless CLI. Development
 is guided by the approved product and architecture documents linked below.
 
@@ -57,6 +59,10 @@ See the [Nix guide](packaging/nix/README.md) for tag-pinned installation, NixOS/
 Manager selection, installed licences/source disclosures, and runtime checks.
 `v0.1.6` predates the flake; remote installation needs a later published tag
 containing it. Devenv remains the development environment.
+
+## Agent skills
+
+The [`skills/`](skills/README.md) directory holds Agent Skills that teach an AI coding agent (Claude Code, Codex and similar) to use `manyhands-cli`: setting up keys and repositories, working with tickets, documents and comments, sharing, and recovery. Release archives ship it too. The [skills README](skills/README.md) lists the skills and explains how to install the whole set.
 
 ## Repository Layout
 

@@ -9,6 +9,17 @@
 - Put domain logic shared by both front ends in `src/lib.rs`. It must not
   depend on GPUI or GPUI Kit; those dependencies belong only to the desktop
   binary and desktop-only modules.
+- Published skills: `skills/` is the canonical set that releases ship;
+  `.agents/skills/` (which `.claude/skills` links to) holds the installed copy
+  that agents in this repository read, plus the project-only skills
+  (`implementing-a-cycle`, `planning-a-cycle`, `review-cycle-docs`,
+  `working-on-a-ticket`), which exist only there. Never edit a published
+  skill's installed copy. Edit it under `skills/`, then refresh the installed
+  copies and commit both:
+  `devenv shell -- cargo run --locked --bin manyhands-cli -- skills install --target agents --scope project --confirm`
+  (without `--confirm` it only shows what differs). A library unit test
+  (`skills::tests::installed_skills_of_this_repository_match_the_published_set`)
+  fails when they drift.
 - Desktop code depends directly on `gpui-kit` only. It supplies the compatible GPUI API through `gpui_kit::*`; a separate direct `gpui` dependency is forbidden.
 - Initialize GPUI Kit with `gpui_kit::init(cx)` inside `app.run` before using components, and make `Root` the first view created for each window.
 
@@ -17,12 +28,20 @@
 - Run local and agent Rust commands through Devenv: `devenv shell -- cargo <command>`.
   Existing GitHub Actions native runners may run Cargo directly for builds and
   tests (user-approved exception, 2026-10-05).
+- In the Devenv shell, `manyhands-cli` is the pinned build of this
+  repository's flake (`devenv.yaml`'s `manyhands` input) that this project's
+  factory account runs. Do not run it on this machine's own registry, which
+  an older build may not read: use a build of current main there,
+  `target/debug/manyhands-cli`, or
+  `devenv shell -- cargo run --locked --bin manyhands-cli -- …`.
 - Before submitting Rust changes, run the static gates across the whole tree:
   ```sh
   devenv shell -- cargo check --all-features --locked
   devenv shell -- cargo fmt --check
   devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warnings
   ```
+  The fast tier's sandbox tests (Wave 07 Cycle 07) need Devenv's bubblewrap, passt and iproute2 and unprivileged user namespaces; under Devenv they fail rather than skip when the sandbox cannot start.
+  They cannot start inside another bubblewrap sandbox, such as a factory worker's, even with `/dev/net/tun` (Wave 07 Cycle 08's decision 17): there run them with `MANYHANDS_REQUIRE_SANDBOX=0`, and they skip.
 - Then run the local test gate (owner decision, 2026-11-02). The full suite
   takes over two hours, and about 1 h 36 min of that is the SSH-harness
   targets, so a change runs the fast tier always and the SSH tier only where
@@ -172,19 +191,25 @@ Also:
   branch's implementation does not make C3 available on main before merge.
 - Before `ticket save` of your own Cycle ticket, commit your owned edits to its
   `ticket.md`: the CLI save checkpoints into that ticket's active worktree.
-- Comments remain canonical `.manyhands/comments/<item-id>/<comment-id>.md`
-  edits until C4's `comment add`. Close a ticket with `manyhands-cli ticket close
+- Add comments with `manyhands-cli comment add --repo
+  /home/vhodges/work/src/manyhands --id <ID> --input <file> --non-interactive
+  --json --request-id <ULID>`: it saves the comment, merges main into the ticket
+  branch if main moved, and publishes the branch. With a passphrase-protected
+  key, load the key into ssh-agent first (`ssh-add`, with `SSH_AUTH_SOCK` set in
+  the environment the agent runs in): Manyhands then signs through the agent and
+  a non-interactive run publishes. Without it the comment is saved and its
+  publication stays pending until it is resumed at the owner's terminal. Close a ticket with `manyhands-cli ticket close
   --repo /home/vhodges/work/src/manyhands --id <ID>` from the registered main
   checkout, after review approval: it records `closed_at`/`closed_by`, merges the
   ticket's branch into main, publishes main, and removes the branch and worktree,
   so it replaces the separate merge and cleanup. With a passphrase-protected key it
-  runs at the owner's terminal, since a non-interactive run answers
+  runs at the owner's terminal, or with the key loaded in ssh-agent, since
+  otherwise a non-interactive run answers
   `unlock_required` (switched 2026-11-04 after the first real close,
   `01M6KD8E25BWXQKF4REYM1DZMC`; C5 decision 9). Saving status text `closed` is not
   lifecycle closure.
 - Exception: `working-on-a-ticket` status edits and closure keep that skill's
-  own procedure until it is revised. Its loop runs in sandbox clones without
-  the main checkout's registration; C3 does not change that skill.
+  own procedure until it is revised.
 - Perform all implementation work for a Cycle in the ticket's worktree and on
   its branch. Exception (owner decision, 2026-11-02, D4 only): D4's Lanes A,
   B and C may run in local lane worktrees branched from the ticket branch and
@@ -205,6 +230,36 @@ pushed, so never rebase them: a rebase rewrites published history. Never rebase
 main onto the ticket branch either. Repeat the fetch and merge whenever main
 moves during the Cycle, and check `git merge-tree --write-tree HEAD
 origin/main` before calling the work review-ready.
+
+## Factory workers
+
+This project's factory runs agents on tickets in its queue
+(`.manyhands/factory/`, the `manyhands-factory` skill). Each runs in a sandbox
+with its own clone and data directory and no remote or key. When your prompt
+says "Factory mode":
+
+- Follow the working-on-a-ticket skill's factory mode. "Dogfooding Workflow"
+  and "Working on a ticket" above do not apply: there is no registered main
+  checkout, nothing is fetched or published, and the dispatcher closes the
+  ticket. Pass your clone as `--repo`.
+- Cargo still runs through Devenv: the factory gives workers the Nix daemon
+  (`nix_daemon = true`). Run tests as
+  `devenv shell -- env MANYHANDS_REQUIRE_SANDBOX=0 cargo test …`: no Manyhands
+  sandbox that uses the network can start inside a worker's (sandboxes
+  without network do nest), and the real-sandbox tests' shared start check
+  needs one, so all of those tests (those that begin with `sandbox_or_skip`)
+  skip there instead of failing. Name the skipped tests in your evidence. A
+  ticket that changes `src/factory/` or the CLI's factory, agent and queue
+  verbs (`src/bin/manyhands-cli/`) has those tests run outside the factory
+  before its approval: say so in the review-ready comment.
+- The checks of each role (owner decision, 2026-12-12): the implementer, at
+  review_ready, runs the static gates across the whole tree, the tests
+  relevant to its change and the SSH targets the Development table selects by
+  path; the reviewer reads the diff and the implementer's evidence and reruns
+  by exact name only what it doubts; the closer runs the static gates and
+  `git merge-tree`, and the relevant tests again only if main brought code
+  since the review. The full suite and native CI run after merge.
+- Never dispatch native CI or push.
 
 ## Linux Toolchain
 

@@ -112,10 +112,8 @@ fn reads_of_a_thousand_item_repository_are_characterized() {
     let mut closed = 0;
 
     // Two item worktrees, each with a document of its own. They are created
-    // first: the library prepares no item worktree once the ticket directory
-    // holds more than 1,024 entries, counting each ticket's directory and its
-    // file, which 800 tickets exceed. So each holds a checkout from before
-    // the items below were committed.
+    // first, so each holds a checkout from before the items below were
+    // committed.
     let committed_documents = DOCUMENTS - WORKTREE_DOCUMENTS;
     for (index, id) in documents.iter().skip(committed_documents).enumerate() {
         create_document_context(service, root, id, &format!("docs/drafts/draft-{index}.md"));

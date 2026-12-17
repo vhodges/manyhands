@@ -1,0 +1,62 @@
+{
+  "code": "ok",
+  "command": "agent check",
+  "data": {
+    "governance": {
+      "code": null,
+      "complete": true,
+      "root": "<repository>",
+      "sources": [
+        "<repository>",
+        "<hub>"
+      ],
+      "state": "conflict",
+      "unreadable": []
+    },
+    "problems": [
+      {
+        "code": "unknown_status",
+        "key": "approval",
+        "path": ".manyhands/factory/workflow.toml"
+      },
+      {
+        "code": "missing_key",
+        "key": "take",
+        "path": ".manyhands/factory/agents/one.md"
+      },
+      {
+        "code": "unexpected_path",
+        "key": null,
+        "path": ".manyhands/factory/notes.txt"
+      },
+      {
+        "code": "unmatched_url",
+        "key": "serves[0]",
+        "path": ".manyhands/factory/workflow.toml"
+      }
+    ],
+    "valid": false
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "not_requested",
+    "commit_oid": null,
+    "discovery": "not_requested",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "not_requested"
+  },
+  "message": "The request completed.",
+  "operation_id": null,
+  "outcome": "success",
+  "recovery": [],
+  "request_id": null,
+  "schema_version": 1,
+  "scope": {
+    "branch": null,
+    "item_id": null,
+    "remote": null,
+    "repository": "<repository>",
+    "worktree": null
+  }
+}
