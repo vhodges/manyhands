@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-necew (`01M6RAA5FF2FN3M52QS8TW409W`), branch `manyhands/ticket/01M6RAA5FF2FN3M52QS8TW409W`. Wave: [Wave 08](../Waves/wave-08-fast-feedback.md). Design: [Cycle 03 design](../plans/2026-12-17-wave-08-cycle-03-faster-regression-design.md). Plan: [Cycle 03 implementation plan](../plans/2026-12-17-wave-08-cycle-03-faster-regression-implementation.md). Predecessors: Cycle 01, vh-4nrmr (review passed 2026-12-17, not yet merged), and Cycle 02, vh-x0fx2 (approved 2026-12-17, not yet implemented).
 
-Status: **draft**, revision 3, 2026-12-17. Revision 1 (Cycle document `65a382b2`, design `d754c476`, plan `3fe5d715`) had two independent reviews; revision 2 (`ed255853`, `4aa266f1`, `7e023ff2`) applied them and decisions 7 to 10 and had a scoped re-review; revision 3 applies that re-review's findings and has not been independently reviewed. Nothing has been run.
+Status: **approved**, 2026-12-17 (decision 11): revision 3 (Cycle document `b17b3641`, design `832de728`, plan `2769346e`), with the approval's edits in revision 4. Revision 1 had two independent reviews and revision 2 a scoped re-review; revisions 3 and 4 have not been independently reviewed. Named edit E-1 approved. Execution: inline, by a session (decision 11). Implementation: authorized, 2026-12-17, to start once Cycle 02 has merged (decision 12). Nothing has been run yet.
 
 ## Purpose And Authority
 
@@ -93,6 +93,8 @@ K-7. **No test lost.** Each SSH target's case count under nextest equals its cou
 8. **Quiet where time matters** (2026-12-17): the SSH cases with tight wall-time bounds or PTY deadlines run with nothing beside them, started first; the interruption cases run one at a time in their group. Rejected: a one-thread group only, and finding them by running.
 9. **Threads for the local measurement** (2026-12-17): the first run at 16 test processes, from the command line, not the profile; a second at nextest's default if memory stays comfortable; the gate on the better run. Rejected: 32 from the start.
 10. **Measuring conditions** (2026-12-17): the owner stops the factory for the measurement window; the session builds first and times only the test run, recording the build separately. Rejected: measuring with the factory running.
+11. **Approved** (2026-12-17): the three documents at revision 3 and named edit E-1; execution inline, by a session.
+12. **Implementation authorized** (2026-12-17), to start once Cycle 02 (vh-x0fx2) has merged.
 
 ## Known Limits
 
@@ -127,3 +129,4 @@ None.
 | Review round 1, contract and consistency, at revision 1 | 1 Blocking, 15 Important, 10 Minor | settled, except decisions 7, 9 and 10 | Blocking: K-7 against the pre-change lists (Task 0). Important: departures 1 to 7 recorded (decision 7); the timing groups (decision 8); reasons per clause; Cycle 01's hand-off; timeouts; measurement conditions (decisions 9, 10); threads on the command line (R-7); GitHub's baseline from Cycle 02's runs; Windows' "finishes before its timeout" with a stop; the review-ready rule (design Testing); shared state between binaries (R-13); the local-run sentence dropped and the owner's OK for a retry entry; the area-table row (departure 6); the flake tickets; Build's doctest target. Minor: names aligned, `origin/main`, task order, the precondition, a grep for the old command, Review Record rows, the desktop lint step, the long-run exception, R-11's guard (E-1) | the reviewer's report |
 | Review round 1, owner questions | Timing cases, departures, threads, measuring conditions | decision | Decisions 7 to 10 | the owner's answers in chat |
 | Review round 2, scoped re-review, at revision 2 | 0 Blocking, 3 Important, 8 Minor | settled | All applied in revision 3: the run-alone list corrected (`c4_conflicts_republish_ctrl_c_at_consent` for the non-PTY case, `no_passphrase_reaches_the_transcript_the_data_or_the_home` added, all six lost-stdout cases run alone) and counted (26 on Linux); one override per binary, each with the lines it protects; the memory condition on swap growth, not swap use; E-1's case count from a static the child mode sets, distinct names, and libtest's behaviour pinned without `NEXTEST`; the priority comment; the numbers; Regression's gating; the `show-config` commands; the JSON count method; K-7's baseline as Task 0's plus main's additions; the `cli` target's PTY tests named in R-13; a JUnit copy per run | the reviewer's report |
+| Approval, 2026-12-17 | The documents, E-1, the execution method and implementation | decision | Decisions 11 and 12 | the owner's answer in chat |
