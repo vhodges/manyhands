@@ -1,0 +1,33 @@
+# Wave 08 Cycle 02 Execution Ledger
+
+Ticket: vh-x0fx2 (`01M4R1K5VRSRXFM58VQCTQ9F3W`), branch `manyhands/ticket/01M4R1K5VRSRXFM58VQCTQ9F3W`. Cycle document `01MA2P44YM7ME3PMQ8KDGCG81F`, design `01MA2P4Q7HZVAYG4YEJARAH3XW`, plan `01MA2P59D49VSTNTCFJXXYJGP3`, approved at revision 3 with the approval's edits in revision 4 (decision 15), promoted to main. This ledger is not a managed document.
+
+Execution: inline, by a session (decision 15). Implementation authorized 2026-12-17, to start once Cycle 01 had merged (decision 16).
+
+## Baseline
+
+- 2026-12-17, Task 0. Cycle 01 (vh-4nrmr, `01MA27VT2WFKFC4HW19T9J51Q1`) closed at 22:28:05Z; main `397e8372` ("Integrate closed ticket 01MA27VT2WFKFC4HW19T9J51Q1") holds `tests/e2e.rs` and `tests/e2e/`. `git merge origin/main` into the ticket branch: HEAD `fed723d5` before, `81bbd7f9` after, no conflict; `merge-base --is-ancestor 397e8372 HEAD` holds. The status save `in_progress` is `68515bf7`.
+- Cycle 01's comments (vh-4nrmr): no serial fallback (its decision 7 not taken): `e2e` is a libtest target that runs its five journeys in parallel, so it is not an SSH-harness target, though it mounts `tests/support/ssh_harness.rs`, `ssh_privacy.rs`, `ssh_remote.rs` and `tests/support/mod.rs`. Its measurements, in a factory sandbox: the target's run about 9.1 s to 9.2 s (serial 32.6 s); after `touch src/lib.rs`, build and run 21.8 s; first build of the target in a fresh clone 1 min 11 s, after the CLI's build. Its command was `cargo test --all-features --locked --test e2e`; this Cycle's is `cargo test --locked --test e2e` (departure 2).
+- Design Part G, the record steps against the published skills: J2.4 (`ok`, main `history_unknown`), J2.6 (`ok`, main `current`), J4.4 (`materialized`) and J5.4 (outcome `partial`, code `unlock_required`, exit 4, comment saved) all answered as the skills say. No published skill is wrong, so Task 5c has nothing to correct (departure 4). Two clarity points are proposed as follow-ups, not made: the comments skill's answer table (`skills/manyhands-comments/SKILL.md:96-104`) could name its first column "`outcome`, `code`", which Cycle 01's implementer misread once; and the keys skill's "A changed host key" (`skills/manyhands-keys-and-hosts/SKILL.md:146`) does not say that the stopped write finishes when its same request is sent again after `host replace`, which `tests/e2e/refusals.rs:113` shows (without `--confirm`).
+- The design's Baseline Facts at `397e8372`: F-1's line citations of `.github/workflows/build.yml` all hold (the file is unchanged since `2f36d5cc`). Since `2f36d5cc` the only change to the regime's files is Cycle 01's `--test e2e` in AGENTS.md's fast-tier list (`AGENTS.md:56`); F-10's AGENTS.md line ranges hold. `packaging/tool-versions.env` still pins `RUST_VERSION=1.98.1`.
+- Other builds: before the timing build no `cargo` or `rustc` process ran on the machine (only rust-analyzer's proc-macro servers), and the one peer session (Wave 7 Cycle 8 planning) was idle.
+- An unfinished operation of another writer is in `operation list`: a `close` of vh-fcpb6 (`01M73V523V9Y51FVSC7CRZH839`, request `01MA33CDYME01GX5ZKEK34EDNT`, host `defiant`, pid 673906, `live` false, 22:53:58Z), Cycle 01's decision 8 close. Not this session's: left alone.
+
+## Runs
+
+### Task 0: the local warm estimate (decision 12)
+
+In the ticket's worktree, its own cold `target/`, Devenv's Rust (`rustc 1.98.1 (48a229cea 2026-09-01) (built from a source tarball)`, `cargo 1.98.0`), on this 32-core machine with nothing else building. `-j4` stands for the runner's four cores; this machine's cores are faster than a hosted runner's, and the estimate leaves out the job's setup (checkout, apt, Rust, cache restore).
+
+| Step | Command | Time |
+| --- | --- | --- |
+| dependencies, cold, untimed by plan | `cargo clippy --all-targets --all-features --locked -- -D warnings` (no `-j`) | 1 min 50 s (492 checked, 202 compiled); passed |
+| lint job's crate, warm | `cargo clean -p manyhands`, then `cargo clippy --all-targets --all-features --locked -j4 -- -D warnings` | 111 s wall (only `manyhands` checked); passed |
+| e2e dependencies, untimed by plan | `cargo test --locked --test e2e --no-run` | 57 s |
+| e2e job's crate and run, warm | `cargo clean -p manyhands`, then `cargo test --locked --test e2e -j4` | 60.5 s wall: build 50.2 s, `5 passed`, finished in 10.16 s |
+
+Estimate: each warm job spends about one to two minutes on the crate here, so a warm CI run is expected well under ten minutes, with the margin depending on the runner's speed and the setup steps. Task 2's cold run and main's second run after the close give the real numbers (K-5).
+
+## Corrections
+
+## Rulings
