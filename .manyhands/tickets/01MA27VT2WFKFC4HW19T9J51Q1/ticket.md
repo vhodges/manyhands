@@ -6,7 +6,7 @@ queue: implementation
 id: 01MA27VT2WFKFC4HW19T9J51Q1
 title: 'Wave 08 Cycle 01: Golden-path end-to-end suite'
 type: cycle
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
