@@ -1,12 +1,13 @@
 ---
+slug: vh-x0fx2
+id: 01M4R1K5VRSRXFM58VQCTQ9F3W
+title: Shorten the native CI feedback loop
+type: task
+status: open
+project: manyhands
+team: core
 manyhands_managed: true
 manyhands_kind: ticket
-id: "01M4R1K5VRSRXFM58VQCTQ9F3W"
-title: "Shorten the native CI feedback loop"
-type: "task"
-status: "open"
-project: "manyhands"
-team: "core"
 ---
 
 Native CI runs take close to an hour on some platforms, and getting one platform
