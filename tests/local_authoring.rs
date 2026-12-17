@@ -1,18 +1,170 @@
 use std::fs;
 
 use git2::{Config, Repository, Signature, Time, WorktreeAddOptions};
+use manyhands::canonical::metadata::{MetadataChange, MetadataPatch};
 #[cfg(unix)]
 use manyhands::repository::OwnedPathBoundary;
 use manyhands::repository::{
-    AuthoringKind, AuthoringTarget, CommentPublicationState, CommentSubmissionOutcome,
+    AbandonOperationOutcome, AbandonOperationRequest, AbandonableOperation, AuthoringKind,
+    AuthoringTarget, CommentIndexingState, CommentPublicationState, CommentSubmissionOutcome,
     ContextIntent, ContextProvisionOutcome, DocumentDraft, EnableRepositoryOutcome,
     EnableRepositoryRequest, ExpectedPathObservation, ExternalChangeExpectation, FailurePoint,
     LocalCheckpoint, RepositoryErrorKind, RepositoryOperation, RepositoryService,
     SaveDocumentRequest, SaveOutcome, SaveTicketRequest, SubmitCommentRequest, TicketDraft,
 };
+use manyhands::repository::{
+    DocumentWriteOptions, RelationshipWrite, TicketFieldsWrite, TicketWriteOptions,
+};
+use manyhands::repository::{OperationNextAction, PendingStanding};
 
 mod support;
 use support::comment_publication::TestCommentSession;
+
+#[test]
+fn local_actions_yield_automatic_poll_without_journal_and_retry_after_acknowledgement() {
+    use manyhands::repository::{
+        OperationId, REGISTRY_FILE, RemoteOperationPriority, RemoteOperationSafePoint,
+        RemoteOperationTarget, RemoteRefPlan, RemoteReservationOutcome, RemoteSafePointOutcome,
+    };
+    for priority in [
+        RemoteOperationPriority::Poll,
+        RemoteOperationPriority::Manual,
+    ] {
+        for action in 0..3 {
+            let fixture = support::born_repository();
+            let enabled = support::enabled_repository(&fixture);
+            clean_configuration_index(&fixture);
+            // A real canonical document/context makes the comment and save
+            // requests valid independently of reservation arbitration.
+            enabled
+                .service
+                .save_document(document_request(
+                    &fixture.root,
+                    ContextIntent::Create,
+                    None,
+                    "docs/poll.md",
+                    "Poll",
+                    "initial",
+                ))
+                .unwrap();
+            let db = rusqlite::Connection::open(enabled.data_directory.path().join(REGISTRY_FILE))
+                .unwrap();
+            db.execute_batch(
+                "UPDATE remote_polling_state SET remote_name='origin',primary_branch='main'",
+            )
+            .unwrap();
+            let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+            let owner = match enabled
+                .service
+                .reserve_remote_operation_with_priority(
+                    &fixture.root,
+                    OperationId::new(),
+                    &RemoteOperationTarget::for_poll(&plan),
+                    priority,
+                )
+                .unwrap()
+            {
+                RemoteReservationOutcome::Reserved(owner) => owner,
+                other => panic!("{other:?}"),
+            };
+            let request_id = OperationId::new();
+            let rows = || {
+                db.query_row("SELECT count(*) FROM operation_records", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap()
+            };
+            let before_rows = rows();
+            let before = support::repository_and_worktree_snapshot(&fixture);
+            let attempt = || -> Result<(), RepositoryErrorKind> {
+                match action {
+                    0 => enabled
+                        .service
+                        .save_document(document_request_with_operation_id(
+                            &fixture.root,
+                            ContextIntent::Edit,
+                            Some("docs/poll.md"),
+                            "docs/poll.md",
+                            "Poll",
+                            "updated",
+                            request_id,
+                        ))
+                        .map(drop)
+                        .map_err(|error| error.kind),
+                    1 => enabled
+                        .service
+                        .prepare_context(target_with_operation_id(
+                            &fixture.root,
+                            AuthoringKind::Document,
+                            support::document_id(),
+                            ContextIntent::Edit,
+                            request_id,
+                        ))
+                        .map(drop)
+                        .map_err(|error| error.kind),
+                    _ => {
+                        let mut request = comment_request(
+                            &fixture.root,
+                            AuthoringKind::Document,
+                            support::document_id(),
+                            ContextIntent::Edit,
+                            support::root_comment_id(),
+                            None,
+                            "comment",
+                        );
+                        request.target.operation_id = request_id;
+                        enabled
+                            .service
+                            .submit_comment_with_test_session(request)
+                            .map(drop)
+                            .map_err(|error| error.kind)
+                    }
+                }
+            };
+            assert_eq!(
+                attempt().unwrap_err(),
+                if priority == RemoteOperationPriority::Poll {
+                    RepositoryErrorKind::RepositoryBusy
+                } else {
+                    RepositoryErrorKind::RecoveryRequired
+                }
+            );
+            assert_eq!(rows(), before_rows);
+            assert!(support::repository_and_worktree_snapshot(&fixture) == before);
+            assert_eq!(
+                enabled
+                    .service
+                    .active_remote_operation(&fixture.root)
+                    .unwrap()
+                    .unwrap()
+                    .yield_requested(),
+                priority == RemoteOperationPriority::Poll
+            );
+            if priority == RemoteOperationPriority::Manual {
+                enabled
+                    .service
+                    .cancel_remote_operation(&fixture.root, owner.operation_id())
+                    .unwrap();
+            }
+            assert_eq!(
+                enabled
+                    .service
+                    .remote_safe_point(
+                        &fixture.root,
+                        &owner,
+                        RemoteOperationSafePoint::BeforeTransport
+                    )
+                    .unwrap(),
+                if priority == RemoteOperationPriority::Poll {
+                    RemoteSafePointOutcome::Interrupted
+                } else {
+                    RemoteSafePointOutcome::Cancelled
+                }
+            );
+            attempt().unwrap();
+        }
+    }
+}
 
 #[cfg(unix)]
 static OWNED_PATH_HOOK_TEST_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> =
@@ -985,15 +1137,40 @@ fn context_rejects_a_real_symlinked_worktree_base_with_existing_leaf_without_mut
     assert_eq!(error.kind, RepositoryErrorKind::MismatchedAuthoringContext);
 }
 
+/// Creates `entries` empty folders under `parent`, named `{prefix}-{n}`.
+fn create_entry_folders(parent: &std::path::Path, prefix: &str, entries: usize) {
+    for entry in 0..entries {
+        fs::create_dir_all(parent.join(format!("{prefix}-{entry}"))).unwrap();
+    }
+}
+
+/// 1,025 entries were once past the traversal's entry limit; they are not
+/// now, and a context is prepared.
+fn assert_context_prepared_with_entry_folders(subdirectory: &str, prefix: &str) {
+    let fixture = support::born_repository();
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+    create_entry_folders(&fixture.root.join(subdirectory), prefix, 1_025);
+
+    let result = enabled.service.prepare_context(target(
+        &fixture.root,
+        AuthoringKind::Document,
+        support::document_id(),
+        ContextIntent::Create,
+    ));
+
+    assert!(result.is_ok(), "{:?}", result.err());
+}
+
 #[test]
 fn context_rejects_ticket_directories_exceeding_the_traversal_entry_limit_without_mutation() {
+    assert_context_prepared_with_entry_folders(".manyhands/tickets", "ticket");
     let fixture = support::born_repository();
     let enabled = support::enabled_repository(&fixture);
     clean_configuration_index(&fixture);
     let tickets = fixture.root.join(".manyhands/tickets");
-    for entry in 0..1025 {
-        fs::create_dir_all(tickets.join(format!("ticket-{entry}"))).unwrap();
-    }
+    // 100,000 is the limit (MAX_MANAGED_DIRECTORY_ENTRIES).
+    create_entry_folders(&tickets, "ticket", 100_001);
     let sentinel = tickets.join("ticket-0/sentinel");
     fs::write(&sentinel, "sentinel\n").unwrap();
     let before = context_state(&fixture, &enabled.service, Some(&sentinel));
@@ -1032,13 +1209,13 @@ fn context_rejects_ticket_directories_exceeding_the_traversal_depth_without_muta
 
 #[test]
 fn context_rejects_comment_directories_exceeding_the_traversal_entry_limit_without_mutation() {
+    assert_context_prepared_with_entry_folders(".manyhands/comments", "item");
     let fixture = support::born_repository();
     let enabled = support::enabled_repository(&fixture);
     clean_configuration_index(&fixture);
     let comments = fixture.root.join(".manyhands/comments");
-    for entry in 0..1025 {
-        fs::create_dir_all(comments.join(format!("item-{entry}"))).unwrap();
-    }
+    // 100,000 is the limit (MAX_MANAGED_DIRECTORY_ENTRIES).
+    create_entry_folders(&comments, "item", 100_001);
     let sentinel = comments.join("item-0/sentinel");
     fs::write(&sentinel, "sentinel\n").unwrap();
     let before = context_state(&fixture, &enabled.service, Some(&sentinel));
@@ -2057,7 +2234,10 @@ fn document_exact_create_retry_checkpoints_once_then_is_a_no_op() {
         support::head_commit(&Repository::open(&context.worktree).unwrap()),
         Some(first)
     );
-    assert_eq!(registry_refresh_required(&enabled.service), 1);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        1
+    );
 }
 
 #[test]
@@ -2450,7 +2630,10 @@ fn document_completed_move_retry_retries_only_registry_invalidation() {
             ..
         } if pending == commit_oid
     ));
-    assert_eq!(registry_refresh_required(&enabled.service), 0);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        0
+    );
     assert_eq!(
         support::head_commit(&Repository::open(&context.worktree).unwrap()),
         Some(commit_oid)
@@ -2466,7 +2649,10 @@ fn document_completed_move_retry_retries_only_registry_invalidation() {
             ..
         }
     ));
-    assert_eq!(registry_refresh_required(&enabled.service), 1);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        1
+    );
     assert_eq!(
         support::head_commit(&Repository::open(&context.worktree).unwrap()),
         Some(commit_oid)
@@ -2843,7 +3029,10 @@ fn document_noop_registry_failure_returns_pending_then_invalidates_without_commi
     assert!(
         matches!(outcome, SaveOutcome::Saved { checkpoint: LocalCheckpoint::Checkpointed { commit_oid } , .. } if commit_oid == oid)
     );
-    assert_eq!(registry_refresh_required(&enabled.service), 0);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        0
+    );
     assert_eq!(
         support::head_commit(&Repository::open(&context.worktree).unwrap()),
         Some(oid)
@@ -2856,7 +3045,10 @@ fn document_noop_registry_failure_returns_pending_then_invalidates_without_commi
             ..
         }
     ));
-    assert_eq!(registry_refresh_required(&enabled.service), 1);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        1
+    );
     assert_eq!(
         support::head_commit(&Repository::open(context.worktree).unwrap()),
         Some(oid)
@@ -3068,6 +3260,8 @@ fn recovery_document_registry_failure_returns_refresh_pending_and_retry_does_not
     assert_eq!(checkpoint_retry, checkpoint_failure);
     assert_retry_only_updates_registry_state(&failure_state, &retry_state);
     assert_registry_refresh_is_the_only_row_change(
+        &enabled.service,
+        &context,
         &failure_state.registry_rows,
         &retry_state.registry_rows,
     );
@@ -3815,23 +4009,366 @@ fn ticket_edit_preserves_unknown_closure_and_exact_body() {
     );
     let enabled = support::enabled_repository(&fixture);
     clean_configuration_index(&fixture);
+    let branches = fixture
+        .repository
+        .branches(None)
+        .unwrap()
+        .map(|branch| {
+            let (branch, _) = branch.unwrap();
+            (
+                branch.name().unwrap().unwrap().to_owned(),
+                branch.get().target(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let worktrees = registered_worktrees(&fixture.repository);
 
-    let (context, _) = saved_checkpoint(
+    // A closed ticket is not edited (C5): the save is refused, and its
+    // closure fields, unknown key and exact body stay as they are.
+    let error = ticket_error(enabled.service.save_ticket(ticket_request(
+        &fixture.root,
+        ContextIntent::Edit,
+        "Edited",
+        "Exact body\n",
+    )));
+    assert_eq!(error.kind, RepositoryErrorKind::TicketClosed);
+    let kept = fs::read_to_string(fixture.root.join(ticket_relative_path())).unwrap();
+    assert_eq!(kept, source);
+    assert!(kept.contains("future_key: retained"));
+    assert!(kept.contains("closed_at: 2026-10-02T12:34:56Z"));
+    assert!(kept.contains("closed_by: Manyhands Test <manyhands-test@example.invalid>"));
+    assert!(kept.ends_with("Exact body\n"));
+    // Nothing is provisioned.
+    assert_eq!(
+        fixture
+            .repository
+            .branches(None)
+            .unwrap()
+            .map(|branch| {
+                let (branch, _) = branch.unwrap();
+                (
+                    branch.name().unwrap().unwrap().to_owned(),
+                    branch.get().target(),
+                )
+            })
+            .collect::<Vec<_>>(),
+        branches
+    );
+    assert_eq!(registered_worktrees(&fixture.repository), worktrees);
+    assert!(
+        !fixture
+            .root
+            .join(".manyhands/worktrees")
+            .join(support::ticket_id().to_string())
+            .exists()
+    );
+}
+
+/// A metadata change that sets `key` to `value`.
+fn metadata_set(key: &str, value: serde_json::Value) -> (String, MetadataChange) {
+    (key.to_owned(), MetadataChange::Set(value))
+}
+
+/// The ticket fixture with `extra` front matter lines before its known keys.
+fn ticket_with_front_matter(extra: &str) -> String {
+    support::ticket_source().replacen("---\n", &format!("---\n{extra}"), 1)
+}
+
+#[test]
+fn ticket_metadata_patch_sets_changes_and_removes_keys_in_place() {
+    let fixture = support::born_repository();
+    let mut source = ticket_with_front_matter("wave: 1\nx: gone\ncycle: c3\n");
+    source.push_str("Exact body\n");
+    commit_source(
+        &fixture,
+        &ticket_relative_path().display().to_string(),
+        &source,
+    );
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid) = saved_checkpoint(
         enabled
             .service
-            .save_ticket(ticket_request(
-                &fixture.root,
-                ContextIntent::Edit,
-                "Edited",
-                "Exact body\n",
-            ))
+            .save_ticket_with(
+                {
+                    let mut request = ticket_request(
+                        &fixture.root,
+                        ContextIntent::Edit,
+                        "Fixture ticket",
+                        "Exact body\n",
+                    );
+                    request.draft.ticket_type = "task".to_owned();
+                    request.draft.project = None;
+                    request.draft.team = None;
+                    request
+                },
+                TicketWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![
+                            metadata_set("wave", serde_json::json!(2)),
+                            ("x".to_owned(), MetadataChange::Remove),
+                            metadata_set("component", serde_json::json!("parser")),
+                        ],
+                    },
+                    ..Default::default()
+                },
+            )
             .unwrap(),
     );
-    let edited = fs::read_to_string(ticket_path(&context)).unwrap();
-    assert!(edited.contains("future_key: retained"));
-    assert!(edited.contains("closed_at: 2026-10-02T12:34:56Z"));
-    assert!(edited.contains("closed_by: Manyhands Test <manyhands-test@example.invalid>"));
-    assert!(edited.ends_with("Exact body\n"));
+
+    let expected = "---\nwave: 2\ncycle: c3\ncomponent: parser\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAW\ntitle: Fixture ticket\ntype: task\nstatus: open\nmanyhands_managed: true\nmanyhands_kind: ticket\n---\nExact body\n";
+    assert_eq!(fs::read_to_string(ticket_path(&context)).unwrap(), expected);
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, ticket_relative_path()),
+        Some(expected.as_bytes().to_vec())
+    );
+}
+
+#[test]
+fn ticket_fields_keep_their_place_and_new_ones_follow() {
+    // A save of the fixture ticket, whose file has the `extra` front matter
+    // lines, that writes `options`; the file as it is saved.
+    let save_from = |extra: &str, options: TicketWriteOptions| {
+        let fixture = support::born_repository();
+        let mut source = ticket_with_front_matter(extra);
+        source.push_str("Exact body\n");
+        commit_source(
+            &fixture,
+            &ticket_relative_path().display().to_string(),
+            &source,
+        );
+        let enabled = support::enabled_repository(&fixture);
+        clean_configuration_index(&fixture);
+        let (context, _) = saved_checkpoint(
+            enabled
+                .service
+                .save_ticket_with(
+                    {
+                        let mut request = ticket_request(
+                            &fixture.root,
+                            ContextIntent::Edit,
+                            "Fixture ticket",
+                            "Exact body\n",
+                        );
+                        request.draft.ticket_type = "task".to_owned();
+                        request.draft.project = None;
+                        request.draft.team = None;
+                        request
+                    },
+                    options,
+                )
+                .unwrap(),
+        );
+        fs::read_to_string(ticket_path(&context)).unwrap()
+    };
+    // The same, for the file that has `wave`, `priority` and `cycle`, and a
+    // request that writes only `fields`.
+    let save = |fields: TicketFieldsWrite| {
+        save_from(
+            "wave: '07'\npriority: 3\ncycle: '01'\n",
+            TicketWriteOptions {
+                fields,
+                ..Default::default()
+            },
+        )
+    };
+    let tail = "id: 01ARZ3NDEKTSV4RRFFQ69G5FAW\ntitle: Fixture ticket\ntype: task\nstatus: open\nmanyhands_managed: true\nmanyhands_kind: ticket\n---\nExact body\n";
+
+    // `priority` keeps its place, `queue` follows `cycle`, and a field that
+    // is not written stays out.
+    assert_eq!(
+        save(TicketFieldsWrite {
+            queue: RelationshipWrite::Set("implementation".to_owned()),
+            priority: RelationshipWrite::Set(1),
+            assignee: RelationshipWrite::Unchanged,
+        }),
+        format!("---\nwave: '07'\npriority: 1\ncycle: '01'\nqueue: implementation\n{tail}")
+    );
+    // A clear removes the line and leaves the rest.
+    assert_eq!(
+        save(TicketFieldsWrite {
+            priority: RelationshipWrite::Clear,
+            ..Default::default()
+        }),
+        format!("---\nwave: '07'\ncycle: '01'\n{tail}")
+    );
+    // Queue, priority and assignee follow one another, in that order.
+    assert_eq!(
+        save(TicketFieldsWrite {
+            queue: RelationshipWrite::Set("review".to_owned()),
+            priority: RelationshipWrite::Unchanged,
+            assignee: RelationshipWrite::Set("Ada Lovelace <ada@example.com>".to_owned()),
+        }),
+        format!(
+            "---\nwave: '07'\npriority: 3\ncycle: '01'\nqueue: review\nassignee: Ada Lovelace <ada@example.com>\n{tail}"
+        )
+    );
+    // A file with none of the three, saved setting all three and a new
+    // `metadata` key: the project-defined keys it has, then queue, priority
+    // and assignee, then the metadata key, all before Manyhands' own keys.
+    assert_eq!(
+        save_from(
+            "wave: '07'\ncycle: '01'\n",
+            TicketWriteOptions {
+                fields: TicketFieldsWrite {
+                    queue: RelationshipWrite::Set("review".to_owned()),
+                    priority: RelationshipWrite::Set(2),
+                    assignee: RelationshipWrite::Set("Ada Lovelace <ada@example.com>".to_owned()),
+                },
+                metadata: MetadataPatch {
+                    entries: vec![metadata_set("component", serde_json::json!("parser"))],
+                },
+                ..Default::default()
+            },
+        ),
+        format!(
+            "---\nwave: '07'\ncycle: '01'\nqueue: review\npriority: 2\nassignee: Ada Lovelace <ada@example.com>\ncomponent: parser\n{tail}"
+        )
+    );
+}
+
+#[test]
+fn a_metadata_value_64_deep_reads_back() {
+    let fixture = support::born_repository();
+    commit_source(
+        &fixture,
+        &ticket_relative_path().display().to_string(),
+        &support::ticket_source(),
+    );
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+    // A list nested 64 deep, counting the value itself as 1.
+    let mut deep = serde_json::json!("leaf");
+    for _ in 0..64 {
+        deep = serde_json::Value::Array(vec![deep]);
+    }
+
+    let mut request = ticket_request(&fixture.root, ContextIntent::Edit, "Fixture ticket", "");
+    request.draft.ticket_type = "task".to_owned();
+    request.draft.project = None;
+    request.draft.team = None;
+    saved_checkpoint(
+        enabled
+            .service
+            .save_ticket_with(
+                request,
+                TicketWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![metadata_set("deep", deep.clone())],
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+    );
+
+    let repo = enabled.service.resolve_repository(&fixture.root).unwrap();
+    let shown = enabled
+        .service
+        .show_item(&repo, &support::ticket_id())
+        .unwrap();
+    assert_eq!(shown.unknown_metadata.get("deep"), Some(&deep));
+    assert!(
+        shown.problems.iter().all(
+            |problem| problem.code != manyhands::results::ProblemCode::MetadataNotRepresentable
+        ),
+        "{:?}",
+        shown.problems
+    );
+}
+
+#[test]
+fn document_metadata_patch_sets_changes_and_removes_keys_in_place() {
+    let fixture = support::born_repository();
+    let mut source = support::document_source().replacen(
+        "---\n",
+        "---\ndate: 2026-01-01\nauthor: ada\nstatus: draft\n",
+        1,
+    );
+    source.push_str("Exact body\n");
+    commit_source(&fixture, "docs/edit.md", &source);
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid) = saved_checkpoint(
+        enabled
+            .service
+            .save_document_with(
+                document_request(
+                    &fixture.root,
+                    ContextIntent::Edit,
+                    Some("docs/edit.md"),
+                    "docs/edit.md",
+                    "Fixture document",
+                    "Exact body\n",
+                ),
+                DocumentWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![
+                            metadata_set("status", serde_json::json!("published")),
+                            ("author".to_owned(), MetadataChange::Remove),
+                            metadata_set("topic", serde_json::json!("api")),
+                        ],
+                    },
+                },
+            )
+            .unwrap(),
+    );
+
+    let expected = "---\ndate: 2026-01-01\nstatus: published\ntopic: api\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\ntitle: Fixture document\nmanyhands_managed: true\nmanyhands_kind: document\n---\nExact body\n";
+    assert_eq!(
+        fs::read_to_string(context.worktree.join("docs/edit.md")).unwrap(),
+        expected
+    );
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, "docs/edit.md"),
+        Some(expected.as_bytes().to_vec())
+    );
+}
+
+#[test]
+fn document_create_writes_its_metadata() {
+    let fixture = support::born_repository();
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid) = saved_checkpoint(
+        enabled
+            .service
+            .save_document_with(
+                document_request(
+                    &fixture.root,
+                    ContextIntent::Create,
+                    None,
+                    "docs/new.md",
+                    "New document",
+                    "Body\n",
+                ),
+                DocumentWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![
+                            metadata_set("status", serde_json::json!("draft")),
+                            metadata_set("tags", serde_json::json!(["a", "b"])),
+                        ],
+                    },
+                },
+            )
+            .unwrap(),
+    );
+
+    let expected = "---\nstatus: draft\ntags:\n- a\n- b\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\ntitle: New document\nmanyhands_managed: true\nmanyhands_kind: document\n---\nBody\n";
+    assert_eq!(
+        fs::read_to_string(context.worktree.join("docs/new.md")).unwrap(),
+        expected
+    );
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, "docs/new.md"),
+        Some(expected.as_bytes().to_vec())
+    );
 }
 
 #[test]
@@ -3982,7 +4519,10 @@ fn recovery_ticket_registry_failure_returns_refresh_pending_then_invalidates_wit
         &context,
         commit_oid,
     );
-    assert_eq!(registry_refresh_required(&enabled.service), 0);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        0
+    );
 
     let outcome = enabled.service.save_ticket(request()).unwrap();
     assert!(matches!(
@@ -3992,7 +4532,10 @@ fn recovery_ticket_registry_failure_returns_refresh_pending_then_invalidates_wit
             ..
         }
     ));
-    assert_eq!(registry_refresh_required(&enabled.service), 1);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        1
+    );
     assert_eq!(
         support::head_commit(&Repository::open(&context.worktree).unwrap()),
         Some(commit_oid)
@@ -4002,6 +4545,8 @@ fn recovery_ticket_registry_failure_returns_refresh_pending_then_invalidates_wit
     assert_eq!(checkpoint_retry, checkpoint_failure);
     assert_retry_only_updates_registry_state(&failure_state, &retry_state);
     assert_registry_refresh_is_the_only_row_change(
+        &enabled.service,
+        &context,
         &failure_state.registry_rows,
         &retry_state.registry_rows,
     );
@@ -4840,6 +5385,470 @@ fn recovery_comment_registry_failure_preserves_live_index_and_retries() {
     }));
 }
 
+/// Two calls under one operation ID can run at once. A comment whose
+/// first call has handed off and is indexing, with no lease held, is
+/// left to that call by a second: nothing is recorded on the row, and
+/// the second says the index is pending.
+#[test]
+fn a_comment_s_row_another_call_is_indexing_under_is_left_as_it_is() {
+    let fixture = support::born_repository();
+    commit_source(&fixture, "docs/fixture.md", &support::document_source());
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+    let context = context_from(
+        enabled
+            .service
+            .prepare_context(target(
+                &fixture.root,
+                AuthoringKind::Document,
+                support::document_id(),
+                ContextIntent::Edit,
+            ))
+            .unwrap(),
+    );
+    let operation_id = support::new_operation_id();
+    let request = || {
+        comment_request_with_operation_id(
+            comment_request(
+                &fixture.root,
+                AuthoringKind::Document,
+                support::document_id(),
+                ContextIntent::Edit,
+                support::root_comment_id(),
+                None,
+                "Body\n",
+            ),
+            operation_id,
+        )
+    };
+    let failing = support::FailOnce::at(FailurePoint::BeforeIndexTransactionCommit)
+        .open_service(enabled.data_directory.path());
+    let CommentSubmissionOutcome::Saved {
+        checkpoint: LocalCheckpoint::Checkpointed { commit_oid },
+        indexing: CommentIndexingState {
+            local_pending: true,
+            ..
+        },
+        ..
+    } = failing.submit_comment_with_test_session(request()).unwrap()
+    else {
+        panic!("the comment is committed and its hand-off is owed");
+    };
+    let owner = support::operations::LiveIndexOwner::on(
+        enabled.data_directory.path(),
+        &operation_id.to_string(),
+    );
+
+    let beside = enabled
+        .service
+        .submit_comment_with_test_session(request())
+        .unwrap();
+
+    assert!(matches!(
+        beside,
+        CommentSubmissionOutcome::Saved {
+            checkpoint: LocalCheckpoint::NoChange,
+            indexing: CommentIndexingState {
+                local_pending: true,
+                ..
+            },
+            ..
+        }
+    ));
+    owner.assert_left_alone();
+    assert_eq!(
+        support::head_commit(&Repository::open(&context.worktree).unwrap()),
+        Some(commit_oid)
+    );
+
+    // The other call died: the same operation takes the hand-off up.
+    owner.die();
+    assert!(matches!(
+        enabled
+            .service
+            .submit_comment_with_test_session(request())
+            .unwrap(),
+        CommentSubmissionOutcome::Saved {
+            checkpoint: LocalCheckpoint::NoChange,
+            indexing: CommentIndexingState {
+                local_pending: false,
+                ..
+            },
+            ..
+        }
+    ));
+    assert_eq!(owner.row().0, "completed");
+    assert_eq!(
+        support::head_commit(&Repository::open(&context.worktree).unwrap()),
+        Some(commit_oid)
+    );
+}
+
+/// A comment committed while its repository had no registration leaves a
+/// row that is `completed` and still owes its index hand-off: no
+/// synchronization is reserved until it is taken up. Every reader of the
+/// journal is told so. The operation list holds the row, an abandon finds
+/// it pending and closes it, and with it closed nothing is pending.
+#[test]
+fn a_comment_that_waits_for_its_registration_is_listed_and_can_be_abandoned() {
+    let fixture = support::born_repository();
+    commit_source(&fixture, "docs/fixture.md", &support::document_source());
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+    let operation_id = support::new_operation_id();
+    let request = || {
+        comment_request_with_operation_id(
+            comment_request(
+                &fixture.root,
+                AuthoringKind::Document,
+                support::document_id(),
+                ContextIntent::Edit,
+                support::root_comment_id(),
+                None,
+                "Body\n",
+            ),
+            operation_id,
+        )
+    };
+    enabled
+        .service
+        .remove_registration(manyhands::repository::RemoveRegistrationRequest {
+            root: fixture.root.clone(),
+            operation_id: support::operation_id(),
+        })
+        .unwrap();
+    let CommentSubmissionOutcome::Saved {
+        context,
+        checkpoint:
+            LocalCheckpoint::RefreshPending { commit_oid }
+            | LocalCheckpoint::Checkpointed { commit_oid },
+        indexing: CommentIndexingState {
+            local_pending: true,
+            ..
+        },
+        ..
+    } = enabled
+        .service
+        .submit_comment_with_test_session(request())
+        .unwrap()
+    else {
+        panic!("the comment is committed and its hand-off waits for the registration");
+    };
+    assert!(matches!(
+        enabled
+            .service
+            .enable(EnableRepositoryRequest {
+                root: fixture.root.clone(),
+                primary_branch: "main".to_owned(),
+                identity: None,
+                operation_id: support::operation_id(),
+            })
+            .unwrap(),
+        EnableRepositoryOutcome::AlreadyEnabled
+    ));
+    let waiting = PendingStanding {
+        state: "completed".to_owned(),
+        step: Some("comment_registration_pending".to_owned()),
+    };
+    let listed = || {
+        let repo = enabled.service.resolve_repository(&fixture.root).unwrap();
+        enabled
+            .service
+            .list_operations(&repo)
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|operation| operation.operation_id == Some(operation_id.to_string()))
+    };
+
+    let operation = listed().expect("a row that owes its hand-off is listed");
+    assert_eq!(operation.state, waiting.state);
+    assert_eq!(operation.completed_step, waiting.step);
+    assert_eq!(operation.next_action, Some(OperationNextAction::Resume));
+    let AbandonableOperation::Pending(remains) = enabled
+        .service
+        .abandonable_operation(&fixture.root, operation_id)
+        .unwrap()
+    else {
+        panic!("a row that owes its hand-off is pending for an abandon");
+    };
+    assert_eq!(remains.standing, waiting);
+    assert!(remains.committed);
+
+    let AbandonOperationOutcome::Abandoned(left) = enabled
+        .service
+        .abandon_operation(AbandonOperationRequest {
+            root: fixture.root.clone(),
+            operation_id,
+            expected: Some(waiting),
+        })
+        .unwrap()
+    else {
+        panic!("the row is closed");
+    };
+    assert_eq!(left, remains);
+    assert!(listed().is_none());
+    assert!(
+        enabled
+            .service
+            .recovery_inspection(&fixture.root)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        comment_error(enabled.service.submit_comment_with_test_session(request())).kind,
+        RepositoryErrorKind::OperationAbandoned
+    );
+    assert_eq!(
+        support::head_commit(&Repository::open(&context.worktree).unwrap()),
+        Some(commit_oid)
+    );
+}
+
+/// An abandoned operation's ID is spent, for a comment as for a save: its
+/// checkpoint stays where it is, and neither the submission sent again,
+/// its publication-only retry nor its cancellation takes the operation
+/// up. Each proves the checkpoint from Git before it asks the journal
+/// anything else, so each is told of the abandon where it reads the
+/// operation's binding.
+#[test]
+fn an_abandoned_comment_is_refused_by_its_replay_its_retry_and_its_cancellation() {
+    let fixture = support::born_repository();
+    commit_source(&fixture, "docs/fixture.md", &support::document_source());
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+    let context = context_from(
+        enabled
+            .service
+            .prepare_context(target(
+                &fixture.root,
+                AuthoringKind::Document,
+                support::document_id(),
+                ContextIntent::Edit,
+            ))
+            .unwrap(),
+    );
+    let operation_id = support::new_operation_id();
+    let request = || {
+        comment_request_with_operation_id(
+            comment_request(
+                &fixture.root,
+                AuthoringKind::Document,
+                support::document_id(),
+                ContextIntent::Edit,
+                support::root_comment_id(),
+                None,
+                "Body\n",
+            ),
+            operation_id,
+        )
+    };
+    let failing = support::FailOnce::at(FailurePoint::BeforeIndexTransactionCommit)
+        .open_service(enabled.data_directory.path());
+    let CommentSubmissionOutcome::Saved {
+        checkpoint: LocalCheckpoint::Checkpointed { commit_oid },
+        indexing: CommentIndexingState {
+            local_pending: true,
+            ..
+        },
+        ..
+    } = failing.submit_comment_with_test_session(request()).unwrap()
+    else {
+        panic!("the comment is committed and its hand-off is owed");
+    };
+    assert!(matches!(
+        enabled
+            .service
+            .abandon_operation(AbandonOperationRequest {
+                root: fixture.root.clone(),
+                operation_id,
+                expected: None,
+            })
+            .unwrap(),
+        AbandonOperationOutcome::Abandoned(_)
+    ));
+    let row = || -> (String, Option<String>) {
+        support::items::index(enabled.data_directory.path())
+            .query_row(
+                "SELECT state, completed_step FROM operation_records WHERE operation_ulid = ?1",
+                [operation_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    };
+    let abandoned = ("completed".to_owned(), Some("abandoned".to_owned()));
+    assert_eq!(row(), abandoned);
+
+    assert_eq!(
+        comment_error(enabled.service.submit_comment_with_test_session(request())).kind,
+        RepositoryErrorKind::OperationAbandoned
+    );
+    assert_eq!(
+        comment_error(
+            enabled
+                .service
+                .retry_comment_publication_with_test_session(&fixture.root, operation_id)
+        )
+        .kind,
+        RepositoryErrorKind::OperationAbandoned
+    );
+    assert_eq!(
+        enabled
+            .service
+            .cancel_comment_publication(&fixture.root, operation_id)
+            .err()
+            .map(|error| error.kind),
+        Some(RepositoryErrorKind::OperationAbandoned)
+    );
+
+    assert_eq!(row(), abandoned);
+    assert_eq!(
+        support::head_commit(&Repository::open(&context.worktree).unwrap()),
+        Some(commit_oid)
+    );
+}
+
+/// A replay or a retry that had read its binding and proved its
+/// checkpoint before the abandon landed asks nothing more of the parent's
+/// row: what it does next is reserve the synchronization its binding
+/// names. That reservation is where it is stopped, in the transaction that
+/// would make it, so that no remote work is begun for a submission that
+/// was abandoned. The reservation is asked for here as that call asks.
+#[test]
+fn an_abandoned_comment_s_synchronization_is_refused_its_reservation() {
+    use manyhands::repository::{RemoteOperationAction, RemoteOperationTarget, RemoteRefPlan};
+    let fixture = support::born_repository();
+    commit_source(&fixture, "docs/fixture.md", &support::document_source());
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+    let operation_id = support::new_operation_id();
+    let failing = support::FailOnce::at(FailurePoint::BeforeIndexTransactionCommit)
+        .open_service(enabled.data_directory.path());
+    let CommentSubmissionOutcome::Saved { receipt, .. } = failing
+        .submit_comment_with_test_session(comment_request_with_operation_id(
+            comment_request(
+                &fixture.root,
+                AuthoringKind::Document,
+                support::document_id(),
+                ContextIntent::Edit,
+                support::root_comment_id(),
+                None,
+                "Body\n",
+            ),
+            operation_id,
+        ))
+        .unwrap()
+    else {
+        panic!("the comment is committed and its hand-off is owed");
+    };
+    assert!(matches!(
+        enabled
+            .service
+            .abandon_operation(AbandonOperationRequest {
+                root: fixture.root.clone(),
+                operation_id,
+                expected: None,
+            })
+            .unwrap(),
+        AbandonOperationOutcome::Abandoned(_)
+    ));
+    let index = support::items::index(enabled.data_directory.path());
+    index
+        .execute_batch("UPDATE remote_polling_state SET remote_name='origin',primary_branch='main'")
+        .unwrap();
+    let remote_rows = || -> i64 {
+        index
+            .query_row("SELECT COUNT(*) FROM remote_operation_records", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    let target = RemoteOperationTarget::for_context(
+        &RemoteRefPlan::from_configuration("origin", "main").unwrap(),
+        RemoteOperationAction::SynchronizeContext,
+        AuthoringKind::Document,
+        support::document_id(),
+    )
+    .unwrap();
+
+    let refused = enabled
+        .service
+        .reserve_remote_operation(
+            &fixture.root.canonicalize().unwrap(),
+            receipt.synchronization_id,
+            &target,
+        )
+        .map(|_| ())
+        .map_err(|error| error.kind);
+
+    assert_eq!(refused, Err(RepositoryErrorKind::OperationAbandoned));
+    assert_eq!(remote_rows(), 0);
+}
+
+/// A refresh may borrow any operation's ID, and claims the pending row it
+/// is given. So a comment's row can be under a live index owner before
+/// its checkpoint: its file written, its commit not made, no receipt on
+/// its binding. The submission sent again then finds nothing to prove
+/// from Git and comes to the local half, which would record its steps on
+/// the row and commit under the owner. It is stopped first: the row is
+/// that call's, nothing is recorded on it, and nothing is committed.
+#[test]
+fn a_comment_s_row_being_indexed_before_its_checkpoint_is_left_as_it_is() {
+    let fixture = support::born_repository();
+    commit_source(&fixture, "docs/fixture.md", &support::document_source());
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+    let context = context_from(
+        enabled
+            .service
+            .prepare_context(target(
+                &fixture.root,
+                AuthoringKind::Document,
+                support::document_id(),
+                ContextIntent::Edit,
+            ))
+            .unwrap(),
+    );
+    let head = support::head_commit(&Repository::open(&context.worktree).unwrap());
+    let operation_id = support::new_operation_id();
+    let request = || {
+        comment_request_with_operation_id(
+            comment_request(
+                &fixture.root,
+                AuthoringKind::Document,
+                support::document_id(),
+                ContextIntent::Edit,
+                support::root_comment_id(),
+                None,
+                "Body\n",
+            ),
+            operation_id,
+        )
+    };
+    let failing = support::FailOnce::at(FailurePoint::BeforeCheckpointCommit)
+        .open_service(enabled.data_directory.path());
+    assert_eq!(
+        comment_error(failing.submit_comment_with_test_session(request())).kind,
+        RepositoryErrorKind::InjectedFailure
+    );
+    let owner = support::operations::LiveIndexOwner::on(
+        enabled.data_directory.path(),
+        &operation_id.to_string(),
+    );
+
+    let beside = enabled.service.submit_comment_with_test_session(request());
+
+    assert_eq!(
+        comment_error(beside).kind,
+        RepositoryErrorKind::RecoveryRequired
+    );
+    owner.assert_left_alone();
+    assert_eq!(
+        support::head_commit(&Repository::open(&context.worktree).unwrap()),
+        head
+    );
+}
+
 #[test]
 fn recovery_comment_checkpoint_failure_preserves_absent_parent_and_retries() {
     let fixture = support::born_repository();
@@ -4992,8 +6001,14 @@ fn recovery_comment_checkpoint_failure_preserves_absent_parent_and_retries() {
     assert_eq!(after_retry.registry_rows, before_checkpoint.registry_rows);
 }
 
+/// Amended 2026-10-30 by C4 (dogfooding; the owner's decision). This test
+/// was `comment_rejects_any_existing_context_problem_without_mutation`,
+/// and pinned that any nonconforming file in the context refused a
+/// comment. A problem refuses a comment only when it concerns what the
+/// comment depends on: the comment itself, its item, or its parent chain.
+/// Another item's malformed comment file concerns none of them.
 #[test]
-fn comment_rejects_any_existing_context_problem_without_mutation() {
+fn comment_is_not_refused_by_another_item_s_nonconforming_comment() {
     let fixture = support::born_repository();
     commit_source(&fixture, "docs/fixture.md", &support::document_source());
     let enabled = support::enabled_repository(&fixture);
@@ -5014,10 +6029,8 @@ fn comment_rejects_any_existing_context_problem_without_mutation() {
         .join(".manyhands/comments/01ARZ3NDEKTSV4RRFFQ69G5FAW/bad.md");
     fs::create_dir_all(malformed.parent().unwrap()).unwrap();
     fs::write(&malformed, "not canonical markdown\n").unwrap();
-    let path = comment_path(&context, &support::root_comment_id());
-    let before = rejection_state(&fixture, &enabled.service, &context, &[&path]);
 
-    let error = comment_error(
+    let (context, commit_oid, _) = saved_comment(
         enabled
             .service
             .submit_comment_with_test_session(comment_request(
@@ -5028,14 +6041,198 @@ fn comment_rejects_any_existing_context_problem_without_mutation() {
                 support::root_comment_id(),
                 None,
                 "Body\n",
-            )),
+            ))
+            .unwrap(),
     );
-    assert_eq!(error.kind, RepositoryErrorKind::MissingAuthoringTarget);
-    assert!(!path.parent().unwrap().exists());
+    assert!(comment_path(&context, &support::root_comment_id()).exists());
+    // The malformed file is left as it was, and outside the checkpoint.
     assert_eq!(
-        rejection_state(&fixture, &enabled.service, &context, &[&path]),
-        before
+        fs::read(&malformed).unwrap(),
+        b"not canonical markdown\n".to_vec()
     );
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        support::commit_tree_path(
+            &repository,
+            commit_oid,
+            ".manyhands/comments/01ARZ3NDEKTSV4RRFFQ69G5FAW/bad.md"
+        ),
+        None
+    );
+}
+
+/// Dogfooding (2026-10-30): an ordinary Markdown file under `docs/`, with
+/// no Manyhands front matter, is no problem of a comment's. Main holds
+/// such files, and `comment add` refused every comment beside them.
+#[test]
+fn comment_is_written_beside_a_plain_document_without_front_matter() {
+    let fixture = support::born_repository();
+    commit_source(
+        &fixture,
+        &ticket_relative_path().display().to_string(),
+        &support::ticket_source(),
+    );
+    let plain = "# Notes\n\nAn ordinary project document.\n";
+    commit_source(&fixture, "docs/notes.md", plain);
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid, publication) = saved_comment(
+        enabled
+            .service
+            .submit_comment_with_test_session(comment_request(
+                &fixture.root,
+                AuthoringKind::Ticket,
+                support::ticket_id(),
+                ContextIntent::Edit,
+                support::root_comment_id(),
+                None,
+                "Beside the notes\n",
+            ))
+            .unwrap(),
+    );
+    let relative = comment_relative_path(&support::ticket_id(), &support::root_comment_id());
+    let source = fs::read_to_string(comment_path(&context, &support::root_comment_id())).unwrap();
+    assert!(matches!(
+        manyhands::canonical::parse_item(&relative, &source),
+        Ok(manyhands::canonical::CanonicalItem::Comment(comment))
+            if comment.id == support::root_comment_id()
+                && comment.item_id == support::ticket_id()
+                && comment.parent_id.is_none()
+                && comment.body == "Beside the notes\n"
+    ));
+    // Checkpointed, with the plain document untouched beside it.
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        repository.find_commit(commit_oid).unwrap().message(),
+        Some("Checkpoint comment 01ARZ3NDEKTSV4RRFFQ69G5FAX")
+    );
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, &relative),
+        Some(source.into_bytes())
+    );
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, "docs/notes.md"),
+        Some(plain.as_bytes().to_vec())
+    );
+    // With no publication remote, the publication is pending: `ok`.
+    assert!(matches!(
+        publication,
+        CommentPublicationState::Pending {
+            reason: manyhands::repository::CommentPublicationPendingReason::NoPublicationRemote
+        }
+    ));
+
+    // A reply goes through the parent check beside the same file.
+    let (_, _, _) = saved_comment(
+        enabled
+            .service
+            .submit_comment_with_test_session(comment_request(
+                &fixture.root,
+                AuthoringKind::Ticket,
+                support::ticket_id(),
+                ContextIntent::Edit,
+                support::reply_id(),
+                Some(support::root_comment_id()),
+                "Reply\n",
+            ))
+            .unwrap(),
+    );
+}
+
+/// The other half of the dogfooding rule: with the same plain document
+/// beside it, a comment is still refused for a problem of its own item or
+/// its parent chain, with nothing changed.
+#[test]
+fn comment_beside_a_plain_document_is_still_refused_for_its_item_or_parent() {
+    let new_comment: manyhands::canonical::ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FAZ".parse().unwrap();
+    for case in [
+        "missing-parent",
+        "nonconforming-parent",
+        "cycle",
+        "nonconforming-item",
+    ] {
+        let fixture = support::born_repository();
+        commit_source(
+            &fixture,
+            &ticket_relative_path().display().to_string(),
+            &support::ticket_source(),
+        );
+        commit_source(&fixture, "docs/notes.md", "# Notes\n");
+        let enabled = support::enabled_repository(&fixture);
+        clean_configuration_index(&fixture);
+        let context = context_from(
+            enabled
+                .service
+                .prepare_context(target(
+                    &fixture.root,
+                    AuthoringKind::Ticket,
+                    support::ticket_id(),
+                    ContextIntent::Edit,
+                ))
+                .unwrap(),
+        );
+        // A reply of the ticket's whose own parent, the root comment, is
+        // not there.
+        let orphan = || {
+            let path = comment_path(&context, &support::reply_id());
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                &path,
+                support::reply_source().replace(
+                    &support::document_id().to_string(),
+                    &support::ticket_id().to_string(),
+                ),
+            )
+            .unwrap();
+        };
+        let (comment_id, parent) = match case {
+            "missing-parent" => (new_comment.clone(), Some(support::reply_id())),
+            "nonconforming-parent" => {
+                orphan();
+                (new_comment.clone(), Some(support::reply_id()))
+            }
+            // The orphan's missing parent is the new comment, which would
+            // close a cycle through itself. The earlier parent checks
+            // refuse it, because the orphan is already nonconforming
+            // before the new comment exists, so no cycle forms at the
+            // narrowed context check.
+            "cycle" => {
+                orphan();
+                (support::root_comment_id(), Some(support::reply_id()))
+            }
+            "nonconforming-item" => {
+                fs::write(ticket_path(&context), "# Not a ticket any more\n").unwrap();
+                (new_comment.clone(), None)
+            }
+            _ => unreachable!(),
+        };
+        let path = comment_path(&context, &comment_id);
+        let before = rejection_state(&fixture, &enabled.service, &context, &[&path]);
+        let error = comment_error(enabled.service.submit_comment_with_test_session(
+            comment_request(
+                &fixture.root,
+                AuthoringKind::Ticket,
+                support::ticket_id(),
+                ContextIntent::Edit,
+                comment_id,
+                parent,
+                "Body\n",
+            ),
+        ));
+        // The context's preparation refuses a worktree whose item is not
+        // conforming before the comment's own checks run.
+        let expected = match case {
+            "nonconforming-item" => RepositoryErrorKind::MismatchedAuthoringContext,
+            _ => RepositoryErrorKind::MissingAuthoringTarget,
+        };
+        assert_eq!(error.kind, expected, "{case}");
+        assert_eq!(
+            rejection_state(&fixture, &enabled.service, &context, &[&path]),
+            before,
+            "{case} must not mutate state"
+        );
+    }
 }
 
 #[test]
@@ -5537,7 +6734,14 @@ fn reference_state(repository: &Repository) -> Vec<(String, bool, Option<git2::O
     references
 }
 
-fn assert_registry_refresh_is_the_only_row_change(before: &[RegistryRow], after: &[RegistryRow]) {
+/// A retry's only change to the registry is the dirty mark of the context it
+/// checkpointed: the repository's own row is as it was.
+fn assert_registry_refresh_is_the_only_row_change(
+    service: &RepositoryService,
+    context: &manyhands::repository::ItemContext,
+    before: &[RegistryRow],
+    after: &[RegistryRow],
+) {
     assert_eq!(after.len(), before.len());
     for (before, after) in before.iter().zip(after) {
         assert_eq!(after.id, before.id);
@@ -5546,8 +6750,9 @@ fn assert_registry_refresh_is_the_only_row_change(before: &[RegistryRow], after:
         assert_eq!(after.accessibility, before.accessibility);
         assert_eq!(after.config_blob_oid, before.config_blob_oid);
         assert_eq!(before.refresh_required, 0);
-        assert_eq!(after.refresh_required, 1);
+        assert_eq!(after.refresh_required, 0);
     }
+    assert_eq!(registry_context_dirty(service, &context.worktree), 1);
 }
 
 fn index_entries_excluding(repository: &Repository, owned: &[&std::path::Path]) -> Vec<String> {
@@ -5897,6 +7102,8 @@ fn commit_source(fixture: &support::TestRepository, path: &str, source: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, source).unwrap();
     let mut index = fixture.repository.index().unwrap();
+    // The service writes through a separate handle and preserves index mtime.
+    index.read(true).unwrap();
     index
         .add_path(path.strip_prefix(&fixture.root).unwrap())
         .unwrap();
@@ -5926,11 +7133,14 @@ fn commit_source(fixture: &support::TestRepository, path: &str, source: &str) {
 }
 
 fn clean_configuration_index(fixture: &support::TestRepository) {
-    let mut index = fixture.repository.index().unwrap();
-    index
-        .add_path(std::path::Path::new(".manyhands/config.toml"))
-        .unwrap();
-    index.write().unwrap();
+    // Verify the enablement postcondition; do not repair it in the fixture.
+    let repository = Repository::open(&fixture.root).unwrap();
+    assert_eq!(
+        repository
+            .status_file(std::path::Path::new(".manyhands/config.toml"))
+            .unwrap(),
+        git2::Status::CURRENT,
+    );
 }
 
 #[derive(Debug, PartialEq)]
@@ -6179,6 +7389,21 @@ fn registry_rows(service: &RepositoryService) -> Vec<RegistryRow> {
                 .unwrap()
                 .map(Result::unwrap)
                 .collect()
+        })
+        .unwrap()
+}
+
+/// The dirty mark of the context whose worktree is `worktree`.
+fn registry_context_dirty(service: &RepositoryService, worktree: &std::path::Path) -> i64 {
+    service
+        .with_registry_connection_for_testing(|connection| {
+            connection
+                .query_row(
+                    "SELECT dirty FROM contexts WHERE worktree_path = ?1",
+                    [worktree.to_str().unwrap()],
+                    |row| row.get(0),
+                )
+                .unwrap()
         })
         .unwrap()
 }
@@ -7266,18 +8491,193 @@ fn context_git_failure_after_branch_creation_stays_pending_until_exact_retry() {
         RepositoryErrorKind::Git
     );
     let fresh = RepositoryService::open_at(enabled.data_directory.path()).unwrap();
+    // The pending row holds its own item: a preparation of the item under
+    // another operation ID is refused for it.
     assert_eq!(
         context_error(fresh.prepare_context(target(
             &fixture.root,
-            AuthoringKind::Ticket,
-            support::ticket_id(),
+            AuthoringKind::Document,
+            support::document_id(),
             ContextIntent::Create,
         )))
         .kind,
         RepositoryErrorKind::RecoveryRequired,
     );
+    // It holds no other item: another item's preparation goes on.
+    assert!(matches!(
+        fresh.prepare_context(target(
+            &fixture.root,
+            AuthoringKind::Ticket,
+            support::ticket_id(),
+            ContextIntent::Create,
+        )),
+        Ok(ContextProvisionOutcome::Created(_))
+    ));
+    // The exact retry finishes the row.
     assert!(matches!(
         fresh.prepare_context(request()),
         Ok(ContextProvisionOutcome::Created(_))
     ));
+    assert!(fresh.recovery_inspection(&fixture.root).unwrap().is_empty());
+}
+
+const FIXTURE_AUTHOR: &str = "Manyhands Test <manyhands-test@example.invalid>";
+
+fn written_comment(path: &std::path::Path) -> manyhands::canonical::Comment {
+    match manyhands::canonical::parse_item(
+        &comment_relative_path(&support::document_id(), &support::root_comment_id()),
+        &fs::read_to_string(path).unwrap(),
+    )
+    .unwrap()
+    {
+        manyhands::canonical::CanonicalItem::Comment(comment) => comment,
+        _ => panic!("expected a comment"),
+    }
+}
+
+#[test]
+fn comment_file_names_the_checkpoint_identity_as_created_by() {
+    let fixture = support::born_repository();
+    commit_source(&fixture, "docs/fixture.md", &support::document_source());
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid, _) = saved_comment(
+        enabled
+            .service
+            .submit_comment_with_test_session(comment_request(
+                &fixture.root,
+                AuthoringKind::Document,
+                support::document_id(),
+                ContextIntent::Edit,
+                support::root_comment_id(),
+                None,
+                "Root body\n",
+            ))
+            .unwrap(),
+    );
+
+    let path = comment_path(&context, &support::root_comment_id());
+    let source = fs::read_to_string(&path).unwrap();
+    let comment = written_comment(&path);
+    assert_eq!(comment.created_by.as_deref(), Some(FIXTURE_AUTHOR));
+    assert!(comment.unknown.is_empty());
+    let created_at = comment
+        .created_at
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    assert_eq!(
+        source,
+        format!(
+            "---\nid: {}\nitem_id: {}\ncreated_at: {created_at}\ncreated_by: {FIXTURE_AUTHOR}\nmanyhands_managed: true\nmanyhands_kind: comment\n---\nRoot body\n",
+            support::root_comment_id(),
+            support::document_id(),
+        )
+    );
+    let repository = Repository::open(&context.worktree).unwrap();
+    let commit = repository.find_commit(commit_oid).unwrap();
+    let author = commit.author();
+    assert_eq!(
+        format!("{} <{}>", author.name().unwrap(), author.email().unwrap()),
+        FIXTURE_AUTHOR
+    );
+    assert_eq!(
+        support::commit_tree_path(
+            &repository,
+            commit_oid,
+            comment_relative_path(&support::document_id(), &support::root_comment_id())
+        ),
+        Some(source.into_bytes())
+    );
+}
+
+/// Submits a comment that fails between its write and its checkpoint, then
+/// retries it, with the checkpoint identity changed first when one is given.
+fn assert_comment_retry_keeps_its_file(second_identity: Option<(&str, &str)>) {
+    let fixture = support::born_repository();
+    commit_source(&fixture, "docs/fixture.md", &support::document_source());
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+    let context = context_from(
+        enabled
+            .service
+            .prepare_context(target(
+                &fixture.root,
+                AuthoringKind::Document,
+                support::document_id(),
+                ContextIntent::Edit,
+            ))
+            .unwrap(),
+    );
+    let path = comment_path(&context, &support::root_comment_id());
+    let operation_id = support::new_operation_id();
+    let request = || {
+        comment_request_with_operation_id(
+            comment_request(
+                &fixture.root,
+                AuthoringKind::Document,
+                support::document_id(),
+                ContextIntent::Edit,
+                support::root_comment_id(),
+                None,
+                "Body\n",
+            ),
+            operation_id,
+        )
+    };
+    let failing = support::FailOnce::at(FailurePoint::BeforeCheckpointCommit)
+        .open_service(enabled.data_directory.path());
+    assert_eq!(
+        comment_error(failing.submit_comment_with_test_session(request())).kind,
+        RepositoryErrorKind::InjectedFailure
+    );
+    let written = fs::read(&path).unwrap();
+    let first = written_comment(&path);
+    assert_eq!(first.created_by.as_deref(), Some(FIXTURE_AUTHOR));
+
+    if let Some((name, email)) = second_identity {
+        let mut config = Repository::open(&context.worktree)
+            .unwrap()
+            .config()
+            .unwrap();
+        config.set_str("user.name", name).unwrap();
+        config.set_str("user.email", email).unwrap();
+    }
+
+    // Not `OccupiedItemPath`: the file is this operation's own.
+    let (_, commit_oid, _) = saved_comment(
+        enabled
+            .service
+            .submit_comment_with_test_session(request())
+            .unwrap(),
+    );
+
+    assert_eq!(fs::read(&path).unwrap(), written);
+    let retried = written_comment(&path);
+    assert_eq!(retried.created_at, first.created_at);
+    assert_eq!(retried.created_by.as_deref(), Some(FIXTURE_AUTHOR));
+    let repository = Repository::open(&context.worktree).unwrap();
+    let commit = repository.find_commit(commit_oid).unwrap();
+    let author = commit.author();
+    let (name, email) =
+        second_identity.unwrap_or(("Manyhands Test", "manyhands-test@example.invalid"));
+    assert_eq!((author.name(), author.email()), (Some(name), Some(email)));
+    assert_eq!(
+        support::commit_tree_path(
+            &repository,
+            commit_oid,
+            comment_relative_path(&support::document_id(), &support::root_comment_id())
+        ),
+        Some(written)
+    );
+}
+
+#[test]
+fn recovery_comment_retry_keeps_created_at_and_created_by() {
+    assert_comment_retry_keeps_its_file(None);
+}
+
+#[test]
+fn recovery_comment_retry_under_another_identity_keeps_the_first_as_created_by() {
+    assert_comment_retry_keeps_its_file(Some(("Second Author", "second@example.invalid")));
 }

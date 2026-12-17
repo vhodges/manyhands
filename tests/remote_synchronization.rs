@@ -4,6 +4,8 @@
 #[path = "../src/lib.rs"]
 mod production;
 pub use production::*;
+#[path = "support/remote_world.rs"]
+mod remote_world;
 #[path = "support/ssh_harness.rs"]
 mod ssh_harness;
 #[path = "support/ssh_privacy.rs"]
@@ -11,6 +13,7 @@ mod ssh_privacy;
 #[path = "support/ssh_remote.rs"]
 mod ssh_remote;
 
+use remote_world::*;
 use repository::{keys::*, transport::*, *};
 use ssh_remote::*;
 use std::{
@@ -31,6 +34,22 @@ fn main() {
     ssh_harness::run_with_output_privacy(CASES, OUTPUT_CONTROLS);
 }
 const CASES: &[ssh_harness::Case] = &[
+    ("c5_identity_configured_bracketed", || {
+        c5_identity_configured_refused(BRACKETED_NAME)
+    }),
+    ("c5_identity_configured_trimmed", || {
+        c5_identity_configured_refused(TRIMMED_NAME)
+    }),
+    (
+        "c5_identity_confirmed_unusable",
+        c5_identity_confirmed_unusable,
+    ),
+    ("c5_identity_plain_control", c5_identity_plain_control),
+    ("c5_identity_same_id_recovers", c5_identity_same_id_recovers),
+    (
+        "c5_identity_kept_replay_and_recovery",
+        c5_identity_kept_replay_and_recovery,
+    ),
     ("ignored_primary_file_collision", || {
         ignored_collision(false, IgnoredCollision::File)
     }),
@@ -115,6 +134,10 @@ const CASES: &[ssh_harness::Case] = &[
     (
         "context_first_current_fast_forward_local_ahead",
         context_first_current_fast_forward_local_ahead,
+    ),
+    (
+        "a_pushing_sync_uses_four_connections_and_a_merging_one_five",
+        a_pushing_sync_uses_four_connections_and_a_merging_one_five,
     ),
     (
         "receiver_rejection_and_exact_restart",
@@ -255,386 +278,6 @@ const CASES: &[ssh_harness::Case] = &[
         completed_refresh_index_flag_no_rescan,
     ),
 ];
-const ITEM: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
-const CONTEXT: &str = "refs/heads/manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FAW";
-const PASSWORD: &str = "sync-acceptance-passphrase-private";
-const BODY: &str = "canonical-Markdown-private-sync-sentinel";
-const HOSTILE: &str = "server-private!!"; // receive report-status packet width: 16
-struct Provider;
-impl SessionCredentialProvider for Provider {
-    fn request_passphrase(&mut self, _: &UnlockRequest) -> PassphraseResponse {
-        PassphraseResponse::Supplied(SecretPassphrase::new(PASSWORD.into()).unwrap())
-    }
-}
-fn callbacks(fixture: &SshRemoteFixture) -> git2::RemoteCallbacks<'_> {
-    let mut cb = git2::RemoteCallbacks::new();
-    cb.credentials(|_, user, _| {
-        git2::Cred::ssh_key(
-            user.unwrap_or("fixture"),
-            None,
-            fixture.client_key_path(),
-            Some(PASSWORD),
-        )
-    });
-    let public = fixture.host_public_key().to_bytes().unwrap();
-    cb.certificate_check(move |cert, _| {
-        if cert.as_hostkey().and_then(|host| host.hostkey()) == Some(public.as_slice()) {
-            Ok(git2::CertificateCheckStatus::CertificateOk)
-        } else {
-            Err(git2::Error::from_str("fixture host mismatch"))
-        }
-    });
-    cb
-}
-fn clone_owned(fixture: &SshRemoteFixture, root: &Path) -> Result<git2::Repository, FixtureError> {
-    let mut fetch = git2::FetchOptions::new();
-    fetch.remote_callbacks(callbacks(fixture));
-    let mut builder = git2::build::RepoBuilder::new();
-    builder.fetch_options(fetch);
-    fixed(builder.clone(&fixture.url(), root))
-}
-fn push_peer(
-    repo: &git2::Repository,
-    fixture: &SshRemoteFixture,
-    reference: &str,
-) -> Result<(), FixtureError> {
-    // Snapshot the receiver and cursor before sending, not after report-status.
-    // This helper supports one ordinary ref update, never a forced/multi-ref push.
-    let before = fixture.receive_updates().len();
-    let receiver = fixed(git2::Repository::open_bare(fixture.repository_path()))?;
-    let old = match receiver.refname_to_id(reference) {
-        Ok(oid) => oid,
-        Err(error) if error.code() == git2::ErrorCode::NotFound => git2::Oid::zero(),
-        Err(_) => return Err(FixtureError),
-    };
-    let new = fixed(repo.refname_to_id(reference))?;
-    if old == new {
-        // The owned receiver already has this OID. libgit2 can still send an
-        // old==new command, whose audit is not an accepted ref update. Avoid
-        // creating that late no-op record or waiting for nonexistent success.
-        return Ok(());
-    }
-    let mut remote = fixed(repo.remote_anonymous(&fixture.url()))?;
-    let mut options = git2::PushOptions::new();
-    options.remote_callbacks(callbacks(fixture));
-    fixed(remote.push(&[&format!("{reference}:{reference}")], Some(&mut options)))?;
-    fixture.fixture_push_transport_returned()?;
-    fixture.wait_for_receive_update(
-        before,
-        &ReceiveUpdate {
-            reference: reference.into(),
-            old_oid: old,
-            new_oid: new,
-            accepted: true,
-        },
-    )
-}
-fn commit(
-    repo: &git2::Repository,
-    parent: git2::Oid,
-    name: &str,
-    bytes: &[u8],
-) -> Result<git2::Oid, FixtureError> {
-    commit_with_mode(repo, parent, name, bytes, 0o100644)
-}
-fn commit_with_mode(
-    repo: &git2::Repository,
-    parent: git2::Oid,
-    name: &str,
-    bytes: &[u8],
-    mode: i32,
-) -> Result<git2::Oid, FixtureError> {
-    let parent = fixed(repo.find_commit(parent))?;
-    let mut builder = fixed(repo.treebuilder(Some(&fixed(parent.tree())?)))?;
-    fixed(builder.insert(name, fixed(repo.blob(bytes))?, mode))?;
-    let tree = fixed(repo.find_tree(fixed(builder.write())?))?;
-    let sig = fixed(git2::Signature::now("Fixture", "fixture@example.invalid"))?;
-    fixed(repo.commit(None, &sig, &sig, "owned fixture child", &tree, &[&parent]))
-}
-fn advance(
-    repo: &git2::Repository,
-    reference: &str,
-    name: &str,
-) -> Result<git2::Oid, FixtureError> {
-    let old = fixed(repo.refname_to_id(reference))?;
-    let new = commit(repo, old, name, name.as_bytes())?;
-    fixed(repo.checkout_tree(
-        &fixed(repo.find_object(new, None))?,
-        Some(git2::build::CheckoutBuilder::new().safe()),
-    ))?;
-    fixed(repo.reference(reference, new, true, "owned fixture advance"))?;
-    Ok(new)
-}
-struct World {
-    server: SshRemoteFixture,
-    service: RepositoryService,
-    root: PathBuf,
-    peer: git2::Repository,
-    directory: tempfile::TempDir,
-    probes: Vec<Vec<u8>>,
-    paths: Vec<Vec<u8>>,
-}
-impl World {
-    fn new() -> Result<Self, FixtureError> {
-        let server = SshRemoteFixture::start()?;
-        let plain = fixed(std::fs::read(server.client_key_path()))?;
-        let key = fixed(ssh_key::PrivateKey::read_openssh_file(
-            server.client_key_path(),
-        ))?;
-        let encrypted = fixed(
-            fixed(key.encrypt(&mut ssh_key::rand_core::OsRng, PASSWORD))?
-                .to_openssh(ssh_key::LineEnding::LF),
-        )?;
-        fixed(std::fs::write(
-            server.client_key_path(),
-            encrypted.as_bytes(),
-        ))?;
-        let directory = fixed(tempfile::tempdir())?;
-        let root = directory.path().join("clone-a");
-        let repo = clone_owned(&server, &root)?;
-        fixed(fixed(repo.config())?.set_str("user.name", "Fixture"))?;
-        fixed(fixed(repo.config())?.set_str("user.email", "fixture@example.invalid"))?;
-        let service = fixed(RepositoryService::open_at(&directory.path().join("data")))?;
-        fixed(service.enable(EnableRepositoryRequest {
-            root: root.clone(),
-            primary_branch: "main".into(),
-            identity: None,
-            operation_id: OperationId::new(),
-        }))?;
-        let config = root.join(".manyhands/config.toml");
-        let mut source = fixed(std::fs::read_to_string(&config))?;
-        source.push_str("publication_remote = \"origin\"\n");
-        fixed(std::fs::write(&config, source))?;
-        let mut index = fixed(repo.index())?;
-        fixed(index.add_path(Path::new(".manyhands/config.toml")))?;
-        fixed(index.write())?;
-        let tree = fixed(repo.find_tree(fixed(index.write_tree())?))?;
-        let parent = fixed(fixed(repo.head())?.peel_to_commit())?;
-        let sig = fixed(git2::Signature::now("Fixture", "fixture@example.invalid"))?;
-        fixed(repo.commit(
-            Some("HEAD"),
-            &sig,
-            &sig,
-            "owned configuration",
-            &tree,
-            &[&parent],
-        ))?;
-        push_peer(&repo, &server, "refs/heads/main")?;
-        let peer = clone_owned(&server, &directory.path().join("clone-b"))?;
-        let RegisterSharedKeyOutcome::Registered(key) =
-            fixed(service.register_shared_key(RegisterSharedKeyRequest {
-                label: "acceptance-selected".into(),
-                ownership: SharedKeyOwnership::Imported,
-                private_key_path: server.client_key_path().into(),
-                public_key_path: None,
-            }))?
-        else {
-            return Err(FixtureError);
-        };
-        fixed(service.select_shared_key(key.id))?;
-        let private_fragments = plain
-            .split(|byte| *byte == b'\n')
-            .filter(|line| line.len() > 40)
-            .map(<[u8]>::to_vec)
-            .collect::<Vec<_>>();
-        let mut probes = vec![
-            plain,
-            encrypted.as_bytes().to_vec(),
-            PASSWORD.as_bytes().to_vec(),
-            server.url().into_bytes(),
-            HOSTILE.as_bytes().to_vec(),
-            BODY.as_bytes().to_vec(),
-        ];
-        probes.extend(private_fragments);
-        ssh_privacy::save(&probes)?;
-        let world = Self {
-            server,
-            service,
-            root,
-            peer,
-            directory,
-            probes,
-            paths: Vec::new(),
-        };
-        world.privacy()?;
-        Ok(world)
-    }
-    fn data(&self) -> PathBuf {
-        self.directory.path().join("data")
-    }
-    fn db(&self) -> Result<rusqlite::Connection, FixtureError> {
-        fixed(rusqlite::Connection::open(self.data().join(REGISTRY_FILE)))
-    }
-    fn repo(&self) -> Result<git2::Repository, FixtureError> {
-        fixed(git2::Repository::open(&self.root))
-    }
-    fn bare(&self) -> Result<git2::Repository, FixtureError> {
-        fixed(git2::Repository::open_bare(self.server.repository_path()))
-    }
-    fn request(&self, target: SynchronizationTarget) -> SynchronizeRemoteRequest {
-        SynchronizeRemoteRequest {
-            root: self.root.clone(),
-            operation_id: OperationId::new(),
-            target,
-            restart: false,
-            confirmed_identity: None,
-            approval: Some(HostApproval {
-                authority: SshAuthority {
-                    host: "127.0.0.1".into(),
-                    port: self.server.address().port(),
-                },
-                expected: None,
-                presented: self.server.host_identity(),
-            }),
-        }
-    }
-    fn sync(
-        &self,
-        request: SynchronizeRemoteRequest,
-    ) -> Result<SynchronizationResult, SynchronizationError> {
-        let result = self
-            .service
-            .synchronize_remote(request, &mut SessionCredentials::new(Provider));
-        let formatted = match &result {
-            Ok(value) => format!("{value:?}"),
-            Err(error) => format!("{error:?} {error}"),
-        };
-        ssh_privacy::clean(formatted.as_bytes(), &self.probes)
-            .expect("redacted synchronization output");
-        if !self.paths.is_empty() {
-            ssh_privacy::clean(formatted.as_bytes(), &self.paths)
-                .expect("redacted target worktree path");
-        }
-        self.privacy()
-            .expect("redacted durable synchronization state");
-        result
-    }
-    fn primary(&self) -> SynchronizeRemoteRequest {
-        self.request(SynchronizationTarget::Primary)
-    }
-    fn context_request(&self) -> SynchronizeRemoteRequest {
-        self.request(SynchronizationTarget::Context {
-            kind: AuthoringKind::Ticket,
-            item_id: ITEM.parse().unwrap(),
-        })
-    }
-    fn context(&mut self) -> Result<ItemContext, FixtureError> {
-        let saved = fixed(self.service.save_ticket(SaveTicketRequest {
-            target: AuthoringTarget {
-                root: self.root.clone(),
-                kind: AuthoringKind::Ticket,
-                item_id: fixed(ITEM.parse())?,
-                intent: ContextIntent::Create,
-                operation_id: OperationId::new(),
-            },
-            draft: TicketDraft {
-                title: "Fixture".into(),
-                body: BODY.into(),
-                ticket_type: "task".into(),
-                status: "open".into(),
-                project: None,
-                team: None,
-            },
-            expected_path: ExpectedPathObservation::Missing,
-        }))?;
-        let context = match saved {
-            SaveOutcome::Saved { context, .. } | SaveOutcome::IndexPending { context, .. } => {
-                context
-            }
-            _ => return Err(FixtureError),
-        };
-        // This is forbidden in synchronization rows/errors, but intentional in
-        // discovery context/registry path columns and original Git administration.
-        self.paths
-            .push(context.worktree.to_string_lossy().as_bytes().to_vec());
-        self.probes.push(fixed(std::fs::read(
-            context
-                .worktree
-                .join(format!(".manyhands/tickets/{ITEM}/ticket.md")),
-        ))?);
-        let mut output_probes = self.probes.clone();
-        output_probes.extend(self.paths.iter().cloned());
-        ssh_privacy::save(&output_probes)?;
-        Ok(context)
-    }
-    fn privacy(&self) -> Result<(), FixtureError> {
-        let mut output_probes = self.probes.clone();
-        output_probes.extend(self.paths.iter().cloned());
-        ssh_privacy::save(&output_probes)?;
-        let db = self.db()?;
-        let mut scans = 0;
-        for table in [
-            "remote_operation_records",
-            "operation_records",
-            "remote_ref_observations",
-        ] {
-            let mut statement = fixed(db.prepare(&format!("SELECT * FROM {table}")))?;
-            let columns = statement.column_count();
-            let mut rows = fixed(statement.query([]))?;
-            while let Some(row) = fixed(rows.next())? {
-                for column in 0..columns {
-                    if let rusqlite::types::ValueRef::Text(bytes)
-                    | rusqlite::types::ValueRef::Blob(bytes) = fixed(row.get_ref(column))?
-                    {
-                        ssh_privacy::clean(bytes, &self.probes)?;
-                        if !self.paths.is_empty() {
-                            ssh_privacy::clean(bytes, &self.paths)?;
-                        }
-                    }
-                }
-                scans += 1;
-            }
-        }
-        assert!(scans > 0, "privacy row inventory must be nonempty");
-        // Generated whole stores may legitimately retain discovery worktree paths;
-        // ALL rows above use the stronger path probe. Registry root/key-source
-        // paths and discovery path metadata are not secret or canonical content.
-        let inventory = ssh_privacy::scan(&self.data(), &self.probes)?;
-        assert!(inventory.iter().any(|(path, bytes)| {
-            path.file_name().is_some_and(|name| name == REGISTRY_FILE) && *bytes > 0
-        }));
-        Ok(())
-    }
-}
-fn outcome(
-    result: SynchronizationResult,
-    published: bool,
-    target: SynchronizationTarget,
-    oid: git2::Oid,
-) {
-    let expected = if published {
-        SynchronizationOutcome::Published { target, oid }
-    } else {
-        SynchronizationOutcome::AlreadyCurrent { target, oid }
-    };
-    assert_eq!(result, SynchronizationResult::Complete(expected));
-}
-fn accepted(server: &SshRemoteFixture) -> usize {
-    server
-        .receive_updates()
-        .iter()
-        .filter(|update| update.accepted)
-        .count()
-}
-fn one_update(
-    server: &SshRemoteFixture,
-    before: usize,
-    reference: &str,
-    old: git2::Oid,
-    new: git2::Oid,
-) {
-    let updates = server.receive_updates();
-    assert_eq!(updates.len(), before + 1);
-    assert_eq!(
-        updates[before],
-        ReceiveUpdate {
-            reference: reference.into(),
-            old_oid: old,
-            new_oid: new,
-            accepted: true
-        }
-    );
-}
 // Fixed-size hashes avoid ever rendering snapshots containing private bytes/paths.
 fn physical(root: &Path, worktree: &Path) -> Result<[u8; 32], FixtureError> {
     let repo = fixed(git2::Repository::open(root))?;
@@ -706,15 +349,70 @@ fn primary_current_fast_forward_local_ahead() -> Result<(), FixtureError> {
     );
     assert_eq!(w.server.receive_updates().len(), n);
     let advanced = advance(&w.peer, "refs/heads/main", "peer-advance")?;
+    // E-33: the peer's tip also adds a managed document, so the fast-forward
+    // below brings an item and records its arrival.
+    let advanced = {
+        const DOCUMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        let parent = fixed(w.peer.find_commit(advanced))?;
+        let blob = fixed(w.peer.blob(
+            format!(
+                "---\nmanyhands_managed: true\nmanyhands_kind: document\nid: {DOCUMENT}\ntitle: Fixture\n---\n"
+            )
+            .as_bytes(),
+        ))?;
+        let mut docs = fixed(w.peer.treebuilder(None))?;
+        fixed(docs.insert("example.md", blob, 0o100644))?;
+        let docs = fixed(docs.write())?;
+        let mut tree = fixed(w.peer.treebuilder(Some(&fixed(parent.tree())?)))?;
+        fixed(tree.insert("docs", docs, 0o040000))?;
+        let tree = fixed(w.peer.find_tree(fixed(tree.write())?))?;
+        let sig = fixed(git2::Signature::now("Fixture", "fixture@example.invalid"))?;
+        let new = fixed(
+            w.peer
+                .commit(None, &sig, &sig, "peer document", &tree, &[&parent]),
+        )?;
+        fixed(w.peer.checkout_tree(
+            &fixed(w.peer.find_object(new, None))?,
+            Some(git2::build::CheckoutBuilder::new().safe()),
+        ))?;
+        fixed(
+            w.peer
+                .reference("refs/heads/main", new, true, "owned fixture advance"),
+        )?;
+        new
+    };
     push_peer(&w.peer, &w.server, "refs/heads/main")?;
     let n = w.server.receive_updates().len();
+    let request = w.primary();
+    let operation = request.operation_id;
     outcome(
-        fixed(w.sync(w.primary()))?,
+        fixed(w.sync(request))?,
         false,
         SynchronizationTarget::Primary,
         advanced,
     );
     assert_eq!(fixed(repo.refname_to_id("refs/heads/main"))?, advanced);
+    // The fast-forward of the local primary recorded the document's arrival at
+    // the commit that added it, under this synchronization's operation.
+    let rows: Vec<(String, String, String, String)> = {
+        let db = w.db()?;
+        let mut statement = fixed(db.prepare(
+            "SELECT kind, item_ulid, commit_oid, operation_ulid FROM item_merges ORDER BY kind, item_ulid",
+        ))?;
+        let rows = fixed(statement.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        }))?;
+        fixed(rows.collect::<Result<_, _>>())?
+    };
+    assert_eq!(
+        rows,
+        vec![(
+            "document".to_owned(),
+            "01ARZ3NDEKTSV4RRFFQ69G5FAW".to_owned(),
+            advanced.to_string(),
+            operation.to_string()
+        )]
+    );
     assert_eq!(
         fixed(std::fs::read(w.root.join("peer-advance")))?,
         b"peer-advance"
@@ -1104,6 +802,91 @@ fn context_divergence(virtual_primary: bool) -> Result<(), FixtureError> {
     assert_eq!(fixed(w.bare()?.refname_to_id(CONTEXT))?, oid);
     assert_eq!(w.server.receive_updates().len(), n + 1);
     Ok(())
+}
+/// The design's connection counts (Phase 2, "Fewer listings"), on one
+/// endpoint for Fetch and Push. A pushing sync with nothing to merge makes
+/// 4: the fetch (its listing and download), the listing after it, the push
+/// (its listing and the push), and the verification. That holds for the
+/// item's first publication and for a local edit of the published item,
+/// whose push's own listing proves the branch is still there. A sync that
+/// first merges main into the published item makes 5: the push-absence
+/// check before the merge is the fifth.
+/// Connection reuse is transport behaviour, so only SSH shows it. The key
+/// needs no passphrase: a protected one costs each new session a refused
+/// first attempt before the prompt, which is not a call of the sync.
+/// Named edit E-68: each of those connections is a remote call of its own,
+/// and each call opens the registry once for all its key reads (design
+/// decision 36).
+fn a_pushing_sync_uses_four_connections_and_a_merging_one_five() -> Result<(), FixtureError> {
+    let mut w = World::plain_key()?;
+    let context = w.context()?;
+    let sockets = w.server.accepted_sockets();
+    let reads = repository::key_reads::counts();
+    let n = w.server.receive_updates().len();
+    let published = fixed(w.sync(w.context_request()))?;
+    let first = fixed(w.bare()?.refname_to_id(CONTEXT))?;
+    outcome(published, true, w.context_request().target, first);
+    one_update(&w.server, n, CONTEXT, git2::Oid::zero(), first);
+    assert_eq!(w.server.accepted_sockets() - sockets, 4, "a pushing sync");
+    one_open_per_call(reads, 4, "a pushing sync");
+    // A local edit of the published item, with nothing to merge.
+    let edited = advance(
+        &fixed(git2::Repository::open(&context.worktree))?,
+        CONTEXT,
+        "context-local",
+    )?;
+    let sockets = w.server.accepted_sockets();
+    let reads = repository::key_reads::counts();
+    let n = w.server.receive_updates().len();
+    outcome(
+        fixed(w.sync(w.context_request()))?,
+        true,
+        w.context_request().target,
+        edited,
+    );
+    one_update(&w.server, n, CONTEXT, first, edited);
+    assert_eq!(
+        w.server.accepted_sockets() - sockets,
+        4,
+        "a pushing sync of the published item"
+    );
+    one_open_per_call(reads, 4, "a pushing sync of the published item");
+    // Main and the item move on at the remote: the next sync fast-forwards
+    // the item, merges main into it, and pushes the merge.
+    let server = w.bare()?;
+    let base = fixed(server.refname_to_id("refs/heads/main"))?;
+    let remote = commit(&server, edited, "remote-context", b"remote-context")?;
+    fixed(server.reference(CONTEXT, remote, true, "fixture"))?;
+    let primary = commit(&server, base, "primary-divergent", b"primary-divergent")?;
+    fixed(server.reference("refs/heads/main", primary, true, "fixture"))?;
+    let sockets = w.server.accepted_sockets();
+    let reads = repository::key_reads::counts();
+    let n = w.server.receive_updates().len();
+    let SynchronizationResult::Complete(SynchronizationOutcome::Published { oid, .. }) =
+        fixed(w.sync(w.context_request()))?
+    else {
+        return Err(FixtureError);
+    };
+    let repository = w.repo()?;
+    let merge = fixed(repository.find_commit(oid))?;
+    assert_eq!(merge.parent_count(), 2);
+    assert_eq!(fixed(merge.parent_id(0))?, remote);
+    assert_eq!(fixed(merge.parent_id(1))?, primary);
+    one_update(&w.server, n, CONTEXT, remote, oid);
+    assert_eq!(w.server.accepted_sockets() - sockets, 5, "a merging sync");
+    one_open_per_call(reads, 5, "a merging sync");
+    Ok(())
+}
+/// Since `before`, `calls` remote calls began on this thread, and their key
+/// reads opened the registry once each (design decision 36).
+fn one_open_per_call(before: repository::key_reads::KeyReadCounts, calls: usize, sync: &str) {
+    let after = repository::key_reads::counts();
+    assert_eq!(after.calls - before.calls, calls, "{sync}");
+    assert_eq!(
+        after.opens_in_calls - before.opens_in_calls,
+        calls,
+        "{sync}"
+    );
 }
 fn primary_conflict_is_retained_and_inspectable() -> Result<(), FixtureError> {
     let w = World::new()?;
@@ -2560,7 +2343,7 @@ fn index_pending(publish: bool, flag_failure: bool) -> Result<(), FixtureError> 
     if flag_failure {
         fixed(db.execute_batch("CREATE TRIGGER fail_handoff BEFORE UPDATE OF index_pending ON remote_operation_records WHEN NEW.index_pending=0 BEGIN SELECT RAISE(ABORT,'fixed failure'); END"))?;
     } else {
-        fixed(db.execute_batch("CREATE TRIGGER fail_handoff BEFORE UPDATE ON operation_records WHEN NEW.state='completed' AND NEW.action='refresh' BEGIN SELECT RAISE(ABORT,'fixed failure'); END"))?;
+        fixed(db.execute_batch(FAIL_HAND_OFF))?;
     }
     let scans = Arc::new(AtomicUsize::new(0));
     let observed = scans.clone();
@@ -3252,5 +3035,225 @@ fn fixture_rejected_push() -> Result<(), FixtureError> {
     )?;
     assert_eq!(fixed(w.bare()?.refname_to_id(reference))?, old);
     assert!(w.server.receive_updates().len() == before + 1);
+    Ok(())
+}
+
+// `01M5MK57`: an identity Git cannot commit as is, on the merge a divergent
+// primary needs.
+
+const BRACKETED_NAME: &str = "Example <example@example.invalid>";
+/// Git drops a trailing comma: the commit would carry another name.
+const TRIMMED_NAME: &str = "Example Person,";
+const IDENTITY_EMAIL: &str = "example@example.invalid";
+const PRIMARY: &str = "refs/heads/main";
+
+/// A clone whose primary and the server's have each moved on.
+fn c5_diverged() -> Result<World, FixtureError> {
+    let w = World::new()?;
+    fixed(w.sync(w.primary()))?;
+    advance(&w.peer, PRIMARY, "peer.txt")?;
+    push_peer(&w.peer, &w.server, PRIMARY)?;
+    advance(&w.repo()?, PRIMARY, "local.txt")?;
+    Ok(w)
+}
+
+fn c5_set_identity(w: &World, name: &str, email: &str) -> Result<(), FixtureError> {
+    let mut config = fixed(w.repo()?.config())?;
+    fixed(config.set_str("user.name", name))?;
+    fixed(config.set_str("user.email", email))
+}
+
+fn c5_remove_identity(w: &World) -> Result<(), FixtureError> {
+    let mut config = fixed(w.repo()?.config())?;
+    fixed(config.remove("user.name"))?;
+    fixed(config.remove("user.email"))
+}
+
+/// What a refusal of an identity must leave as it was.
+#[derive(Debug, PartialEq, Eq)]
+struct C5Kept {
+    configuration: Vec<u8>,
+    primary: git2::Oid,
+    pushes: usize,
+    confirmations: i64,
+}
+
+fn c5_kept(w: &World) -> Result<C5Kept, FixtureError> {
+    let repo = w.repo()?;
+    Ok(C5Kept {
+        configuration: fixed(std::fs::read(repo.path().join("config")))?,
+        primary: fixed(repo.refname_to_id(PRIMARY))?,
+        pushes: accepted(&w.server),
+        confirmations: fixed(w.db()?.query_row(
+            "SELECT count(*) FROM remote_identity_confirmations",
+            [],
+            |row| row.get(0),
+        ))?,
+    })
+}
+
+fn c5_restart(request: &SynchronizeRemoteRequest) -> SynchronizeRemoteRequest {
+    let mut restart = request.clone();
+    restart.restart = true;
+    restart
+}
+
+fn c5_confirmed(
+    name: &str,
+    expected_configuration: ExpectedConfiguration,
+) -> ConfirmedCommitIdentity {
+    ConfirmedCommitIdentity {
+        confirmation_id: OperationId::new(),
+        identity: CommitIdentity {
+            name: name.into(),
+            email: IDENTITY_EMAIL.into(),
+        },
+        expected_configuration,
+    }
+}
+
+fn c5_published(result: SynchronizationResult) -> Result<git2::Oid, FixtureError> {
+    match result {
+        SynchronizationResult::Complete(SynchronizationOutcome::Published { oid, .. }) => Ok(oid),
+        _ => Err(FixtureError),
+    }
+}
+
+/// A configured identity no commit can carry counts as none: the existing
+/// refusal, with the observed digest, which then accepts a usable
+/// confirmation.
+///
+/// The rule for synchronization (decision 21): a refusal makes no configuration
+/// write, no local-branch move, no merge and no push, which is `C5Kept`. A
+/// fetch's tracking refs and its recoverable row may remain, as for a missing
+/// identity: the refusal can only come once the fetch has shown a merge is
+/// needed.
+fn c5_identity_configured_refused(name: &str) -> Result<(), FixtureError> {
+    let w = c5_diverged()?;
+    c5_set_identity(&w, name, IDENTITY_EMAIL)?;
+    let kept = c5_kept(&w)?;
+    let request = w.primary();
+    let Err(SynchronizationError::IdentityRequired {
+        target,
+        expected_configuration,
+    }) = w.sync(request.clone())
+    else {
+        return Err(FixtureError);
+    };
+    assert_eq!(target, SynchronizationTarget::Primary);
+    assert_eq!(c5_kept(&w)?, kept);
+    let mut confirmed = c5_restart(&request);
+    confirmed.confirmed_identity = Some(c5_confirmed("Confirmed", expected_configuration));
+    let merged = c5_published(fixed(w.sync(confirmed))?)?;
+    let repo = w.repo()?;
+    let commit = fixed(repo.find_commit(merged))?;
+    assert_eq!(commit.author().name(), Some("Confirmed"));
+    Ok(())
+}
+
+/// A confirmed identity no commit can carry is refused before it is
+/// persisted, as a confirmation for another configuration is.
+fn c5_identity_confirmed_unusable() -> Result<(), FixtureError> {
+    let w = c5_diverged()?;
+    c5_remove_identity(&w)?;
+    let request = w.primary();
+    let Err(SynchronizationError::IdentityRequired {
+        expected_configuration,
+        ..
+    }) = w.sync(request.clone())
+    else {
+        return Err(FixtureError);
+    };
+    let kept = c5_kept(&w)?;
+    for name in [BRACKETED_NAME, TRIMMED_NAME] {
+        let mut confirmed = c5_restart(&request);
+        confirmed.confirmed_identity = Some(c5_confirmed(name, expected_configuration));
+        assert!(matches!(
+            w.sync(confirmed),
+            Err(SynchronizationError::ExternalChange)
+        ));
+        assert_eq!(c5_kept(&w)?, kept);
+    }
+    Ok(())
+}
+
+/// Decision 21: what a refusal may leave is recoverable. The same operation
+/// asks for its restart, and with a usable identity that restart merges.
+fn c5_identity_same_id_recovers() -> Result<(), FixtureError> {
+    let w = c5_diverged()?;
+    c5_set_identity(&w, BRACKETED_NAME, IDENTITY_EMAIL)?;
+    let kept = c5_kept(&w)?;
+    let request = w.primary();
+    assert!(matches!(
+        w.sync(request.clone()),
+        Err(SynchronizationError::IdentityRequired { .. })
+    ));
+    assert!(matches!(
+        w.sync(request.clone()),
+        Err(SynchronizationError::RecoveryRequired)
+    ));
+    assert_eq!(c5_kept(&w)?, kept);
+    c5_set_identity(&w, "Example Person", IDENTITY_EMAIL)?;
+    let merged = c5_published(fixed(w.sync(c5_restart(&request)))?)?;
+    let repo = w.repo()?;
+    assert_eq!(fixed(repo.refname_to_id(PRIMARY))?, merged);
+    let commit = fixed(repo.find_commit(merged))?;
+    assert_eq!(commit.parent_count(), 2);
+    assert_eq!(commit.author().name(), Some("Example Person"));
+    let unfinished: i64 = fixed(w.db()?.query_row(
+        "SELECT count(*) FROM remote_operation_records WHERE operation_ulid=?1 AND phase!='completed'",
+        [request.operation_id.to_string()],
+        |row| row.get(0),
+    ))?;
+    assert_eq!(unfinished, 0);
+    Ok(())
+}
+
+/// The control: a plain configured identity still commits the merge.
+fn c5_identity_plain_control() -> Result<(), FixtureError> {
+    let w = c5_diverged()?;
+    c5_set_identity(&w, "Example Person", IDENTITY_EMAIL)?;
+    let merged = c5_published(fixed(w.sync(w.primary()))?)?;
+    let repo = w.repo()?;
+    let commit = fixed(repo.find_commit(merged))?;
+    assert_eq!(commit.author().name(), Some("Example Person"));
+    assert_eq!(commit.parent_count(), 2);
+    Ok(())
+}
+
+/// Existing records stay: a completed request replays what it stored with an
+/// unusable identity configured, and a stopped one continues once a usable
+/// identity is back, under the same operation.
+fn c5_identity_kept_replay_and_recovery() -> Result<(), FixtureError> {
+    let w = World::new()?;
+    let finished = w.primary();
+    let first = fixed(w.sync(finished.clone()))?;
+    c5_set_identity(&w, BRACKETED_NAME, IDENTITY_EMAIL)?;
+    let replayed = fixed(w.sync(finished))?;
+    assert_eq!(format!("{first:?}"), format!("{replayed:?}"));
+
+    advance(&w.peer, PRIMARY, "peer.txt")?;
+    push_peer(&w.peer, &w.server, PRIMARY)?;
+    advance(&w.repo()?, PRIMARY, "local.txt")?;
+    c5_remove_identity(&w)?;
+    let stopped = w.primary();
+    assert!(matches!(
+        w.sync(stopped.clone()),
+        Err(SynchronizationError::IdentityRequired { .. })
+    ));
+    c5_set_identity(&w, BRACKETED_NAME, IDENTITY_EMAIL)?;
+    assert!(matches!(
+        w.sync(c5_restart(&stopped)),
+        Err(SynchronizationError::IdentityRequired { .. })
+    ));
+    c5_set_identity(&w, "Example Person", IDENTITY_EMAIL)?;
+    let merged = c5_published(fixed(w.sync(c5_restart(&stopped)))?)?;
+    assert_eq!(fixed(w.repo()?.find_commit(merged))?.parent_count(), 2);
+    let operations: i64 = fixed(w.db()?.query_row(
+        "SELECT count(*) FROM remote_operation_records WHERE operation_ulid=?1 AND phase='completed'",
+        [stopped.operation_id.to_string()],
+        |row| row.get(0),
+    ))?;
+    assert_eq!(operations, 1);
     Ok(())
 }

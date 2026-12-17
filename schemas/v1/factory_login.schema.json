@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 factory login",
+  "description": "The data of factory login: which harness was signed in, the kind of its login, and whether a login was kept. It is carried by ok (kept is true), by cancelled and unlock_failed (kept is false: nothing is kept on either), and by sandbox_unavailable when the sandbox's tools are missing (kept is false). usage_error and busy carry none. invalid_configuration, invalid_path, platform_unsupported and internal_error carry factory run's data.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "harness",
+    "kind",
+    "kept"
+  ],
+  "properties": {
+    "harness": {
+      "description": "The harness's name, as --harness gave it.",
+      "type": "string"
+    },
+    "kind": {
+      "description": "token: the sign-in program shows a token, which the operator pastes and the factory keeps. shared: the sign-in program leaves files in its home, which the factory keeps and shares among the harness's runs. imported: the sign-in program signs in and an export prints the login, which the factory keeps and each run imports.",
+      "type": "string",
+      "enum": [
+        "token",
+        "shared",
+        "imported"
+      ]
+    },
+    "kept": {
+      "description": "A login was kept; it takes effect at the next run.",
+      "type": "boolean"
+    }
+  }
+}

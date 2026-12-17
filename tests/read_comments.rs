@@ -12,12 +12,14 @@ use std::{
 
 use manyhands::{
     repository::{
-        CommentDto, CommentListDto, IndexState, ItemContextKind, ReadError, RepositoryService,
-        ResolvedRepository,
+        AuthoringKind, AuthoringTarget, CommentDto, CommentListDto, CommentSubmissionOutcome,
+        ContextIntent, ExpectedPathObservation, IndexState, ItemContextKind, ReadError,
+        RepositoryService, ResolvedRepository, SubmitCommentRequest,
     },
     results::{Outcome, ProblemCode, ResultCode},
 };
 use serde_json::{Value, json};
+use support::comment_publication::TestCommentSession;
 use support::items::{
     COMMENT_A, COMMENT_B, COMMENT_C, COMMENT_D, COMMENT_E, DOCUMENT_A, DOCUMENT_B, TICKET_A,
     TICKET_B, comment_path, comment_source, commit, context_worktree, create_document_context,
@@ -355,6 +357,51 @@ fn author_is_created_by_which_is_never_unknown_metadata() {
     let serialized = serde_json::to_string(&list).unwrap();
     assert!(!serialized.contains("created_by"), "{serialized}");
     assert_eq!(list.index.state, IndexState::Current);
+    assert_git_transport_uninitialized();
+}
+
+#[test]
+fn unknown_metadata_is_in_key_order_whatever_order_the_file_has_it_in() {
+    let (fixture, enabled) = repository_with_ticket();
+    let root = &fixture.root;
+    // `created_by` sits among the unknown keys. The parser takes the first
+    // comment's as its author. The second's names nobody, so the parser
+    // leaves it among the unknown keys and the read takes it out.
+    write_comment(
+        root,
+        TICKET_A,
+        COMMENT_A,
+        None,
+        &time(1),
+        &format!("zeta: last\ncreated_by: {ADA}\nmood: calm\nalpha: first\n"),
+    );
+    write_comment(
+        root,
+        TICKET_A,
+        COMMENT_B,
+        None,
+        &time(2),
+        "zeta: last\ncreated_by: 7\nmood: calm\nalpha: first\n",
+    );
+    refresh_completely(&enabled.service, root);
+    let repo = enabled.service.resolve_repository(root).unwrap();
+
+    let list = comments(&enabled.service, &repo, TICKET_A);
+
+    assert_eq!(ids(&list.items), [Some(COMMENT_A), Some(COMMENT_B)]);
+    for comment in &list.items {
+        assert_eq!(
+            comment.unknown_metadata.keys().collect::<Vec<_>>(),
+            ["alpha", "mood", "zeta"],
+            "{comment:?}"
+        );
+        assert_eq!(
+            Value::Object(comment.unknown_metadata.clone()),
+            json!({"alpha": "first", "mood": "calm", "zeta": "last"})
+        );
+    }
+    assert_eq!(list.items[0].author.as_deref(), Some(ADA));
+    assert_eq!(codes(&list.items[1]), [ProblemCode::InvalidField]);
     assert_git_transport_uninitialized();
 }
 
@@ -1285,7 +1332,8 @@ fn comments_of_an_item_the_index_holds_twice_come_from_the_chosen_copy_and_are_s
     drop(connection);
 
     // The worktree is not there: the primary row is the one with a file
-    // behind it, and its comments are the ones read.
+    // behind it, and its comments are the ones read. The index holds a
+    // worktree that is gone, and is behind.
     let from_primary = comments(&enabled.service, &repo, TICKET_A);
 
     assert_eq!(ids(&from_primary.items), [Some(COMMENT_A)]);
@@ -1314,6 +1362,275 @@ fn comments_of_an_item_the_index_holds_twice_come_from_the_chosen_copy_and_are_s
     assert_eq!(ids(&from_worktree.items), [Some(COMMENT_B)]);
     assert_eq!(from_worktree.context.kind, ItemContextKind::Active);
     assert_eq!(Path::new(&from_worktree.context.worktree), worktree);
-    assert_eq!(from_worktree.index.state, IndexState::Stale);
+    assert_git_transport_uninitialized();
+}
+
+#[test]
+fn a_submitted_comment_is_listed_with_the_identity_that_checkpointed_it() {
+    let fixture = support::born_repository();
+    let enabled = support::enabled_repository(&fixture);
+    let root = &fixture.root;
+    create_document_context(&enabled.service, root, DOCUMENT_A, "docs/active.md");
+    let outcome = enabled
+        .service
+        .submit_comment_with_test_session(SubmitCommentRequest {
+            target: AuthoringTarget {
+                root: root.clone(),
+                kind: AuthoringKind::Document,
+                item_id: item_id(DOCUMENT_A),
+                intent: ContextIntent::Edit,
+                operation_id: support::new_operation_id(),
+            },
+            comment_id: item_id(COMMENT_A),
+            parent_id: None,
+            body: "Submitted.\n".to_owned(),
+            expected_destination: ExpectedPathObservation::Missing,
+        })
+        .unwrap();
+    assert!(matches!(outcome, CommentSubmissionOutcome::Saved { .. }));
+    refresh_completely(&enabled.service, root);
+    let repo = enabled.service.resolve_repository(root).unwrap();
+
+    let list = comments(&enabled.service, &repo, DOCUMENT_A);
+
+    assert_eq!(ids(&list.items), [Some(COMMENT_A)]);
+    assert_eq!(
+        list.items[0].author.as_deref(),
+        Some("Manyhands Test <manyhands-test@example.invalid>")
+    );
+    assert_eq!(list.items[0].body.as_deref(), Some("Submitted.\n"));
+    assert!(list.items[0].unknown_metadata.is_empty());
+    assert!(list.items[0].problems.is_empty());
+    assert_eq!(list.context.kind, ItemContextKind::Active);
+}
+
+#[test]
+fn a_comment_without_created_by_has_no_author_and_a_list_there_is_an_invalid_field() {
+    let (fixture, enabled) = repository_with_ticket();
+    let root = &fixture.root;
+    write_comment(root, TICKET_A, COMMENT_A, None, &time(1), "");
+    write_comment(
+        root,
+        TICKET_A,
+        COMMENT_B,
+        None,
+        &time(2),
+        &format!("created_by:\n  - {ADA}\n"),
+    );
+    refresh_completely(&enabled.service, root);
+    let repo = enabled.service.resolve_repository(root).unwrap();
+
+    let list = comments(&enabled.service, &repo, TICKET_A);
+
+    assert_eq!(ids(&list.items), [Some(COMMENT_A), Some(COMMENT_B)]);
+    let [absent, listed] = list.items.as_slice() else {
+        unreachable!()
+    };
+    assert_eq!(absent.author, None);
+    assert!(absent.problems.is_empty());
+    // Still a comment of the item, with its body, naming nobody.
+    assert_eq!(listed.author, None);
+    assert!(listed.body.is_some());
+    assert!(listed.unknown_metadata.is_empty(), "{listed:?}");
+    assert_eq!(codes(listed), [ProblemCode::InvalidField]);
+    assert_eq!(
+        listed.problems[0].path.as_deref(),
+        Some(comment_path(TICKET_A, COMMENT_B).as_str())
+    );
+    let serialized = serde_json::to_string(&list).unwrap();
+    assert!(!serialized.contains("created_by"), "{serialized}");
+}
+
+// ---------------------------------------------------------------------
+// Table A of the fast-writes design: which copy of an item the comment
+// reads present once each context's rows come only from that context.
+// The worlds are in `support::presentation`. Table A's row on
+// relationships and short codes has no row here: no comment read resolves
+// a dependency, a parent or a short code.
+// ---------------------------------------------------------------------
+
+use std::path::PathBuf;
+
+use support::presentation::{
+    self, COMMITTED_COMMENT, EDITED, EDITED_DOCUMENT, NEW_COMMENT, NEW_TICKET, Needs, PRIMARY_ONLY,
+    Row, WORKTREE_COMMENT, World,
+};
+
+/// The context a comment list was read from: its kind and worktree.
+fn read_from(list: &CommentListDto) -> (ItemContextKind, PathBuf) {
+    (list.context.kind, PathBuf::from(&list.context.worktree))
+}
+
+/// The comments of the ticket only the primary holds, beside items held in
+/// two contexts.
+fn an_item_only_on_the_primary_is_presented_from_it() {
+    let world = presentation::first_edits();
+    let list = comments(world.service(), &world.repo, PRIMARY_ONLY);
+    assert_eq!(
+        read_from(&list),
+        (ItemContextKind::Primary, world.root.clone())
+    );
+    assert_eq!(ids(&list.items), [Some(COMMITTED_COMMENT)]);
+    assert_eq!(list.index.state, IndexState::Current);
+    assert!(list.complete);
+}
+
+/// The comments of a ticket and of a document whose primary copy and
+/// worktree copy the index both holds: the worktree's only, without the
+/// comment and the file that is not a comment that only the primary has.
+fn a_primary_item_with_a_valid_worktree_is_presented_once_from_it_and_not_stale() {
+    let world = presentation::first_edits();
+    for (id, expected) in [
+        (EDITED, vec![Some(WORKTREE_COMMENT)]),
+        (EDITED_DOCUMENT, Vec::new()),
+    ] {
+        let list = comments(world.service(), &world.repo, id);
+        assert_eq!(
+            read_from(&list),
+            (ItemContextKind::Active, world.worktree(id)),
+            "{id}"
+        );
+        assert_eq!(ids(&list.items), expected, "{id}");
+        assert_eq!(list.index.state, IndexState::Current, "{id}");
+        assert!(list.complete, "{id}");
+    }
+}
+
+/// The edited ticket's comments, from its primary copy.
+fn assert_read_from_the_primary(world: &World) {
+    let list = comments(world.service(), &world.repo, EDITED);
+    assert_eq!(
+        read_from(&list),
+        (ItemContextKind::Primary, world.root.clone())
+    );
+    assert_eq!(ids(&list.items), [Some(COMMITTED_COMMENT)]);
+    assert_eq!(list.index.state, IndexState::Current);
+    assert!(list.complete);
+}
+
+fn a_released_worktree_presents_the_primary_copy_again() {
+    assert_read_from_the_primary(&presentation::released());
+}
+
+fn a_worktree_whose_rows_were_deleted_presents_the_primary_copy_again() {
+    assert_read_from_the_primary(&presentation::rows_deleted());
+}
+
+fn a_worktree_removed_outside_presents_the_primary_copy_again() {
+    assert_read_from_the_primary(&presentation::removed_outside());
+}
+
+fn an_invalid_worktree_stored_as_its_own_context_presents_the_primary_copy() {
+    assert_read_from_the_primary(&presentation::invalid_worktree(true));
+}
+
+fn an_invalid_worktree_as_the_refresh_stores_it_presents_the_primary_copy() {
+    assert_read_from_the_primary(&presentation::invalid_worktree(false));
+}
+
+/// The comments of a ticket only its worktree holds.
+fn an_item_only_in_a_worktree_is_presented_from_it() {
+    let world = presentation::new_items_in_worktrees();
+    let list = comments(world.service(), &world.repo, NEW_TICKET);
+    assert_eq!(
+        read_from(&list),
+        (ItemContextKind::Active, world.worktree(NEW_TICKET))
+    );
+    assert_eq!(ids(&list.items), [Some(NEW_COMMENT)]);
+    assert_eq!(list.index.state, IndexState::Current);
+}
+
+/// No item worktree is a context comments are read from: the edited
+/// ticket's are its primary copy's, and the new ticket is not found.
+fn assert_no_item_context_is_presented(world: &World) {
+    let list = comments(world.service(), &world.repo, EDITED);
+    assert_eq!(
+        read_from(&list),
+        (ItemContextKind::Unverified, world.root.clone())
+    );
+    assert_eq!(ids(&list.items), [Some(COMMITTED_COMMENT)]);
+    assert_eq!(
+        world
+            .service()
+            .list_comments(&world.repo, &item_id(NEW_TICKET))
+            .unwrap_err()
+            .code(),
+        ResultCode::ItemNotFound
+    );
+}
+
+fn an_invalid_configuration_with_stored_item_contexts_presents_none() {
+    assert_no_item_context_is_presented(&presentation::invalid_configuration(true));
+}
+
+fn an_invalid_configuration_as_the_refresh_stores_it_presents_no_item_contexts() {
+    assert_no_item_context_is_presented(&presentation::invalid_configuration(false));
+}
+
+#[test]
+fn presentation_across_contexts() {
+    presentation::run(&[
+        Row {
+            table_a: "an_item_only_on_the_primary_is_presented_from_it",
+            case: "beside first edits of other items",
+            needs: Needs::Readers,
+            check: an_item_only_on_the_primary_is_presented_from_it,
+        },
+        Row {
+            table_a: "a_primary_item_with_a_valid_worktree_is_presented_once_from_it_and_not_stale",
+            case: "a ticket and a document edited in their worktrees",
+            needs: Needs::Readers,
+            check: a_primary_item_with_a_valid_worktree_is_presented_once_from_it_and_not_stale,
+        },
+        Row {
+            table_a: "a_released_or_removed_worktree_presents_the_primary_copy_again",
+            case: "released by context release",
+            needs: Needs::Readers,
+            check: a_released_worktree_presents_the_primary_copy_again,
+        },
+        // needs Task 7 storage
+        Row {
+            table_a: "a_released_or_removed_worktree_presents_the_primary_copy_again",
+            case: "removed, and its rows deleted without indexing the primary again",
+            needs: Needs::Task7Storage,
+            check: a_worktree_whose_rows_were_deleted_presents_the_primary_copy_again,
+        },
+        Row {
+            table_a: "a_released_or_removed_worktree_presents_the_primary_copy_again",
+            case: "deleted outside Manyhands, then refreshed",
+            needs: Needs::Readers,
+            check: a_worktree_removed_outside_presents_the_primary_copy_again,
+        },
+        Row {
+            table_a: "an_invalid_worktree_presents_the_primary_copy_and_its_problems",
+            case: "stored as an invalid context",
+            needs: Needs::Readers,
+            check: an_invalid_worktree_stored_as_its_own_context_presents_the_primary_copy,
+        },
+        Row {
+            table_a: "an_invalid_worktree_presents_the_primary_copy_and_its_problems",
+            case: "as the refresh stores it",
+            needs: Needs::Readers,
+            check: an_invalid_worktree_as_the_refresh_stores_it_presents_the_primary_copy,
+        },
+        Row {
+            table_a: "an_item_only_in_a_worktree_is_presented_from_it",
+            case: "a ticket created in its worktree, with a comment there",
+            needs: Needs::Readers,
+            check: an_item_only_in_a_worktree_is_presented_from_it,
+        },
+        Row {
+            table_a: "an_invalid_configuration_presents_no_item_contexts",
+            case: "each valid worktree stored from its own observation",
+            needs: Needs::Readers,
+            check: an_invalid_configuration_with_stored_item_contexts_presents_none,
+        },
+        Row {
+            table_a: "an_invalid_configuration_presents_no_item_contexts",
+            case: "as the refresh stores it",
+            needs: Needs::Readers,
+            check: an_invalid_configuration_as_the_refresh_stores_it_presents_no_item_contexts,
+        },
+    ]);
     assert_git_transport_uninitialized();
 }

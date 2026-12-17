@@ -36,8 +36,17 @@ impl ResolvedRepository {
         root_scope(&self.root)
     }
 
-    pub(super) fn registration_id(&self) -> i64 {
+    pub(in super::super) fn registration_id(&self) -> i64 {
         self.registration_id
+    }
+
+    /// The registration `registration_id` of `root`, as a read that has
+    /// looked both up in its own session takes it.
+    pub(super) fn registered(registration_id: i64, root: PathBuf) -> Self {
+        Self {
+            registration_id,
+            root,
+        }
     }
 
     /// Opens the registered root. A root that can no longer be opened is
@@ -238,6 +247,29 @@ impl RepositoryService {
             )),
             Err(error) => Err(at_root(error, &root)),
         }
+    }
+
+    /// The registration whose stored root is exactly `root`, for the
+    /// mutation boundary: its ID and the time it was made, which together
+    /// tell it from a later registration of the same root. `None` when
+    /// no registration has that root.
+    pub(in super::super) fn registration(
+        &self,
+        root: &Path,
+    ) -> Result<Option<(i64, i64)>, ReadError> {
+        self.read_session(RepositoryOperation::Read, |connection| {
+            // A root that is not UTF-8 cannot have been stored.
+            let Some(root_path) = root.to_str() else {
+                return Ok(None);
+            };
+            Ok(connection
+                .query_row(
+                    "SELECT id, enabled_at FROM repositories WHERE root_path = ?1",
+                    [root_path],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?)
+        })
     }
 
     /// The registration whose stored root is exactly `root`, the canonical
