@@ -24,6 +24,7 @@ Scope:
 - A CI workflow on push and pull request, Linux x86_64 only (decision 5): the static gates (`cargo fmt --check`, `cargo clippy --all-targets --all-features --locked -D warnings`, `cargo check --all-features --locked`), the `scripts/check-cli-no-gpui.sh` check and `cargo test --all-features --locked --test e2e`, with caching, in under ten minutes.
 - A nightly regression workflow on main, Linux x86_64, that runs every test target (decision 6), and the Build workflow reworked to run the CI tier on all four platforms on dispatch and before a release, with no release build in front of the tests.
 - One pinned Rust toolchain shared by CI and release, and explicit job timeouts.
+- Build time: Cargo profile changes, such as dropping dependencies' debug info, if CI's measured timings show linking or compiling dominates (decision 10, moved here from Cycle 01).
 - The new regime written down (decisions 1 and 7): AGENTS.md's Development, Testing Strategy, Native CI and Factory workers sections; `.github/CONTRIBUTING.md`; the published skills under `skills/` and their installed copies, and the project-only skills (`implementing-a-cycle`, `planning-a-cycle`, `working-on-a-ticket`, `review-cycle-docs`). The SSH-tier path table becomes a table from changed paths to the tests of that code.
 - vh-fdp7z's stale AGENTS.md timing line, replaced by the new text.
 
