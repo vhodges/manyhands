@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-4nrmr (`01MA27VT2WFKFC4HW19T9J51Q1`), branch `manyhands/ticket/01MA27VT2WFKFC4HW19T9J51Q1`. Wave: [Wave 08](../Waves/wave-08-fast-feedback.md). Design: [Cycle 01 design](../plans/2026-12-17-wave-08-cycle-01-golden-path-e2e-design.md). Plan: [Cycle 01 implementation plan](../plans/2026-12-17-wave-08-cycle-01-golden-path-e2e-implementation.md). No predecessor in this Wave.
 
-Status: **draft**, revision 2, 2026-12-17. Revision 1 (Cycle document `e73802d9`, design `386352ab`, plan `c2c2ad30`) had two independent reviews; revision 2 applies them and decisions 7 to 9, and has not yet been re-reviewed. Nothing has been run.
+Status: **draft**, revision 3, 2026-12-17. Revision 1 (Cycle document `e73802d9`, design `386352ab`, plan `c2c2ad30`) had two independent reviews; revision 2 (`7cb2374d`, `460d1f91`, `b1935511`) applied them and decisions 7 to 9 and had a scoped re-review; revision 3 applies that re-review's findings and has not been independently reviewed. Nothing has been run.
 
 ## Purpose And Authority
 
@@ -26,10 +26,10 @@ There is no PRD or RFC for this Wave. The authorities, in order: the owner's dec
 
 ## Scope
 
-1. A new libtest target, `e2e` (`tests/e2e.rs` and `tests/e2e/`), whose journeys run in parallel, each with its own server, homes, data directories and checkouts.
+1. A new libtest target, `e2e` (`tests/e2e.rs` and `tests/e2e/`), whose journeys run in parallel (or serially under decision 7's fallback), each with its own server, homes, data directories and checkouts.
 2. Five journeys (design Part C): the golden path from a clone of an existing remote; a new repository shared the documented way; work closed and promoted with no remote, published later; a collaborator's clone; and the refusals with a changed host key.
 3. The measurements of K-8, in a ticket comment.
-4. `--test e2e` added to AGENTS.md's fast-tier list.
+4. `--test e2e` added to AGENTS.md's fast-tier list (not under decision 7's fallback, design Part E).
 
 ## Explicit Exclusions And Downstream Obligations
 
@@ -77,7 +77,7 @@ K-10. **vh-fcpb6.** The journey of K-5 is the coverage that supersedes vh-fcpb6 
 | --- | --- |
 | K-1 | The target's five tests run in one `cargo test --test e2e` (`5 passed`, or `5 SSH cases passed` under the fallback); `grep -rn sleep tests/e2e.rs tests/e2e/` finds nothing; a read shows one fixture per journey and no SSH URL opened by the test process. |
 | K-2 to K-6 | Each journey passes. The review-ready comment reproduces the design's Coverage table, one row per flow and edge case of Wave decision 2, with the assertion that fails without the behaviour and its result, and lists each record step's actual answer. |
-| K-7 | `git diff --stat main...HEAD` lists only `tests/e2e.rs`, files under `tests/e2e/`, `AGENTS.md` and the ticket's own files under `.manyhands/`; `git diff --stat main...HEAD -- src tests/support .github` is empty, and so is `-- Cargo.toml` unless the fallback was taken. |
+| K-7 | `git diff --stat main...HEAD` lists only `tests/e2e.rs`, files under `tests/e2e/`, `AGENTS.md` (or, under the fallback, `Cargo.toml` instead) and the ticket's own files under `.manyhands/`; `git diff --stat main...HEAD -- src tests/support .github` is empty, and so is `-- Cargo.toml` unless the fallback was taken. |
 | K-8 | The measurement comment on the ticket. |
 | K-9 | The line in AGENTS.md's diff. |
 | K-10 | vh-fcpb6 closed by the owner after merge; not part of this Cycle's review. |
@@ -115,6 +115,7 @@ These go on the records named, by the owner or the planning session at the owner
 - **Before queueing:** promote the Wave 08 document and this Cycle's three documents to main; then set the ticket's `queue` to `implementation` with its status `open`.
 - **On vh-x0fx2 (Cycle 02), a comment:** add `--test e2e` to the Build workflow's test list; `cargo test --all-features --test e2e` links the desktop binary too, which counts against the ten-minute budget (consider running it without `--all-features`, since it needs only `manyhands-cli`); `e2e` depends on `tests/support/ssh_*`, so the rewritten path table must list it for changes there; the fixture's Git helpers inherit the environment (L-5); whether decision 7's fallback was taken (from this ticket's comments); the record steps' actual answers (from the review-ready comment), for the skills rewrite; and the measurements.
 - **On vh-necew (Cycle 03), a comment:** `e2e` uses `ssh_harness::signals::run_case` from a libtest target; a change to the harness for nextest keeps that usable; under the fallback `e2e` is one more SSH-harness target for nextest's protocol.
+- **At review:** if the measurement comment shows the test run at two minutes or more, rerun Part D's measurement outside the factory (decision 9).
 - **After the close:** tick Cycle 01's boxes in the Wave 08 document, and close vh-fcpb6 as superseded (K-10).
 
 ## Review Record
@@ -131,3 +132,4 @@ These go on the records named, by the owner or the planning session at the owner
 | Review round 1, source and feasibility, at revision 1 | 0 Blocking, 5 Important, 7 Minor, 3 suspected | settled | All applied in revision 2: `--request-id` on every write (design F-8, Part B `mutate`); B's materialization asserted on its onboarding poll; the host-key change moved onto P's close, whose same request then finishes (J5.3); journey 2's poll order; `#![allow(dead_code)]` in the driver; `crate::support` paths, `cargo fmt`, `Checkout`; no server check of a never-published branch; raw-output checks before `json()`; `main...HEAD`; the fallback's commands and tier; measurement by `touch`; the suspected points as U-6 and U-7 | the reviewer's report; `src/bin/manyhands-cli/parse.rs:334-349`; `tests/cli_remote/lifecycle.rs:1340-1365`; `tests/cli_remote/collaboration.rs:794-801` |
 | Review round 1, contract and consistency, at revision 1 | 3 Blocking, 11 Important, 7 Minor | settled, except three owner questions | Blocking: a Coverage table maps every flow and edge case to a failing assertion (design Coverage); one rule for a different answer (decision 8, design R-10); the fallback made an owner decision (decision 7) with K-1, K-7 and Part E amended. Important: `repo identity-set` for a configured clone; explicit expected poll answers (R-12); the getting-started order in journey 2; the factory "Never" list scoped and the long-command rule cited in the plan; departures recorded; the promotion precondition; Notes For Other Records; the measurement steps; a platform evidence row. Minor: field paths, a new protected key, request IDs, cross-references, `Checkout`, a comment after each task, decision 5's method note | the reviewer's report; `skills/manyhands-repositories/SKILL.md` "Onboarding a clone"; `skills/manyhands-getting-started/SKILL.md` steps 4 to 6 |
 | Review round 1, owner questions | The fallback, a different answer, and the factory's timing | decision | Decisions 7, 8 and 9 | the owner's answers in chat |
+| Review round 2, scoped re-review, at revision 2 | 0 Blocking, 1 Important, 6 Minor, 2 nits | settled | All applied in revision 3: a first parallel run at Task 3, the fallback allowed at any run before review-ready, and the whole-target run before the AGENTS.md commit (design R-1, U-1; plan Tasks 3 and 6); `repo sync`'s `effects.publication`; the measurement script's `set -e`, the named serial line, wall time under the fallback and the `touch` caveat; the fallback's 100-second watchdog; the record-step definition matched to decision 8; decision 9's rerun assigned; the fallback named where the text assumed parallel runs; two citations | the reviewer's report; `tests/cli_remote/collaboration.rs:768-771`; `tests/support/ssh_harness.rs:237` |
