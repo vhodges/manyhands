@@ -47,7 +47,8 @@ contents:
   - what changed;
   - each acceptance item and its test;
   - the commands run, and their results;
-  - the green CI run on the branch, with its link;
+  - the green CI run on the branch, with its link (or that CI ignores every
+    change);
   - what was not run: the regression suite, which runs nightly;
   - the review rounds, with their finding counts;
   - proposed follow-ups;
@@ -108,7 +109,7 @@ Write it to a scratch file and pass it with `--body-file`.
   checks: <result>
 - `cargo test --locked --test e2e` and the area's own tests: <commands and
   results>
-- CI: <the green run's link>
+- CI: <the green run's link, or "CI ignores every change">
 - Not run here: the regression suite, which runs nightly.
 
 ## Review

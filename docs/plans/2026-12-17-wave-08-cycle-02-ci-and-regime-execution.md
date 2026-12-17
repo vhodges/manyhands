@@ -135,8 +135,25 @@ Estimate: each warm job spends about one to two minutes on the crate here, so a 
 
 - Nothing to correct: Task 0 found every record step as the published skills state (departure 4). `skills/` is unchanged, so the drift test is not affected; the two clarity points stay proposed follow-ups.
 
+### Task 7: local checks and review round 1
+
+- Local, at `93b96de4` (the Rust tree unchanged since `397e8372`), through Devenv, one command at a time: `cargo check --all-features --locked` 0 (44 s); `cargo fmt --check` 0; `cargo clippy --all-targets --all-features --locked -- -D warnings` 0 (68 s); `sh scripts/check-toolchain.sh` 0; `sh scripts/check-cli-no-gpui.sh` 0; `cargo test --locked --test e2e` 5 passed (9.92 s); the skills area's own tests, `cargo test --all-features --locked --lib skills::` 4 passed and `--test cli skills::` 9 passed. `git merge-tree --write-tree HEAD origin/main` clean; `origin/main` (`729062f9`) an ancestor of HEAD.
+- CI on `93b96de4`: run [50182532144](https://github.com/vhodges/manyhands/actions/runs/50182532144), green.
+- Independent review round 1 (a fresh general-purpose agent, the three documents and `git diff origin/main...HEAD`): 0 Blocking, 2 Important, 9 Minor.
+  1. Important: four area-table rows (mutation, keys, transport, local sync) did not name the case filters the case table gives them. Fixed: each names "`mutation_remote` and `cli_remote` by their case filters"; ruling (1) extended.
+  2. Important: working-on-a-ticket §7 checked CI before the last commits and the merge of main were pushed, and §1's table sent PR feedback through §4–6 only. Fixed: step 2 commits and pushes, then waits for the green run; step 3 sets `review_ready` and comments; §1 says §4–7.
+  3. Minor: "never whole" for the two big targets contradicted the `tests/support/ssh_*` row. Fixed: "or a `tests/support/ssh_*` file changed".
+  4. Minor: "SSH-harness target" was no longer defined. Fixed in the `tests/support/ssh_*` row: "the `harness = false` targets in `Cargo.toml`".
+  5. Minor: Build's and Regression's suite steps run under `!cancelled()` even after a failed Rust install or toolchain check, so they could run on the runner's own Rust. Not changed: it is design Part C's condition, and changing `build.yml` now would leave the two dispatched evidence runs testing a file that is no longer the final one. Proposed as a follow-up (gate the suite steps on `steps.toolchain.outcome == 'success'`).
+  6. Minor: AGENTS.md's CI bullet read as if document branches and tags were paths. Reworded.
+  7. Minor: `verification-and-delivery.md` listed the static gates twice. Reworded.
+  8. Minor: planning-a-cycle's final-task template lacked the CI gate. Added.
+  9. Minor: `formats.md` required a CI link even when CI ignores every change. Added the alternative.
+  10. Minor: "never dispatch a workflow" in working-on-a-ticket could forbid AGENTS.md's one rerun of a flaky run. Now "never dispatch Build or Regression", with the rerun named as no dispatch.
+  11. Minor: `tests/fixtures/editor/` and `tests/fixtures/drafts/` match no row (a gap in design Part E; "when unsure, include it" covers them). Not added: a new row would widen the table. Proposed to the owner.
+
 ## Corrections
 
 ## Rulings
 
-- Task 5a, AGENTS.md's area table: (1) the comment-publication row also names `cli_remote`'s case filters, and the setup row both targets' case filters, as the case-filter table already gave those areas filters in both targets; this makes the two tables agree and adds no target. (2) The desktop rows drop `--features desktop-test-support`, since every row runs with `--all-features`, which includes it. (3) The case counts stay in this ledger and the ticket comment, not in AGENTS.md, where they would go stale. (4) The filters tightened as the table above says (design Part E allows tightening, not widening).
+- Task 5a, AGENTS.md's area table: (1) the comment-publication, setup, mutation, keys, transport and local-sync rows name both targets' case filters (the last four after review round 1, finding 1), as the case-filter table already gives those areas filters in both targets; this makes the two tables agree and adds no target. (2) The desktop rows drop `--features desktop-test-support`, since every row runs with `--all-features`, which includes it. (3) The case counts stay in this ledger and the ticket comment, not in AGENTS.md, where they would go stale. (4) The filters tightened as the table above says (design Part E allows tightening, not widening).

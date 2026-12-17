@@ -98,12 +98,12 @@ for the module or area the change touches.
 | `src/repository.rs` | `--lib repository::tests` | `local_authoring`, `mutation_relationships` |
 | other files directly under `src/repository/` | `--lib repository::<module>` for each touched module | `discovery_rebuild` for `discovery.rs`; `recovery_foundation_gate`, `journal_rejection` for `recovery.rs`; `local_authoring` for the item-writing modules |
 | `src/repository/native_resolution/` | `--lib repository::native_resolution` | none |
-| `src/repository/mutation/` | `--lib repository::mutation` | `mutation_contract`, `mutation_replay`, `mutation_confirmation`; a bind file also takes its verb's row: `bind/lifecycle*.rs` closure and promotion, `bind/comment.rs` comment publication, `bind/retire.rs` and `bind/poll_retirement.rs` context retirement, `bind/setup_cancel.rs` setup, the bridge verbs' files the bridges row |
+| `src/repository/mutation/` | `--lib repository::mutation` | `mutation_contract`, `mutation_replay`, `mutation_confirmation`; a bind file also takes its verb's row: `bind/lifecycle*.rs` closure and promotion, `bind/comment.rs` comment publication, `bind/retire.rs` and `bind/poll_retirement.rs` context retirement, `bind/setup_cancel.rs` setup, the bridge verbs' files the bridges row; `mutation_remote` and `cli_remote` by their case filters |
 | `src/repository/read/` | `--lib repository::read` | `read_boundary`, `read_comments`, `read_contract`, `read_credentials`, `read_items`, `read_relationships`, `read_repository`, `read_status`, `mutation_relationships` (relationship reads); `read_characterization` is `#[ignore]`d and not run |
-| `src/repository/keys/` | `--lib repository::keys` | `key_material`, `key_storage`, `session_credentials`, `shared_key_registry`, `read_credentials`, `ssh_transport` |
-| `src/repository/transport/` | `--lib repository::transport` | `ssh_transport`, `ssh_fixture`, `remote_observation`, `e2e` |
+| `src/repository/keys/` | `--lib repository::keys` | `key_material`, `key_storage`, `session_credentials`, `shared_key_registry`, `read_credentials`, `ssh_transport`; `mutation_remote` and `cli_remote` by their case filters |
+| `src/repository/transport/` | `--lib repository::transport` | `ssh_transport`, `ssh_fixture`, `remote_observation`, `e2e`; `mutation_remote` and `cli_remote` by their case filters |
 | `src/repository/remote/` | `--lib repository::remote::` | `remote_reservation`, `remote_observation`, `remote_polling`, `remote_synchronization`, `remote_merge_recovery`; `mutation_remote` and `cli_remote` by their case filters |
-| `src/repository/local_sync/`, `src/repository/integration/` | `--lib repository::local_sync`, `--lib repository::integration` | `remote_synchronization`, `remote_merge_recovery`; `mutation_remote` by its case filters |
+| `src/repository/local_sync/`, `src/repository/integration/` | `--lib repository::local_sync`, `--lib repository::integration` | `remote_synchronization`, `remote_merge_recovery`; `mutation_remote` and `cli_remote` by their case filters |
 | `src/repository/closure/` | `--lib repository::closure` | `ticket_closure`, `--test cli lifecycle::`; `mutation_remote` and `cli_remote` by their case filters |
 | `src/repository/promotion/` | `--lib repository::promotion` | `document_promotion`, `--test cli lifecycle::`; `mutation_remote` and `cli_remote` by their case filters |
 | `src/repository/comment_publication*` | `--lib repository::comment_publication`, `--lib repository::remote_closure_comment` | `comment_publication`, `read_comments`; `mutation_remote` and `cli_remote` by their case filters |
@@ -118,7 +118,7 @@ for the module or area the change touches.
 | `docs/RFC/`, `docs/research/` (compiled into tests) | `--lib factory::workflow_tests`, `--lib factory::agent_tests` | `--test cli inventory::`, `--test cli exits::` (it also selects `authoring_exits::` and `collaboration_exits::`), `--test cli recovery_tables::` |
 | `tests/editor_feasibility.rs`, `examples/`, `assets/`, `tests/fixtures/editor_feasibility/` | none | `editor_feasibility` |
 | `scripts/release/` | `python3 -B -m unittest discover -s scripts/release/tests` (not Cargo) | none |
-| `tests/support/ssh_*` | none | `e2e` and every SSH-harness target, whole: they are that file's own |
+| `tests/support/ssh_*` | none | `e2e` and every SSH-harness target (the `harness = false` targets in `Cargo.toml`), whole: they are that file's own |
 | other files under `tests/support/` | none | the targets that use the changed file (`grep` for its module name) |
 | a target's own files under `tests/` | none | that target's changed modules, by filter; for `mutation_remote` and `cli_remote`, a module file runs its case prefix and the top-level file runs the target whole |
 | `.github/`, other `scripts/`, `packaging/`, `flake.*`, `devenv.*` | none | the CI run on push; the toolchain check after a Devenv, flake or pin change |
@@ -126,7 +126,8 @@ for the module or area the change touches.
 **`mutation_remote` and `cli_remote`**, the two big SSH-harness targets
 (about 52 and 13 minutes whole), run at review-ready only through the case
 filters below, never whole, unless their top-level file
-(`tests/mutation_remote.rs`, `tests/cli_remote.rs`) changed. A change to one
+(`tests/mutation_remote.rs`, `tests/cli_remote.rs`) or a `tests/support/ssh_*`
+file changed. A change to one
 of their module files runs that module's case prefix. The SSH runner takes one
 filter per run, a substring of the case name, so an area with several filters
 runs each in turn:
@@ -223,10 +224,11 @@ Owner decisions, 2026-12-17 (Wave 08).
 - **The CI workflow** (`.github/workflows/ci.yml`) runs the CI tier on Linux
   x86_64 for every push and pull request: `cargo fmt --check`, the toolchain
   and no-GPUI checks, clippy (which stands in for `cargo check` there) and
-  `cargo test --locked --test e2e`. It skips a push or pull request that
-  touches only `.manyhands/`, `docs/Cycles/`, `docs/Waves/`, `docs/plans/`,
-  `docs/PRD/` or root Markdown, document branches (`manyhands/document/**`)
-  and tags. It runs with a read-only token and no secrets.
+  `cargo test --locked --test e2e`. It skips pushes and pull requests that
+  touch only `.manyhands/`, `docs/Cycles/`, `docs/Waves/`, `docs/plans/`,
+  `docs/PRD/` or root Markdown; pushes to document branches
+  (`manyhands/document/**`) and tag pushes run none. It runs with a read-only
+  token and no secrets.
 - **The Regression workflow** (`.github/workflows/regression.yml`) runs the
   regression suite nightly on main, with the real sandbox required, then
   lints the desktop release build. A red night becomes a follow-on ticket,

@@ -13,8 +13,8 @@ devenv shell -- sh scripts/check-toolchain.sh
 devenv shell -- sh scripts/check-cli-no-gpui.sh
 ```
 
-Then, at review-ready, run AGENTS.md's local CI tier (the static gates and
-`devenv shell -- cargo test --locked --test e2e`) and the area's own tests its
+Then, at review-ready, add `devenv shell -- cargo test --locked --test e2e`
+(with the gates above, AGENTS.md's local CI tier) and the area's own tests its
 table names for the changed paths. Don't run a bare full `cargo test`; the
 regression suite runs nightly on main.
 

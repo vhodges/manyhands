@@ -53,7 +53,7 @@ Read these four things:
 | PR merged but the ticket is not closed | Pause (§5). |
 | `waiting` | Look for an owner answer newer than your question. If there is one, set `implementing` and resume. If not, stop: `waiting`. |
 | `review_ready`, and the owner approved | Close the ticket (§7). |
-| `review_ready`, with new PR feedback | Set `implementing`, address it (§4–6), then return to `review_ready`. |
+| `review_ready`, with new PR feedback | Set `implementing`, address it (§4–7), then return to `review_ready`. |
 | `review_ready`, with nothing new | Stop: `review_ready PR #n`. |
 | `implementing` | Resume after the last checkpoint comment. |
 | anything else, e.g. `open` | Start (§2). |
@@ -139,7 +139,8 @@ authorized ticket-branch commits. `comment add` itself saves and publishes.
   - Use `--lib <filter>` for library unit tests.
   - For desktop changes, also run the desktop release lint,
     `devenv shell -- cargo clippy --locked --features desktop --bin manyhands -- -D warnings`.
-  - Never run the full suite, and never dispatch a workflow.
+  - Never run the full suite, and never dispatch Build or Regression. A
+    rerun of a flaky CI run, once, as AGENTS.md allows, is not a dispatch.
 - **Scope:** keep to the ticket. List anything out of scope that doesn't
   block as a proposed follow-up. Don't fix it, and don't file tickets.
 - **Commit messages:** follow the repo's style (`fix: …`, `test: …`,
@@ -180,12 +181,12 @@ subagent is available, say so in the PR.
 
 1. Run `git merge-tree --write-tree HEAD origin/main`. If main has moved,
    merge it and re-run the affected tests.
-2. Check the branch's CI run: the latest run that covers the last change CI
-   does not ignore must be green (`gh run list --branch manyhands/ticket/<id>`).
+2. Commit and push any remaining implementation changes and any merge of
+   main, then wait until the latest CI run that covers the last change CI
+   does not ignore is green (`gh run list --branch manyhands/ticket/<id>`).
    A ticket whose changes CI ignores entirely needs none.
-3. Commit intended implementation changes, set the status to `review_ready`,
-   then add the review-ready comment. Inspect the resulting branch/HEAD and
-   publication state before pushing remaining authorized commits.
+3. Set the status to `review_ready`, then add the review-ready comment.
+   Inspect the resulting branch/HEAD and publication state.
 4. If no PR exists, create one:
    `gh pr create --base main --head manyhands/ticket/<id> --title "<ticket title>" --body-file <file>`.
    Stop: `review_ready PR #n`.
@@ -348,7 +349,7 @@ it stood.
 - rebase or force-push;
 - push to or merge into main manually, or merge the PR (`ticket close` in
   normal mode is the explicitly approved lifecycle operation, not a manual merge);
-- dispatch a workflow;
+- dispatch Build or Regression;
 - close the ticket before approval;
 - post PR comments;
 - edit another ticket's worktree;

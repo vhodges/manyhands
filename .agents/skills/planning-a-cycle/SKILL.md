@@ -117,6 +117,8 @@ layout differ, follow the repo. The plan needs:
 - **Ticket checkpoints.**
 - **A final task:**
   - run the gates and `git merge-tree --write-tree HEAD origin/main`;
+  - check that the latest CI run covering the last change CI does not ignore
+    is green;
   - mark the ticket review-ready;
   - after review approval, set the resolution status and close the ticket
     with `ticket close`, which performs the merge.
