@@ -2,6 +2,7 @@
 slug: vh-4nrmr
 cycle: '01'
 wave: '08'
+queue: implementation
 id: 01MA27VT2WFKFC4HW19T9J51Q1
 title: 'Wave 08 Cycle 01: Golden-path end-to-end suite'
 type: cycle
@@ -31,4 +32,4 @@ Acceptance:
 - The target is written to run on all four CI platforms, with a platform gate only where an existing test already has one (such as `key generate` on Windows); its first four-platform run is Cycle 02's.
 - The static gates pass. Reviewed and closed.
 
-Plan it with the planning-a-cycle skill against current main.
+Planned and approved on 2026-12-17 (Cycle decisions 10 and 11): implement it by the approved plan, docs/plans/2026-12-17-wave-08-cycle-01-golden-path-e2e-implementation.md, under the design docs/plans/2026-12-17-wave-08-cycle-01-golden-path-e2e-design.md and the Cycle document docs/Cycles/wave-08-cycle-01-golden-path-e2e.md, all on main. Where this body and those documents differ, the documents govern (they record the departures).
