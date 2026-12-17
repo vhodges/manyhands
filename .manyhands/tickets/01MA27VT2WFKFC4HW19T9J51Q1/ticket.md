@@ -3,6 +3,8 @@ slug: vh-4nrmr
 cycle: '01'
 wave: '08'
 queue: implementation
+worker: Dijkstra <noreply@manyhands.invalid>
+worker_since: 2026-12-17T19:05:40Z
 id: 01MA27VT2WFKFC4HW19T9J51Q1
 title: 'Wave 08 Cycle 01: Golden-path end-to-end suite'
 type: cycle
