@@ -59,6 +59,74 @@ Estimate: each warm job spends about one to two minutes on the crate here, so a 
 - Additions not named by the design: `run-name: Build (<suite>, <platforms>)`, so the run list tells the two dispatches apart, and the `matrix` job's `timeout-minutes: 5`.
 - `actionlint` (and again with `shellcheck` 0.11.0 on the path, which lints the `run` scripts): no finding; `shellcheck scripts/check-toolchain.sh`: no finding. The `matrix` script, run locally for `all`, `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `bogus`: four entries, one, one, and exit 1 with "unknown platform: bogus".
 
+### Task 5a: AGENTS.md and the area table (K-6, K-7, K-8, K-9)
+
+- AGENTS.md: Development rewritten to design Part F (the static gates with the toolchain and no-GPUI checks; the real-sandbox note reworded; the local CI tier, the area's own tests and the green CI run at review-ready; the regression suite nightly; the transition rule for tickets that name the old tiers; new targets into the table; moving Rust), with a new subsection "The area's own tests" holding Part E's table and the case filters; Testing Strategy's review-ready line, plus the `e2e` journey rule and Cycle 01's L-5 caveat; "Native CI" replaced by "CI"; Factory workers' checks and "never dispatch a workflow or push". The old local test gate, fast-tier list, SSH-tier table, desktop and narrowing notes and the stopgap sentence with vh-fdp7z's "1 h 36 min" line are gone (K-9).
+- The filter check: `devenv shell -- cargo test --all-features --locked --no-run` (all 43 executables), then each executable run with `--list` (the SSH runner prints its case names for `--list` and runs nothing, `tests/support/ssh_harness.rs:110-113`); counts are substring matches, as libtest and the runner filter. Every concrete filter selects at least one test.
+
+| Filter | Tests | Note |
+| --- | --- | --- |
+| `--lib runtime::` | 1 | tightened from `runtime` (2, one in `repository::transport`) |
+| `--lib canonical::` | 6 | tightened from `canonical` (27, 21 outside: `repository::remote`, `discovery`, `promotion` and others) |
+| `--lib results` | 50 | all under `results` |
+| `--lib forge::` | 4 | tightened from `forge` (13, 9 outside, `forget` among them) |
+| `--lib skills::` | 4 | |
+| `--lib factory::project_tests` | 1 | |
+| `--lib drafts::` | 70 | tightened from `drafts` (72, 2 outside) |
+| `--lib factory` | 267 | 19 outside (12 `repository::factory_writes_tests`, factory-related); kept |
+| `--lib repository::tests` | 24 | |
+| `--lib repository::native_resolution` | 2 | |
+| `--lib repository::mutation` | 226 | |
+| `--lib repository::read` | 97 | |
+| `--lib repository::keys` | 17 | |
+| `--lib repository::transport` | 48 | |
+| `--lib repository::remote::` | 507 | |
+| `--lib repository::local_sync` | 167 | |
+| `--lib repository::integration` | 5 | |
+| `--lib repository::closure` | 304 | |
+| `--lib repository::promotion` | 247 | |
+| `--lib repository::comment_publication` | 46 | |
+| `--lib repository::remote_closure_comment` | 4 | |
+| `--lib repository::context_retirement` | 162 | |
+| `--lib repository::setup` | 39 | |
+| `--lib repository::bridges` | 11 | |
+| `--lib factory::workflow_tests`, `--lib factory::agent_tests` | 4, 5 | |
+| `--bin manyhands-cli` | 414 | |
+| `--bin manyhands startup_reporting::tests` | 5 | |
+| `--test cli skills::`, `factory::`, `lifecycle::`, `retirement::` | 9, 40, 37, 2 | |
+| `--test mutation_confirmation retirement::` | 1 | |
+| `--test cli inventory::`, `exits::`, `recovery_tables::` | 6, 39, 5 | `exits::` also selects `authoring_exits::` (15) and `collaboration_exits::` (20), so the row names those through it |
+| whole targets named | all exist and list tests | `read_characterization` lists 1, `#[ignore]`d |
+
+| `mutation_remote` filter (811 cases) | Cases | | `cli_remote` filter (167 cases) | Cases |
+| --- | --- | --- | --- | --- |
+| `_close` | 178 | | `_close` | 40 |
+| `c5_made_ready_` | 27 | | `_promote` | 20 |
+| `d5_progress_a_closure` | 1 | | `c4_collaboration_` | 8 |
+| `_promote` | 143 | | `c5_polling_` | 23 |
+| `c4_comment_` | 35 | | `_sync_local` | 4 |
+| `c5_poll_` | 90 | | `_resolve_local` | 4 |
+| `c4_merging_` | 26 | | `c4_conflicts_` | 10 |
+| `c4_republish_` | 26 | | `retirement_` | 1 |
+| `c4_resume_` | 17 | | `observ` | 12 |
+| `c5_lifecycle_tracking_` | 14 | | `approv` | 7 |
+| `local_sync` | 10 | | `replac` | 4 |
+| `c4_conflict_read_` | 23 | | `unlock` | 10 |
+| `c4_resolution_` | 41 | | `onboard` | 3 |
+| `retirement_` | 105 | | `interruption` | 46 |
+| `_pin` | 13 | | `c4_exits_` | 3 |
+| `approv` | 14 | | | |
+| `unlock` | 11 | | | |
+| `host_` | 21 | | | |
+| `a_setup_branch` | 1 | | | |
+| `pull_only` | 1 | | | |
+| `a_resume_` | 18 | | | |
+| `c5_cancel_` | 99 | | | |
+
+- `mutation_remote`'s keys and transport row tightened: `pin` (15, 3 `retirement_f2_` neighbours, from "mapping" and "pins") became `_pin` (13, 1 neighbour), and `replac` (9, 7 of them retirement "replacement" cases) was dropped, since `host_` already selects its two host-key cases. Coverage unchanged: 761 of 811 cases match some filter before and after; 50 match none, as the design says. `cli_remote`: 152 of 167 match some filter.
+
 ## Corrections
 
 ## Rulings
+
+- Task 5a, AGENTS.md's area table: (1) the comment-publication row also names `cli_remote`'s case filters, and the setup row both targets' case filters, as the case-filter table already gave those areas filters in both targets; this makes the two tables agree and adds no target. (2) The desktop rows drop `--features desktop-test-support`, since every row runs with `--all-features`, which includes it. (3) The case counts stay in this ledger and the ticket comment, not in AGENTS.md, where they would go stale. (4) The filters tightened as the table above says (design Part E allows tightening, not widening).
