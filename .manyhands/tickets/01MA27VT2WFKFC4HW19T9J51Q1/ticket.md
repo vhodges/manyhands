@@ -8,7 +8,7 @@ worker_since: 2026-12-17T18:49:22Z
 id: 01MA27VT2WFKFC4HW19T9J51Q1
 title: 'Wave 08 Cycle 01: Golden-path end-to-end suite'
 type: cycle
-status: implementing
+status: review_ready
 project: manyhands
 team: core
 manyhands_managed: true
