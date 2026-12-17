@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-necew (`01M6RAA5FF2FN3M52QS8TW409W`). Cycle document: [Cycle 03](../Cycles/wave-08-cycle-03-faster-regression.md). Plan: [Cycle 03 implementation plan](2026-12-17-wave-08-cycle-03-faster-regression-implementation.md).
 
-Status: **draft**, revision 2, 2026-12-17. Revision 1 had two independent reviews; revision 2 applies them and the owner's decisions 7 to 10, and has not been independently reviewed. Nothing has been run.
+Status: **draft**, revision 3, 2026-12-17. Revision 1 had two independent reviews; revision 2 applied them and the owner's decisions 7 to 10 and had a scoped re-review; revision 3 applies that re-review's findings and has not been independently reviewed. Nothing has been run.
 
 ## Intent And Approval Boundary
 
@@ -30,8 +30,9 @@ F-3. **The harness's own test**, `runner_options_regression` (`tests/support/ssh
 
 F-4. **SSH cases that depend on wall time** (2026-12-17 research and review):
 - **Tight bounds**: `ssh_fixture`'s `recoverable_stall` (two to ten seconds, `tests/ssh_fixture.rs:665-666`), its five `*_timeout` cases (28 to 40 seconds, 55 for the exec acknowledgement, around a 45-second stall, `:703`, `:706-711`) and `progressing_transfer` (30 to 90 seconds, `:775-776`), registered at `:66-72`; `remote_polling`'s `poll_cancel_during_handshake_stall` and `poll_cancel_during_connect_stall` (`tests/remote_polling.rs:178-184`, through `cancel_stalled_poll`, under 20 or 40 seconds, `:2568`, `:2586`, `:2602`, `:2692`); `ssh_transport`'s `poll_progress_stop` (under two seconds, `tests/ssh_transport/poll.rs:18`, `:330`).
-- **PTY deadlines** (`tests/support/pty.rs:238`, `:248` ten seconds, `:288` two, `:342` one; key decryption is slow under load, `tests/cli_remote/lifecycle.rs:1508`): `cli_remote`'s `c5_lifecycle_unlock_stop_then_same_request_close` (`lifecycle.rs:70`, `exit_within(40 s)` at `:1511`), `c5_polling_unlock_stop_is_final_then_a_new_request` (`polling.rs:71`), `c4_conflicts_republish_transport_stop` (`conflicts.rs:62`), `c4_interruption_lost_stdout` (`interruption.rs:97`), and the six PTY cases of `unlock.rs`: `a_rejected_key_after_the_right_passphrase_is_unlock_failed`, `a_wrong_passphrase_is_today_transport_unavailable_with_the_hint`, `ctrl_c_at_the_unlock_prompt_of_approve_is_unlock_required`, `ctrl_c_at_the_unlock_prompt_of_observe_is_unlock_required`, `observe_of_a_pinned_host_with_a_wrong_passphrase_shows_the_hint`, `the_right_passphrase_unlocks_approve_and_observe_of_a_pinned_host`.
-- **Fixed waits**: `cli_remote/interruption.rs`'s 500-millisecond landings and 30-second arrival waits (`:1011`, `:1491`), in 47 cases, 46 of them named with `interruption`.
+- **PTY deadlines** (`tests/support/pty.rs:238`, `:248` ten seconds, `:288` two, `:342` one; key decryption is slow under load, `tests/cli_remote/lifecycle.rs:1508`): `cli_remote`'s `c5_lifecycle_unlock_stop_then_same_request_close` (`lifecycle.rs:70`, `exit_within(40 s)` at `:1511`), `c5_polling_unlock_stop_is_final_then_a_new_request` (`polling.rs:71`), `c4_conflicts_republish_ctrl_c_at_consent` (`conflicts.rs:66-69`, its PTY at `:1634` on), and the seven PTY cases of `unlock.rs`: `a_rejected_key_after_the_right_passphrase_is_unlock_failed`, `a_wrong_passphrase_is_today_transport_unavailable_with_the_hint`, `ctrl_c_at_the_unlock_prompt_of_approve_is_unlock_required`, `ctrl_c_at_the_unlock_prompt_of_observe_is_unlock_required`, `observe_of_a_pinned_host_with_a_wrong_passphrase_shows_the_hint`, `the_right_passphrase_unlocks_approve_and_observe_of_a_pinned_host`, and `no_passphrase_reaches_the_transcript_the_data_or_the_home` (`unlock.rs:49-52`, which runs the same prompted flow). All but the stall cases' Linux-only `poll_cancel_during_connect_stall` and these `cfg(unix)` PTY cases run on every platform.
+- **Closed-output deadlines**: `cli_remote`'s six lost-stdout cases, `c4_interruption_lost_stdout` (`interruption.rs:97`) and the five `c5_interruption_lost_stdout_*` (`:223-239`), wait 30 seconds and then one second for standard error to close (`with_stdout_closed`, `:577-610`).
+- **Fixed waits**: `cli_remote/interruption.rs`'s 500-millisecond landings and 30-second arrival waits (`:1011`, `:1491`), in its 47 cases; 46 are named with `interruption`, and 40 of those are not lost-stdout cases.
 - No SSH case binds a fixed port, sets an environment variable or shares a path (`ssh_remote.rs:322` binds port 0). `ssh_fixture::cleanup_failure` (`tests/ssh_fixture.rs:640`) asserts a just-freed ephemeral port refuses a connection, which parallel binds could rarely break.
 
 F-5. **One process per test** changes: `src/factory/sandbox_support.rs:115`'s `VERDICT`, the real-sandbox start check (three scratch sandboxes, each waited on up to 30 seconds, `src/factory/host.rs:2110-2112`), runs once per process, so each of its fourteen callers pays it; `tests/support/git_home.rs:93`'s home is made per process; tests that re-run `current_exe()` with libtest's `--exact` still work, since the binaries stay libtest; process-wide test hooks such as `OWNED_PATH_HOOK_TEST_LOCK` (`tests/support/mutation.rs:1446`) serialize within a process only, which separate processes make safer, not less safe. No test depends on another having run first in its process. Tests of different binaries run at the same time for the first time; no research found shared state between them, and the first run is the check (R-13).
@@ -56,7 +57,8 @@ In `tests/support/ssh_harness.rs`:
 - **List mode** (`--list`): with `--ignored`, it prints nothing and exits 0; otherwise it prints `<case>: test` for each case the filter selects, and nothing else on standard output, and exits 0. It returns before the run loop, so no count line is printed. `--format terse` changes nothing in the output, which is already terse.
 - **Run mode with `--ignored`**: runs nothing and exits 0, as libtest does when no ignored test is selected.
 - **Run mode under nextest** (`NEXTEST` set) **with `--exact`** and a name that matches no case: prints "no SSH case is named <name>" to standard error and exits 1. Outside nextest, a filter that matches nothing exits 0, as libtest does, so `cargo test <name> -- --exact` across every binary still works (F-2).
-- Everything else is unchanged: the `--ssh-case` child mode, the isolation, the watchdog, the output-privacy scan, `test <name> ... ok` and the count line in run mode, and `signals::run_case`, which Cycle 01's `e2e` calls from a libtest target.
+- **The case count for E-1**: before running a case in the `--ssh-case` child mode, `run_mode` stores the target's case count and names in a process-wide static that `runner_options_regression` reads (the child mode is otherwise unchanged).
+- Everything else is unchanged: the `--ssh-case` child mode's selection and run, the isolation, the watchdog, the output-privacy scan, `test <name> ... ok` and the count line in run mode, and `signals::run_case`, which Cycle 01's `e2e` calls from a libtest target.
 
 Under nextest each case is its own process: `<target> --exact <case> --nocapture` runs that one case through `run_isolated`, so it has its own child, home and watchdog as today.
 
@@ -82,31 +84,55 @@ final-status-level = "slow"
 [profile.regression.junit]
 path = "junit.xml"
 
-# SSH cases with tight wall-time bounds or PTY deadlines: each runs with
-# nothing beside it, and they start first so their serial chain does not
-# extend the run (design F-4, R-4).
+# Run alone (nothing beside them), and early, so the pool is not drained
+# around them at the end: cases with tight wall-time bounds, PTY deadlines or
+# closed-output deadlines (design F-4, R-4). One override per binary, each
+# with the lines it protects.
+
+# ssh_fixture: stall and timeout bounds, tests/ssh_fixture.rs:665-666
+# (2 to 10 s), :703 and :706-711 (28 to 55 s around a 45 s stall), :775-776
+# (30 to 90 s).
+[[profile.regression.overrides]]
+filter = "binary_id(manyhands::ssh_fixture) & (test(=recoverable_stall) | test(~_timeout) | test(=progressing_transfer))"
+threads-required = "num-test-threads"
+priority = 100
+
+# remote_polling: a cancelled stalled poll must end within 20 or 40 s,
+# tests/remote_polling.rs:2568, :2586, :2602, :2692.
+[[profile.regression.overrides]]
+filter = "binary_id(manyhands::remote_polling) & (test(=poll_cancel_during_handshake_stall) | test(=poll_cancel_during_connect_stall))"
+threads-required = "num-test-threads"
+priority = 100
+
+# ssh_transport: a progress stop within 2 s, tests/ssh_transport/poll.rs:330.
+[[profile.regression.overrides]]
+filter = "binary_id(manyhands::ssh_transport) & test(=poll_progress_stop)"
+threads-required = "num-test-threads"
+priority = 100
+
+# cli_remote: PTY deadlines (tests/support/pty.rs:238, :248, :288, :342;
+# tests/cli_remote/lifecycle.rs:1508-1511) and closed-output deadlines
+# (tests/cli_remote/interruption.rs:577-610).
 [[profile.regression.overrides]]
 filter = """
-  (binary_id(manyhands::ssh_fixture) & (test(=recoverable_stall) | test(~_timeout) | test(=progressing_transfer)))
-  | (binary_id(manyhands::remote_polling) & (test(=poll_cancel_during_handshake_stall) | test(=poll_cancel_during_connect_stall)))
-  | (binary_id(manyhands::ssh_transport) & test(=poll_progress_stop))
-  | (binary_id(manyhands::cli_remote) & (
-      test(=c5_lifecycle_unlock_stop_then_same_request_close)
-      | test(=c5_polling_unlock_stop_is_final_then_a_new_request)
-      | test(=c4_conflicts_republish_transport_stop)
-      | test(=c4_interruption_lost_stdout)
-      | test(=a_rejected_key_after_the_right_passphrase_is_unlock_failed)
-      | test(=a_wrong_passphrase_is_today_transport_unavailable_with_the_hint)
-      | test(=ctrl_c_at_the_unlock_prompt_of_approve_is_unlock_required)
-      | test(=ctrl_c_at_the_unlock_prompt_of_observe_is_unlock_required)
-      | test(=observe_of_a_pinned_host_with_a_wrong_passphrase_shows_the_hint)
-      | test(=the_right_passphrase_unlocks_approve_and_observe_of_a_pinned_host)))
+  binary_id(manyhands::cli_remote) & (
+    test(=c5_lifecycle_unlock_stop_then_same_request_close)
+    | test(=c5_polling_unlock_stop_is_final_then_a_new_request)
+    | test(=c4_conflicts_republish_ctrl_c_at_consent)
+    | test(~lost_stdout)
+    | test(=a_rejected_key_after_the_right_passphrase_is_unlock_failed)
+    | test(=a_wrong_passphrase_is_today_transport_unavailable_with_the_hint)
+    | test(=ctrl_c_at_the_unlock_prompt_of_approve_is_unlock_required)
+    | test(=ctrl_c_at_the_unlock_prompt_of_observe_is_unlock_required)
+    | test(=observe_of_a_pinned_host_with_a_wrong_passphrase_shows_the_hint)
+    | test(=the_right_passphrase_unlocks_approve_and_observe_of_a_pinned_host)
+    | test(=no_passphrase_reaches_the_transcript_the_data_or_the_home))
 """
 threads-required = "num-test-threads"
 priority = 100
 
 [[profile.regression.overrides]]
-filter = "binary_id(manyhands::cli_remote) & test(~interruption) & not test(=c4_interruption_lost_stdout)"
+filter = "binary_id(manyhands::cli_remote) & test(~interruption) & not test(~lost_stdout)"
 test-group = "ssh-interruption"
 
 # Known load flakes (design F-7, R-5); each passes alone.
@@ -125,7 +151,7 @@ filter = """
 retries = 2
 ```
 
-Twenty cases run alone: about nine minutes of exclusive time at their serial durations (F-9's `ssh_fixture` 246 seconds is mostly its six long cases), within the 25-minute gate with the other SSH cases spread over the remaining time; the 46 interruption cases, about 3.6 minutes in series, overlap everything else. The plan's Task 3 confirms each filter with `cargo nextest show-config test-groups --profile regression` and `cargo nextest list -E` and writes the flakes' ticket slugs into the comments (decision 3; Task 3 searches for existing tickets first).
+Twenty-six cases run alone on Linux (twenty-five on macOS, eleven on Windows, where the PTY cases do not build): about ten minutes of exclusive time at their serial durations (the 2026-12-08 ledger's 246 seconds for all of `ssh_fixture` is mostly its six long cases), within the 25-minute gate with the other SSH cases spread over the rest; the 40 interruption cases of the group, about three minutes in series, overlap everything else. Filters are written with spaces, not tabs, inside the multi-line strings. The plan's Task 3 confirms each filter with `show-config test-groups` and `nextest list -E`, and writes the flakes' ticket slugs into the comments (decision 3; Task 3 searches for existing tickets first).
 
 ## Part C: Devenv (K-2)
 
@@ -133,7 +159,7 @@ Twenty cases run alone: about nine minutes of exclusive time at their serial dur
 
 ## Part D: The Workflows (K-4)
 
-In `.github/workflows/regression.yml`, and in Build's `regression` suite with each new step gated `if: ${{ !cancelled() && inputs.suite == 'regression' }}` (the install step `inputs.suite == 'regression'`):
+In `.github/workflows/regression.yml`, whose new doctest and upload steps take `if: ${{ !cancelled() }}` only (a scheduled run has no `inputs`), and in Build's `regression` suite, whose new steps take `if: ${{ !cancelled() && inputs.suite == 'regression' }}` (the install step `inputs.suite == 'regression'`):
 
 - After the pinned Rust, install nextest: `taiki-e/install-action@v2` with `tool: cargo-nextest@0.9.143` (on macOS it installs the universal binary), which downloads a release binary with no token beyond the job's read-only one.
 - The test step becomes `cargo nextest run --profile regression --all-features --locked --no-fail-fast` (in Build with `--target ${{ matrix.target }}`).
@@ -161,22 +187,22 @@ Cycle 02's regime text changes in four places:
 1. **The regression suite**: `devenv shell -- cargo nextest run --profile regression --all-features --locked --no-fail-fast`, then `devenv shell -- cargo test --doc --all-features --locked`. It runs nightly on main and, before a release, through Build; nobody runs it for a ticket.
 2. **The slowest tests**: Part E's command.
 3. **Flaky tests**: a test that fails under load and passes alone is listed in `.config/nextest.toml` with up to two retries and its ticket, with the owner's OK; the list shrinks as the tickets close; a test is never retried without a ticket. A test that needs quiet (a wall-time bound, a PTY deadline) is listed in the run-alone override with the line it protects.
-4. **The area table** gains a row: `.config/nextest.toml` → `devenv shell -- cargo nextest list --profile regression --all-features --locked` and `cargo nextest show-config test-groups --profile regression` (both must succeed).
+4. **The area table** gains a row: `.config/nextest.toml` → `devenv shell -- cargo nextest list --profile regression --all-features --locked` and `devenv shell -- cargo nextest show-config test-groups --profile regression --all-features --locked` (both must succeed).
 
 Between-step and review-ready commands, and the rest of Cycle 02's area table, are unchanged (decision 4).
 
 ## Part G: Measurement And The Count Check (K-6, K-7)
 
 - **Conditions** (decision 10): the owner stops the factory for the window; nothing else builds or tests; the session first builds with `cargo nextest run --profile regression --all-features --locked --no-run` (its time recorded as the build), then times only the run. The gate is judged on nextest's own reported run time.
-- **Threads** (decision 9): the first run with `--test-threads 16` on the command line; if memory stayed comfortable (no swap, more than 20 GB available throughout, `free -g` read between waits), a second run with nextest's default. The gate is judged on the better run.
+- **Threads** (decision 9): the first run with `--test-threads 16` on the command line; if memory stayed comfortable (swap use did not grow, `vmstat`'s `si` and `so` near zero, and more than 20 GB available throughout, read between waits), a second run with nextest's default. The gate is judged on the better run. Each run's JUnit file is copied aside before the next run overwrites it.
 - **The SSH targets**: the run with `-E` naming the eleven `binary_id(manyhands::<target>)`. Gate: 25 minutes or less (decision 5).
 - **The whole local suite**: the regression command, then the doctests, each timed; reported against F-9 (like for like: F-9's figure included the build, so the comparison adds the recorded build time).
 - **GitHub**: the Linux Regression run's and each Build `regression` job's times, against Cycle 02's runs (F-9). Windows' run must finish before its timeout, whatever its test results (decision 5); if it does not, the session stops for the owner.
-- **The count check**: before the harness changes (plan Task 0), each SSH target's `--list` on the merged base, its lines counted raw (`grep -c ': test$'`), recorded with F-9's counts. After: `cargo nextest list --all-features --locked --message-format json`, its test count per binary; each SSH target's must equal its baseline, and each libtest binary's must equal its own `--list --format terse` line count (run on the binary paths the JSON names). Every name difference is listed. A difference is a stop.
+- **The count check**: before the harness changes (plan Task 0), each SSH target's `--list` on the merged base, its lines counted raw (`grep -c ': test$'`), recorded with F-9's counts. After: `cargo nextest list --all-features --locked --message-format json`, written to a file from inside `devenv shell -- sh -c '…'` (Devenv's banner goes to standard output), counting every `testcases` entry whatever its `filter-match` (ignored tests included); each SSH target's count must equal Task 0's, plus any case main adds since, each named; each libtest binary's must equal its own `--list --format terse` line count (run on the binary paths the JSON names). Every name difference is listed. A difference that is not a case main added is a stop.
 
 ## Testing
 
-- **Named edit E-1** extends `runner_options_regression` (F-3), test-first. It also asserts: `--list --format terse` exits 0 and every standard-output line ends in `: test` (no count line); the number of those lines equals the number of cases the target registers (a permanent guard on listing, R-11); `--list --format terse --ignored` exits 0 and prints nothing; `--format json` is refused; and `--exact` with a name no case has, with `NEXTEST=1` in the child's environment, exits with failure. Before Part A it fails; after, it passes. Between steps it runs by exact name: `devenv shell -- cargo test --all-features --locked --test ssh_transport runner_options_regression -- --exact`.
+- **Named edit E-1** extends `runner_options_regression` (F-3), test-first. It also asserts: `--list --format terse` exits 0 and every standard-output line ends in `: test` (no count line); those lines' names are distinct and their number equals the case count Part A stores (a permanent guard on listing, R-11); `--list --format terse --ignored` exits 0 and prints nothing; `--format json` is refused; `--exact` with a name no case has exits with failure when the child's environment has `NEXTEST=1`, and exits 0 when it has no `NEXTEST` (`env_remove`, since a run under nextest passes it on). Before Part A it fails; after, it passes. Between steps it runs by exact name: `devenv shell -- cargo test --all-features --locked --test ssh_transport runner_options_regression -- --exact`.
 - **Review-ready** (decision 4 and Cycle 02's table): a change to `tests/support/ssh_harness.rs` selects `e2e` and every SSH-harness target whole; this Cycle's Part G nextest run of the eleven targets stands in for the `cargo test` of each (departure 7), plus `e2e` in the local CI tier. The measurement covers `tests/support/ssh_*`, `.config/nextest.toml` and the SSH targets' files; if any of them changes after the measured SHA, the SSH run is repeated at the final SHA, and the gate must hold there.
 - No other test changes. The configuration, the script and the workflows are checked by running them.
 
@@ -200,7 +226,7 @@ R-2. **No count line in list mode**; run mode keeps it, as libtest prints its su
 
 R-3. **`--format` accepts only `terse`**: nextest uses nothing else, and a refused value surfaces a wrong caller.
 
-R-4. **Quiet where time matters** (decision 8): the tight-bound and PTY cases (F-4) run with nothing beside them (`threads-required = "num-test-threads"`) and start first (`priority`); the interruption cases run one at a time in their group. Every other SSH case runs in parallel. Cost if wrong: a time-sensitive case missed by F-4 flakes under load; it joins the run-alone list, with its line, when seen.
+R-4. **Quiet where time matters** (decision 8): the tight-bound, PTY and closed-output cases (F-4) run with nothing beside them (`threads-required = "num-test-threads"`) and start first (`priority`); the interruption cases run one at a time in their group. Every other SSH case runs in parallel. Cost if wrong: a time-sensitive case missed by F-4 flakes under load; it joins the run-alone list, with its line, when seen.
 
 R-5. **Retries only for F-7's named flakes** (decision 3), each with its ticket. `factory::rails_tests::the_rails` is slow (102 seconds), not flaky, and is not retried.
 
@@ -218,7 +244,7 @@ R-11. **The count check** is evidence against the pre-change baseline (Part G), 
 
 R-12. **Doctests after nextest**, in the same job and for the same target, independent of its result.
 
-R-13. **Shared state between binaries** is found by the first parallel run (F-5): a test that fails only beside others becomes a ticket and, with the owner's OK, a retry entry or a run-alone entry. Cost if wrong: a red first run.
+R-13. **Shared state between binaries** is found by the first parallel run (F-5): a test that fails only beside others becomes a ticket and, with the owner's OK, a retry entry or a run-alone entry. The likeliest are the `cli` target's PTY tests, with the same ten-second deadline (`tests/support/pty.rs:248`; `tests/cli/prompts.rs`, `tests/cli/repair.rs:525`, `tests/cli/collaboration.rs:684`, `tests/cli/factory.rs:2590`), now beside the SSH pool. Cost if wrong: a red first run.
 
 ## Unverified
 
