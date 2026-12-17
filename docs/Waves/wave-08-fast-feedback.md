@@ -18,7 +18,7 @@ Each ticket is one Cycle with its own branch and worktree, and carries `wave: "0
 
 ## Owner decisions
 
-Made in chat on 2026-12-17.
+Made in chat on 2026-12-17: decisions 1 to 8 while the Wave was planned, 9 and 10 while Cycle 01 was planned.
 
 1. **The CI tier** is the static gates (`cargo fmt --check`, `cargo clippy --all-targets --all-features -D warnings`, `cargo check --all-features`) and a new end-to-end target. Unit and integration tests run for the code a change touches at review-ready, and all together in the regression suite. It replaces AGENTS.md's fast tier, its SSH-tier path table and its 2026-11-02 stopgap.
 2. **The end-to-end journeys** drive the `manyhands-cli` binary with `--json` and cover: initialize a repository, add a key, approve the remote's host key, create a ticket, update a ticket, add a comment, create a document, update a document, close a ticket, promote a document, `repo inspect` and `ticket list`. Their edge cases: enabling an existing repository and a changed host key refused; a close and a promote made with no remote, published once the remote is approved; a collaborator's clone that sees the other's ticket and comments and retires a ticket the other closed; and refusals (a stale save, a protected key in a non-interactive run, `ticket list --ready` and `--blocked` with a dependency).
@@ -28,6 +28,8 @@ Made in chat on 2026-12-17.
 6. **Regression runs nightly** on main on Linux x86_64, as a scheduled GitHub run, and on all four platforms before a release. A red night becomes a follow-on ticket, not a blocker of other work.
 7. **At review-ready** an implementer runs the static gates, the end-to-end target, and the tests of the code the change touches. Between steps the rule stays: only the tests a step wrote or changed, by exact name.
 8. **Tickets.** vh-x0fx2 (`01M4R1K5VRSRXFM58VQCTQ9F3W`, given its short code on 2026-12-17) becomes Cycle 02 and vh-necew becomes Cycle 03, narrowed (moving SSH cases down a layer and removing real sleeps are dropped). vh-fcpb6 is closed as superseded by Cycle 01's collaborator journey, and its desktop-only rows are dropped. vh-fdp7z stays open outside the Wave; Cycle 02 replaces the stale AGENTS.md timing line it lists.
+9. **Initializing and sharing** (made while Cycle 01 was planned). The golden path starts from a clone of an existing remote (`repo enable`). A new repository (`repo create`) gets its own journey that follows the documented way to share it: the person pushes the first main branch with Git, which the test does, and Manyhands publishes the rest. Manyhands cannot yet publish a first main branch to an empty remote; that gap is filed as vh-km5zg, outside the Wave.
+10. **Build-time tuning** (made while Cycle 01 was planned): Cargo profile changes belong to Cycle 02, against CI's measured timings. Cycle 01 only measures.
 
 ## Baseline
 
@@ -49,7 +51,8 @@ Filed and rewritten on 2026-12-17. Cycle 02 depends on Cycle 01, and Cycle 03 on
 ### Cycle 01, vh-4nrmr: Golden-path end-to-end suite
 
 - [ ] An `e2e` target whose journeys drive the CLI binary against the in-process SSH server, in parallel, with no sleeps
-- [ ] The golden path through the twelve flows, the remote checked with Git
+- [ ] The golden path through the twelve flows, from a clone of an existing remote, the remote checked with Git
+- [ ] A new repository, shared the documented way (decision 9)
 - [ ] The edge cases of decision 2
 - [ ] Build and run time measured; the run under two minutes on the owner's machine, or the gap reported
 - [ ] vh-fcpb6 closed as superseded
@@ -59,7 +62,7 @@ Filed and rewritten on 2026-12-17. Cycle 02 depends on Cycle 01, and Cycle 03 on
 
 - [ ] A CI workflow on push and pull request (Linux x86_64): the static gates and `e2e`, under ten minutes
 - [ ] A nightly regression workflow on main (Linux x86_64); the Build workflow on dispatch and before a release (four platforms)
-- [ ] One pinned Rust toolchain for CI and release; job timeouts
+- [ ] One pinned Rust toolchain for CI and release; job timeouts; Cargo profile changes if CI's timings call for them (decision 10)
 - [ ] AGENTS.md, CONTRIBUTING, the published and installed skills and the factory role checks on the new regime
 - [ ] Reviewed and closed
 
@@ -75,3 +78,4 @@ Filed and rewritten on 2026-12-17. Cycle 02 depends on Cycle 01, and Cycle 03 on
 - **vh-fdp7z** (hygiene and test-support leftovers): stays open outside the Wave. Cycle 02 replaces its stale AGENTS.md timing line.
 - **vh-fcpb6** (`01M73V523V9Y51FVSC7CRZH839`, a real context retirement in tests without SSH): superseded by Cycle 01's collaborator journey (decision 8).
 - **vh-h461k** (factory mode's long-command rule): the regime of decision 7 shortens what a factory worker runs at review-ready, but a regression run can still outlast a harness's foreground limit, so its skill text still applies.
+- **vh-km5zg** (publish a new repository's first main branch to an empty remote): found while Cycle 01 was planned, filed outside the Wave (decision 9). When it lands, Cycle 01's new-repository journey drops its Git push.
