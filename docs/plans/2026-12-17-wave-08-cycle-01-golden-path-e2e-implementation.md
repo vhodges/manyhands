@@ -8,7 +8,7 @@ manyhands_kind: document
 
 > **For agentic workers:** this plan is implemented by this project's factory. The implementer follows `.agents/skills/working-on-a-ticket/SKILL.md`, section "Factory mode", as the implementer, and AGENTS.md's "Factory workers" section; this plan says what to build and in which order. Steps use checkbox (`- [ ]`) syntax.
 
-**Goal:** A libtest target, `e2e`, whose five journeys drive the `manyhands-cli` binary against the in-process SSH server through the owner's twelve flows and four edge cases, in parallel, in under two minutes of test time.
+**Goal:** A libtest target, `e2e`, whose five journeys drive the `manyhands-cli` binary against the in-process SSH server through the owner's twelve flows and four edge cases, in parallel (or serially under the owner's fallback, Cycle decision 7), in under two minutes of test time.
 
 **Architecture:** New files only: `tests/e2e.rs` (the crate root), `tests/e2e/driver.rs` (the shared driver) and one file per journey under `tests/e2e/`. They reuse `tests/support/` (`cli`, `git_home`) and the SSH fixture (`ssh_remote.rs`, `ssh_harness.rs`'s signal guard, and `ssh_privacy.rs`, which `ssh_harness.rs` needs to compile) unchanged. One line in AGENTS.md.
 
@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 01 design](2026-12-17-wave-08-cycle-01-golden-path-e2e-design.md), under the [Cycle document](../Cycles/wave-08-cycle-01-golden-path-e2e.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
 
-Status: **draft**, revision 2, 2026-12-17. Revision 1 had two independent reviews; revision 2 applies them and the owner's decisions 7 to 9, and has not yet been re-reviewed. Nothing has been run.
+Status: **draft**, revision 3, 2026-12-17. Revision 1 had two independent reviews; revision 2 applied them and the owner's decisions 7 to 9 and had a scoped re-review; revision 3 applies that re-review's findings and has not been independently reviewed. Nothing has been run.
 
 ## Global Constraints
 
@@ -24,7 +24,7 @@ Status: **draft**, revision 2, 2026-12-17. Revision 1 had two independent review
 
 **Where.** The factory worker's clone, on the ticket's branch. The worker has no remote and no key, publishes nothing and pushes nothing; the dispatcher publishes. Pass the clone's root as `--repo` to every Manyhands command the worker runs for its ticket.
 
-**What the factory's rules govern.** The working-on-a-ticket skill's "Never" list and its guard (no `ticket create`, no pushes, no remotes, no CI files, nothing under `.manyhands/` but through the CLI) govern the worker's own clone, its branch and its data directory. The journeys' `manyhands-cli` children run against temporary repositories, servers and data directories the test makes, and their `ticket create`, `poll once`, `repo sync`, `ticket close`, pushes and remotes are what the test checks, not the worker's own actions.
+**What the factory's rules govern.** The working-on-a-ticket skill's Factory mode "Never." list and the factory's guard (no `ticket create`, no pushes, no remotes, no CI files, nothing under `.manyhands/` but through the CLI) govern the worker's own clone, its branch and its data directory. The journeys' `manyhands-cli` children run against temporary repositories, servers and data directories the test makes, and their `ticket create`, `poll once`, `repo sync`, `ticket close`, pushes and remotes are what the test checks, not the worker's own actions.
 
 **What may change.** Only `tests/e2e.rs`, new files under `tests/e2e/`, and the one AGENTS.md line of Task 6. No file under `src/`, no existing file under `tests/` (including everything in `tests/support/`), no CI file (Cycle document K-7). `Cargo.toml` changes only if design R-1's fallback is taken (Cycle decision 7), and then only by its `[[test]]` entry.
 
@@ -83,7 +83,8 @@ Tasks run in order. Task 1 is the design checkpoint: nothing after it starts unt
 
 - [ ] Add `#[path = "e2e/offline.rs"] mod offline;` to `tests/e2e.rs` and write `offline::closed_and_promoted_offline_then_published` (J3). Run it by exact name.
 - [ ] Add `#[path = "e2e/new_repository.rs"] mod new_repository;` and write `new_repository::a_new_repository_shared_the_documented_way` (J2), with R-13's deletion of the server's main and the push by path, in Part C's order. J2.4 and J2.6 are record steps (U-2, U-3). Run it by exact name.
-- [ ] `cargo fmt`; static gates. Commit: `test: e2e offline and new-repository journeys`. Comment: the test runs, J2.4's and J2.6's actual answers, and the commit.
+- [ ] The first parallel run (U-1): the whole target, `devenv shell -- env MANYHANDS_REQUIRE_SANDBOX=0 cargo test --all-features --locked --test e2e`. Expected: `3 passed`. A failure that design F-5 explains: R-1's fallback (Cycle decision 7).
+- [ ] `cargo fmt`; static gates. Commit: `test: e2e offline and new-repository journeys`. Comment: the test runs, the parallel run's result, J2.4's and J2.6's actual answers, and the commit.
 
 ### Task 4: A Collaborator (design J4; K-5)
 
@@ -97,12 +98,13 @@ Tasks run in order. Task 1 is the design checkpoint: nothing after it starts unt
 
 ### Task 6: The List And The Measurements (design Parts D and E; K-8, K-9)
 
+- [ ] Run the whole target once: `devenv shell -- env MANYHANDS_REQUIRE_SANDBOX=0 cargo test --all-features --locked --test e2e`. Expected: `5 passed` (`5 SSH cases passed` under the fallback). A failure that design F-5 explains: R-1's fallback (Cycle decision 7).
 - [ ] AGENTS.md: add `--test e2e` to the fast-tier command after `--test drafts` (design Part E); under the fallback, leave the list and say so. Commit: `docs: list the e2e target in the fast tier`.
-- [ ] Run the whole target once: `devenv shell -- env MANYHANDS_REQUIRE_SANDBOX=0 cargo test --all-features --locked --test e2e`. Expected: `5 passed` (`5 SSH cases passed` under the fallback).
 - [ ] Take design Part D's measurements in one Devenv shell, as a background command (Long commands), with the log outside the tree:
 
   ```sh
   devenv shell -- bash -c '
+    set -e
     export MANYHANDS_REQUIRE_SANDBOX=0
     run() { cargo test --all-features --locked --test e2e "$@"; }
     run --no-run
@@ -117,8 +119,8 @@ Tasks run in order. Task 1 is the design checkpoint: nothing after it starts unt
   '
   ```
 
-  Under the fallback, drop the last line.
-- [ ] `git status --short` shows nothing changed by the `touch`. Add the measurement comment (K-8): each time, libtest's `finished in` for the runs, the commit, and the conditions (the factory sandbox; other workers, if known); say that `--all-features` links the desktop binary too. If the run takes two minutes or more, say so with the numbers; it does not block review (Cycle decision 9).
+  Under the fallback, drop the `== serial` line.
+- [ ] `git status --short` shows nothing changed by the `touch`. Add the measurement comment (K-8): each time, libtest's `finished in` for the runs (wall time only under the fallback), the commit, and the conditions (the factory sandbox; other workers, if known); say that `--all-features` links the desktop binary too, and that the `touch` time is a lower bound on a real library change (design Part D). If the run takes two minutes or more, say so with the numbers; the owner then reruns it outside the factory (Cycle decision 9), and it does not hold the review.
 
 ### Task 7: Review-Ready
 
@@ -148,7 +150,7 @@ Tasks run in order. Task 1 is the design checkpoint: nothing after it starts unt
 
 | Ruling | Where it applies |
 | --- | --- |
-| R-1 libtest, with the fallback | Task 1 (and Tasks 6, 7 under the fallback) |
+| R-1 libtest, with the fallback | Tasks 1, 3 and 6 (any run before review-ready); Task 7 under the fallback |
 | R-2 signal guard and Git home | Task 1 (the pattern every journey copies) |
 | R-3 no SSH in the test process | Task 1 (`Checkout::git`), Task 3 (R-13) |
 | R-4 one key file per server | Task 1 (`onboard_fresh`, `onboard_clone`), Task 4 |
