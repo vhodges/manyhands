@@ -1,10 +1,12 @@
 //! A ticket's details (design, Details sheet, Ticket): Title, Type and
-//! Status, required; Project and Team, each a control while editing
-//! (`fields`); then its relationships: Parent, Waiting on with the
-//! readiness note, Dependents and Children, each D1's rows, and the
-//! relationship problems (R-54), Parent and Waiting on holding the
-//! session's relationships while it is shown (`relations_edit`); then
-//! Other fields, the Facts, the Problems and the Inspect link.
+//! Status, required; Project, Team, Queue, Priority and Assignee, each a
+//! control while editing (`fields`); the worker record, when it has one,
+//! as the Worker and Worker since rows, read only; then its
+//! relationships: Parent, Waiting on with the readiness note, Dependents
+//! and Children, each D1's rows, and the relationship problems (R-54),
+//! Parent and Waiting on holding the session's relationships while it is
+//! shown (`relations_edit`); then Other fields, the Facts, the Problems
+//! and the Inspect link.
 
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle, FontWeight,
@@ -36,6 +38,11 @@ const TYPE: Row = Row::required("sheet-type", "Type");
 const STATUS: Row = Row::required("sheet-status", "Status");
 const PROJECT: Row = Row::new("sheet-project", "Project");
 const TEAM: Row = Row::new("sheet-team", "Team");
+const QUEUE: Row = Row::new("sheet-queue", "Queue");
+const PRIORITY: Row = Row::new("sheet-priority", "Priority");
+const ASSIGNEE: Row = Row::new("sheet-assignee", "Assignee");
+const WORKER: Row = Row::new("sheet-worker", "Worker");
+const WORKER_SINCE: Row = Row::new("sheet-worker-since", "Worker since");
 const PARENT: Row = Row::new("sheet-parent", "Parent");
 const WAITING_ON: Row = Row::new("sheet-waiting-on", "Waiting on");
 const DEPENDENTS: Row = Row::new("sheet-dependents", "Dependents");
@@ -165,6 +172,7 @@ impl ItemPane {
     ) -> Vec<AnyElement> {
         let focus = |pane: &Self, field: ChipField| pane.sheet_focus[field.index()].clone();
         let mut rows = vec![self.title_row(item, window, cx)];
+        let priority = item.fields.priority.map(|priority| priority.to_string());
         for (row, id, chip, field, read) in [
             (
                 TYPE,
@@ -188,16 +196,58 @@ impl ItemPane {
                 &item.project,
             ),
             (TEAM, "item-team", ChipField::Team, Field::Team, &item.team),
+            (
+                QUEUE,
+                "item-queue",
+                ChipField::Queue,
+                Field::Queue,
+                &item.fields.queue,
+            ),
+            (
+                PRIORITY,
+                "item-priority",
+                ChipField::Priority,
+                Field::Priority,
+                &priority,
+            ),
+            (
+                ASSIGNEE,
+                "item-assignee",
+                ChipField::Assignee,
+                Field::Assignee,
+                &item.fields.assignee,
+            ),
         ] {
             // While editing, a control; else read only, the session's value
             // during the review (R-74).
-            if let Some(control) = self.control_row(row, field, window, cx) {
+            if let Some(control) = self.control_row(row, field, item, window, cx) {
                 rows.push(control);
                 continue;
             }
             let shown = self.named_value(field, read.as_ref());
             let focus = focus(self, chip);
-            rows.push(self.row(row, value(id, shown.as_ref()), Some(&focus), window, cx));
+            // An empty value the library refused says so (R-8).
+            let value = value(id, shown.as_ref()).or_else(|| self.file_problem_note(field, item));
+            rows.push(self.row(row, value, Some(&focus), window, cx));
+        }
+        // The worker record is the library's, shown as it gives it and
+        // never edited, while editing too (R-10).
+        if let Some(worker) = &item.fields.worker {
+            let focus = focus(self, ChipField::Worker);
+            rows.push(self.row(
+                WORKER,
+                value("item-worker", Some(worker)),
+                Some(&focus),
+                window,
+                cx,
+            ));
+            rows.push(self.row(
+                WORKER_SINCE,
+                value("item-worker-since", item.fields.worker_since.as_ref()),
+                None,
+                window,
+                cx,
+            ));
         }
         rows.extend(self.relationship_rows(item, window, cx));
         rows.push(self.other_fields(item, &[], cx));

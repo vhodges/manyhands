@@ -22,7 +22,13 @@
 //! and email asked for, and written to its own configuration; a folder
 //! already set up keeps its own prefix, so none is asked (R-31). How it
 //! shares is chosen among the folder's remotes (`share`, Part C), and the
-//! workspace sends the choice once the add succeeds.
+//! workspace sends the choice once the add succeeds. With a remote chosen
+//! for a folder that has no configuration, the sheet also chooses how
+//! changes reach the main branch, By pull request or Directly, asking for
+//! the forge of a remote the library does not recognise (`way`; Wave 06
+//! Cycle 06 Part B): a pull-request add sends its remote, mode and forge
+//! with the enable and no remote select after it; a folder that has a
+//! configuration shows its mode as text and sends today's requests.
 //!
 //! **Create a new repository** (B8, `create`) takes a Name and a Location,
 //! which `create-target` shows joined as typed and the sheet does not
@@ -51,6 +57,8 @@
 
 use std::{collections::HashMap, path::PathBuf};
 
+use manyhands::canonical::ForgeKind;
+
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     Subscription, Task, Window,
@@ -70,14 +78,18 @@ mod render;
 mod rows;
 mod share;
 mod submit;
+mod way;
 
 pub(crate) use copy::*;
+#[cfg(all(test, feature = "desktop-test-support"))]
+pub(crate) use way::Way;
 
 use self::{
     branch::{Branch, Branches},
     checks::Inspection,
     mode::{Mode, SEGMENTS},
     share::{Share, Shares},
+    way::{Kinds, Ways},
 };
 use crate::desktop::{
     model::stamp::Generations,
@@ -163,7 +175,7 @@ impl Form {
     fn fields(self) -> Vec<&'static str> {
         let fields = [self.path(), self.prefix(), self.name(), self.email()];
         match self {
-            Self::Add => fields.to_vec(),
+            Self::Add => [&fields[..], &[way::WEB_ID]].concat(),
             Self::Create => [&[FOLDER_NAME], &fields[..1], &[self.branch()], &fields[1..]].concat(),
         }
     }
@@ -217,6 +229,18 @@ pub(crate) struct AddRepositorySheet {
     share: Entity<SelectState<Shares>>,
     shares: Vec<Share>,
     share_choice: Option<String>,
+    /// How changes reach the main branch (`way`; Wave 06 Cycle 06 Part B):
+    /// the mode select, the person's choice once touched, and the mode the
+    /// select was last made to show.
+    way: Entity<SelectState<Ways>>,
+    way_choice: Option<way::Way>,
+    way_shown: Option<way::Way>,
+    /// Kind's select and its choice, for a remote the library does not
+    /// recognise.
+    kind: Entity<SelectState<Kinds>>,
+    kind_choice: Option<ForgeKind>,
+    /// Why the last pull-request add did not go ahead (R-41).
+    notice: Option<String>,
     /// Browse is waiting for the platform's answer.
     browsing: Option<Task<()>>,
     /// Why Browse is unavailable, once the platform failed.
@@ -285,9 +309,15 @@ impl AddRepositorySheet {
                 focus.insert(id, cx.focus_handle());
             }
         }
-        for id in [Form::Add.branch(), share::SHARE_ID, CANCEL_ID]
-            .into_iter()
-            .chain(rows::ACTION_IDS)
+        for id in [
+            Form::Add.branch(),
+            share::SHARE_ID,
+            way::KIND_ID,
+            way::WAY_ID,
+            CANCEL_ID,
+        ]
+        .into_iter()
+        .chain(rows::ACTION_IDS)
         {
             focus.insert(id, cx.focus_handle());
         }
@@ -303,6 +333,10 @@ impl AddRepositorySheet {
             },
         ));
         let (share, confirmed) = share::share_select(window, cx);
+        subscriptions.push(confirmed);
+        let (way, confirmed) = way::way_select(window, cx);
+        subscriptions.push(confirmed);
+        let (kind, confirmed) = way::kind_select(window, cx);
         subscriptions.push(confirmed);
         Self {
             services,
@@ -321,6 +355,12 @@ impl AddRepositorySheet {
             share,
             shares: Vec::new(),
             share_choice: None,
+            way,
+            way_choice: None,
+            way_shown: None,
+            kind,
+            kind_choice: None,
+            notice: None,
             browsing: None,
             browse_unavailable: None,
             browse_not_text: None,

@@ -1,5 +1,5 @@
 //! What a list row says besides its text: unsaved work, a conflict, a
-//! closed ticket among open ones. Shared by Tickets and Documents (R-8).
+//! closed ticket among open ones, a closing one among open ones. Shared by Tickets and Documents (R-8).
 //! Everything here is in-memory state; nothing reads a file.
 
 use manyhands::repository::{ClosureFilter, ItemContextKind, ItemDto};
@@ -7,6 +7,7 @@ use manyhands::repository::{ClosureFilter, ItemContextKind, ItemDto};
 use super::{
     item::{branch_label, context_kind_label},
     polling::retire_loop::Held,
+    tickets::Lifecycle,
 };
 
 pub(crate) const GIT_PREFIX: &str = "Git: ";
@@ -51,21 +52,26 @@ pub(crate) struct Markers {
     pub conflict: bool,
     /// Closed, among open tickets under All.
     pub closed: bool,
+    /// Closing, under Open and All.
+    pub closing: bool,
 }
 
 /// The markers of a row. `Held::Unknown` marks nothing, so a store that
 /// cannot be read does not mark every row (R-8). A closed row is marked
-/// only under All, where it stands among open ones.
+/// only under All, where it stands among open ones; a closing row, which
+/// counts as open, under Open and All (Part E).
 pub(crate) fn row_markers(
     held: Held,
     conflict: bool,
-    closed: bool,
+    lifecycle: Option<Lifecycle>,
     closure: ClosureFilter,
 ) -> Markers {
     Markers {
         unsaved: held == Held::Yes,
         conflict,
-        closed: closed && closure == ClosureFilter::All,
+        closed: lifecycle == Some(Lifecycle::Closed) && closure == ClosureFilter::All,
+        closing: lifecycle == Some(Lifecycle::Closing)
+            && matches!(closure, ClosureFilter::Open | ClosureFilter::All),
     }
 }
 

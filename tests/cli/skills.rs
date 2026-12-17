@@ -373,6 +373,7 @@ fn readme_lists_every_skill_and_states_the_minimum_version() {
 const DESIGNED_SKILLS: &[&str] = &[
     "manyhands-comments",
     "manyhands-documents",
+    "manyhands-factory",
     "manyhands-finding-work",
     "manyhands-getting-started",
     "manyhands-keys-and-hosts",
@@ -385,7 +386,7 @@ const DESIGNED_SKILLS: &[&str] = &[
 ];
 
 #[test]
-fn the_set_is_the_eleven_designed_skills() {
+fn the_set_is_the_designed_skills() {
     let found: Vec<String> = skill_dirs()
         .iter()
         .map(|dir| dir.file_name().unwrap().to_str().unwrap().to_owned())
@@ -437,14 +438,30 @@ const AUTONOMY: &[(&str, usize, &str)] = &[
     ("repo create", 1, "`repo create`"),
     ("repo enable", 1, "`enable`"),
     ("repo identity-set", 1, "`identity-set`"),
+    ("repo setup-cancel", 1, "`repo setup-cancel`"),
     ("remote remove", 1, "`remote remove`"),
     ("document promote", 1, "`document promote`"),
+    ("context cleanup", 1, "`context cleanup`"),
     ("document repair", 1, "`document repair`"),
     ("ticket repair", 1, "`ticket repair`"),
     ("ticket close", 1, "`ticket close`"),
+    ("ticket withdraw-closure", 1, "`ticket withdraw-closure`"),
     ("item republish", 1, "`item republish`"),
     ("operation resume", 1, "`operation resume`"),
     ("context retire", 1, "`context retire`"),
+    ("context materialize", 1, "`context materialize`"),
+    ("agent add", 1, "`agent add`"),
+    ("agent save", 1, "`agent save`"),
+    ("queue add", 1, "`queue add`"),
+    ("queue save", 1, "`queue save`"),
+    // Decision 11: the operating verbs. A stop and a clear show then wait; a
+    // setup, a login and a run (the operator's standing consent to publish)
+    // are the person's.
+    ("factory stop", 1, "`factory stop`"),
+    ("factory clear", 1, "`factory clear`"),
+    ("factory setup", 2, "`factory setup`"),
+    ("factory login", 2, "`factory login`"),
+    ("factory run", 2, "`factory run`"),
     ("key delete", 2, "`key delete`"),
     ("key remove", 2, "`key remove`"),
     ("repo remove", 2, "`repo remove`"),
@@ -453,6 +470,8 @@ const AUTONOMY: &[(&str, usize, &str)] = &[
     ("remote resolve-history", 2, "`remote resolve-history`"),
     ("conflict resolve", 2, "`conflict resolve`"),
     ("context resolve-local", 2, "`context resolve-local`"),
+    // Decision 8: the owner reads the diff, then the person approves.
+    ("factory approve", 2, "`factory approve --digest`"),
 ];
 
 #[test]
@@ -468,7 +487,10 @@ fn every_mutation_sits_in_one_autonomy_column() {
     let catalog = catalog();
     let classified: BTreeSet<&str> = AUTONOMY.iter().map(|(verb, _, _)| *verb).collect();
     for (verb, entry) in &catalog {
-        if verb == "request cancel" || options(entry).contains("--prepare") {
+        if verb == "request cancel"
+            || verb == "factory approve"
+            || options(entry).contains("--prepare")
+        {
             assert!(
                 classified.contains(verb.as_str()),
                 "{verb} changes state and is in no autonomy column: classify it in autonomy.md and AUTONOMY"
@@ -489,4 +511,101 @@ fn every_mutation_sits_in_one_autonomy_column() {
             "autonomy.md must name {verb} ({phrase}) in column {column} only"
         );
     }
+}
+
+/// `skills list`, `check` and `install` over the published set: the `skills`
+/// schema, the preview that writes nothing, the confirmed copy and the
+/// `already_applied` that follows.
+#[test]
+fn skills_install_previews_then_copies_then_is_already_applied() {
+    use crate::support::cli::{CliEnv, json, run_cli};
+    use std::ffi::OsStr;
+
+    let temp = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(temp.path().join("absent-data")).in_dir(temp.path().to_owned());
+    let source = skills_directory();
+    let call = |args: &[&str]| {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        let run = run_cli(&args, &env);
+        assert_eq!(run.status, 0, "{args:?}");
+        let value = json(&run);
+        schema::check_published("envelope.schema.json", &value).unwrap();
+        schema::check_published("skills.schema.json", &value["data"]).unwrap();
+        value
+    };
+    let source = source.to_str().unwrap();
+
+    let listed = call(&["skills", "list", "--source", source, "--json"]);
+    let names: Vec<_> = skill_dirs()
+        .iter()
+        .map(|dir| dir.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    let listed_names: Vec<_> = listed["data"]["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|skill| skill["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(listed_names, names);
+    assert_eq!(listed["data"]["destination"], Value::Null);
+
+    let install = [
+        "skills", "install", "--source", source, "--target", "claude", "--json",
+    ];
+    let preview = call(&install);
+    assert_eq!(preview["data"]["applied"], false);
+    assert_eq!(preview["data"]["current"], false);
+    assert_eq!(preview["data"]["skills"][0]["state"], "missing");
+    assert!(
+        !temp.path().join(".claude").exists(),
+        "a preview writes nothing"
+    );
+
+    let confirmed = call(&[&install[..], &["--confirm"]].concat());
+    assert_eq!(confirmed["data"]["applied"], true);
+    assert_eq!(confirmed["code"], "ok");
+    for name in &names {
+        assert!(
+            temp.path()
+                .join(".claude/skills")
+                .join(name)
+                .join("SKILL.md")
+                .is_file()
+        );
+    }
+
+    let again = call(&[&install[..], &["--confirm"]].concat());
+    assert_eq!(again["code"], "already_applied");
+    assert_eq!(again["data"]["applied"], false);
+    assert_eq!(again["data"]["current"], true);
+
+    // The golden is of a small made source, so that it stays put as the
+    // published skills change.
+    let small = temp.path().join("small");
+    fs::create_dir_all(small.join("one/references")).unwrap();
+    fs::write(small.join("one/SKILL.md"), "one").unwrap();
+    fs::write(small.join("one/references/a.md"), "a").unwrap();
+    let preview = call(&[
+        "skills",
+        "install",
+        "--source",
+        small.to_str().unwrap(),
+        "--dest",
+        "elsewhere",
+        "--json",
+    ]);
+    let root = fs::canonicalize(temp.path()).unwrap();
+    let root = root.to_str().unwrap();
+    crate::support::cli::assert_cli_golden("skills_install_preview", &preview, &[(root, "<cwd>")]);
+
+    let check = call(&[
+        "skills",
+        "check",
+        "--source",
+        source,
+        "--dest",
+        ".claude/skills",
+        "--json",
+    ]);
+    assert_eq!(check["data"]["current"], true);
 }

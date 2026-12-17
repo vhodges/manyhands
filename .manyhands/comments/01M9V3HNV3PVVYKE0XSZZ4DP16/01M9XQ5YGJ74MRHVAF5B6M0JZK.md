@@ -1,0 +1,11 @@
+---
+id: 01M9XQ5YGJ74MRHVAF5B6M0JZK
+item_id: 01M9V3HNV3PVVYKE0XSZZ4DP16
+created_at: 2026-12-15T20:44:28.400883135Z
+created_by: Vince Hodges <vince@imbas.ca>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Run 129's park, resolved for the owner at the owner's word (2026-12-15, about 20:30 UTC). Run 129 finished this ticket, but its publication conflicted with main, which had moved by vh-8t0q1, vh-n6vpd, vh-0vtgn and vh-0rzwt. In this ticket's worktree in the factory's clone, under the owner's identity: a fast-forward to the run's commits (`31aa94f4`), then `97a47887`, the merge of main (`9b74f027`). Two files conflicted: `docs/RFC/cli-contract.md` keeps vh-8t0q1's `comment list` row and this ticket's `comment add` and `item sync` rows; `tests/mutation_contract.rs` keeps both new data roots (`skills.schema.json` and `primary_merge_conflict.schema.json`, so `DATA_ROOTS` holds 98). The rest merged cleanly; `integration/prepare.rs`, `mutation/bind/comment.rs`, `remote/sync.rs` and `tests/cli_remote/interruption.rs` were changed on both sides. The same merge was built and tested outside the factory first (identical tree `fd89c99a`); `factory clear` released the park at 20:41:55.
+
+Outside checks on that merge: clippy (all targets, all features, `-D warnings`) and fmt clean; `--test mutation_contract` 53, `--test read_comments` 24, `--test read_items` 96 passed. Two failures, neither from the merge: (1) `--test cli` `inventory::every_verb_s_data_has_an_output_schema_and_its_goldens_match_it`: `tests/fixtures/mutation_v1/item_sync_primary_merge_conflict.json`'s data matches none of `item sync`'s registered schemas (`blocked`, `synchronization_mutation`, `synchronization_conflict_mutation`, `pull_request_link`). It fails on run 129's own branch too (`31aa94f4`), so it is this ticket's: register the new schema for `item sync`. (2) `--test read_contract` `published_enumerations_list_exactly_the_registered_values` (205 against 204 on main) fails on main since vh-0vtgn's merge (`bdc747dd`; it passes at `6a7cb2a0`): an enum in the new `skills.schema.json` is not pinned. Not this ticket's, though it fails here too (206 against 205) until main is fixed. SSH targets not run on the merge.

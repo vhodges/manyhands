@@ -157,6 +157,7 @@ fn add(w: &World) -> Mutation {
         parent_id: None,
         body: COMMENT_BODY.to_owned(),
         created_by: None,
+        metadata: Default::default(),
     })
 }
 
@@ -283,6 +284,7 @@ fn c4_resume_comment_publication() -> Result<(), FixtureError> {
                 publication: PublicationEffect::Published,
                 pending_reason: None,
                 conflict: None,
+                primary_merge_conflict: None,
             }
         );
         assert!(served(w)?);
@@ -950,11 +952,6 @@ fn c4_resume_fenced_comment() -> Result<(), FixtureError> {
     assert!(!served(&w)?);
     Ok(())
 }
-
-/// Has the registry refuse to complete a refresh: the index hand-off of a
-/// synchronization that published, as
-/// `a_resume_runs_the_hand_off_a_published_synchronization_owes` stages it.
-const FAIL_HAND_OFF: &str = "CREATE TRIGGER fail_handoff BEFORE UPDATE ON operation_records WHEN NEW.state='completed' AND NEW.action='refresh' BEGIN SELECT RAISE(ABORT,'fixed failure'); END";
 
 /// A comment published whose publication's index hand-off failed: `comment
 /// add` answers `discovery_pending` and offers the resume of the comment's

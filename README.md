@@ -4,6 +4,8 @@ Manyhands is a local-first, Git-backed project management and documentation
 tool. It keeps Markdown-backed tickets, managed documents, and their
 collaboration history in repositories that users already control.
 
+![The Manyhands desktop app: a repository's documents, an open PRD, the ticket list and the activity feed](brand/manyhands.png)
+
 The project provides a Rust desktop application and a headless CLI. Development
 is guided by the approved product and architecture documents linked below.
 

@@ -9,17 +9,18 @@ use std::{
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::super::{
-    ExpectedPathObservation, IndexAvailability, ReadError, RepositoryError, RepositoryErrorKind,
-    RepositoryOperation, RepositoryService, cache_read_guard, cache_write_guard, migrate_registry,
-    open_registry, open_registry_read_only,
+    CallRegistry, ExpectedPathObservation, IndexAvailability, ReadError, RepositoryError,
+    RepositoryErrorKind, RepositoryOperation, RepositoryService, cache_read_guard,
+    cache_write_guard, open_registry_read_only,
     recovery::{FinalKind, JournalRow, KEY_REGISTRY_CHANGES_TABLE, PendingOperation, has_table},
+    transport::agent_holds,
 };
 use super::{
-    GeneratedKeyDeletionPreflight, KeyMaterialPhase, KeyRegistryAction, KeyRegistryChange,
-    KeyRegistryMark, KeyRegistrySetting, MarkedRegistryChange, PrivateKeySourceState,
-    PublicKeyMetadataState, RegisterSharedKeyOutcome, RegisterSharedKeyRequest, SharedKeyId,
-    SharedKeyOwnership, SharedKeyRegistration, SharedKeySelectionOutcome,
-    UnregisterSharedKeyOutcome,
+    GeneratedKeyDeletionPreflight, KeyMaterialPhase, KeyReadiness, KeyRegistryAction,
+    KeyRegistryChange, KeyRegistryMark, KeyRegistrySetting, MarkedRegistryChange,
+    PrivateKeySourceState, PublicKeyMetadataState, RegisterSharedKeyOutcome,
+    RegisterSharedKeyRequest, SharedKeyId, SharedKeyOwnership, SharedKeyRegistration,
+    SharedKeySelectionOutcome, UnregisterSharedKeyOutcome, source_may_need_passphrase,
 };
 
 const MAX_OPENSSH_PUBLIC_KEY_FILE_BYTES: u64 = 16 * 1024;
@@ -138,9 +139,8 @@ impl RepositoryService {
 
         self.require_shared_key_registry(operation)?;
         let _cache_guard = cache_write_guard(&self.registry_path, data_directory, operation)?;
-        let mut connection = open_registry(&self.registry_path, &mut |_| {})
-            .map_err(|_| shared_key_registry_unavailable(operation, data_directory))?;
-        migrate_registry(&mut connection)
+        let mut connection = self
+            .open_migrated_registry(operation)
             .map_err(|_| shared_key_registry_unavailable(operation, data_directory))?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -326,23 +326,76 @@ impl RepositoryService {
             .map(|registration| registration.id))
     }
 
+    /// The registered keys, read afresh from the registry's current rows
+    /// at each call; nothing of them is kept between calls. A read under
+    /// the shared cache guard, which migrates nothing once registry open
+    /// has migrated this registry file.
     pub fn list_shared_keys(&self) -> Result<Vec<SharedKeyRegistration>, RepositoryError> {
+        self.read_shared_keys(None)
+    }
+
+    /// `list_shared_keys` as a key read of the remote call `call`: read
+    /// through the call's registry connection (design decision 36), and as
+    /// afresh as `list_shared_keys` reads, under the same guard and in a
+    /// read transaction of its own.
+    pub(in super::super) fn list_shared_keys_in(
+        &self,
+        call: &CallRegistry,
+    ) -> Result<Vec<SharedKeyRegistration>, RepositoryError> {
+        self.read_shared_keys(Some(call))
+    }
+
+    fn read_shared_keys(
+        &self,
+        call: Option<&CallRegistry>,
+    ) -> Result<Vec<SharedKeyRegistration>, RepositoryError> {
         let operation = RepositoryOperation::ListSharedKeys;
         let data_directory = self.registry_data_directory();
         self.require_shared_key_registry(operation)?;
-        let _cache_guard = cache_write_guard(&self.registry_path, data_directory, operation)?;
-        let mut connection = open_registry(&self.registry_path, &mut |_| {})
-            .map_err(|_| shared_key_registry_unavailable(operation, data_directory))?;
-        migrate_registry(&mut connection)
-            .map_err(|_| shared_key_registry_unavailable(operation, data_directory))?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Deferred)
-            .map_err(|_| shared_key_registry_unavailable(operation, data_directory))?;
-        let registrations = read_shared_key_registrations(&transaction, operation, data_directory)?;
-        transaction
-            .commit()
-            .map_err(|_| shared_key_registry_unavailable(operation, data_directory))?;
-        Ok(registrations)
+        let _cache_guard = cache_read_guard(&self.registry_path, data_directory, operation)?;
+        let unavailable = || shared_key_registry_unavailable(operation, data_directory);
+        self.read_key_registry(call, operation, |connection| {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(|_| unavailable())?;
+            let registrations =
+                read_shared_key_registrations(&transaction, operation, data_directory)?;
+            transaction.commit().map_err(|_| unavailable())?;
+            Ok(registrations)
+        })
+        .map_err(|_| unavailable())?
+    }
+
+    /// Whether the selected key can be used without a prompt, judged now:
+    /// the key's file is looked at as it is at this call, not as it was when
+    /// the key was registered.
+    ///
+    /// `Unreadable` when the file is not a file; `Unattended` when it is an
+    /// OpenSSH key without a passphrase; otherwise `HeldByAgent` when the
+    /// service's agent holds it, else `NeedsPassphrase`. The agent is asked
+    /// only about a key that may have a passphrase, and only for its
+    /// identities: no remote is contacted, nothing is signed and nothing is
+    /// written. The key file is read for its cipher name only.
+    pub fn selected_key_readiness(&self) -> Result<KeyReadiness, RepositoryError> {
+        let Some(selected) = self
+            .list_shared_keys()?
+            .into_iter()
+            .find(|registration| registration.selected)
+        else {
+            return Ok(KeyReadiness::NoneSelected);
+        };
+        let path = selected.private_key_path;
+        Ok(
+            if private_key_source_state(&path) != PrivateKeySourceState::Available {
+                KeyReadiness::Unreadable
+            } else if !source_may_need_passphrase(&path) {
+                KeyReadiness::Unattended
+            } else if agent_holds(self.agent_socket.as_deref(), &path) {
+                KeyReadiness::HeldByAgent
+            } else {
+                KeyReadiness::NeedsPassphrase
+            },
+        )
     }
 
     pub fn preflight_generated_key_deletion(
@@ -408,9 +461,8 @@ impl RepositoryService {
         let data_directory = self.registry_data_directory();
         self.require_shared_key_registry(operation)?;
         let _cache_guard = cache_write_guard(&self.registry_path, data_directory, operation)?;
-        let mut connection = open_registry(&self.registry_path, &mut |_| {})
-            .map_err(|_| shared_key_registry_unavailable(operation, data_directory))?;
-        migrate_registry(&mut connection)
+        let mut connection = self
+            .open_migrated_registry(operation)
             .map_err(|_| shared_key_registry_unavailable(operation, data_directory))?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -520,9 +572,8 @@ impl RepositoryService {
         let data_directory = self.registry_data_directory();
         self.require_shared_key_registry(operation)?;
         let _cache_guard = cache_write_guard(&self.registry_path, data_directory, operation)?;
-        let mut connection = open_registry(&self.registry_path, &mut |_| {})
-            .map_err(|_| shared_key_registry_unavailable(operation, data_directory))?;
-        migrate_registry(&mut connection)
+        let mut connection = self
+            .open_migrated_registry(operation)
             .map_err(|_| shared_key_registry_unavailable(operation, data_directory))?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -589,9 +640,8 @@ impl RepositoryService {
         let data_directory = self.registry_data_directory();
         self.require_shared_key_registry(operation)?;
         let _cache_guard = cache_write_guard(&self.registry_path, data_directory, operation)?;
-        let mut connection = open_registry(&self.registry_path, &mut |_| {})
-            .map_err(|_| shared_key_registry_unavailable(operation, data_directory))?;
-        migrate_registry(&mut connection)
+        let mut connection = self
+            .open_migrated_registry(operation)
             .map_err(|_| shared_key_registry_unavailable(operation, data_directory))?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1328,3 +1378,7 @@ fn require_no_pending_material(
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "registry_tests.rs"]
+mod tests;

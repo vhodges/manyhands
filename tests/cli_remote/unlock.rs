@@ -70,7 +70,7 @@ fn world() -> Result<(World, CliEnv), FixtureError> {
     assert_eq!(keys["data"]["items"][0]["selected"], true);
     Ok((w, env))
 }
-fn approve(w: &World) -> Result<(), FixtureError> {
+pub(super) fn approve(w: &World) -> Result<(), FixtureError> {
     fixed(w.service.verify_ssh_transport(
         VerifySshTransportRequest {
             root: w.root.clone(),

@@ -36,9 +36,10 @@ use super::{
     observe::ObservationDigest,
     outcome,
     progress::NoSession,
+    publication_gate,
     records::{ConfirmationRecord, NewConfirmation},
     reply::Reply,
-    stored_time,
+    setup_gate, stored_time,
 };
 
 /// How long a confirmation is there for a request to accept: ten minutes
@@ -195,7 +196,7 @@ pub(crate) enum Seen {
     },
 }
 
-/// The re-entry of a command that needs confirmation: every such
+/// The re-entry of a binding that needs confirmation: every such
 /// binding is entered again through here, with its three probes.
 ///
 /// In order:
@@ -336,8 +337,22 @@ impl RepositoryService {
             }
             (None, Place::Application) => None,
         };
-        let scope = binding.scope(repository, None);
+        let scope = binding.scope(repository.clone(), None);
         if let Some(answer) = failure {
+            return without_preview(command, scope, answer);
+        }
+        // A pending setup refuses the preview of a command that must wait
+        // for it: the envelope's own code, not an entry of the blockers.
+        if let Some(root) = setup_gate::root_of(binding.place())
+            && let Err(answer) = setup_gate::check(self, command, root)
+        {
+            return without_preview(command, scope, answer);
+        }
+        // So does a registration with publication off: the envelope's own
+        // code, as the setup gate's.
+        if let Some(root) = setup_gate::root_of(binding.place())
+            && let Err(answer) = publication_gate::check(self, command, root)
+        {
             return without_preview(command, scope, answer);
         }
         let call = CallContext {
@@ -345,11 +360,15 @@ impl RepositoryService {
             session: &NoSession,
             confirmation: None,
         };
+        let previewed = binding.preview(&call);
+        // The preview may have told the binding what its scope names: a branch
+        // record's names the ticket's branch.
+        let scope = binding.scope(repository, None);
         let Previewed {
             observation,
             effects,
             details,
-        } = match binding.preview(&call) {
+        } = match previewed {
             Ok(previewed) => previewed,
             Err(answer) => return without_preview(command, scope, answer),
         };
@@ -421,7 +440,7 @@ impl RepositoryService {
         presented: Option<ConfirmationId>,
     ) -> Result<Consent, Envelope<MutationDataDto>> {
         let binding = reply.binding;
-        let confirmation_id = match (binding.command().needs_confirmation(), presented) {
+        let confirmation_id = match (binding.needs_confirmation(), presented) {
             (false, None) => return Ok(Consent::NotNeeded),
             (false, Some(_)) => return Err(reply.stopped(ResultCode::NotConfirmable)),
             (true, None) => return Err(reply.stopped(ResultCode::ConfirmationRequired)),

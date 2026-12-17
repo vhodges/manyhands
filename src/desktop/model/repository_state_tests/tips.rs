@@ -278,14 +278,15 @@ pub(super) fn tips() -> Vec<Tip> {
         tipped(
             "to share, main alone",
             |s| s.checked(vec![main_ahead()], Vec::new()),
-            tip(&format!("Not shared yet: main. {SHARE_MAIN_SHARES}")),
+            tip(&format!("Not shared yet: main. {}", share_main_shares())),
         ),
         Tip {
             name: "to share, items and main",
             set: |s| s.checked(vec![main_ahead(), ahead(1)], Vec::new()),
             titles: &[(1, "Fix login")],
             lines: tip(&format!(
-                "Not shared yet: main, Fix login. {SHARE_EACH} {SHARE_MAIN_SHARES}"
+                "Not shared yet: main, Fix login. {SHARE_EACH} {}",
+                share_main_shares()
             )),
         },
         Tip {

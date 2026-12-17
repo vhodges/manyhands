@@ -43,9 +43,7 @@ use std::{
 
 use manyhands::{
     canonical::ItemId,
-    repository::{
-        ItemDtoKind, MutationDataDto, OperationAction, OperationFamily, OperationId, RequestId,
-    },
+    repository::{MutationDataDto, OperationAction, OperationFamily, OperationId, RequestId},
     results::{Envelope, Outcome, RecoveryActionKind, ResultCode},
 };
 
@@ -394,24 +392,20 @@ fn resend(
             root: root.to_path_buf(),
         }
     } else {
-        let (kind, item) = operations
+        let (verb, kind, item) = operations
             .locks()
             .item_of(root_text, &operation_id.to_string())?;
         let id: ItemId = item.parse().ok()?;
         let root = root.to_path_buf();
-        match kind {
-            ItemDtoKind::Ticket => Intent::TicketClose { root, id },
-            ItemDtoKind::Document => Intent::DocumentPromote { root, id },
-        }
+        // The row's verb rebuilds its request (LP3, R-42), a cleanup's
+        // included. A withdraw listed before its reservation row exists has
+        // no command, so its verb reads as a close (K-11).
+        verb.request(root, id, kind)
     };
     let held = operations.requests().iter().find(|request| {
         request.request_id == named
-            && matches!(
-                request.intent,
-                Intent::TicketClose { .. }
-                    | Intent::DocumentPromote { .. }
-                    | Intent::PollOnce { .. }
-            )
+            && (request.intent.lifecycle_verb().is_some()
+                || matches!(request.intent, Intent::PollOnce { .. }))
     });
     // Never a second desktop request under the same request ID (review M1).
     if let Some(held) = held {
