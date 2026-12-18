@@ -7,7 +7,7 @@ wave: '08'
 id: 01MA4X8FVDZ4VH3KHZMAE4Q3Q6
 title: 'Wave 08 Cycle 04: The regression suite passes on every platform'
 type: cycle
-status: open
+status: in_progress
 project: manyhands
 team: core
 manyhands_managed: true
