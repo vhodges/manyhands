@@ -1,0 +1,85 @@
+name: Regression
+
+# The regression suite: every test target, nightly on main. A red night
+# becomes a follow-on ticket (AGENTS.md, "CI"). GitHub dispatches this
+# workflow only from the default branch; Build's `regression` suite runs the
+# same commands on any branch and platform.
+on:
+  schedule:
+    # Off the hour: GitHub delays scheduled runs most at the top of the hour.
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: regression-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  regression:
+    name: Regression suite (Linux x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    env:
+      MANYHANDS_REQUIRE_SANDBOX: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            git \
+            openssl \
+            libasound2-dev \
+            libfontconfig-dev \
+            libglib2.0-dev \
+            libgtk-3-dev \
+            libssl-dev \
+            libvulkan-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libxkbcommon-x11-dev \
+            pkg-config \
+            bubblewrap \
+            passt \
+            iproute2
+
+      - name: Allow unprivileged user namespaces
+        run: |
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: Read the pinned tools
+        id: tools
+        run: python3 -B scripts/release/workflow.py tools
+
+      - name: Install the pinned Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.tools.outputs.rust }}
+          components: clippy
+
+      - name: Check the toolchain
+        run: sh scripts/check-toolchain.sh
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: regression-${{ steps.tools.outputs.rust }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+
+      - name: Every test target
+        run: cargo test --all-features --locked --no-fail-fast
+
+      # Not `--all-features`: test-support items that leak into release
+      # code compile there and fail only here.
+      - name: Lint the desktop release build
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --features desktop --bin manyhands -- -D warnings
