@@ -227,18 +227,21 @@ jobs:
 
       # The regression suite: every target, the desktop's tests included,
       # or this job's partition of it, or only the tests the filter selects.
+      # PowerShell on every platform: on Windows, Git's bash puts its MSYS
+      # Perl first, which cannot configure the vendored OpenSSL build.
       - name: Every test target
         if: ${{ !cancelled() && inputs.suite == 'regression' }}
-        shell: bash
+        shell: pwsh
         env:
           TARGET: ${{ matrix.target }}
           PARTITION: ${{ matrix.partition }}
           FILTER: ${{ inputs.filter }}
         run: |
-          args=()
-          if [ -n "$PARTITION" ]; then args+=(--partition "$PARTITION"); fi
-          if [ -n "$FILTER" ]; then args+=(-E "$FILTER"); fi
-          cargo nextest run --profile regression --all-features --locked --no-fail-fast --target "$TARGET" "${args[@]}"
+          $arguments = @('nextest', 'run', '--profile', 'regression', '--all-features', '--locked', '--no-fail-fast', '--target', $env:TARGET)
+          if ($env:PARTITION) { $arguments += @('--partition', $env:PARTITION) }
+          if ($env:FILTER) { $arguments += @('-E', $env:FILTER) }
+          & cargo @arguments
+          exit $LASTEXITCODE
 
       # nextest does not run doctests.
       - name: Doctests
