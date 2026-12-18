@@ -7,7 +7,7 @@ wave: '08'
 id: 01M4R1K5VRSRXFM58VQCTQ9F3W
 title: 'Wave 08 Cycle 02: CI and the new test regime'
 type: cycle
-status: in_progress
+status: review
 project: manyhands
 team: core
 manyhands_managed: true
