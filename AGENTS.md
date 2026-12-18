@@ -265,7 +265,9 @@ Owner decisions, 2026-12-17 (Wave 08).
   for one run does not carry over to the next.
 - Before a release the owner dispatches Build twice on all platforms, with
   `suite=ci` and with `suite=regression`. The results are information, not a
-  gate. A Windows regression run may exceed GitHub's 360-minute limit.
+  gate. Each platform's regression timeout is its matrix entry's
+  `regression_timeout`, about 1.5 times a measured run and never above 345
+  minutes. Windows' regression run does not fit that yet (vh-nnt39).
 - When one platform fails, dispatch Build for that platform only, fix the
   failure, run the affected tests locally through Devenv, dispatch it again,
   and then once more with `platforms=all`, so that a fix for one platform

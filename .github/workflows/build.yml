@@ -44,9 +44,10 @@ jobs:
           python3 - <<'EOF'
           import json, os
           entries = [
-              # regression_timeout: minutes for the regression suite, from
-              # measured runs (AGENTS.md, "CI").
-              {"runner": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "os": "linux", "regression_timeout": 345},
+              # regression_timeout: minutes for the regression suite, about
+              # 1.5 times a measured run (Linux x86_64: 108 min, 2026-12-18),
+              # or 345 until a platform has one (AGENTS.md, "CI").
+              {"runner": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "os": "linux", "regression_timeout": 165},
               {"runner": "ubuntu-24.04-arm", "target": "aarch64-unknown-linux-gnu", "os": "linux", "regression_timeout": 345},
               {"runner": "windows-2022", "target": "x86_64-pc-windows-msvc", "os": "windows", "regression_timeout": 345},
               {"runner": "macos-15", "target": "aarch64-apple-darwin", "os": "macos", "regression_timeout": 345},

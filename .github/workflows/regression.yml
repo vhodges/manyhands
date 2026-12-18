@@ -22,7 +22,8 @@ jobs:
   regression:
     name: Regression suite (Linux x86_64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 345
+    # About 1.5 times a measured run (108.7 min, 2026-12-18).
+    timeout-minutes: 165
     env:
       MANYHANDS_REQUIRE_SANDBOX: "1"
     steps:
