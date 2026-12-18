@@ -228,3 +228,7 @@ A fresh read-only reviewer: 0 Blocking, 0 Important, 3 Minor. All seven round-1 
 | `e2e`, which the `tests/support/ssh_*` row names, was not rerun after the harness change | Rerun: 5 passed in 10.07 s. |
 
 - After round 2: E-1 by exact name passed; `cargo test --locked --test e2e` 5 passed; `cargo fmt --check` and clippy `--all-targets --all-features` exit 0. These edits had no further independent review (the guard's test is mechanical and was shown to fail without the guard).
+
+### The SSH run at the final SHA (design Testing)
+
+- `tests/support/ssh_harness.rs` and `.config/nextest.toml` changed after the measured `025317f2` (review rounds 1 and 2), so the SSH run was repeated at `60434919` (code identical to `7c276bba`), the owner having stopped the factory again; no deckhand build in the samples. Build (`cargo clean -p manyhands`, then `--no-run`): 180.8 s. The eleven SSH targets at nextest's default threads, 13:17:26Z to 13:27:34Z: **607.4 s (10 min 7 s)**, 1,535 passed, no retry, no slow warning. Memory: at least 42.8 GB available, swap flat (32,690 to 32,692 MB), no swap-out; the memory guard never fired. **The gate holds at the final SHA.** The factory was told it may restart at 13:28Z.
