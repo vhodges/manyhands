@@ -88,3 +88,93 @@ E-2 (decision 14). The Windows job of [50184697828](https://github.com/vhodges/m
 | `key_storage` | 2 | `read_characterization` | 1 (ignored) |
 
 - `scripts/slowest-tests.py` as design Part E (Python standard library; mode 755). On a three-case sample JUnit file with `N` 2: the two slowest as `seconds  binary  test`, then `12.500  in all, 3 tests`; with no argument or `N` not a positive number, the usage line and exit 2. Its run on a real JUnit file is Task 4's.
+
+### Task 4: the measurements (K-6)
+
+- **Conditions** (decision 10): the owner stopped the factory at 11:38Z. Its dispatcher process stayed up, but `factory status` (read as deckhand) showed every worker idle and holding nothing: the implementers and the closer paused (`harness_unavailable`, a state the owner will look into separately; nothing was queued), the reviewer with nothing that matches. The 20-second samples during every run below show no deckhand `cargo`, `rustc` or `nextest` process. No other build or test ran; rust-analyzer and two other Claude sessions were idle. The tree measured is `025317f2` (Task 3's commit, published). Swap held about 28 GB before anything ran (cold pages of long-lived processes).
+- **Build** (separate from the runs): `cargo clean -p manyhands`, then `devenv shell -- cargo nextest run --profile regression --all-features --locked --no-run`, 11:40:16Z to 11:43:18Z, **181.9 s**, exit 0 (dependencies were already built). During it, available memory fell to 20.6 GB once and swap grew by 2 GB, with a brief swap-out.
+
+| Run | Threads | Window (UTC) | nextest's run time | Result | Memory (lowest available; swap) |
+| --- | --- | --- | --- | --- | --- |
+| The eleven SSH targets | 16 | 11:43:35 to 11:55:19 | **702.5 s** (11 min 43 s) | 1,535 passed, no retry, no slow warning | 41.5 GB; swap flat (29,920 to 29,862 MB), swap-out 0 |
+| The eleven SSH targets | default (32) | 11:55:36 to 12:05:47 | **610.2 s** (10 min 10 s) | 1,535 passed, no retry, no slow warning | 42.1 GB; swap flat (29,861 to 29,859 MB), swap-out 0 |
+
+- **The gate** (decision 5): the better run, at nextest's default threads, **610.2 s (10 min 10 s) against 25 minutes**: met, from 6,088 s (101 min) serial (F-9). The 16-thread run also met it. Memory stayed comfortable in the first run, so the second ran (decision 9).
+- The run-alone cases (26, priority 100) ran first, one at a time: 314.3 s and 316.3 s of their own time, about five minutes of each run (L-5's ten-minute estimate was high). The cases' own times summed to 6,463.8 s at 16 threads and 8,556.2 s at 32: the parallel cases run slower when more run beside them, but the run is shorter.
+- The slowest SSH cases at default threads (`scripts/slowest-tests.py`, the run's JUnit file, 12):
+
+```
+    45.084  manyhands::ssh_fixture  exec_acknowledgement_timeout
+    42.187  manyhands::ssh_fixture  progressing_transfer
+    35.652  manyhands::mutation_remote  a_stalled_connection_is_transport_unavailable
+    33.488  manyhands::mutation_remote  c5_poll_once_transport_stop_is_final
+    32.764  manyhands::mutation_remote  c4_resolution_another_source_is_a_mismatch
+    31.970  manyhands::mutation_remote  c4_resolution_after_checkpoint
+    31.414  manyhands::mutation_remote  c4_republish_conformance
+    31.355  manyhands::remote_polling  poll_cancel_during_handshake_stall
+    30.222  manyhands::ssh_fixture  advertisement_timeout
+    30.184  manyhands::ssh_fixture  handshake_timeout
+    30.177  manyhands::ssh_fixture  authentication_timeout
+    30.170  manyhands::ssh_fixture  transfer_timeout
+  8556.199  in all, 1535 tests
+```
+- **The whole local regression suite**, at nextest's default threads (the faster SSH run's), the same tree and conditions: `devenv shell -- cargo nextest run --profile regression --all-features --locked --no-fail-fast`, 12:06:03Z to 12:25:49Z, nextest's run time **1,185.1 s (19 min 45 s)**: 9,010 tests across 43 binaries, **all passed**, 2 skipped (the ignored tests), no retry (no flake failed), 7 slow, no TIMEOUT. Then `devenv shell -- cargo test --doc --all-features --locked`: **2.8 s**, 15 doctests passed (the `compile_fail` ones included). Memory: at least 42.4 GB available; swap flat (29,820 to 29,915 MB), two brief swap-outs of about 7 MB/s; the memory guard (stop below 6 GB) never fired. The factory was told it may restart at 12:27Z.
+- **Against F-9**: build 181.9 s + run 1,185.1 s + doctests 2.8 s = **1,369.8 s (22 min 50 s)**, from 15,669 s (4 h 21 min) with the build on 2026-12-14; `--lib` alone took 5,675 s then. The build here was the crate only (dependencies already built); a cold build adds about three minutes (Task 0's).
+- **The slow tests** (over 120 s, so warned): six factory tests in `manyhands` (the lib) and one desktop test. They finish well inside the 600-second stop (R-6), so no `terminate-after` override is needed:
+
+| Test | Time |
+| --- | --- |
+| `factory::restart_tests::each_step_finishes_once` | 320.2 s |
+| `factory::act_tests::the_close_action` | 310.4 s |
+| `factory::run_tests::after_a_run_publishes` | 244.9 s |
+| `desktop::view::item::edit_tests::a_large_body_opens_in_the_editor` | 230.9 s, and the last test to finish (9,009 of 9,010): it sets the run's tail |
+| `factory::rails_tests::the_rails` | 210.9 s (102 s alone, R-5) |
+| `factory::clear_tests::clearing` | 178.4 s |
+| `factory::run_tests::after_a_run_checks` | 160.3 s |
+
+- Observation, not acted on: `a_large_body_opens_in_the_editor` started near the end of the desktop binary's tests and ran alone for minutes; a `priority` in the profile would start it earlier and could shorten the run by up to about three minutes. Not changed, since the gate holds and a change to `.config/nextest.toml` after this measured SHA would mean repeating the SSH run (design Testing).
+- `python3 scripts/slowest-tests.py target/nextest/regression/junit.xml 40` on the whole run's JUnit file (K-5):
+
+```
+   320.216  manyhands  factory::restart_tests::each_step_finishes_once
+   310.414  manyhands  factory::act_tests::the_close_action
+   244.853  manyhands  factory::run_tests::after_a_run_publishes
+   230.931  manyhands::bin/manyhands  desktop::view::item::edit_tests::a_large_body_opens_in_the_editor
+   210.875  manyhands  factory::rails_tests::the_rails
+   178.359  manyhands  factory::clear_tests::clearing
+   160.261  manyhands  factory::run_tests::after_a_run_checks
+   113.732  manyhands  factory::run_tests::before_a_run
+   111.408  manyhands  repository::local_sync::spec_tests::quality::quality_completion_revalidates_all_dispositions_after_index_boundaries
+    81.735  manyhands  factory::run_tests::the_tick_with_runs
+    78.226  manyhands  factory::run_tests::letting_go
+    76.431  manyhands::bin/manyhands  desktop::view::lifecycle::stages_tests::each_stage_orders_its_footer
+    75.637  manyhands::bin/manyhands  desktop::services::scheduler::loop_tests::retire_loop_exits
+    71.561  manyhands::bin/manyhands  desktop::view::frame::tests::every_dialog_keeps_its_keys_and_focus
+    71.527  manyhands::bin/manyhands  desktop::view::item::page_tests::a_large_body_opens
+    70.306  manyhands::mutation_replay  conformance::every_command_of_this_target_keeps_the_rules_of_the_boundary
+    66.514  manyhands  factory::end_to_end_tests::review_approve_and_close
+    63.887  manyhands::mutation_replay  local_sync::inspection_spec::spec_non_resolution_foreign_file_or_index_requires_external_repair
+    62.969  manyhands  repository::promotion::run_tests::pull_request::reruns::re_run_outcomes
+    62.174  manyhands::bin/manyhands  desktop::view::workspace::resolve_sheet::tests::focus_around_the_resolve_sheet
+    59.842  manyhands  repository::closure::tips_tests::a_close_with_tips
+    59.680  manyhands  factory::act_tests::actions_after_a_run
+    51.097  manyhands::bin/manyhands  desktop::view::keyboard_tests::editing::the_sheet_pickers_and_review_work_by_keyboard_alone
+    50.059  manyhands::bin/manyhands  desktop::view::polling_privacy_tests::polling_privacy
+    48.363  manyhands  factory::host_tests::the_login_reaches_the_harness
+    46.207  manyhands  repository::mutation::bind::factory_close_tests::the_factory_close
+    46.075  manyhands  repository::promotion::run_tests::context_cleanup_stops_and_crashes
+    45.261  manyhands  repository::closure::run_tests::context_cleanup_stops_and_crashes
+    45.100  manyhands::ssh_fixture  exec_acknowledgement_timeout
+    44.329  manyhands::bin/manyhands  desktop::view::item::edit_tests::sheet_fields::a_files_invalid_value_is_shown_and_kept_until_replaced
+    43.470  manyhands  repository::local_sync::run_tests::local_sync_required_outcomes_fault_matrix
+    42.761  manyhands  repository::promotion::run_tests::pull_request::lifecycles::a_document_after_its_merge
+    42.331  manyhands  repository::context_retirement::execution_tests::mutation_tests::table_b_a_poll_retirement_pass_behind_each_pending_row
+    42.327  manyhands  factory::host_tests::a_run_and_its_stages
+    42.212  manyhands::ssh_fixture  progressing_transfer
+    41.849  manyhands  repository::context_retirement::execution_tests::mutation_tests::retirement_batch_original_handoff_and_crash_table_never_restarts_cleanup
+    41.555  manyhands::bin/manyhands  desktop::view::drafts::tests::each_row_reads_its_state_and_offers_what_its_policy_allows
+    41.427  manyhands  repository::local_sync::spec_tests::spec_foreign_backend_evidence_precedes_first_and_partial_resolution_effects
+    41.018  manyhands  repository::promotion::run_tests::ownership_first_attempt_matrix_both_children_has_no_permanent_strand
+    40.845  manyhands::bin/manyhands  desktop::view::lifecycle::outcome_canned_tests::pull_request_outcomes_drawn
+ 26786.328  in all, 9010 tests
+```
