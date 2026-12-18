@@ -160,7 +160,7 @@ jobs:
 
       # The version Devenv pins (AGENTS.md, .config/nextest.toml).
       - name: Install nextest
-        if: inputs.suite == 'regression'
+        if: ${{ !cancelled() && inputs.suite == 'regression' }}
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.143
@@ -203,6 +203,8 @@ jobs:
         with:
           name: junit-${{ matrix.target }}
           path: target/nextest/regression/junit.xml
+          # A rerun of the job uploads it again.
+          overwrite: true
 
       # Both suites. Not `--all-features`: test-support items that leak into
       # release code compile there and fail only here.

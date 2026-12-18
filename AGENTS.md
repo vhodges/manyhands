@@ -79,9 +79,9 @@
     in the profile's retry entry (up to two retries) with its ticket, with
     the owner's OK; it leaves the list when its ticket closes. A test is
     never retried without a ticket.
-  - **Tests that need quiet:** an SSH case with a wall-time bound, a PTY
-    deadline or a closed-output deadline is listed in the profile's run-alone
-    override of its binary, with the line it protects.
+  - **Tests that need quiet:** a test with a wall-time bound, a PTY deadline
+    or a closed-output deadline that fails beside others is listed in the
+    profile's run-alone override of its binary, with the line it protects.
 
   A ticket whose acceptance still names the old fast tier or SSH tier runs
   this regime instead, and its review-ready comment says so.
@@ -249,9 +249,9 @@ Owner decisions, 2026-12-17 (Wave 08).
   token and no secrets.
 - **The Regression workflow** (`.github/workflows/regression.yml`) runs the
   regression suite (see Development) nightly on main, with the real sandbox
-  required, then lints the desktop release build. A red night becomes a follow-on ticket,
-  filed by the owner or by a session with the owner's go-ahead; it is not
-  held against the Cycle that merged last.
+  required, then lints the desktop release build. A red night becomes a
+  follow-on ticket, filed by the owner or by a session with the owner's
+  go-ahead; it is not held against the Cycle that merged last.
 - **The Build workflow** (`.github/workflows/build.yml`) runs only when
   dispatched, on Linux x86_64 and aarch64, Windows x86_64 and macOS aarch64
   or on one of them:

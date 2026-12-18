@@ -1,9 +1,10 @@
 name: Regression
 
 # The regression suite: every test target, nightly on main. A red night
-# becomes a follow-on ticket (AGENTS.md, "CI"). GitHub dispatches this
-# workflow only from the default branch; Build's `regression` suite runs the
-# same commands on any branch and platform.
+# becomes a follow-on ticket (AGENTS.md, "CI"). It can be dispatched on any
+# branch (`gh workflow run regression.yml --ref <branch>`), since this file
+# is on the default branch; Build's `regression` suite runs the same
+# commands on every platform.
 on:
   schedule:
     # Off the hour: GitHub delays scheduled runs most at the top of the hour.
@@ -95,6 +96,8 @@ jobs:
         with:
           name: junit-x86_64-unknown-linux-gnu
           path: target/nextest/regression/junit.xml
+          # A rerun of the job uploads it again.
+          overwrite: true
 
       # Not `--all-features`: test-support items that leak into release
       # code compile there and fail only here.

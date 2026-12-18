@@ -62,6 +62,8 @@ filter = """
 threads-required = "num-test-threads"
 priority = 100
 
+# cli_remote's interruption cases, one at a time (the group above); its
+# lost-stdout cases run alone instead.
 [[profile.regression.overrides]]
 filter = "binary_id(manyhands::cli_remote) & test(~interruption) & not test(~lost_stdout)"
 test-group = "ssh-interruption"

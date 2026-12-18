@@ -12,6 +12,10 @@ static SHORT_PATHS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// The target's case names, set in each case child before its case runs, so
 /// `runner_options_regression` can compare the runner's list with them.
 static CASES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+/// Set on every runner `runner_options_regression` starts. Such a runner
+/// lists and parses but never runs a case, so a broken filter cannot make the
+/// check start itself again, and again: the watchdog stops only its own child.
+const RUNNER_CHECK: &str = "MANYHANDS_SSH_RUNNER_CHECK";
 
 /// Call only from the real main before creating threads, including test workers.
 ///
@@ -132,6 +136,10 @@ fn run_mode(cases: &[Case], controls: &[Case], output_privacy: bool) {
     if selected.is_empty() && options.exact && std::env::var_os("NEXTEST").is_some() {
         eprintln!("no SSH case is named {}", filter.map_or("", String::as_str));
         std::process::exit(1);
+    }
+    if !selected.is_empty() && std::env::var_os(RUNNER_CHECK).is_some() {
+        eprintln!("a checked SSH runner runs no case");
+        std::process::exit(3);
     }
     let mut count = 0;
     let mut failed = 0;
@@ -385,12 +393,13 @@ fn parse_options(args: &[String]) -> Result<Options, FixtureError> {
     Ok(options)
 }
 pub fn runner_options_regression() -> Result<(), FixtureError> {
-    let runner = fixed(std::env::current_exe())?;
-    let output = fixed(
-        Command::new(&runner)
-            .args(["--list", "--test-threads", "1"])
-            .output(),
-    )?;
+    let current = fixed(std::env::current_exe())?;
+    let runner = || {
+        let mut command = Command::new(&current);
+        command.env(RUNNER_CHECK, "1");
+        command
+    };
+    let output = fixed(runner().args(["--list", "--test-threads", "1"]).output())?;
     assert!(
         output.status.success(),
         "supported runner options must succeed"
@@ -403,11 +412,7 @@ pub fn runner_options_regression() -> Result<(), FixtureError> {
     assert!(parse_options(&["--unsupported".into()]).is_err());
     // nextest's custom-harness protocol: a list of only `<case>: test` lines,
     // every case once, and an empty list of ignored cases.
-    let listed = fixed(
-        Command::new(&runner)
-            .args(["--list", "--format", "terse"])
-            .output(),
-    )?;
+    let listed = fixed(runner().args(["--list", "--format", "terse"]).output())?;
     assert!(listed.status.success(), "nextest's list must succeed");
     let listed = fixed(String::from_utf8(listed.stdout))?;
     let mut names = listed
@@ -426,7 +431,7 @@ pub fn runner_options_regression() -> Result<(), FixtureError> {
     cases.sort_unstable();
     assert_eq!(names, cases, "every case must be listed");
     let ignored = fixed(
-        Command::new(&runner)
+        runner()
             .args(["--list", "--format", "terse", "--ignored"])
             .output(),
     )?;
@@ -434,11 +439,19 @@ pub fn runner_options_regression() -> Result<(), FixtureError> {
         ignored.status.success() && ignored.stdout.is_empty(),
         "no case is ignored"
     );
+    let ignored = fixed(runner().arg("--ignored").output())?;
+    assert!(
+        ignored.status.success() && ignored.stdout == b"0 SSH cases passed\n",
+        "--ignored runs no case"
+    );
+    assert!(parse_options(&["--format".into(), "terse".into()]).is_ok());
+    assert!(parse_options(&["--format=terse".into()]).is_ok());
+    assert!(parse_options(&["--format".into()]).is_err());
     assert!(parse_options(&["--format".into(), "json".into()]).is_err());
     assert!(parse_options(&["--format=json".into()]).is_err());
     // A name no case has fails under nextest and matches nothing elsewhere.
     let missing = |nextest: bool| {
-        let mut command = Command::new(&runner);
+        let mut command = runner();
         command.args(["--exact", "no_such_ssh_case", "--nocapture"]);
         if nextest {
             command.env("NEXTEST", "1");
@@ -447,8 +460,9 @@ pub fn runner_options_regression() -> Result<(), FixtureError> {
         }
         fixed(command.output())
     };
-    assert!(
-        !missing(true)?.status.success(),
+    assert_eq!(
+        missing(true)?.status.code(),
+        Some(1),
         "nextest must not pass a missing case"
     );
     assert!(
