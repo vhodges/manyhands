@@ -42,3 +42,7 @@ Execution: inline, by a session (decision 11). Implementation authorized 2026-12
 ## Named Edits In Execution
 
 E-2 (decision 14). The Windows job of [50184697828](https://github.com/vhodges/manyhands/actions/runs/50184697828) stops at three E0432 errors, each an unconditional import of `FolderMode` and `superuser`, which `src/desktop/test_support/drafts.rs:377-406` defines only under `cfg(unix)`: `src/desktop/view/operations/retire_tests.rs:33`, `src/desktop/view/polling_privacy_tests.rs:104` and `src/desktop/view/quit_tests.rs:27`. The tests that use them in `retire_tests.rs` (`retire_flush_failure_submits_nothing`, `retire_after_a_quit_closed_its_question`) and `quit_tests.rs` (`quit_freezes_scheduler`) are already `#[cfg(unix)]`, so their imports are gated the same way. `polling_privacy` (`polling_privacy_tests.rs:533`) is not: its read-only drafts folder (`FolderMode::set(…, 0o500)`, `:825`) is a Unix mode, so the test becomes `#[cfg(unix)]`. It has never compiled on Windows, so no Windows coverage is lost. Whether other errors hid behind these three is seen only on Windows (Task 7's Build run).
+
+### Task 1: nextest in Devenv (K-2)
+
+- `devenv.nix`'s `packages` gains `cargo-nextest` after `gh`, with a comment. `devenv shell -- cargo nextest --version`, 11:06:03Z to 11:06:10Z (7 s, so fetched from a binary cache, not built: U-6 settled): `cargo-nextest 0.9.143`, `release: 0.9.143`, `host: x86_64-unknown-linux-gnu`. `devenv.lock` unchanged.
