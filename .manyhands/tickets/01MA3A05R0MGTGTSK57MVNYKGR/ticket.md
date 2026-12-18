@@ -3,7 +3,7 @@ slug: vh-648rh
 id: 01MA3A05R0MGTGTSK57MVNYKGR
 title: The desktop binary's tests do not compile on Windows
 type: defect
-status: open
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
