@@ -178,3 +178,8 @@ E-2 (decision 14). The Windows job of [50184697828](https://github.com/vhodges/m
     40.845  manyhands::bin/manyhands  desktop::view::lifecycle::outcome_canned_tests::pull_request_outcomes_drawn
  26786.328  in all, 9010 tests
 ```
+
+### Task 5: AGENTS.md (K-4, K-5)
+
+- Design Part F's four changes in Development: the regression suite is the nextest command and then the doctests, nightly on main and through Build, never for a ticket, with everyday and review-ready commands staying `cargo test` (decision 4); the slowest-tests command and the uploaded JUnit artifact; the flaky-test rule (a retry only with a ticket and the owner's OK, leaving when the ticket closes); the tests-that-need-quiet rule (the run-alone override, with the line protected); and the area table's new row for `.config/nextest.toml` (its `nextest list` and `show-config test-groups`, both must succeed).
+- Two lines in "CI" now point at that definition: the Regression workflow runs "the regression suite (see Development)", and Build's `suite=regression` runs "the regression suite (every test target under nextest, then the doctests …)". The sentence on Windows' 360-minute limit waits for Task 7's measured run.

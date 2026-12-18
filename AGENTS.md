@@ -61,9 +61,27 @@
      the owner decides. A ticket whose changes CI ignores entirely needs no
      run.
 
-  The regression suite, `cargo test --all-features --locked --no-fail-fast`
-  over every target, runs nightly on main and, before a release, through
-  Build (see "CI"). Nobody runs it for a ticket.
+  The regression suite runs every target under nextest, then the doctests,
+  which nextest does not run:
+  ```sh
+  devenv shell -- cargo nextest run --profile regression --all-features --locked --no-fail-fast
+  devenv shell -- cargo test --doc --all-features --locked
+  ```
+  It runs nightly on main and, before a release, through Build (see "CI").
+  Nobody runs it for a ticket: between steps and at review-ready the commands
+  stay `cargo test`. Its profile is `.config/nextest.toml`'s `regression`.
+  - **The slowest tests:** each run writes
+    `target/nextest/regression/junit.xml`, and the Regression and Build
+    workflows upload it as the artifact `junit-<target>`.
+    `python3 scripts/slowest-tests.py target/nextest/regression/junit.xml 40`
+    prints its 40 slowest tests.
+  - **Flaky tests:** a test that fails under load and passes alone is listed
+    in the profile's retry entry (up to two retries) with its ticket, with
+    the owner's OK; it leaves the list when its ticket closes. A test is
+    never retried without a ticket.
+  - **Tests that need quiet:** an SSH case with a wall-time bound, a PTY
+    deadline or a closed-output deadline is listed in the profile's run-alone
+    override of its binary, with the line it protects.
 
   A ticket whose acceptance still names the old fast tier or SSH tier runs
   this regime instead, and its review-ready comment says so.
@@ -122,6 +140,7 @@ for the module or area the change touches.
 | other files under `tests/support/` | none | the targets that use the changed file (`grep` for its module name) |
 | a target's own files under `tests/` | none | that target's changed modules, by filter; for `mutation_remote` and `cli_remote`, a module file runs its case prefix and the top-level file runs the target whole |
 | `.github/`, other `scripts/`, `packaging/`, `flake.*`, `devenv.*` | none | the CI run on push; the toolchain check after a Devenv, flake or pin change |
+| `.config/nextest.toml` | none | `devenv shell -- cargo nextest list --profile regression --all-features --locked` and `devenv shell -- cargo nextest show-config test-groups --profile regression --all-features --locked`: both must succeed |
 
 **`mutation_remote` and `cli_remote`**, the two big SSH-harness targets
 (about 52 and 13 minutes whole), run at review-ready only through the case
@@ -229,8 +248,8 @@ Owner decisions, 2026-12-17 (Wave 08).
   (`manyhands/document/**`) and tag pushes run none. It runs with a read-only
   token and no secrets.
 - **The Regression workflow** (`.github/workflows/regression.yml`) runs the
-  regression suite nightly on main, with the real sandbox required, then
-  lints the desktop release build. A red night becomes a follow-on ticket,
+  regression suite (see Development) nightly on main, with the real sandbox
+  required, then lints the desktop release build. A red night becomes a follow-on ticket,
   filed by the owner or by a session with the owner's go-ahead; it is not
   held against the Cycle that merged last.
 - **The Build workflow** (`.github/workflows/build.yml`) runs only when
@@ -238,8 +257,9 @@ Owner decisions, 2026-12-17 (Wave 08).
   or on one of them:
   `gh workflow run build.yml --ref <branch> --field suite=ci|regression --field platforms=all|<target>`.
   `suite=ci` runs the CI tier and the desktop release lint; `suite=regression`
-  runs every test target (the real sandbox required on Linux) and the desktop
-  release lint. It builds no release binaries; Release does.
+  runs the regression suite (every test target under nextest, then the
+  doctests; the real sandbox required on Linux) and the desktop release lint.
+  It builds no release binaries; Release does.
 - Each dispatch of Build or Regression needs the owner's approval; approval
   for one run does not carry over to the next.
 - Before a release the owner dispatches Build twice on all platforms, with
