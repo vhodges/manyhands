@@ -185,6 +185,16 @@ Estimate: each warm job spends about one to two minutes on the crate here, so a 
 
 - Findings 1, 2, 4 and 6 to 10 resolved; 5 and 11 accepted as follow-ups for the reasons given. Three new Minor findings, all fixed: (3, partly resolved) the two big targets also run whole when a `tests/support/` file they mount changes, not only `ssh_*` (the other-support row already makes such a file's users its own targets); a ragged wrap in that paragraph, reflowed; working-on-a-ticket §1's "then return to `review_ready`" was redundant with §7, removed.
 
+### Task 6: follow-on tickets H and I, and Cycle 03
+
+- On the owner's go-ahead in chat (2026-12-18, "File H and I, comment on 03"): (H) vh-pb7rv `01MA4A466ZVXG06QKC5NFM6KQN`, defect, the two factory real-sandbox tests on GitHub's Linux runners; (I) vh-8wpw1 `01MA4A4R6896D4H9XE0PJTA1ZK`, defect, the 73 macOS regression failures; both `open`, project `manyhands`, team `core`, published. A comment on vh-necew (Cycle 03) gives the regression run's per-platform times and that Linux aarch64 does not fit 345 minutes; published.
+
+### Task 7: review-ready
+
+- 2026-12-18. `origin/main` `729062f9`, an ancestor of HEAD; `git merge-tree --write-tree HEAD origin/main` clean.
+- No Rust changed since the local CI tier ran at `93b96de4` (all green); `.agents/skills` changed after it (the review fixes), so the skills area's own tests ran again: `--lib skills::` 4 passed, `--test cli skills::` 9 passed.
+- CI (decision 8, R-1): the latest run covering the last change CI does not ignore is [50187867648](https://github.com/vhodges/manyhands/actions/runs/50187867648) on `a6c674d1`, green; every later commit touches only `.manyhands/` and `docs/plans/`.
+
 ## Corrections
 
 ## Rulings
