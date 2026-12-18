@@ -44,10 +44,12 @@ jobs:
           python3 - <<'EOF'
           import json, os
           entries = [
-              {"runner": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "os": "linux"},
-              {"runner": "ubuntu-24.04-arm", "target": "aarch64-unknown-linux-gnu", "os": "linux"},
-              {"runner": "windows-2022", "target": "x86_64-pc-windows-msvc", "os": "windows"},
-              {"runner": "macos-15", "target": "aarch64-apple-darwin", "os": "macos"},
+              # regression_timeout: minutes for the regression suite, from
+              # measured runs (AGENTS.md, "CI").
+              {"runner": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "os": "linux", "regression_timeout": 345},
+              {"runner": "ubuntu-24.04-arm", "target": "aarch64-unknown-linux-gnu", "os": "linux", "regression_timeout": 345},
+              {"runner": "windows-2022", "target": "x86_64-pc-windows-msvc", "os": "windows", "regression_timeout": 345},
+              {"runner": "macos-15", "target": "aarch64-apple-darwin", "os": "macos", "regression_timeout": 345},
           ]
           chosen = os.environ["PLATFORMS"]
           include = [entry for entry in entries if chosen in ("all", entry["target"])]
@@ -61,7 +63,7 @@ jobs:
     name: ${{ matrix.target }}
     needs: matrix
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ inputs.suite == 'regression' && 345 || 120 }}
+    timeout-minutes: ${{ inputs.suite == 'regression' && matrix.regression_timeout || 120 }}
     strategy:
       fail-fast: false
       matrix:
@@ -156,6 +158,13 @@ jobs:
         shell: bash
         run: sh scripts/check-toolchain.sh
 
+      # The version Devenv pins (AGENTS.md, .config/nextest.toml).
+      - name: Install nextest
+        if: inputs.suite == 'regression'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.143
+
       # No cache: a dispatched workflow restores only what it saved itself,
       # and its saves would crowd out CI's. Every Build run is cold.
 
@@ -181,7 +190,19 @@ jobs:
       # The regression suite: every target, the desktop's tests included.
       - name: Every test target
         if: ${{ !cancelled() && inputs.suite == 'regression' }}
-        run: cargo test --all-features --locked --no-fail-fast --target ${{ matrix.target }}
+        run: cargo nextest run --profile regression --all-features --locked --no-fail-fast --target ${{ matrix.target }}
+
+      # nextest does not run doctests.
+      - name: Doctests
+        if: ${{ !cancelled() && inputs.suite == 'regression' }}
+        run: cargo test --doc --all-features --locked --target ${{ matrix.target }}
+
+      - name: Upload the test report
+        if: ${{ !cancelled() && inputs.suite == 'regression' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-${{ matrix.target }}
+          path: target/nextest/regression/junit.xml
 
       # Both suites. Not `--all-features`: test-support items that leak into
       # release code compile there and fail only here.

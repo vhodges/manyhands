@@ -68,6 +68,12 @@ jobs:
       - name: Check the toolchain
         run: sh scripts/check-toolchain.sh
 
+      # The version Devenv pins (AGENTS.md, .config/nextest.toml).
+      - name: Install nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.143
+
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
@@ -76,7 +82,19 @@ jobs:
           cache-on-failure: true
 
       - name: Every test target
-        run: cargo test --all-features --locked --no-fail-fast
+        run: cargo nextest run --profile regression --all-features --locked --no-fail-fast
+
+      # nextest does not run doctests.
+      - name: Doctests
+        if: ${{ !cancelled() }}
+        run: cargo test --doc --all-features --locked
+
+      - name: Upload the test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-x86_64-unknown-linux-gnu
+          path: target/nextest/regression/junit.xml
 
       # Not `--all-features`: test-support items that leak into release
       # code compile there and fail only here.
