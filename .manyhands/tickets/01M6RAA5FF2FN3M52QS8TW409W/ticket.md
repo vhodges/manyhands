@@ -7,7 +7,7 @@ wave: '08'
 id: 01M6RAA5FF2FN3M52QS8TW409W
 title: 'Wave 08 Cycle 03: A faster regression suite'
 type: cycle
-status: review
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
