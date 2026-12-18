@@ -58,3 +58,33 @@ E-2 (decision 14). The Windows job of [50184697828](https://github.com/vhodges/m
 ### vh-648rh: the desktop tests compile on Windows (decision 14, E-2)
 
 - As E-2: `retire_tests.rs` and `quit_tests.rs` import `FolderMode` and `superuser` in their own `#[cfg(unix)] use`, as `edit_quit_tests.rs:18-19` already does; `polling_privacy_tests` is mounted with `unix` in its `cfg`. On Linux nothing changes: the static gates above compiled every desktop test. Windows is checked by Task 7's Build run.
+
+### Task 3: the configuration, the count check and the script (K-3, K-5, K-7)
+
+- Flake tickets (decision 13), filed and published 2026-12-18 after the search in Task 0: **vh-ewntb** (`01MA4DFZGECDNYK22M05QARWG2`), the six desktop tests; **vh-tcnyx** (`01MA4DG3GW4JPSGC40PJWAME0Q`), the closure checkpoint test, citing `confirmed_record` (`src/repository/closure/checkpoint_tests.rs:1147-1163`) and vh-7ezxq's fix `4260bc4d`. Both type `defect`, status `open`, project `manyhands`, team `core`, unqueued.
+- `.config/nextest.toml` as design Part B, the slugs in the flakes' comment, the "design" references written "Cycle 03 design". Every line its comments cite was re-read on the merged tree and holds.
+- `devenv shell -- cargo nextest show-config test-groups --profile regression --all-features --locked`: group `ssh-interruption` (max threads 1), 40 `cli_remote` members, none a lost-stdout case.
+- `devenv shell -- cargo nextest list --profile regression --all-features --locked --message-format oneline -E '<filter>'`, each override's filter in turn: `ssh_fixture` 7 (`advertisement_timeout`, `authentication_timeout`, `exec_acknowledgement_timeout`, `handshake_timeout`, `progressing_transfer`, `recoverable_stall`, `transfer_timeout`); `remote_polling` 2; `ssh_transport` 1 (`poll_progress_stop`); `cli_remote` 16 (the ten named PTY and consent cases and the six lost-stdout cases). **26 run alone on Linux**, as design Part B says. The interruption group's filter: the same 40. The flakes' filter: 7 (one in `manyhands`, the lib; six in `manyhands::bin/manyhands`).
+- All five commands and the JSON list below ran 11:15:18Z to 11:15:54Z, exit 0.
+- **The count check** (design Part G, K-7): `cargo nextest list --profile regression --all-features --locked --message-format json` written to a file inside `devenv shell -- sh`; every `testcases` entry counted per binary: 43 binaries, **9,012** tests. Each SSH target's names compared as a set with Task 0's list: 11 targets, **1,535** cases, no difference. Each libtest binary's names compared with its own `<binary-path> --list --format terse` (lines ending `: test` or `: benchmark`): 32 binaries, **7,477** tests, no difference. No case main added since Task 0, so no addition to name.
+
+| Binary | Tests | Binary | Tests |
+| --- | --- | --- | --- |
+| `manyhands` (lib) | 2,539 | `bin/manyhands` | 2,111 |
+| `bin/manyhands-cli` | 414 | `cli` | 557 |
+| `mutation_replay` | 433 | `mutation_confirmation` | 192 |
+| `mutation_bridges` | 168 | `local_authoring` | 147 |
+| `repository_enablement` | 110 | `read_items` | 96 |
+| `discovery_rebuild` | 80 | `read_contract` | 75 |
+| `canonical_foundation` | 69 | `mutation_contract` | 53 |
+| `recovery_foundation_gate` | 52 | `drafts` | 51 |
+| `key_material` | 39 | `shared_key_registry` | 39 |
+| `read_repository` | 38 | `read_status` | 30 |
+| `mutation_relationships` | 28 | `journal_rejection` | 26 |
+| `read_credentials` | 25 | `read_comments` | 24 |
+| `read_boundary` | 20 | `read_relationships` | 19 |
+| `remote_reservation` | 13 | `session_credentials` | 12 |
+| `editor_feasibility` | 9 | `e2e` | 5 |
+| `key_storage` | 2 | `read_characterization` | 1 (ignored) |
+
+- `scripts/slowest-tests.py` as design Part E (Python standard library; mode 755). On a three-case sample JUnit file with `N` 2: the two slowest as `seconds  binary  test`, then `12.500  in all, 3 tests`; with no argument or `N` not a positive number, the usage line and exit 2. Its run on a real JUnit file is Task 4's.
