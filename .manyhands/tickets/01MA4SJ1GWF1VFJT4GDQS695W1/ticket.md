@@ -6,6 +6,8 @@ type: defect
 status: duplicate
 project: manyhands
 team: core
+closed_at: 2026-12-18T14:53:59Z
+closed_by: Vince Hodges <vince@imbas.ca>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
