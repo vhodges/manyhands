@@ -80,8 +80,9 @@
     the owner's OK; it leaves the list when its ticket closes. A test is
     never retried without a ticket.
   - **Tests that need quiet:** a test with a wall-time bound, a PTY deadline
-    or a closed-output deadline that fails beside others is listed in the
-    profile's run-alone override of its binary, with the line it protects.
+    or a closed-output deadline, or one that fails only beside others (with
+    its ticket and the owner's OK), is listed in the profile's run-alone
+    override of its binary, with the line it protects.
 
   A ticket whose acceptance still names the old fast tier or SSH tier runs
   this regime instead, and its review-ready comment says so.

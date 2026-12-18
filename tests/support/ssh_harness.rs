@@ -444,6 +444,18 @@ pub fn runner_options_regression() -> Result<(), FixtureError> {
         ignored.status.success() && ignored.stdout == b"0 SSH cases passed\n",
         "--ignored runs no case"
     );
+    // The guard, aimed at a cheap case other than this one: if it broke, that
+    // case runs once and this fails, without starting this check again.
+    let guarded = fixed(
+        runner()
+            .args(["--exact", "capture_limit_regression"])
+            .output(),
+    )?;
+    assert_eq!(
+        guarded.status.code(),
+        Some(3),
+        "a checked runner runs no case"
+    );
     assert!(parse_options(&["--format".into(), "terse".into()]).is_ok());
     assert!(parse_options(&["--format=terse".into()]).is_ok());
     assert!(parse_options(&["--format".into()]).is_err());

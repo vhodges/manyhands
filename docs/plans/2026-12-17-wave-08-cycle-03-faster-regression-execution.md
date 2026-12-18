@@ -207,7 +207,7 @@ A fresh read-only reviewer checked the diff against the three documents, the led
 
 | Finding | Resolution |
 | --- | --- |
-| I-1. E-1 starts the runner in run mode (`--exact no_such_ssh_case`); if a later change broke the filter, that runner would run `runner_options_regression` again, which starts another, without end: the watchdog kills only its own child | Fixed: every runner E-1 starts carries `MANYHANDS_SSH_RUNNER_CHECK`, and a runner with it set exits 3 ("a checked SSH runner runs no case") before running any case. The guard is not exercised by E-1 itself, since exercising it would recurse if it broke. |
+| I-1. E-1 starts the runner in run mode (`--exact no_such_ssh_case`); if a later change broke the filter, that runner would run `runner_options_regression` again, which starts another, without end: the watchdog kills only its own child | Fixed: every runner E-1 starts carries `MANYHANDS_SSH_RUNNER_CHECK`, and a runner with it set exits 3 ("a checked SSH runner runs no case") before running any case. E-1 checks the guard on another, cheap case (`capture_limit_regression`): a broken guard runs that case once and fails E-1, and cannot recurse (round 2). |
 | M-1. E-1 accepts any non-zero exit for the missing case; `--format` without a value, `--format=terse` and run-mode `--ignored` untested | Fixed: exit code 1 exactly; `parse_options` accepts `--format terse` and `--format=terse` and refuses a bare `--format`; run-mode `--ignored` exits 0 printing only `0 SSH cases passed`. |
 | M-2. Imports used only by `cfg(unix)` tests become unused-import warnings on Windows (`quit_tests.rs:25` and others) | Not changed: warnings, so the regression build compiles; Windows clippy (`-D warnings`) is vh-g2tw6's, where the list is noted. |
 | M-3. `regression.yml`'s opening comment says it can be dispatched only from the default branch | Fixed (Task 7 showed a branch dispatch works). |
@@ -216,3 +216,15 @@ A fresh read-only reviewer checked the diff against the three documents, the led
 | M-6. The interruption override has no comment of its own | Fixed. |
 
 - After the fixes: E-1 by exact name, passed; the static gates (fmt, clippy `--all-targets --all-features`, check, toolchain, no-GPUI), exit 0; `nextest show-config test-groups` 40 members; `nextest list --profile regression` 9,010 tests; `actionlint`, no finding. `tests/support/ssh_harness.rs` and `.config/nextest.toml` changed after the measured `025317f2`, so the SSH run is repeated at the final SHA (design Testing), with the factory stopped.
+
+### Review round 2 (scoped re-review of `775733e8..27d02d62`)
+
+A fresh read-only reviewer: 0 Blocking, 0 Important, 3 Minor. All seven round-1 findings resolved (M-2 deferred with its reason); the guard's variable reaches only the runners E-1 starts, none of which runs a case, and no recursion path remains.
+
+| Finding | Resolution |
+| --- | --- |
+| AGENTS.md's run-alone rule required a test to fail beside others first, unlike design Part F and the file's own entries (chosen by their bounds), and without R-13's ticket and owner's OK | Fixed: "a test with a wall-time bound, a PTY deadline or a closed-output deadline, or one that fails only beside others (with its ticket and the owner's OK), is listed …". |
+| The guard was untested, and the ledger's reason (it would recurse) was wrong: aimed at another case it cannot recurse | Fixed: E-1 runs `--exact capture_limit_regression` (a pure check) on a checked runner and expects exit 3. With the guard disabled (`if false && …`), E-1 failed at that assertion (`ssh_harness.rs:454`) and nothing recursed; the guard restored. The round-1 row above corrected. |
+| `e2e`, which the `tests/support/ssh_*` row names, was not rerun after the harness change | Rerun: 5 passed in 10.07 s. |
+
+- After round 2: E-1 by exact name passed; `cargo test --locked --test e2e` 5 passed; `cargo fmt --check` and clippy `--all-targets --all-features` exit 0. These edits had no further independent review (the guard's test is mechanical and was shown to fail without the guard).
