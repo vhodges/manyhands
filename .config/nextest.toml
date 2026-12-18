@@ -1,0 +1,85 @@
+# The regression suite (AGENTS.md): `cargo nextest run --profile regression`.
+# Everyday runs stay `cargo test` (Wave 08 Cycle 03, decision 4).
+nextest-version = "0.9.143"
+
+[test-groups]
+# cli_remote's interruption cases wait fixed times (500 ms landings, 30 s
+# arrivals: tests/cli_remote/interruption.rs:1011, :1491): one at a time.
+ssh-interruption = { max-threads = 1 }
+
+[profile.regression]
+fail-fast = false
+slow-timeout = { period = "120s", terminate-after = 5 }
+final-status-level = "slow"
+
+[profile.regression.junit]
+path = "junit.xml"
+
+# Run alone (nothing beside them), and early, so the pool is not drained
+# around them at the end: cases with tight wall-time bounds, PTY deadlines or
+# closed-output deadlines (Cycle 03 design F-4, R-4). One override per
+# binary, each with the lines it protects.
+
+# ssh_fixture: stall and timeout bounds, tests/ssh_fixture.rs:665-666
+# (2 to 10 s), :703 and :706-711 (28 to 55 s around a 45 s stall), :775-776
+# (30 to 90 s).
+[[profile.regression.overrides]]
+filter = "binary_id(manyhands::ssh_fixture) & (test(=recoverable_stall) | test(~_timeout) | test(=progressing_transfer))"
+threads-required = "num-test-threads"
+priority = 100
+
+# remote_polling: a cancelled stalled poll must end within 20 or 40 s,
+# tests/remote_polling.rs:2568, :2586, :2602, :2692.
+[[profile.regression.overrides]]
+filter = "binary_id(manyhands::remote_polling) & (test(=poll_cancel_during_handshake_stall) | test(=poll_cancel_during_connect_stall))"
+threads-required = "num-test-threads"
+priority = 100
+
+# ssh_transport: a progress stop within 2 s, tests/ssh_transport/poll.rs:330.
+[[profile.regression.overrides]]
+filter = "binary_id(manyhands::ssh_transport) & test(=poll_progress_stop)"
+threads-required = "num-test-threads"
+priority = 100
+
+# cli_remote: PTY deadlines (tests/support/pty.rs:238, :248, :288, :342;
+# tests/cli_remote/lifecycle.rs:1508-1511) and closed-output deadlines
+# (tests/cli_remote/interruption.rs:577-610).
+[[profile.regression.overrides]]
+filter = """
+  binary_id(manyhands::cli_remote) & (
+    test(=c5_lifecycle_unlock_stop_then_same_request_close)
+    | test(=c5_polling_unlock_stop_is_final_then_a_new_request)
+    | test(=c4_conflicts_republish_ctrl_c_at_consent)
+    | test(~lost_stdout)
+    | test(=a_rejected_key_after_the_right_passphrase_is_unlock_failed)
+    | test(=a_wrong_passphrase_is_today_transport_unavailable_with_the_hint)
+    | test(=ctrl_c_at_the_unlock_prompt_of_approve_is_unlock_required)
+    | test(=ctrl_c_at_the_unlock_prompt_of_observe_is_unlock_required)
+    | test(=observe_of_a_pinned_host_with_a_wrong_passphrase_shows_the_hint)
+    | test(=the_right_passphrase_unlocks_approve_and_observe_of_a_pinned_host)
+    | test(=no_passphrase_reaches_the_transcript_the_data_or_the_home))
+"""
+threads-required = "num-test-threads"
+priority = 100
+
+# cli_remote's interruption cases, one at a time (the group above); its
+# lost-stdout cases run alone instead.
+[[profile.regression.overrides]]
+filter = "binary_id(manyhands::cli_remote) & test(~interruption) & not test(~lost_stdout)"
+test-group = "ssh-interruption"
+
+# Known load flakes (Cycle 03 design F-7, R-5); each passes alone. Retried
+# only with a ticket, which removes its entry once fixed (AGENTS.md).
+# Desktop scheduler and keyboard tests: ticket vh-ewntb.
+# Closure checkpoint test: ticket vh-tcnyx.
+[[profile.regression.overrides]]
+filter = """
+  test(=desktop::services::scheduler::attention_answer_tests::check_now_failure_becomes_attention)
+  | test(=desktop::services::scheduler::attention_tests::unlock_after_cancelled_prompt)
+  | test(=desktop::services::scheduler::entity_tests::the_stored_outcome_and_shared_copy_are_kept)
+  | test(=desktop::services::scheduler::loop_tests::user_job_waits_for_retirement)
+  | test(=desktop::view::keyboard_tests::shell::polling_journey::polling_keyboard)
+  | test(=desktop::view::keyboard_tests::editing::edit_the_mode_key_save_and_done_by_keyboard_alone)
+  | test(=repository::closure::checkpoint::tests::confirmed_identity_overridden_by_include_writes_no_checkpoint)
+"""
+retries = 2

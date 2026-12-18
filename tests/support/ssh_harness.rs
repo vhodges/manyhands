@@ -9,6 +9,13 @@ use std::{
     time::{Duration, Instant},
 };
 static SHORT_PATHS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The target's case names, set in each case child before its case runs, so
+/// `runner_options_regression` can compare the runner's list with them.
+static CASES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+/// Set on every runner `runner_options_regression` starts. Such a runner
+/// lists and parses but never runs a case, so a broken filter cannot make the
+/// check start itself again, and again: the watchdog stops only its own child.
+const RUNNER_CHECK: &str = "MANYHANDS_SSH_RUNNER_CHECK";
 
 /// Call only from the real main before creating threads, including test workers.
 ///
@@ -79,6 +86,7 @@ fn run_mode(cases: &[Case], controls: &[Case], output_privacy: bool) {
         else {
             std::process::exit(2)
         };
+        let _ = CASES.set(cases.iter().map(|(name, _)| *name).collect());
         let ok = std::panic::catch_unwind(|| signals::run_case(*case))
             .is_ok_and(|result| result.is_ok());
         if !ok {
@@ -95,22 +103,47 @@ fn run_mode(cases: &[Case], controls: &[Case], output_privacy: bool) {
         }
     };
     let filter = options.filter.as_ref();
+    let selected: Vec<_> = cases
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| {
+            filter.is_none_or(|filter| {
+                if options.exact {
+                    name == filter
+                } else {
+                    name.contains(filter.as_str())
+                }
+            })
+        })
+        .collect();
+    // nextest's custom-harness protocol: the list is `<case>: test` lines
+    // only, and no case is ignored, so `--ignored` lists and runs none.
+    if options.list {
+        if !options.ignored {
+            for name in &selected {
+                println!("{name}: test");
+            }
+        }
+        return;
+    }
+    if options.ignored {
+        println!("0 SSH cases passed");
+        return;
+    }
+    // Cargo passes one filter to every binary, so outside nextest a name this
+    // target lacks matches nothing and passes, as in libtest. nextest asks
+    // for one listed case by its exact name: a miss must not pass.
+    if selected.is_empty() && options.exact && std::env::var_os("NEXTEST").is_some() {
+        eprintln!("no SSH case is named {}", filter.map_or("", String::as_str));
+        std::process::exit(1);
+    }
+    if !selected.is_empty() && std::env::var_os(RUNNER_CHECK).is_some() {
+        eprintln!("a checked SSH runner runs no case");
+        std::process::exit(3);
+    }
     let mut count = 0;
     let mut failed = 0;
-    for (name, _) in cases {
-        if filter.is_some_and(|filter| {
-            !(if options.exact {
-                *name == filter
-            } else {
-                name.contains(filter)
-            })
-        }) {
-            continue;
-        }
-        if args.iter().any(|arg| arg == "--list") {
-            println!("{name}: test");
-            continue;
-        }
+    for name in selected {
         let result = if output_privacy {
             run_isolated_with_output_privacy(name).map_err(|_| FixtureError)
         } else {
@@ -312,11 +345,15 @@ fn drain(mut stream: impl Read) -> Result<Vec<u8>, FixtureError> {
 struct Options {
     filter: Option<String>,
     exact: bool,
+    list: bool,
+    ignored: bool,
 }
 fn parse_options(args: &[String]) -> Result<Options, FixtureError> {
     let mut options = Options {
         filter: None,
         exact: false,
+        list: false,
+        ignored: false,
     };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -328,7 +365,20 @@ fn parse_options(args: &[String]) -> Result<Options, FixtureError> {
                 }
             }
             "--exact" => options.exact = true,
-            "--list" | "--nocapture" | "--show-output" | "--quiet" => {}
+            "--list" => options.list = true,
+            "--ignored" => options.ignored = true,
+            // nextest lists with `--format terse`; no other format is offered.
+            "--format" => {
+                if args.next().map(String::as_str) != Some("terse") {
+                    return Err(FixtureError);
+                }
+            }
+            _ if arg.starts_with("--format=") => {
+                if arg != "--format=terse" {
+                    return Err(FixtureError);
+                }
+            }
+            "--nocapture" | "--show-output" | "--quiet" => {}
             _ if arg.starts_with("--test-threads=") => {
                 if arg[15..].parse::<usize>().ok().filter(|n| *n > 0).is_none() {
                     return Err(FixtureError);
@@ -343,11 +393,13 @@ fn parse_options(args: &[String]) -> Result<Options, FixtureError> {
     Ok(options)
 }
 pub fn runner_options_regression() -> Result<(), FixtureError> {
-    let output = fixed(
-        Command::new(fixed(std::env::current_exe())?)
-            .args(["--list", "--test-threads", "1"])
-            .output(),
-    )?;
+    let current = fixed(std::env::current_exe())?;
+    let runner = || {
+        let mut command = Command::new(&current);
+        command.env(RUNNER_CHECK, "1");
+        command
+    };
+    let output = fixed(runner().args(["--list", "--test-threads", "1"]).output())?;
     assert!(
         output.status.success(),
         "supported runner options must succeed"
@@ -358,6 +410,77 @@ pub fn runner_options_regression() -> Result<(), FixtureError> {
     );
     assert!(parse_options(&["--test-threads".into(), "0".into()]).is_err());
     assert!(parse_options(&["--unsupported".into()]).is_err());
+    // nextest's custom-harness protocol: a list of only `<case>: test` lines,
+    // every case once, and an empty list of ignored cases.
+    let listed = fixed(runner().args(["--list", "--format", "terse"]).output())?;
+    assert!(listed.status.success(), "nextest's list must succeed");
+    let listed = fixed(String::from_utf8(listed.stdout))?;
+    let mut names = listed
+        .lines()
+        .map(|line| line.strip_suffix(": test"))
+        .collect::<Option<Vec<_>>>()
+        .expect("every listed line must be a test");
+    names.sort_unstable();
+    let count = names.len();
+    names.dedup();
+    assert_eq!(names.len(), count, "listed cases must be distinct");
+    let mut cases = CASES
+        .get()
+        .expect("the case child records its cases")
+        .clone();
+    cases.sort_unstable();
+    assert_eq!(names, cases, "every case must be listed");
+    let ignored = fixed(
+        runner()
+            .args(["--list", "--format", "terse", "--ignored"])
+            .output(),
+    )?;
+    assert!(
+        ignored.status.success() && ignored.stdout.is_empty(),
+        "no case is ignored"
+    );
+    let ignored = fixed(runner().arg("--ignored").output())?;
+    assert!(
+        ignored.status.success() && ignored.stdout == b"0 SSH cases passed\n",
+        "--ignored runs no case"
+    );
+    // The guard, aimed at a cheap case other than this one: if it broke, that
+    // case runs once and this fails, without starting this check again.
+    let guarded = fixed(
+        runner()
+            .args(["--exact", "capture_limit_regression"])
+            .output(),
+    )?;
+    assert_eq!(
+        guarded.status.code(),
+        Some(3),
+        "a checked runner runs no case"
+    );
+    assert!(parse_options(&["--format".into(), "terse".into()]).is_ok());
+    assert!(parse_options(&["--format=terse".into()]).is_ok());
+    assert!(parse_options(&["--format".into()]).is_err());
+    assert!(parse_options(&["--format".into(), "json".into()]).is_err());
+    assert!(parse_options(&["--format=json".into()]).is_err());
+    // A name no case has fails under nextest and matches nothing elsewhere.
+    let missing = |nextest: bool| {
+        let mut command = runner();
+        command.args(["--exact", "no_such_ssh_case", "--nocapture"]);
+        if nextest {
+            command.env("NEXTEST", "1");
+        } else {
+            command.env_remove("NEXTEST");
+        }
+        fixed(command.output())
+    };
+    assert_eq!(
+        missing(true)?.status.code(),
+        Some(1),
+        "nextest must not pass a missing case"
+    );
+    assert!(
+        missing(false)?.status.success(),
+        "a filter that matches nothing passes outside nextest"
+    );
     Ok(())
 }
 pub fn raw_output_regression() -> Result<(), FixtureError> {
