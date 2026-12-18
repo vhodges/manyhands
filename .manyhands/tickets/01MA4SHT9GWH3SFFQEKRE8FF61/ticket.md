@@ -16,3 +16,5 @@ Filed from Wave 08 Cycle 03 (vh-necew, `01M6RAA5FF2FN3M52QS8TW409W`) with the ow
 Line 387 asserts focus straight after Escape, after Enter has sent the close, and before `shell.until_ended(sent[0], cx)` (`:388`): the close is still in flight. Under nextest each test is its own process on a 4-vCPU runner beside three others; the focus may move when the close's answer lands.
 
 Expected: the test waits for what it asserts (the close's end, or focus settling) instead of assuming timing, and passes under the regression profile on GitHub. No retry entry was added: it failed two of two, so a retry is not likely to hide it, and AGENTS.md wants a ticket and the owner's OK first.
+
+Related: vh-8wpw1 (73 macOS failures, filed from Cycle 02's Build run under cargo test) lists this same test failing on macOS, so the cause is probably timing in the test, not nextest; fixing one may fix both.
