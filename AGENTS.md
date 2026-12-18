@@ -72,7 +72,8 @@
   stay `cargo test`. Its profile is `.config/nextest.toml`'s `regression`.
   - **The slowest tests:** each run writes
     `target/nextest/regression/junit.xml`, and the Regression and Build
-    workflows upload it as the artifact `junit-<target>`.
+    workflows upload it as the artifact `junit-<target>` (Build's split
+    Windows and macOS runs as `junit-<target>-<k>of<n>`, one per job).
     `python3 scripts/slowest-tests.py target/nextest/regression/junit.xml 40`
     prints its 40 slowest tests.
   - **Flaky tests:** a test that fails under load and passes alone is listed
@@ -260,6 +261,12 @@ Owner decisions, 2026-12-17 (Wave 08).
   `suite=ci` runs the CI tier and the desktop release lint; `suite=regression`
   runs the regression suite (every test target under nextest, then the
   doctests; the real sandbox required on Linux) and the desktop release lint.
+  Windows and macOS split the regression suite across several jobs
+  (nextest's `--partition`; the matrix entry's `partitions`). To check a fix,
+  add `--field filter='<filterset>'` to a `suite=regression` dispatch, for
+  example `test(=repository::local_sync::record_tests::<name>)`: only the
+  tests the nextest filterset selects run, in one job per platform, without
+  the doctests and the desktop release lint.
   It builds no release binaries; Release does.
 - Each dispatch of Build or Regression needs the owner's approval; approval
   for one run does not carry over to the next.

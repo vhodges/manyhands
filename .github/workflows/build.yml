@@ -1,5 +1,5 @@
 name: Build
-run-name: Build (${{ inputs.suite }}, ${{ inputs.platforms }})
+run-name: Build (${{ inputs.suite }}, ${{ inputs.platforms }}${{ inputs.filter != '' && ', filtered' || '' }})
 
 # Runs only when dispatched (AGENTS.md, "CI"): the CI suite or the
 # regression suite, on every platform or one. It builds no release
@@ -24,6 +24,12 @@ on:
           - x86_64-pc-windows-msvc
           - aarch64-apple-darwin
         default: all
+      filter:
+        description: >-
+          Regression only: a nextest filterset, such as
+          test(=module::name); only the tests it selects run
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -40,20 +46,51 @@ jobs:
         id: choose
         env:
           PLATFORMS: ${{ inputs.platforms }}
+          SUITE: ${{ inputs.suite }}
+          FILTER: ${{ inputs.filter }}
         run: |
           python3 - <<'EOF'
           import json, os
           entries = [
-              # regression_timeout: minutes for the regression suite, about
-              # 1.5 times a measured run (Linux x86_64: 108 min, 2026-12-18),
-              # or 345 until a platform has one (AGENTS.md, "CI").
-              {"runner": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "os": "linux", "regression_timeout": 165},
-              {"runner": "ubuntu-24.04-arm", "target": "aarch64-unknown-linux-gnu", "os": "linux", "regression_timeout": 345},
-              {"runner": "windows-2022", "target": "x86_64-pc-windows-msvc", "os": "windows", "regression_timeout": 345},
-              {"runner": "macos-15", "target": "aarch64-apple-darwin", "os": "macos", "regression_timeout": 345},
+              # regression_timeout: minutes for each job of the regression
+              # suite, about 1.5 times a measured run (Linux x86_64: 108 min,
+              # 2026-12-18), or 345 until a platform has one (AGENTS.md, "CI").
+              # partitions: the jobs a platform's regression suite is split
+              # across, about two hours each from Wave 08 Cycle 03's runs
+              # (Windows ran 1,749 of 8,525 tests in 101 min; macOS was
+              # halfway after 91 min).
+              {"runner": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "os": "linux", "regression_timeout": 165, "partitions": 1},
+              {"runner": "ubuntu-24.04-arm", "target": "aarch64-unknown-linux-gnu", "os": "linux", "regression_timeout": 345, "partitions": 1},
+              {"runner": "windows-2022", "target": "x86_64-pc-windows-msvc", "os": "windows", "regression_timeout": 345, "partitions": 6},
+              {"runner": "macos-15", "target": "aarch64-apple-darwin", "os": "macos", "regression_timeout": 345, "partitions": 3},
           ]
           chosen = os.environ["PLATFORMS"]
-          include = [entry for entry in entries if chosen in ("all", entry["target"])]
+          suite = os.environ["SUITE"]
+          filtered = os.environ["FILTER"] != ""
+          if filtered and suite != "regression":
+              raise SystemExit("a filter needs suite=regression")
+          include = []
+          for entry in entries:
+              if chosen not in ("all", entry["target"]):
+                  continue
+              # A filtered run is one job per platform.
+              count = entry.pop("partitions")
+              if suite != "regression" or filtered:
+                  count = 1
+              for k in range(1, count + 1):
+                  job = dict(entry)
+                  # The first job of a platform also runs the doctests and
+                  # the desktop release lint.
+                  job["first"] = k == 1
+                  if count == 1:
+                      job["name"] = entry["target"]
+                      job["partition"] = ""
+                      job["report"] = entry["target"]
+                  else:
+                      job["name"] = f"{entry['target']} ({k}/{count})"
+                      job["partition"] = f"count:{k}/{count}"
+                      job["report"] = f"{entry['target']}-{k}of{count}"
+                  include.append(job)
           if not include:
               raise SystemExit(f"unknown platform: {chosen}")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
@@ -61,7 +98,7 @@ jobs:
           EOF
 
   build:
-    name: ${{ matrix.target }}
+    name: ${{ matrix.name }}
     needs: matrix
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ inputs.suite == 'regression' && matrix.regression_timeout || 120 }}
@@ -188,27 +225,38 @@ jobs:
         if: ${{ !cancelled() && inputs.suite == 'ci' }}
         run: cargo test --locked --target ${{ matrix.target }} --test e2e
 
-      # The regression suite: every target, the desktop's tests included.
+      # The regression suite: every target, the desktop's tests included,
+      # or this job's partition of it, or only the tests the filter selects.
       - name: Every test target
         if: ${{ !cancelled() && inputs.suite == 'regression' }}
-        run: cargo nextest run --profile regression --all-features --locked --no-fail-fast --target ${{ matrix.target }}
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          PARTITION: ${{ matrix.partition }}
+          FILTER: ${{ inputs.filter }}
+        run: |
+          args=()
+          if [ -n "$PARTITION" ]; then args+=(--partition "$PARTITION"); fi
+          if [ -n "$FILTER" ]; then args+=(-E "$FILTER"); fi
+          cargo nextest run --profile regression --all-features --locked --no-fail-fast --target "$TARGET" "${args[@]}"
 
       # nextest does not run doctests.
       - name: Doctests
-        if: ${{ !cancelled() && inputs.suite == 'regression' }}
+        if: ${{ !cancelled() && inputs.suite == 'regression' && matrix.first && inputs.filter == '' }}
         run: cargo test --doc --all-features --locked --target ${{ matrix.target }}
 
       - name: Upload the test report
         if: ${{ !cancelled() && inputs.suite == 'regression' }}
         uses: actions/upload-artifact@v4
         with:
-          name: junit-${{ matrix.target }}
+          name: junit-${{ matrix.report }}
           path: target/nextest/regression/junit.xml
           # A rerun of the job uploads it again.
           overwrite: true
 
-      # Both suites. Not `--all-features`: test-support items that leak into
-      # release code compile there and fail only here.
+      # Both suites, once per platform, and not in a filtered run. Not
+      # `--all-features`: test-support items that leak into release code
+      # compile there and fail only here.
       - name: Lint the desktop release build
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.first && inputs.filter == '' }}
         run: cargo clippy --locked --target ${{ matrix.target }} --features desktop --bin manyhands -- -D warnings
