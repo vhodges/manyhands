@@ -10,7 +10,7 @@
 //!
 //! The host (`host.rs`, Linux only) builds every sandbox through [`command`];
 //! off Linux nothing calls this module outside tests.
-#![cfg_attr(all(not(target_os = "linux"), not(all(test, unix))), expect(dead_code))]
+#![cfg_attr(all(not(target_os = "linux"), not(test)), expect(dead_code))]
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -209,6 +209,13 @@ const MASKED_NAMES: [&str; 7] = [
 
 /// Which sandbox a command builds (design Part B).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(unix),
+    expect(
+        dead_code,
+        reason = "only the Linux host and the Unix tests make some variants"
+    )
+)]
 pub enum Shape {
     /// Makes the worker's clone and worktree: no network, the work folder
     /// writable.
@@ -414,6 +421,13 @@ pub struct SandboxSpec<'a> {
 
 /// A login as a sandbox mounts it, at `/run/manyhands/login`.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(unix),
+    expect(
+        dead_code,
+        reason = "only the Linux host and the Unix tests make some variants"
+    )
+)]
 pub enum LoginMount {
     /// `Prepare`: an imported login's kept file, read-only, at
     /// `/run/manyhands/login/<its file name>` (K-5).
