@@ -42,6 +42,15 @@ Done 2026-12-19, commits `0f741cf4` (2a), `b1fcf909`, `fa0b6cd3` and `f78e0a0b` 
 - Unrun until a filtered Windows run: the `under` prefix row and `mklink_native`. To watch there: `execution_tests.rs`'s other two `mklink /J` calls (they passed on Windows before).
 - Deferred to the final review: the scan's member rule leaks test-code fragments for guarded fields with generic commas or `let … else`; its marker regex would treat `cfg(all(unix, not(test)))` as test code (none in the tree); no check that the allowlist entry still matches; two coverage rows (`fs::canonicalize(…)?`, a pattern-3 negative).
 
+### Task 3: test-side paths
+
+Done 2026-12-19, commit `de2fe453` (implementer on Sonnet; task review on Sonnet: approved, one Minor carried to Task 9).
+
+- `canonical_temp_dir()` (Unix: `fs::canonicalize(std::env::temp_dir())`; Windows: the canonical form without a plain-drive verbatim prefix) in `tests/support/canonical_temp.rs`, re-exported from `tests/support/mod.rs` and mounted by `remote_world.rs`, because the SSH targets mount `remote_world` without `support` (ruling in execution: this placement over `mod.rs` alone; `cli_remote` mounts it twice, so its `mod` declarations carry an item-scoped `#[allow(clippy::duplicate_mod)]`); the library's copy in `path_identity.rs`'s `#[cfg(test)] test_support`.
+- Edits: E-1 (`tests/support/mod.rs`'s `unborn_repository`, `born_repository`, `bare_repository`), E-2 (`cli.rs`), E-3 (`cli_pair.rs`), E-4 (`lifecycle_world.rs`), E-5 (`remote_world.rs`), E-7 (`history_tests`), E-8 (`store_tests`, `migration_tests`), E-9 (`execution_tests.rs`'s `Fixture::new`, which `mutation_tests.rs` compares against), E-10 (the desktop `LIKE` queries, now with `MAIN_SEPARATOR` bound, and `Path::file_name` in the quit tests), E-11 (`tests/read_status.rs`), E-12 (`tests/cli/skills.rs`), E-27 (all three test-side: `factory::check_tests::the_harness_checks`, `repository::integration::tests::mutable_path_preflight_refuses_unproven_paths_without_writes`, `repository::tests::guarded_missing_file_install_rejects_a_renamed_temp_source`); same-kind extras listed in the report (decision 16). E-6 untouched: no run-B failure needs it, and the desktop fixtures' `parent()` already canonicalizes.
+- Evidence: run B's 26 pass by exact name with `TMPDIR` through a symlink (lib 11, `cli` 1, `mutation_remote` 14), RED first; the changed helpers' other users pass without it (lib 124, desktop 5, `cli` 94, `read_status` 30, `canonical_foundation` 69, `mutation_remote`'s `c5_cancel_` 99, and one case each of `cli_remote`, `remote_synchronization`, `document_promotion`, `ticket_closure`); the scan green; clippy and fmt clean. Tests that check aliased input build their symlinks explicitly and are unchanged.
+- To watch in the filtered Windows and macOS runs: raw `tempfile::tempdir()` data, home and SSH-fixture directories left in `tests/support/` (none is a stored root a test compares; the SSH fixture's are the likeliest to matter).
+
 (Each task: base and head commits, what ran by exact name and its result, causes found, test edits beyond E-1 to E-28 with their kind (decision 16), filtered runs with their filters, clause counts and results.)
 
 ## Gate list (K-15)
@@ -50,4 +59,4 @@ None yet.
 
 ## Rulings in execution
 
-None yet.
+- Task 3: `canonical_temp_dir()` in `tests/support/canonical_temp.rs`, mounted from `mod.rs` and `remote_world.rs`, not defined in `mod.rs` alone: the SSH targets mount `remote_world` without `support`, and editing their top-level files would force whole-target runs. Cost if wrong: an item-scoped `duplicate_mod` allow in `cli_remote`.
