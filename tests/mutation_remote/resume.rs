@@ -82,6 +82,7 @@ const COMMENT_BODY: &str = "operation-resume-private-comment-sentinel\n";
 /// The author the world's identity writes.
 const WORLD_AUTHOR: &str = "Fixture <fixture@example.invalid>";
 /// The document of the hostile-path case.
+#[cfg(not(windows))]
 const DOCUMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FDH";
 /// A canonical document's path holding a terminal escape sequence and a
 /// newline (Review Focus 2).
@@ -376,6 +377,8 @@ struct Conflict {
     /// The source the path is given under a title.
     source: fn(&str) -> String,
     local: git2::Oid,
+    /// Read only by the hostile-path case, which Windows leaves out.
+    #[cfg_attr(windows, allow(dead_code))]
     incoming: git2::Oid,
     observation: String,
     token: String,
