@@ -53,6 +53,10 @@ pub(crate) const CASES: &[ssh_harness::Case] = &[
     ("c4_resume_comment_hand_off", c4_resume_comment_hand_off),
     ("c4_resume_local_context_sync", c4_resume_local_context_sync),
     ("c4_resume_listed", c4_resume_listed),
+    // Left out on Windows (R-6: the harness has no ignored cases): Windows
+    // cannot name a file with a control byte, so no conflict holds one there,
+    // and a case that returned early would save no privacy probes.
+    #[cfg(not(windows))]
     ("c4_resume_hostile_path", c4_resume_hostile_path),
     ("c4_resume_republish", c4_resume_republish),
     ("c4_resume_republish_hand_off", c4_resume_republish_hand_off),
@@ -81,6 +85,7 @@ const WORLD_AUTHOR: &str = "Fixture <fixture@example.invalid>";
 const DOCUMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FDH";
 /// A canonical document's path holding a terminal escape sequence and a
 /// newline (Review Focus 2).
+#[cfg(not(windows))]
 const HOSTILE_DOCUMENT: &str = "docs/hostile-\u{1b}[31mred\nline.md";
 
 /// `operation resume` of `operation` under the request `id`, on `service`,
@@ -382,6 +387,7 @@ fn ticket(title: &str) -> String {
 }
 
 /// The source of `DOCUMENT`, titled `title`.
+#[cfg(not(windows))]
 fn document(title: &str) -> String {
     format!(
         "---\nmanyhands_managed: true\nmanyhands_kind: document\nid: {DOCUMENT}\n\
@@ -1243,6 +1249,7 @@ fn c4_resume_listed() -> Result<(), FixtureError> {
 }
 
 /// The paths a commit's tree changes from `parent`'s, as raw bytes.
+#[cfg(not(windows))]
 fn changed_paths(repo: &git2::Repository, parent: git2::Oid, commit: git2::Oid) -> Vec<Vec<u8>> {
     let old = repo.find_commit(parent).unwrap().tree().unwrap();
     let new = repo.find_commit(commit).unwrap().tree().unwrap();
@@ -1265,11 +1272,8 @@ fn changed_paths(repo: &git2::Repository, parent: git2::Oid, commit: git2::Oid) 
 /// terminal escape sequence and a newline. Its token resolves through
 /// `execute`, and the resolution commit changes that path and no other,
 /// from either parent.
+#[cfg(not(windows))]
 fn c4_resume_hostile_path() -> Result<(), FixtureError> {
-    // Windows cannot name such a file, so no conflict can hold one there.
-    if cfg!(windows) {
-        return Ok(());
-    }
     let c = Conflict::at(world()?, HOSTILE_DOCUMENT, document)?;
     let shown = c.show();
     assert_eq!(shown.paths[0].kind, ConflictPathKind::Document);

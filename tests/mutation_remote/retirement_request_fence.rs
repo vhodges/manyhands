@@ -2,6 +2,17 @@
 use super::*;
 use repository::{RetirementAccepted, request_store::*};
 
+/// The retirement request of the world's item, with the root as the CLI gives
+/// the library: canonical. An accepted request names that root as its scope,
+/// and the library compares it with the request's, so the world's own root
+/// (`canonical_tempdir()`'s, without Windows' verbatim prefix) is not it.
+fn request(w: &World) -> RetireContextRequest {
+    RetireContextRequest {
+        root: std::fs::canonicalize(&w.root).unwrap(),
+        ..super::request(w)
+    }
+}
+
 fn projected(w: &World, r: &RetireContextRequest) -> Result<RetirementAccepted, FixtureError> {
     let id = RequestId::new();
     let scope = ScopeKey::for_repository(&r.root).ok_or(FixtureError)?;
