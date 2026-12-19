@@ -324,6 +324,62 @@ fn retirement_instance_p2_root_head_requires_valid_direct_existing_binding() {
     }
 }
 
+/// Design Part B2, O-3: `.git` swapped for a link to a directory inside the
+/// root after the plain-path check of the common directory and before any later
+/// check. Every file stays valid behind the link, so only the link itself can
+/// refuse; the retirement refuses now (the later walks see the link) and must
+/// keep refusing once its paths are built on `root.join(".git")`.
+#[cfg(unix)]
+#[test]
+fn retirement_b2_o3_git_swapped_for_a_link_after_the_plain_check_is_refused() {
+    type Entry =
+        fn(&git2::Repository, &RetireContextRequest, git2::Oid) -> Result<(), RepositoryError>;
+    let entries: [(&str, Entry); 2] = [
+        ("identity", |git, request, tip| identity(git, request, tip)),
+        ("require_checkout_inventory", |git, request, tip| {
+            require_checkout_inventory(git, request, Some(tip))
+        }),
+    ];
+    for (entry_name, entry) in entries {
+        for decoy in [false, true] {
+            let f = Fixture::new();
+            let git = f.git();
+            let tip = git
+                .refname_to_id(&format!("refs/heads/manyhands/ticket/{ID}"))
+                .unwrap();
+            entry(&git, &f.request, tip)
+                .unwrap_or_else(|_| panic!("{entry_name}: the control must pass before the swap"));
+            let root = f.request.root.clone();
+            let fired = std::rc::Rc::new(std::cell::Cell::new(false));
+            let seen = fired.clone();
+            RepositoryService::set_retirement_registration_hook_for_testing(move || {
+                let dot_git = root.join(".git");
+                let inside = root.join("swapped-git");
+                if decoy {
+                    copy_directory(&dot_git, &inside);
+                    std::fs::remove_dir_all(&dot_git).unwrap();
+                } else {
+                    std::fs::rename(&dot_git, &inside).unwrap();
+                }
+                std::os::unix::fs::symlink(&inside, &dot_git).unwrap();
+                seen.set(true);
+            });
+            let result = entry(&git, &f.request, tip);
+            assert!(fired.get(), "{entry_name}: the hook must run");
+            assert!(
+                std::fs::symlink_metadata(f.request.root.join(".git"))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert!(
+                result.is_err(),
+                "{entry_name} (decoy: {decoy}): a `.git` swapped for a link must refuse"
+            );
+        }
+    }
+}
+
 #[test]
 fn retirement_quality_unicode_head_is_refused_under_branch_ref_lock() {
     // Private predicate/primitive control, not a public reentry capability.

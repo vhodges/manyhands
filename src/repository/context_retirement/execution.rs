@@ -106,11 +106,34 @@ pub(super) fn plain_registration_path(path: &Path, directory: bool) -> Result<()
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {static REGISTRATION_HOOK:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const { std::cell::RefCell::new(None) };}
+#[cfg(test)]
+impl RepositoryService {
+    /// Runs once, in the next `require_registration_identity`, right after the
+    /// plain-path check of the common directory and before any later check.
+    pub(crate) fn set_retirement_registration_hook_for_testing(hook: impl FnOnce() + 'static) {
+        REGISTRATION_HOOK.with(|slot| {
+            assert!(slot.borrow().is_none());
+            *slot.borrow_mut() = Some(Box::new(hook));
+        });
+    }
+}
+#[cfg(test)]
+fn registration_hook() {
+    let hook = REGISTRATION_HOOK.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
 /// Retirement-only identity-chain proof before cleanup's HEAD inventory reads
 /// any registration links. Canonical equality alone follows redirected targets;
 /// require every traversed component plain before resolving either direction.
 pub(super) fn require_registration_identity(git: &git2::Repository) -> Result<(), ()> {
     plain_registration_path(git.commondir(), true)?;
+    #[cfg(test)]
+    registration_hook();
     let common = git.commondir().canonicalize().map_err(|_| ())?;
     let inventory = common.join("worktrees");
     if absent_path(&common, &inventory).map_err(|_| ())? {

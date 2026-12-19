@@ -12,7 +12,7 @@
 //! planted at it cannot make a reported path match.
 use std::{
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 /// `fs::canonicalize`, the error returned as it is.
@@ -44,6 +44,38 @@ pub(crate) fn registered_at(recorded: &Path, stored: &Path) -> io::Result<bool> 
         return Ok(false);
     }
     plain_spelling(recorded)
+}
+
+/// `base` joined with `tail`, nothing resolved. `base` is a canonical path,
+/// or one joined with plain components; `tail` holds only normal components
+/// (an `InvalidInput` error for `..`, `.`, a root or, on Windows, a prefix
+/// such as `C:foo`, any of which would let the join leave `base` or replace
+/// it). A link in `tail` stays a link: whoever walks the result from `base`
+/// sees it.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used by context retirement's paths, Wave 08 Cycle 04 Task 2"
+    )
+)]
+pub(crate) fn under(base: &Path, tail: &Path) -> io::Result<PathBuf> {
+    let mut joined = base.to_owned();
+    for part in tail.components() {
+        match part {
+            Component::Normal(name) => joined.push(name),
+            other => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "{} is not a plain path below a base: {other:?}",
+                        tail.display()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(joined)
 }
 
 /// Whether every component of `path`, as spelled, is a real directory: false

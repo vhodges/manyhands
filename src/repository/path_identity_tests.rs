@@ -174,6 +174,81 @@ fn a_registered_worktree_path_is_at_the_stored_canonical_path() {
     assert!(registered_at(registered.path(), &stored).unwrap());
 }
 
+#[test]
+fn under_joins_plain_components_and_refuses_every_other_tail() {
+    let w = world();
+    let base = dir(&w.root, "base");
+    // (tail, expected: Some(joined suffix) or None for an InvalidInput error)
+    let mut rows: Vec<(PathBuf, Option<PathBuf>)> = vec![
+        (PathBuf::from("a"), Some(base.join("a"))),
+        (
+            Path::new("a").join("b").join("c"),
+            Some(base.join("a").join("b").join("c")),
+        ),
+        (PathBuf::from("a/b"), Some(base.join("a").join("b"))),
+        (PathBuf::from(""), Some(base.clone())),
+        (PathBuf::from(".."), None),
+        (Path::new("a").join(".."), None),
+        (Path::new("a").join("..").join("b"), None),
+        (Path::new("..").join("a"), None),
+        (PathBuf::from("."), None),
+        (PathBuf::from("./a"), None),
+        (w.root.clone(), None),
+    ];
+    #[cfg(unix)]
+    rows.push((PathBuf::from("/a"), None));
+    for (tail, expected) in rows {
+        let got = under(&base, &tail);
+        match expected {
+            // An empty tail names `base` itself.
+            Some(joined) => assert_eq!(got.unwrap(), joined, "under({})", tail.display()),
+            None => assert_eq!(
+                got.expect_err(&format!("under({}) must be refused", tail.display()))
+                    .kind(),
+                io::ErrorKind::InvalidInput,
+                "under({})",
+                tail.display()
+            ),
+        }
+    }
+}
+
+#[test]
+fn under_keeps_a_link_in_its_tail_unresolved() {
+    let w = world();
+    let base = dir(&w.root, "base");
+    let target = dir(&w.root, "target");
+    let Some(alias) = link(&target, &base.join("alias")) else {
+        return;
+    };
+    let got = under(&base, &Path::new("alias").join("inner")).unwrap();
+    assert_eq!(got, alias.join("inner"));
+    assert_ne!(got, target.join("inner"));
+    // The base is not resolved either: a link as base stays as given.
+    let through = under(&alias, Path::new("inner")).unwrap();
+    assert_eq!(through, alias.join("inner"));
+}
+
+#[cfg(windows)]
+#[test]
+fn under_refuses_a_windows_prefix_in_its_tail() {
+    let w = world();
+    let base = dir(&w.root, "base");
+    for tail in [
+        r"C:foo",
+        r"C:\foo",
+        r"\\?\C:\foo",
+        r"\\server\share\x",
+        r"\foo",
+    ] {
+        assert_eq!(
+            under(&base, Path::new(tail)).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput,
+            "under({tail})"
+        );
+    }
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;
