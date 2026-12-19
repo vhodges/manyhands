@@ -6,7 +6,7 @@ manyhands_kind: document
 ---
 # Wave 08 Cycle 04 Implementation Plan: The Regression Suite Passes On Every Platform
 
-> **For agentic workers:** a Claude Code session implements this plan, not the factory: it dispatches Build runs with the owner's approval and runs whole-suite measurements. Inline (superpowers:executing-plans) or subagent-driven, as the owner chooses at approval. Steps use checkbox (`- [ ]`) syntax.
+> **For agentic workers:** a Claude Code session implements this plan, not the factory: it dispatches Build runs with the owner's approval and runs whole-suite measurements. Subagent-driven (decision 18): a controller session runs the dispatches, the ledger and runs A and B; implementers on Sonnet 5.5 high take one task each, and each task is reviewed independently. Steps use checkbox (`- [ ]`) syntax.
 
 **Goal:** Build passes with `suite=ci` and `suite=regression` on Linux x86_64 and aarch64, Windows x86_64 and macOS aarch64, every failure fixed at its cause or, where its subject is absent on a platform, gated with a reason the owner approves.
 
@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 04 design](2026-12-19-wave-08-cycle-04-platform-failures-design.md), under the [Cycle document](../Cycles/wave-08-cycle-04-platform-failures.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
 
-Status: **draft**, revision 4, 2026-12-19. Revision 1 had two independent reviews, revision 2 a scoped re-review with an adversarial brief, and revision 3 a second scoped re-review (the Cycle document's Review Record); revision 4's edits have not been independently reviewed; Task 2's design checkpoint has a fresh reviewer. Nothing in it is approved.
+Status: **approved**, 2026-12-19 (decision 18): revision 4 (Cycle document `45a771d8`, design `f3064fed`, plan `6a480ef3`), with the approval's edits in revision 5. Revision 1 had two independent reviews, revisions 2 and 3 scoped re-reviews; revision 4's edits have not been independently reviewed, and retirement's change goes through a design checkpoint with a fresh reviewer before it is written (design Part B2). Execution: subagent-driven (decision 18). Implementation: authorized, 2026-12-19.
 
 ## Global Constraints
 
