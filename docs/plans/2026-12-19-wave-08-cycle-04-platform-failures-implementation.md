@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 04 design](2026-12-19-wave-08-cycle-04-platform-failures-design.md), under the [Cycle document](../Cycles/wave-08-cycle-04-platform-failures.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
 
-Status: **draft**, revision 3, 2026-12-19. Revision 1 had two independent reviews and revision 2 a scoped re-review with an adversarial brief (the Cycle document's Review Record); revision 3 has not been reviewed yet. Nothing in it is approved.
+Status: **draft**, revision 4, 2026-12-19. Revision 1 had two independent reviews, revision 2 a scoped re-review with an adversarial brief, and revision 3 a second scoped re-review (the Cycle document's Review Record); revision 4's edits have not been independently reviewed; Task 2's design checkpoint has a fresh reviewer. Nothing in it is approved.
 
 ## Global Constraints
 
@@ -32,7 +32,7 @@ Status: **draft**, revision 3, 2026-12-19. Revision 1 had two independent review
 
 **Tests.** Between steps: what the step wrote or changed, and the named failing tests it should fix, by exact name (`cargo test --all-features --locked --lib <path> -- --exact`, or `--test <target> <name> -- --exact`; an SSH case by its name and `--exact`), under run A's or run B's setting where they belong (design Conventions); and once at the end of each of Tasks 1, 2 and 5, the changed module's existing tests (decision 17). Runs A and B whole run only at the final SHA (decision 13), in the background with output to a log outside the tree and the exit status to a file, after the owner stops the factory (decision 10); the session waits without ending its turn. No sleeps.
 
-**Dispatching.** Each Build dispatch needs the owner's approval: ask with its filter, platforms and cost, then wait (design R-10). Each filter below lists the design table rows it covers; its clauses are joined with `|` into the one expression Build passes to `-E`. Before a request, each clause is checked with `devenv shell -- cargo nextest list --profile regression --all-features --locked -E '<clause>'` and its count, which must not be zero, recorded in the ledger; a clause that selects nothing is rewritten by test path.
+**Dispatching.** Each Build dispatch needs the owner's approval: ask with its filter, platforms and cost, then wait (design R-10). Each filter below lists the design table rows it covers; its clauses are joined with `|` into the one expression Build passes to `-E`. Before a request, each clause is checked with `devenv shell -- cargo nextest list --profile regression --all-features --locked -E '<clause>'` and its count, which must not be zero, recorded in the ledger; a clause that selects nothing is rewritten by test path. A clause that names only tests gated to another platform (`#[cfg(windows)]`, `#[cfg(target_os = "macos")]`) counts zero on Linux; it is checked by reading the `cfg`, and the ledger says so.
 
 **Stop rule.** After the filtered run of Task 4, a failure in a class the design does not name, a fix that changes a CLI answer, a schema or a golden fixture, and a change to sandbox policy each go to the owner as a plan amendment before they are built (design R-9).
 
@@ -70,18 +70,18 @@ Status: **draft**, revision 3, 2026-12-19. Revision 1 had two independent review
 
 ### Task 1: The Module And Its First Sites (design Parts A, B; K-2, K-3)
 
-- [ ] Write `path_identity_tests.rs`'s table for `canonical`, `is_at` and `same` (every platform's rows; the Windows and macOS rows under `cfg`); run by exact name: fails to compile.
-- [ ] Write `path_identity.rs` with those three functions and declare it; the Linux rows pass.
-- [ ] Use them at the local-sync sites (`observe.rs`, `recover.rs`; R-13, R-14, R-16) and at F-4's four sites as design Part B's rows say (`remote/sync.rs:685` and `instance.rs:323-328` through `is_at`), so no function is unused.
+- [ ] Write `path_identity_tests.rs`'s table for `canonical`, `is_at`, `same` and `registered_at` (every platform's rows; the Windows and macOS rows under `cfg`); run by exact name: fails to compile.
+- [ ] Write `path_identity.rs` with those four functions and declare it; the Linux rows pass.
+- [ ] Use them at the local-sync sites (`observe.rs`, `recover.rs`; R-13, R-14, R-16) and at F-4's four sites as design Part B's rows say (`remote/sync.rs:685` through `is_at`; `instance.rs:323-329` through `same` until Task 2), so no function is unused.
 - [ ] Once (decision 17): `--lib repository::local_sync`, `--lib repository::cleanup`, `--lib repository::promotion`, `--lib repository::remote::sync` and `--lib repository::context_retirement::instance` stay green.
 - [ ] `cargo clippy --all-targets --all-features --locked -- -D warnings`; commit; publish; comment with the changed sites.
 
 ### Task 2: Retirement And The Scan (design Parts A, B, B2, C; K-2 to K-4)
 
 - [ ] Add `under` and its rows (refused tails, an unresolved link) to the table; they fail, then pass.
-- [ ] Write the O-3 test (design Part B2): a hook between the plain-path check and the inventory replaces `.git` with a link to a directory inside the root; the retirement refuses. It passes before the change (today's walks refuse) and must keep passing.
-- [ ] Design checkpoint: a ticket comment lists each Part B2 function with its new signature and every caller (`execution.rs`, `instance.rs`, `run.rs`, `preserve.rs`, `reentry.rs`, `source.rs`, `mutation/bind/abandon.rs`), against outcomes O-1 to O-6; a fresh read-only reviewer checks it against Part B2 before any code changes. Findings are resolved first.
-- [ ] The change, as the checkpoint says: one helper checks `is_at(git.commondir(), &root.join(".git"))` and returns `under(&root.join(".git"), tail)`; every Part B2 function uses it; E-28 for the test callers; E-26 for the `mklink` tests.
+- [ ] Write the O-3 test (design Part B2): a new `#[cfg(test)]` hook right after `plain_registration_path(git.commondir(), true)` in `require_registration_identity` (`execution.rs` about 113) replaces `.git` with a link to a directory inside the root; the retirement refuses. It passes before the change (today's walks refuse) and must keep passing; the hook moves into the new helper, right after its `is_at`.
+- [ ] Design checkpoint: a ticket comment lists each Part B2 function (`identity()` and `compare_local_proof`'s `HEAD.lock` among them) with its new signature and every caller (`execution.rs`, `instance.rs`, `run.rs`, `preserve.rs`, `reentry.rs`, `source.rs`, `mutation/bind/abandon.rs`), and the paths that keep their form, against outcomes O-1 to O-6; a fresh read-only reviewer checks it against Part B2 before any code changes. Findings are resolved first.
+- [ ] The change, as the checkpoint says: one helper checks `is_at(git.commondir(), &root.join(".git"))` and returns `under(&root.join(".git"), tail)`; every Part B2 function uses it; `instance.rs:323-328` becomes `is_at(linked.path(), &admin)`; E-28 for the test callers; E-26 for the `mklink` tests.
 - [ ] Once (decision 17): `--lib repository::context_retirement` stays green on Linux, every refusal test and the O-3 test included.
 - [ ] Write `scan(root)` and its two tests (design Part C): the planted-line table first (fails: no scan), then the scan; the tree test lists what remains: each is converted (design Part B's last row), allowlisted as same-source with its reason, or added to Part B's table in a ticket comment.
 - [ ] Clippy; commit; publish; comment.
