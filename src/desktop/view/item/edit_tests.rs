@@ -26,17 +26,21 @@ use manyhands::{
 };
 use zorite_editor::EditorState;
 
+#[cfg(unix)]
+use super::edit::{CONTINUE, recovery_off_message};
 use super::{
     ItemPane,
     chips::ChipField,
-    edit::{CONTINUE, PREPARE_PENDING, PREPARE_REFUSED, RESUME, recovery_off_message},
+    edit::{PREPARE_PENDING, PREPARE_REFUSED, RESUME},
     pill::{PillState, edit_state, pill_words},
 };
+#[cfg(unix)]
+use crate::desktop::model::edit::{DRAFT_NOT_KEPT, RECOVERY_OFF};
 use crate::desktop::{
     keys::ITEM_PAGE_CONTEXT,
     model::{
         drafts::IDLE,
-        edit::{CONTINUE_EDITING, DRAFT_NOT_KEPT, DraftState, Phase, RECOVERY_OFF, base_for_edit},
+        edit::{CONTINUE_EDITING, DraftState, Phase, base_for_edit},
         editor_text::load,
         navigation::OpenTarget,
         tabs::TabKey,
@@ -1461,6 +1465,7 @@ async fn undo_back_past_a_mode_switch_leaves_the_tab_clean(cx: &mut TestAppConte
 /// Draws frames and lets the reads run until `done` holds, waiting on the
 /// worker in real time only, so the test clock stands still: a timer armed
 /// before, such as the Kit's deferred focus restore, is still pending.
+#[cfg(unix)]
 fn until_with_the_clock_still(
     shell: &Shell,
     what: &str,
@@ -1482,6 +1487,7 @@ fn until_with_the_clock_still(
 
 /// The time the Kit's deferred close waits before it gives focus back
 /// (`ANIMATION_DURATION`, 0.25 s), and a little more.
+#[cfg(unix)]
 const PAST_THE_RESTORE: Duration = Duration::from_millis(300);
 
 /// Task 27 fix 1, D3: the recovery-off dialog's Enter, its Continue, closes
@@ -1540,10 +1546,12 @@ mod review;
 
 /// Quitting and repository removal with unsaved text no draft holds (Part
 /// C fix 1, I1).
+#[cfg(unix)]
 #[path = "edit_quit_tests.rs"]
 mod quit;
 
 /// The scheduler is frozen while the unkept ask is open (D6 Task 10, R-33).
+#[cfg(unix)]
 #[path = "edit_quit_freeze_tests.rs"]
 mod quit_freeze;
 

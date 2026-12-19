@@ -84,7 +84,7 @@ pub(crate) fn drafts_unavailable(reason: DraftStoreUnavailable) -> String {
 }
 
 /// The launch's entry: how many drafts it found that no one here holds.
-#[cfg(test)] // Only a test names the old entry's words (F4).
+#[cfg(all(test, unix))] // Only a test names the old entry's words (F4).
 pub(crate) fn recovered_drafts(count: usize) -> String {
     format!("Recovered drafts: {count}")
 }

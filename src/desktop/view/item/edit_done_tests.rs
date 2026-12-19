@@ -1468,6 +1468,7 @@ fn done_follows_the_designs_order() {
 // Part C fix 1, M2: true words on close.
 
 const DRAFT_TITLE: &str = "Close a tab with a draft";
+#[cfg(unix)]
 const UNSAVED_TITLE: &str = "Close a tab with unsaved changes";
 #[cfg(unix)]
 const KEEP_FAILED_WORDS: &str = "Your newest changes could not be kept as a draft on this \

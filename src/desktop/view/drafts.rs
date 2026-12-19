@@ -426,7 +426,7 @@ mod tests;
 #[path = "drafts_routing_tests.rs"]
 mod routing_tests;
 
-#[cfg(all(test, feature = "desktop-test-support"))]
+#[cfg(all(test, feature = "desktop-test-support", unix))]
 #[path = "drafts_entry_tests.rs"]
 mod entry_tests;
 

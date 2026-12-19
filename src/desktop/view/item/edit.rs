@@ -69,7 +69,7 @@ mod save_view;
 mod saved;
 
 pub(crate) use self::leave::{CloseThisTab, Leaving};
-#[cfg(all(test, feature = "desktop-test-support"))]
+#[cfg(all(test, feature = "desktop-test-support", unix))]
 pub(super) use self::recovery_off::{CONTINUE, message as recovery_off_message};
 use self::restored::{Continuing, Then};
 pub(crate) use self::save_first::SaveFirst;

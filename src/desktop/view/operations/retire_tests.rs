@@ -825,6 +825,7 @@ async fn retire_unkept_text_is_asked_before_drafts(cx: &mut TestAppContext) {
 
 /// Whether the element `id` is drawn within a bounded wait, so a failure
 /// is an assertion and not a long timeout.
+#[cfg(unix)]
 async fn shows(rig: &Rig, id: &'static str, cx: &mut TestAppContext) -> bool {
     for _ in 0..300 {
         rig.shell.run(cx);
