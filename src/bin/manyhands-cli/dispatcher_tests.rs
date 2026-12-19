@@ -2459,7 +2459,15 @@ fn setup_runs_inside_the_interrupt_window() {
     );
     assert_eq!(opened.get(), 1, "one window around the whole of setup");
     let value = envelope(&answered);
-    assert_eq!(value["code"], "path_not_found", "{value}");
+    // Where the platform has no lock, setup stops at the lock as
+    // `platform_unsupported` (decision 15, E-19); elsewhere it goes on to the
+    // repository whose clone is missing.
+    let expected = if cfg!(unix) {
+        "path_not_found"
+    } else {
+        "platform_unsupported"
+    };
+    assert_eq!(value["code"], expected, "{value}");
 }
 
 /// The window's token reaches the steps: setup under a token that is already
@@ -2483,6 +2491,12 @@ fn setup_stops_when_the_window_is_cancelled() {
         },
     );
     let value = envelope(&answered);
+    if !cfg!(unix) {
+        // No lock on this platform: setup stops there, before any repository
+        // sees the token (decision 15, E-19).
+        assert_eq!(value["code"], "platform_unsupported", "{value}");
+        return;
+    }
     assert_eq!(value["code"], "cancelled", "{value}");
     let repository = &value["data"]["repositories"][0];
     assert_eq!(repository["state"], "waiting", "{value}");
