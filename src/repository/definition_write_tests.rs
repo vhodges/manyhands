@@ -768,7 +768,7 @@ fn every_refusal_of_the_write_step() {
         arrange: fn(&Fx) -> DefinitionWrite,
         ends: Ends,
     }
-    let mut table = vec![
+    let table = vec![
         Row {
             label: "an invalid configuration committed at HEAD",
             workflow: true,
@@ -1069,32 +1069,35 @@ fn every_refusal_of_the_write_step() {
         },
     ];
     #[cfg(unix)]
-    table.push(Row {
-        label: "occupied: a parent that is a symbolic link in the working tree",
-        workflow: true,
-        arrange: |fx| {
-            let elsewhere = fx.root().join("elsewhere");
-            fs::create_dir_all(&elsewhere).unwrap();
-            std::os::unix::fs::symlink(&elsewhere, fx.root().join(".manyhands/factory/agents"))
-                .unwrap();
-            add_agent("a")
-        },
-        ends: Ends::Refused(ResultCode::OccupiedPath),
-    });
-    #[cfg(unix)]
-    table.push(Row {
-        label: "the path made executable",
-        workflow: true,
-        arrange: |fx| {
-            use std::os::unix::fs::PermissionsExt;
-            let base = made(None, &add_agent("a"));
-            fx.commit_by_hand(AGENT_A, &base);
-            let path = fx.root().join(AGENT_A);
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-            save_agent("a", &base, body("New.\n"))
-        },
-        ends: Ends::Refused(ResultCode::WorktreeNotClean),
-    });
+    let table = {
+        let mut table = table;
+        table.push(Row {
+            label: "occupied: a parent that is a symbolic link in the working tree",
+            workflow: true,
+            arrange: |fx| {
+                let elsewhere = fx.root().join("elsewhere");
+                fs::create_dir_all(&elsewhere).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, fx.root().join(".manyhands/factory/agents"))
+                    .unwrap();
+                add_agent("a")
+            },
+            ends: Ends::Refused(ResultCode::OccupiedPath),
+        });
+        table.push(Row {
+            label: "the path made executable",
+            workflow: true,
+            arrange: |fx| {
+                use std::os::unix::fs::PermissionsExt;
+                let base = made(None, &add_agent("a"));
+                fx.commit_by_hand(AGENT_A, &base);
+                let path = fx.root().join(AGENT_A);
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+                save_agent("a", &base, body("New.\n"))
+            },
+            ends: Ends::Refused(ResultCode::WorktreeNotClean),
+        });
+        table
+    };
     run_rows(
         table
             .into_iter()

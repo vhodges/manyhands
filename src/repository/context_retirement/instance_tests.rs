@@ -338,6 +338,7 @@ fn retirement_instance_p2_root_head_requires_valid_direct_existing_binding() {
 }
 
 /// A world with the branch and no worktree or admin: the branch-only state.
+#[cfg(unix)]
 fn branch_only_world() -> Fixture {
     let f = Fixture::new();
     let git = f.git();

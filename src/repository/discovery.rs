@@ -2341,7 +2341,7 @@ fn read_managed_directory(
     recording: &mut Recording,
 ) -> Vec<Entry> {
     let budget = MAX_MANAGED_DIRECTORY_ENTRIES.saturating_sub(*entries);
-    let mut directory = match recording.list(path, budget) {
+    let directory = match recording.list(path, budget) {
         Ok(Listing::Read(directory)) => directory,
         Ok(Listing::Carried {
             entries: carried,
@@ -2362,10 +2362,7 @@ fn read_managed_directory(
     let mut counted = 0;
     let mut ended = true;
     let mut empty = true;
-    loop {
-        let Some(entry) = directory.next() else {
-            break;
-        };
+    for entry in directory {
         empty = false;
         if *entries >= MAX_MANAGED_DIRECTORY_ENTRIES {
             problems.push(source_problem(
@@ -2447,7 +2444,7 @@ fn read_document_directory(
     recording: &mut Recording,
 ) -> DirectoryListing {
     let budget = MAX_DOCUMENT_DIRECTORY_ENTRIES.saturating_sub(*entries);
-    let mut directory = match recording.list(path, budget) {
+    let directory = match recording.list(path, budget) {
         Ok(Listing::Read(directory)) => directory,
         Ok(Listing::Carried {
             entries: carried,
@@ -2481,10 +2478,7 @@ fn read_document_directory(
     // An entry that could not be read, or that met the limit, is an
     // entry all the same.
     let mut empty = true;
-    loop {
-        let Some(entry) = directory.next() else {
-            break;
-        };
+    for entry in directory {
         empty = false;
         if *entries >= MAX_DOCUMENT_DIRECTORY_ENTRIES {
             problems.push(source_problem(

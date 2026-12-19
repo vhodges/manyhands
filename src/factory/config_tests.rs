@@ -1705,7 +1705,7 @@ fn home_sources_are_refused() {
         .to_string_lossy()
         .into_owned();
 
-    let mut rows: Vec<(&str, HarnessSpec, Refusal)> = vec![
+    let rows: Vec<(&str, HarnessSpec, Refusal)> = vec![
         (
             "a built-in's own folder",
             claude(&["~/.claude/agents"]),
@@ -1881,11 +1881,15 @@ fn home_sources_are_refused() {
         ("no entry", tool(&[]), allowed(&[])),
     ];
     #[cfg(target_os = "linux")]
-    rows.push((
-        "a link into /proc",
-        claude(&["~/.claude/to-proc"]),
-        refused(&[0]),
-    ));
+    let rows = {
+        let mut rows = rows;
+        rows.push((
+            "a link into /proc",
+            claude(&["~/.claude/to-proc"]),
+            refused(&[0]),
+        ));
+        rows
+    };
     let mut wrong = Vec::new();
     for (label, harness, expected) in &rows {
         let got = refuse_home_sources_with(harness, &roots, &system, &socket).map_err(|problems| {

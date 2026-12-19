@@ -1461,14 +1461,14 @@ impl<'a> Dispatcher<'a> {
     }
 
     /// Sends notices through `send` (F-14).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn with_sender(mut self, send: SendNotice) -> Self {
         self.send = send;
         self
     }
 
     /// The strongest stop request taken and not yet acted on.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn pending_stop(&self) -> Option<StopKind> {
         self.pending_stop
     }

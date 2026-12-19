@@ -10,7 +10,7 @@
 //!
 //! The host (`host.rs`, Linux only) builds every sandbox through [`command`];
 //! off Linux nothing calls this module outside tests.
-#![cfg_attr(all(not(target_os = "linux"), not(test)), expect(dead_code))]
+#![cfg_attr(all(not(target_os = "linux"), not(all(test, unix))), expect(dead_code))]
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -50,6 +50,7 @@ impl MissingTool {
     }
 
     /// Where this tool is on `path`, as [`Tools::find`] finds it.
+    #[cfg(target_os = "linux")]
     pub fn find_on(self, path: &OsStr) -> Option<PathBuf> {
         first_executable(path, self.name())
     }

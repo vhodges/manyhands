@@ -108,7 +108,7 @@ pub(super) fn plain_registration_path(path: &Path, directory: bool) -> Result<()
 
 #[cfg(test)]
 thread_local! {static REGISTRATION_HOOK:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const { std::cell::RefCell::new(None) };}
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl RepositoryService {
     /// Runs once, in the next `common_path`, right after its `is_at` check of
     /// the common directory and before any later check.
