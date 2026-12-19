@@ -51,14 +51,8 @@ pub(crate) fn registered_at(recorded: &Path, stored: &Path) -> io::Result<bool> 
 /// (an `InvalidInput` error for `..`, `.`, a root or, on Windows, a prefix
 /// such as `C:foo`, any of which would let the join leave `base` or replace
 /// it). A link in `tail` stays a link: whoever walks the result from `base`
-/// sees it.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "used by context retirement's paths, Wave 08 Cycle 04 Task 2"
-    )
-)]
+/// sees it. An interior `.` (`a/./b`) is normalized away by
+/// `Path::components`, so the result never holds one; a leading `.` is refused.
 pub(crate) fn under(base: &Path, tail: &Path) -> io::Result<PathBuf> {
     let mut joined = base.to_owned();
     for part in tail.components() {

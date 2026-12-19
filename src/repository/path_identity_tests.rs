@@ -186,6 +186,8 @@ fn under_joins_plain_components_and_refuses_every_other_tail() {
             Some(base.join("a").join("b").join("c")),
         ),
         (PathBuf::from("a/b"), Some(base.join("a").join("b"))),
+        // `Path::components` drops an interior `.`: the result holds none.
+        (PathBuf::from("a/./b"), Some(base.join("a").join("b"))),
         (PathBuf::from(""), Some(base.clone())),
         (PathBuf::from(".."), None),
         (Path::new("a").join(".."), None),

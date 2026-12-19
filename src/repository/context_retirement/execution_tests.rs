@@ -1151,6 +1151,16 @@ fn retirement_specfix_s1_backlink_relative_gitfile_allows_absence() {
     assert_eq!(disk_image(&worktree), worktree_before);
 }
 
+/// `mklink` takes the native spelling: backslashes and no verbatim prefix.
+/// `git.commondir()` reports `C:/…`, which `cmd.exe` reads as a switch.
+#[cfg(windows)]
+fn mklink_native(path: &Path) -> String {
+    let text = path.to_str().unwrap().replace('/', "\\");
+    text.strip_prefix(r"\\?\")
+        .map(str::to_owned)
+        .unwrap_or(text)
+}
+
 #[cfg(any(unix, windows))]
 fn assert_redirected_commondir_refusal(ancestor: bool) {
     assert_backlink_refusal(|git, admin, _, external| {
@@ -1176,8 +1186,8 @@ fn assert_redirected_commondir_refusal(ancestor: bool) {
             assert!(
                 std::process::Command::new("cmd.exe")
                     .args(["/C", "mklink", "/J"])
-                    .arg(&alias)
-                    .arg(destination)
+                    .arg(mklink_native(&alias))
+                    .arg(mklink_native(destination))
                     .status()
                     .unwrap()
                     .success()

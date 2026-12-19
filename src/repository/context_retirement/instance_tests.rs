@@ -138,7 +138,7 @@ fn copy_directory(from: &std::path::Path, to: &std::path::Path) {
 fn retirement_instance_selection_pins_exact_admin_before_install() {
     let f = Fixture::new();
     let (cleanup, selection, owner) = f.selected();
-    let path = admin(&f.git(), &f.request.item_id);
+    let path = admin(&f.git(), &f.request.root, &f.request.item_id).unwrap();
     let old = f.git().commondir().join("old-admin-fixture");
     std::fs::rename(&path, &old).unwrap();
     copy_directory(&old, &path);
@@ -171,7 +171,9 @@ fn retirement_instance_matching_installed_token_can_finish_sql_only() {
             .install(&f.service, &f.request, &owner, &cleanup)
             .is_err()
     );
-    let path = admin(&f.git(), &f.request.item_id).join(MARKER);
+    let path = admin(&f.git(), &f.request.root, &f.request.item_id)
+        .unwrap()
+        .join(MARKER);
     let installed = std::fs::read(&path).unwrap();
     f.db()
         .execute_batch("DROP TRIGGER instance_test_interrupt")
@@ -198,7 +200,7 @@ fn retirement_instance_missing_marker_verification_never_installs() {
         let f = Fixture::new();
         let (cleanup, selection, owner) = f.selected();
         drop(selection);
-        let path = admin(&f.git(), &f.request.item_id);
+        let path = admin(&f.git(), &f.request.root, &f.request.item_id).unwrap();
         if recreated {
             let old = f.git().commondir().join("old-admin-fixture");
             std::fs::rename(&path, &old).unwrap();
@@ -235,7 +237,9 @@ fn retirement_instance_corrupt_collision_is_never_repaired() {
         .concat(),
     ] {
         let f = Fixture::new();
-        let path = admin(&f.git(), &f.request.item_id).join(MARKER);
+        let path = admin(&f.git(), &f.request.root, &f.request.item_id)
+            .unwrap()
+            .join(MARKER);
         std::fs::write(&path, &data).unwrap();
         let cleanup = ContextCleanup::acquire(&f.request.root).unwrap();
         assert!(Selection::capture(&f.git(), &f.request, &cleanup).is_err());
@@ -245,7 +249,9 @@ fn retirement_instance_corrupt_collision_is_never_repaired() {
 #[test]
 fn retirement_instance_valid_existing_token_reused_without_writing() {
     let f = Fixture::new();
-    let path = admin(&f.git(), &f.request.item_id).join(MARKER);
+    let path = admin(&f.git(), &f.request.root, &f.request.item_id)
+        .unwrap()
+        .join(MARKER);
     let nonce = OperationId::new();
     let data = bytes(AuthoringKind::Ticket, &ID.parse().unwrap(), nonce);
     std::fs::write(&path, &data).unwrap();
@@ -262,7 +268,9 @@ fn retirement_instance_valid_existing_token_reused_without_writing() {
 fn retirement_instance_symlink_directory_and_hardlink_collisions_preserved() {
     for kind in ["symlink", "directory", "hardlink"] {
         let f = Fixture::new();
-        let path = admin(&f.git(), &f.request.item_id).join(MARKER);
+        let path = admin(&f.git(), &f.request.root, &f.request.item_id)
+            .unwrap()
+            .join(MARKER);
         let target = f.data.path().join("marker-fixture");
         let data = bytes(
             AuthoringKind::Ticket,
@@ -319,30 +327,74 @@ fn retirement_instance_p2_root_head_requires_valid_direct_existing_binding() {
             std::fs::read_to_string(git.path().join("HEAD")).unwrap(),
             head
         );
-        assert!(!admin(&git, &f.request.item_id).join(MARKER).exists());
+        assert!(
+            !admin(&git, &f.request.root, &f.request.item_id)
+                .unwrap()
+                .join(MARKER)
+                .exists()
+        );
         drop(cleanup);
     }
 }
 
+/// A world with the branch and no worktree or admin: the branch-only state.
+fn branch_only_world() -> Fixture {
+    let f = Fixture::new();
+    let git = f.git();
+    let admin_path = git.commondir().join("worktrees").join(ID);
+    let worktree = f.request.root.join(".manyhands/worktrees").join(ID);
+    drop(git);
+    std::fs::remove_dir_all(worktree).unwrap();
+    std::fs::remove_dir_all(admin_path).unwrap();
+    f
+}
+
 /// Design Part B2, O-3: `.git` swapped for a link to a directory inside the
-/// root after the plain-path check of the common directory and before any later
-/// check. Every file stays valid behind the link, so only the link itself can
-/// refuse; the retirement refuses now (the later walks see the link) and must
-/// keep refusing once its paths are built on `root.join(".git")`.
+/// root after the first check of the common directory and before any later
+/// check. Every file stays valid behind the link (or sits in a full copy), so
+/// only the link itself can refuse. The worktree rows are also refused by the
+/// recorded `commondir` link, which names `root/.git/` and walks it; the
+/// branch-only rows have no admin, so they are refused only by the walk from
+/// the root (today) and by `is_at` and that walk (built on `root.join(".git")`).
+/// Each row must refuse before and after the change.
 #[cfg(unix)]
 #[test]
 fn retirement_b2_o3_git_swapped_for_a_link_after_the_plain_check_is_refused() {
     type Entry =
         fn(&git2::Repository, &RetireContextRequest, git2::Oid) -> Result<(), RepositoryError>;
-    let entries: [(&str, Entry); 2] = [
-        ("identity", |git, request, tip| identity(git, request, tip)),
-        ("require_checkout_inventory", |git, request, tip| {
-            require_checkout_inventory(git, request, Some(tip))
-        }),
+    let entries: [(&str, Entry, bool); 4] = [
+        (
+            "identity",
+            |git, request, tip| identity(git, request, tip),
+            false,
+        ),
+        (
+            "require_checkout_inventory(Some)",
+            |git, request, tip| require_checkout_inventory(git, request, Some(tip)),
+            false,
+        ),
+        (
+            "branch_only",
+            |git, request, _| {
+                super::super::run::branch_only(git, request)?
+                    .map(|_| ())
+                    .ok_or_else(recovery_required)
+            },
+            true,
+        ),
+        (
+            "require_checkout_inventory(None)",
+            |git, request, _| require_checkout_inventory(git, request, None),
+            true,
+        ),
     ];
-    for (entry_name, entry) in entries {
+    for (entry_name, entry, branch_only) in entries {
         for decoy in [false, true] {
-            let f = Fixture::new();
+            let f = if branch_only {
+                branch_only_world()
+            } else {
+                Fixture::new()
+            };
             let git = f.git();
             let tip = git
                 .refname_to_id(&format!("refs/heads/manyhands/ticket/{ID}"))
@@ -378,6 +430,101 @@ fn retirement_b2_o3_git_swapped_for_a_link_after_the_plain_check_is_refused() {
             );
         }
     }
+}
+
+/// Part B2, O-2 and O-4 at the primary common directory: a link at `.git`
+/// made before the repository is opened, a link at `.git/worktrees`, and a
+/// `.git` file naming a separate Git directory inside the root. Each is
+/// refused by `branch_only`, reported `Invalid` by `initial_inventory` and
+/// reported retained by `preserve::metadata`; the unswapped worlds are the
+/// controls.
+#[cfg(unix)]
+#[test]
+fn retirement_b2_a_common_directory_other_than_root_dot_git_is_refused() {
+    fn link_git(root: &std::path::Path) {
+        std::fs::rename(root.join(".git"), root.join("real-git")).unwrap();
+        std::os::unix::fs::symlink(root.join("real-git"), root.join(".git")).unwrap();
+    }
+    fn link_worktrees(root: &std::path::Path) {
+        let worktrees = root.join(".git/worktrees");
+        copy_directory(&worktrees, &root.join("worktrees-copy"));
+        std::fs::remove_dir_all(&worktrees).unwrap();
+        std::os::unix::fs::symlink(root.join("worktrees-copy"), &worktrees).unwrap();
+    }
+    fn separate_git_directory(root: &std::path::Path) {
+        std::fs::rename(root.join(".git"), root.join("separate-git")).unwrap();
+        std::fs::write(
+            root.join(".git"),
+            format!("gitdir: {}\n", root.join("separate-git").display()),
+        )
+        .unwrap();
+    }
+    // `metadata` reads only the branch's ref slot, so a link at `.git/worktrees`
+    // does not reach it.
+    type Swap = fn(&std::path::Path);
+    let rows: [(&str, Swap, bool); 3] = [
+        ("git_link", link_git, true),
+        ("worktrees_link", link_worktrees, false),
+        ("separate_git_directory", separate_git_directory, true),
+    ];
+    let metadata_world = || {
+        let f = Fixture::new();
+        let held = f.selected();
+        std::fs::remove_file(
+            f.request
+                .root
+                .join(format!(".git/refs/heads/manyhands/ticket/{ID}")),
+        )
+        .unwrap();
+        (f, held)
+    };
+    let retained = |f: &Fixture| {
+        super::super::preserve::metadata(&f.db(), &f.request.root, f.request.operation_id)
+            .unwrap()
+            .unwrap()
+            .branch_retained
+    };
+    // Controls: the plain worlds accept (or report absent).
+    let f = branch_only_world();
+    assert!(matches!(
+        super::super::run::branch_only(&f.git(), &f.request),
+        Ok(Some(_))
+    ));
+    assert!(
+        super::super::execution::initial_inventory(&f.git(), &f.request.root, &f.request)
+            == super::super::execution::Inventory::PresentOrBranchOnly
+    );
+    let (m, _held) = metadata_world();
+    assert!(!retained(&m), "control: the deleted branch is absent");
+    let mut accepted = Vec::new();
+    for (name, swap, reads_metadata) in rows {
+        let f = branch_only_world();
+        swap(&f.request.root);
+        let git = f.git();
+        if matches!(
+            super::super::run::branch_only(&git, &f.request),
+            Ok(Some(_))
+        ) {
+            accepted.push(format!("{name}: branch_only"));
+        }
+        if super::super::execution::initial_inventory(&git, &f.request.root, &f.request)
+            != super::super::execution::Inventory::Invalid
+        {
+            accepted.push(format!("{name}: initial_inventory"));
+        }
+        if !reads_metadata {
+            continue;
+        }
+        let (m, _held) = metadata_world();
+        swap(&m.request.root);
+        if !retained(&m) {
+            accepted.push(format!("{name}: metadata"));
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "these swapped common directories were accepted: {accepted:?}"
+    );
 }
 
 #[test]

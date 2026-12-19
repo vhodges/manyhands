@@ -14,7 +14,7 @@ use crate::{
         discovery::ContextKey,
         item_context,
         keys::*,
-        mark_registered_contexts_dirty,
+        mark_registered_contexts_dirty, path_identity,
         remote::{
             observation::{observation_plan, transport_category},
             reservation, state,
@@ -863,12 +863,13 @@ pub(super) fn branch_only(
 ) -> Result<Option<git2::Oid>, RepositoryError> {
     let context = item_context(&request.root, request.kind, request.item_id.clone());
     // Validate storage and all checkout registrations, not just deterministic A/W.
-    plain_registration_path(&git.path().join("HEAD"), false).map_err(|_| recovery_required())?;
-    ref_file_absent(&request.root, &git.commondir().join("packed-refs"))?;
-    ref_file_absent(
+    plain_registration_path(&common_path(git, &request.root, Path::new("HEAD"))?, false)
+        .map_err(|_| recovery_required())?;
+    common_ref_file_absent(git, &request.root, Path::new("packed-refs"))?;
+    common_ref_file_absent(
+        git,
         &request.root,
-        &git.commondir()
-            .join(format!("refs/heads/{}", context.branch)),
+        Path::new(&format!("refs/heads/{}", context.branch)),
     )?;
     let tip = match git.find_reference(&format!("refs/heads/{}", context.branch)) {
         Ok(reference) if reference.symbolic_target().is_none() => {
@@ -877,18 +878,14 @@ pub(super) fn branch_only(
         Err(error) if error.code() == git2::ErrorCode::NotFound => return Ok(None),
         _ => return Ok(None),
     };
-    for path in [
-        context.worktree,
-        git.commondir()
-            .join("worktrees")
-            .join(request.item_id.to_string()),
-        git.commondir()
-            .join(format!("refs/heads/{}.lock", context.branch)),
-        git.commondir().join("packed-refs.lock"),
-    ] {
-        if !absent_path(&request.root, &path)? {
-            return Ok(None);
-        }
+    let item = request.item_id.to_string();
+    let branch_lock = format!("refs/heads/{}.lock", context.branch);
+    if !absent_path(&request.root, &context.worktree)?
+        || !common_absent(git, &request.root, &Path::new("worktrees").join(item))?
+        || !common_absent(git, &request.root, Path::new(&branch_lock))?
+        || !common_absent(git, &request.root, Path::new("packed-refs.lock"))?
+    {
+        return Ok(None);
     }
     instance::require_checkout_inventory(git, request, None)?;
     Ok(tip)
@@ -934,23 +931,25 @@ pub(super) fn compare_local_proof(
     // configured primary's actual storage, not just HEAD's resolved name/OID or
     // matching item bytes. Repeat on each proof, including immediately before
     // the effect; an absent loose slot may legitimately resolve from packed-refs.
-    plain_registration_path(&git.path().join("HEAD"), false).map_err(|_| recovery_required())?;
+    plain_registration_path(&common_path(git, &request.root, Path::new("HEAD"))?, false)
+        .map_err(|_| recovery_required())?;
     let primary_ref = format!("refs/heads/{primary}");
-    let primary_slot = git.commondir().join(&primary_ref);
-    ref_file_absent(&request.root, &primary_slot)?;
-    ref_file_absent(&request.root, &git.commondir().join("packed-refs"))?;
+    common_ref_file_absent(git, &request.root, Path::new(&primary_ref))?;
+    common_ref_file_absent(git, &request.root, Path::new("packed-refs"))?;
     for lock in [
-        git.commondir().join(format!("{primary_ref}.lock")),
-        git.commondir().join("packed-refs.lock"),
-        git.path().join("HEAD.lock"),
+        format!("{primary_ref}.lock"),
+        "packed-refs.lock".to_owned(),
+        "HEAD.lock".to_owned(),
     ] {
-        if !absent_path(&request.root, &lock)? {
+        if !common_absent(git, &request.root, Path::new(&lock))? {
             return Err(recovery_required());
         }
     }
     let head = git.head().map_err(|_| recovery_required())?;
     if head.name() != Some(format!("refs/heads/{primary}").as_str())
-        || git.workdir().and_then(|p| p.canonicalize().ok()).as_ref() != Some(&request.root)
+        || !git
+            .workdir()
+            .is_some_and(|workdir| path_identity::is_at(workdir, &request.root).unwrap_or(false))
     {
         return Err(recovery_required());
     }
