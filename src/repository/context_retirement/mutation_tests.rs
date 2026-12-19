@@ -1649,7 +1649,12 @@ fn retirement_batch_original_handoff_and_crash_table_never_restarts_cleanup() {
                 .expect("I1 safe host recovery route survives composition");
             assert_eq!(
                 action.arguments.get("root"),
-                Some(&serde_json::json!(f.root.path().to_str().unwrap()))
+                Some(&serde_json::json!(
+                    std::fs::canonicalize(f.root.path())
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                ))
             );
             assert_eq!(
                 action.arguments.get("authority"),
@@ -3493,11 +3498,10 @@ fn ordinary_retirement_index_only_resume_spends_own_request_and_preserves_recrea
     assert_eq!(pending.code, ResultCode::DiscoveryPending, "{pending:?}");
     let row = f.service.request_record(abandon).unwrap().unwrap();
     let accepted = mutation::Accepted::of_record(&row, row.attempt).unwrap();
-    assert!(
-        context_retirement::preserve::owns(&f.service, f.root.path(), operation, &accepted)
-            .unwrap()
-    );
-    let wrong_root = f.root.path().join("unrelated");
+    // The root the registry binds the operation to is the canonical one.
+    let root = std::fs::canonicalize(f.root.path()).unwrap();
+    assert!(context_retirement::preserve::owns(&f.service, &root, operation, &accepted).unwrap());
+    let wrong_root = root.join("unrelated");
     assert_eq!(
         context_retirement::preserve::owns(&f.service, &wrong_root, operation, &accepted)
             .unwrap_err()
@@ -3506,7 +3510,7 @@ fn ordinary_retirement_index_only_resume_spends_own_request_and_preserves_recrea
     );
     let stale = mutation::Accepted::of_record(&row, row.attempt + 1).unwrap();
     assert_eq!(
-        context_retirement::preserve::owns(&f.service, f.root.path(), operation, &stale)
+        context_retirement::preserve::owns(&f.service, &root, operation, &stale)
             .unwrap_err()
             .code(),
         ResultCode::RecoveryRequired

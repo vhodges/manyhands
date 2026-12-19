@@ -22,6 +22,13 @@ const TABLES: [&str; 8] = [
     "retirement_observation_pin_releases",
 ];
 
+/// The root a library call stores and compares for the repository at `root`:
+/// its canonical form (on Windows the verbatim `\\?\C:\...`), which a test
+/// root under `canonical_tempdir()` is not byte for byte.
+fn canonical_root(root: &std::path::Path) -> std::path::PathBuf {
+    std::fs::canonicalize(root).unwrap()
+}
+
 fn quality_verified_schema(db: &Connection) -> Vec<(String, String, Option<String>)> {
     db.prepare("SELECT type,name,sql FROM sqlite_master ORDER BY type,name")
         .unwrap()
@@ -37,8 +44,9 @@ fn quality_verified_present(
 ) -> Connection {
     drop(RepositoryService::open_at(data).unwrap());
     let db = Connection::open(data.join(REGISTRY_FILE)).unwrap();
-    db.execute("INSERT INTO repositories(id,root_path,enabled_at,accessibility,refresh_required) VALUES(1,?1,1,'accessible',0)",[data.to_str()]).unwrap();
-    db.execute("INSERT INTO operation_records(id,repository_id,root_path,operation_ulid,action,target,state,observed_at) VALUES(1,1,?2,?1,'retire_context','authoring-context-v1/ticket/01ARZ3NDEKTSV4RRFFQ69G5FAV/Retire','created',1)",params![operation.to_string(),data.to_str()]).unwrap();
+    let root = canonical_root(data);
+    db.execute("INSERT INTO repositories(id,root_path,enabled_at,accessibility,refresh_required) VALUES(1,?1,1,'accessible',0)",[root.to_str()]).unwrap();
+    db.execute("INSERT INTO operation_records(id,repository_id,root_path,operation_ulid,action,target,state,observed_at) VALUES(1,1,?2,?1,'retire_context','authoring-context-v1/ticket/01ARZ3NDEKTSV4RRFFQ69G5FAV/Retire','created',1)",params![operation.to_string(),root.to_str()]).unwrap();
     db.execute("INSERT INTO context_retirement_records(operation_ulid,local_record_id,repository_id,format_version,kind,item_id,initial_resources,expected_tip,instance_nonce,instance_verified,remote_name,primary_branch,configuration_generation,endpoint_digest,selection_epoch,materialization_capture,materialization_settled,owner_epoch,phase,worktree_removal,branch_removal,absence_basis) VALUES(?1,1,1,1,'ticket','01ARZ3NDEKTSV4RRFFQ69G5FAV','present',?2,?3,?4,'origin','main',0,zeroblob(32),1,'absent',0,1,'selected','none','none','none')",params![operation.to_string(),"1".repeat(40),OperationId::new().to_string(),verified]).unwrap();
     db.execute("INSERT INTO context_retirement_attempts(operation_ulid,owner_epoch,repository_id,phase) VALUES(?1,1,1,'active')",[operation.to_string()]).unwrap();
     db
@@ -284,8 +292,9 @@ fn selected_for(
 ) -> Connection {
     drop(RepositoryService::open_at(data).unwrap());
     let db = Connection::open(data.join(REGISTRY_FILE)).unwrap();
-    db.execute("INSERT INTO repositories(id,root_path,enabled_at,accessibility,refresh_required) VALUES(1,?1,1,'accessible',0)", [data.to_str().unwrap()]).unwrap();
-    db.execute("INSERT INTO operation_records(id,repository_id,root_path,operation_ulid,action,target,state,observed_at) VALUES(1,1,?3,?1,'retire_context',?2,'created',1)", params![operation,format!("authoring-context-v1/ticket/{item}/Retire"),data.to_str().unwrap()]).unwrap();
+    let root = canonical_root(data);
+    db.execute("INSERT INTO repositories(id,root_path,enabled_at,accessibility,refresh_required) VALUES(1,?1,1,'accessible',0)", [root.to_str().unwrap()]).unwrap();
+    db.execute("INSERT INTO operation_records(id,repository_id,root_path,operation_ulid,action,target,state,observed_at) VALUES(1,1,?3,?1,'retire_context',?2,'created',1)", params![operation,format!("authoring-context-v1/ticket/{item}/Retire"),root.to_str().unwrap()]).unwrap();
     db.execute("INSERT INTO context_retirement_records(operation_ulid,local_record_id,repository_id,format_version,kind,item_id,initial_resources,expected_tip,remote_name,primary_branch,configuration_generation,endpoint_digest,selection_epoch,instance_verified,materialization_capture,materialization_settled,owner_epoch,phase,worktree_removal,branch_removal,absence_basis) VALUES(?1,1,1,1,'ticket',?2,CASE WHEN ?3 THEN 'branch_only' ELSE 'absent' END,?4,CASE WHEN ?3 THEN 'origin' END,CASE WHEN ?3 THEN 'main' END,CASE WHEN ?3 THEN 0 END,CASE WHEN ?3 THEN zeroblob(32) END,1,0,'absent',0,1,'selected','none','none','none')", params![operation,item,observing,observing.then(|| "1".repeat(40))]).unwrap();
     db.execute("INSERT INTO context_retirement_attempts(operation_ulid,owner_epoch,repository_id,phase) VALUES(?1,1,1,'active')", [operation]).unwrap();
     db
@@ -583,7 +592,7 @@ fn retirement_selected_identity_cannot_be_borrowed_for_refresh() {
     );
     let preflight = recovery::require_refresh_can_begin(
         &db,
-        data.path(),
+        &canonical_root(data.path()),
         RepositoryOperation::RefreshRepository,
         operation,
     );
@@ -593,7 +602,7 @@ fn retirement_selected_identity_cannot_be_borrowed_for_refresh() {
     );
     let begin = recovery::begin_or_reconcile_operation(
         &mut db,
-        data.path(),
+        &canonical_root(data.path()),
         RepositoryOperation::RefreshRepository,
         operation,
         "",
@@ -641,8 +650,9 @@ fn retirement_reserved_observer_cannot_be_replayed_restarted_or_used_as_local_id
     let service = RepositoryService::open_at(data.path()).unwrap();
     let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
     let target = RemoteOperationTarget::for_poll(&plan);
+    let root = canonical_root(data.path());
     let reserve = service.reserve_remote_operation_with_priority(
-        data.path(),
+        &root,
         observer,
         &target,
         crate::repository::RemoteOperationPriority::Manual,
@@ -651,14 +661,14 @@ fn retirement_reserved_observer_cannot_be_replayed_restarted_or_used_as_local_id
         reserve.is_err(),
         "public completed-observation replay must not adopt a reserved retirement observer"
     );
-    let restart = service.restart_remote_observation(data.path(), observer, &target);
+    let restart = service.restart_remote_observation(&root, observer, &target);
     assert!(
         restart.is_err(),
         "public restart must not steal a retirement observer"
     );
     let local = recovery::begin_or_reconcile_operation(
         &mut db,
-        data.path(),
+        &root,
         RepositoryOperation::SaveTicket,
         observer,
         "unrelated",
@@ -706,9 +716,9 @@ fn retirement_refresh_requires_exact_due_handoff_and_intact_companion() {
             _ => {}
         }
         let root = if case == "wrong_root" {
-            data.path().join("another-root")
+            canonical_root(data.path()).join("another-root")
         } else {
-            data.path().to_owned()
+            canonical_root(data.path())
         };
         let preflight = recovery::require_refresh_can_begin(
             &db,

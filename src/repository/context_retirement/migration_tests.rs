@@ -648,8 +648,11 @@ fn legacy(data: &std::path::Path, case: &str) -> (Connection, OperationId) {
     .unwrap();
     let operation = OperationId::new();
     let item = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-    db.execute("INSERT INTO repositories(id,root_path,enabled_at,accessibility,refresh_required) VALUES(1,?1,1,'accessible',1)",[data.to_str()]).unwrap();
-    db.execute("INSERT INTO operation_records(id,repository_id,root_path,operation_ulid,action,target,state,observed_at) VALUES(17,1,?1,?2,'retire_context',?3,'created',123)",params![data.to_str(),operation.to_string(),format!("authoring-context-v1/ticket/{item}/Retire")]).unwrap();
+    // The root the library stores for it, which `retire_context` canonicalizes
+    // its request's root to: on Windows `data` is not that form byte for byte.
+    let root = std::fs::canonicalize(data).unwrap();
+    db.execute("INSERT INTO repositories(id,root_path,enabled_at,accessibility,refresh_required) VALUES(1,?1,1,'accessible',1)",[root.to_str()]).unwrap();
+    db.execute("INSERT INTO operation_records(id,repository_id,root_path,operation_ulid,action,target,state,observed_at) VALUES(17,1,?1,?2,'retire_context',?3,'created',123)",params![root.to_str(),operation.to_string(),format!("authoring-context-v1/ticket/{item}/Retire")]).unwrap();
     let observing = matches!(case, "pinned" | "possible" | "branch_complete" | "released");
     db.execute("INSERT INTO context_retirement_records(operation_ulid,local_record_id,repository_id,format_version,kind,item_id,initial_resources,expected_tip,remote_name,primary_branch,configuration_generation,endpoint_digest,selection_epoch,instance_verified,materialization_capture,materialization_settled,owner_epoch,phase,worktree_removal,branch_removal,absence_basis) VALUES(?1,17,1,1,'ticket',?2,CASE WHEN ?3 THEN 'branch_only' ELSE 'absent' END,?4,CASE WHEN ?3 THEN 'origin' END,CASE WHEN ?3 THEN 'main' END,CASE WHEN ?3 THEN 0 END,CASE WHEN ?3 THEN zeroblob(32) END,1,0,'absent',0,1,'selected','none','none','none')",params![operation.to_string(),item,observing,observing.then(||"f".repeat(40))]).unwrap();
     db.execute("INSERT INTO context_retirement_attempts(operation_ulid,owner_epoch,repository_id,phase) VALUES(?1,1,1,'active')",[operation.to_string()]).unwrap();

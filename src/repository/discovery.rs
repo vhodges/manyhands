@@ -4617,9 +4617,25 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
 
     #[test]
     fn the_invalid_context_kind_round_trips_through_every_kind_reader() {
-        let root = Path::new("/repository");
+        // An absolute path of the platform: `/repository` has no drive on Windows.
+        let root_text = if cfg!(windows) {
+            r"C:\repository"
+        } else {
+            "/repository"
+        };
+        let root = Path::new(root_text);
         let item_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-        let worktree = format!("/repository/.manyhands/worktrees/{item_id}");
+        let worktree = root
+            .join(".manyhands/worktrees")
+            .join(item_id)
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let other_worktree = root
+            .join(".manyhands/worktrees/other")
+            .to_str()
+            .unwrap()
+            .to_owned();
         assert_eq!(
             crate::repository::context_kind_name(DiscoveryContextKind::Invalid),
             "invalid"
@@ -4646,13 +4662,14 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
         let mut connection = Connection::open_in_memory().unwrap();
         migrate_registry(&mut connection).unwrap();
         connection
-            .execute_batch(
+            .execute(
                 "INSERT INTO repositories (id, root_path, enabled_at, accessibility, refresh_required)
-                 VALUES (1, '/repository', 1, 'accessible', 0);",
+                 VALUES (1, ?1, 1, 'accessible', 0)",
+                [root_text],
             )
             .unwrap();
         let snapshot = |connection: &Connection| {
-            crate::repository::read_repository_snapshot(connection, root, "/repository")
+            crate::repository::read_repository_snapshot(connection, root, root_text)
         };
         for branch in [
             None,
@@ -4681,8 +4698,8 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
         }
         for (item, path) in [
             (None, worktree.as_str()),
-            (Some(item_id), "/repository"),
-            (Some(item_id), "/repository/.manyhands/worktrees/other"),
+            (Some(item_id), root_text),
+            (Some(item_id), other_worktree.as_str()),
         ] {
             connection.execute("DELETE FROM contexts", []).unwrap();
             connection

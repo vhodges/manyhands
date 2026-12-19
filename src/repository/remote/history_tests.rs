@@ -34,6 +34,17 @@ fn commit(repository: &git2::Repository, parent: Option<Oid>, message: &str) -> 
 }
 
 /// The registry-level remote read; full discovery needs real worktrees.
+/// The root the registry holds for the repository at `root`: the canonical
+/// form `with_transaction` looks it up by. On Windows a root under
+/// `canonical_tempdir()` is not that form (no verbatim prefix).
+fn stored_root(root: &std::path::Path) -> String {
+    std::fs::canonicalize(root)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
 fn snapshot(service: &RepositoryService, root: &std::path::Path) -> RemoteSnapshot {
     state::with_transaction(service, root, |tx, id| state::read_snapshot(tx, id)).unwrap()
 }
@@ -256,7 +267,7 @@ fn history_reports_unknown_and_resolved_contexts_with_relations_and_choices() {
             .execute_batch(&format!(
                 "INSERT INTO repositories(root_path,enabled_at,accessibility,refresh_required) VALUES ('{}',123,'accessible',0);
                  INSERT INTO contexts(repository_id,kind,branch,worktree_path,item_id) VALUES(1,'active','manyhands/ticket/{ITEM}','/active','{ITEM}');",
-                root.path().to_str().unwrap()
+                stored_root(root.path())
             ))
             .unwrap();
         let repository = git2::Repository::init(root.path()).unwrap();
@@ -405,7 +416,7 @@ fn an_unknown_row_without_an_active_context_is_not_reported() {
         db.execute_batch(&format!(
             "INSERT INTO repositories(root_path,enabled_at,accessibility,refresh_required) VALUES ('{}',123,'accessible',0);
              INSERT INTO contexts(repository_id,kind,branch,worktree_path,item_id) VALUES(1,'active','manyhands/ticket/{ITEM}','/active','{ITEM}');",
-            root.path().to_str().unwrap()
+            stored_root(root.path())
         ))
         .unwrap();
         git2::Repository::init(root.path()).unwrap();

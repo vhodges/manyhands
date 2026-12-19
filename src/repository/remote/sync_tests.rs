@@ -55,10 +55,13 @@ fn fixture_tempdir() -> tempfile::TempDir {
 }
 
 fn fixture_tempdir_in(parent: &Path) -> tempfile::TempDir {
-    // macOS temporary parents may be spelled /var rather than /private/var.
-    // Canonicalize only fixture setup, keeping roots and lexical hook keys aligned
-    // with libgit2 without relaxing production descriptor no-follow traversal.
-    #[cfg(unix)]
+    // macOS temporary parents may be spelled /var rather than /private/var,
+    // and Windows' as the 8.3 short form `C:\Users\RUNNER~1\...`. Canonicalize
+    // only fixture setup, keeping roots and lexical hook keys aligned with the
+    // library's canonical form (what the registry stores, and what internal
+    // functions compare a root with: on Windows the verbatim `\\?\C:\...`,
+    // as the other library fixtures' roots are) without relaxing production
+    // descriptor no-follow traversal.
     let parent = parent.canonicalize().unwrap();
     tempfile::tempdir_in(parent).unwrap()
 }
