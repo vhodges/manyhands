@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 04 design](2026-12-19-wave-08-cycle-04-platform-failures-design.md), under the [Cycle document](../Cycles/wave-08-cycle-04-platform-failures.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
 
-Status: **draft**, revision 2, 2026-12-19. Revision 1 had two independent reviews (the Cycle document's Review Record); revision 2 has not been reviewed yet. Nothing in it is approved.
+Status: **draft**, revision 3, 2026-12-19. Revision 1 had two independent reviews and revision 2 a scoped re-review with an adversarial brief (the Cycle document's Review Record); revision 3 has not been reviewed yet. Nothing in it is approved.
 
 ## Global Constraints
 
@@ -30,9 +30,9 @@ Status: **draft**, revision 2, 2026-12-19. Revision 1 had two independent review
 
 **Cargo.** Every local command through Devenv with `--locked` and `--all-features` for tests (AGENTS.md), so one build serves every step. One cargo or nextest command at a time on this machine (memory pressure ends the whole session).
 
-**Tests.** Between steps: what the step wrote or changed, and the named failing tests it should fix, by exact name (`cargo test --all-features --locked --lib <path> -- --exact`, or `--test <target> <name> -- --exact`; an SSH case by its name and `--exact`), under run A's or run B's setting where they belong (design Conventions). Runs A and B whole run only at the final SHA (decision 13), in the background with output to a log outside the tree and the exit status to a file, after the owner stops the factory (decision 10); the session waits without ending its turn. No sleeps.
+**Tests.** Between steps: what the step wrote or changed, and the named failing tests it should fix, by exact name (`cargo test --all-features --locked --lib <path> -- --exact`, or `--test <target> <name> -- --exact`; an SSH case by its name and `--exact`), under run A's or run B's setting where they belong (design Conventions); and once at the end of each of Tasks 1, 2 and 5, the changed module's existing tests (decision 17). Runs A and B whole run only at the final SHA (decision 13), in the background with output to a log outside the tree and the exit status to a file, after the owner stops the factory (decision 10); the session waits without ending its turn. No sleeps.
 
-**Dispatching.** Each Build dispatch needs the owner's approval: ask with its filter, platforms and cost, then wait (design R-10). Each filter below lists the design table rows it covers.
+**Dispatching.** Each Build dispatch needs the owner's approval: ask with its filter, platforms and cost, then wait (design R-10). Each filter below lists the design table rows it covers; its clauses are joined with `|` into the one expression Build passes to `-E`. Before a request, each clause is checked with `devenv shell -- cargo nextest list --profile regression --all-features --locked -E '<clause>'` and its count, which must not be zero, recorded in the ledger; a clause that selects nothing is rewritten by test path.
 
 **Stop rule.** After the filtered run of Task 4, a failure in a class the design does not name, a fix that changes a CLI answer, a schema or a golden fixture, and a change to sandbox policy each go to the owner as a plan amendment before they are built (design R-9).
 
@@ -51,7 +51,7 @@ Status: **draft**, revision 2, 2026-12-19. Revision 1 had two independent review
 | File or area | Task |
 | --- | --- |
 | `src/repository/path_identity.rs`, `path_identity_tests.rs`, `src/repository.rs` (`mod`); `src/repository/local_sync/{observe,recover}.rs`; `src/repository/{cleanup.rs,promotion/observe.rs,remote/sync.rs}`, `context_retirement/instance.rs` (F-4's site) | 1 |
-| `src/repository/context_retirement/{execution,instance,run,preserve}.rs`, `instance_tests.rs` (E-28), `execution_tests.rs` (E-26); the scan in `path_identity_tests.rs` | 2 |
+| `src/repository/context_retirement/{execution,instance,run,preserve,reentry,source}.rs` and their callers in `src/repository/mutation/bind/abandon.rs`; `instance_tests.rs` (E-28), `execution_tests.rs` (E-26); the scan in `path_identity_tests.rs` and the sites it reports (design Part B's last row) | 2 |
 | `tests/support/*`, `src/desktop/test_support/fixtures.rs`, the test files of E-7 to E-12 and E-27 | 3 |
 | `.gitattributes`; `src/repository/setup/`, `src/repository/closure/`, `src/repository/context_retirement/` and their tests (design Part E) | 4 |
 | `src/desktop/view/settings/repositories/manage.rs` or `repositories.rs`, `repositories_manage_tests.rs` | 5 |
@@ -72,14 +72,18 @@ Status: **draft**, revision 2, 2026-12-19. Revision 1 had two independent review
 
 - [ ] Write `path_identity_tests.rs`'s table for `canonical`, `is_at` and `same` (every platform's rows; the Windows and macOS rows under `cfg`); run by exact name: fails to compile.
 - [ ] Write `path_identity.rs` with those three functions and declare it; the Linux rows pass.
-- [ ] Use them at the local-sync sites (`observe.rs`, `recover.rs`; R-13, R-14) and at F-4's four sites (R-2), so no function is unused; `--lib repository::local_sync`, `--lib repository::cleanup`, `--lib repository::promotion::observe`, `--lib repository::remote::sync` and the `instance.rs` site's tests by their module stay green.
+- [ ] Use them at the local-sync sites (`observe.rs`, `recover.rs`; R-13, R-14, R-16) and at F-4's four sites as design Part B's rows say (`remote/sync.rs:685` and `instance.rs:323-328` through `is_at`), so no function is unused.
+- [ ] Once (decision 17): `--lib repository::local_sync`, `--lib repository::cleanup`, `--lib repository::promotion`, `--lib repository::remote::sync` and `--lib repository::context_retirement::instance` stay green.
 - [ ] `cargo clippy --all-targets --all-features --locked -- -D warnings`; commit; publish; comment with the changed sites.
 
-### Task 2: Retirement And The Scan (design Parts A, B, C; K-2 to K-4)
+### Task 2: Retirement And The Scan (design Parts A, B, B2, C; K-2 to K-4)
 
 - [ ] Add `under` and its rows (refused tails, an unresolved link) to the table; they fail, then pass.
-- [ ] Retirement: one canonical common directory per operation after `plain_registration_path` (R-1); `admin()` takes it; every `commondir()` join in `execution.rs`, `instance.rs`, `run.rs` and `preserve.rs` becomes `under`; E-28 for `admin()`'s test callers; E-26 for the `mklink` tests. `--lib repository::context_retirement` stays green on Linux, every refusal test included.
-- [ ] Write `scan(root)` and its two tests (Part C): the planted-line table first (fails: no scan), then the scan; the tree test lists what remains: each is fixed here, allowlisted with its reason, or a new site added to Part B's table in a ticket comment.
+- [ ] Write the O-3 test (design Part B2): a hook between the plain-path check and the inventory replaces `.git` with a link to a directory inside the root; the retirement refuses. It passes before the change (today's walks refuse) and must keep passing.
+- [ ] Design checkpoint: a ticket comment lists each Part B2 function with its new signature and every caller (`execution.rs`, `instance.rs`, `run.rs`, `preserve.rs`, `reentry.rs`, `source.rs`, `mutation/bind/abandon.rs`), against outcomes O-1 to O-6; a fresh read-only reviewer checks it against Part B2 before any code changes. Findings are resolved first.
+- [ ] The change, as the checkpoint says: one helper checks `is_at(git.commondir(), &root.join(".git"))` and returns `under(&root.join(".git"), tail)`; every Part B2 function uses it; E-28 for the test callers; E-26 for the `mklink` tests.
+- [ ] Once (decision 17): `--lib repository::context_retirement` stays green on Linux, every refusal test and the O-3 test included.
+- [ ] Write `scan(root)` and its two tests (design Part C): the planted-line table first (fails: no scan), then the scan; the tree test lists what remains: each is converted (design Part B's last row), allowlisted as same-source with its reason, or added to Part B's table in a ticket comment.
 - [ ] Clippy; commit; publish; comment.
 
 ### Task 3: Test-Side Paths (design Part D; K-5)
@@ -92,13 +96,15 @@ Status: **draft**, revision 2, 2026-12-19. Revision 1 had two independent review
 
 - [ ] `git ls-files --eol | awk '{print $1, $NF}' > before`; add the `.gitattributes` line; `git add --renormalize .` stages only `.gitattributes`; the same listing `> after` is identical; `python3 -B -m unittest discover -s scripts/release/tests` passes (ledger).
 - [ ] For each of F-8's six tests: run it by its full path under run A's setting; state its cause (product or test) in a ticket comment; fix it (no pinning, K-6); it passes with and without the setting.
+- [ ] The audit (design Part E): every disk-against-blob byte comparison in `setup/`, `closure/` and `context_retirement/`, listed in a ticket comment; the checkout-then-retire test under run A's setting, which fails first; each comparison made correct; the test passes.
 - [ ] Clippy; commit; publish; comment.
-- [ ] Ask the owner to approve one filtered run, `platforms=all` (or Windows and macOS separately), covering Tasks 1 to 4: `binary_id(manyhands) & (test(~repository::path_identity) | test(~repository::local_sync::) | test(~repository::context_retirement::) | test(~repository::closure::run_tests::pull_request::lifecycles) | test(~repository::promotion::) | test(~repository::setup::) | test(~repository::remote::history) | test(~repository::remote::sync_tests) | test(~repository::integration::) | test(~factory::workflow_tests) | test(~factory::agent_tests))` plus `binary_id(manyhands::cli) & (test(~local_sync::) | test(~retirement::) | test(~skills::) | test(~recovery_tables::) | test(~inventory::) | test(~exits::))`, `binary_id(manyhands::mutation_replay)`, `binary_id(manyhands::read_items)`, `binary_id(manyhands::read_status)`, `binary_id(manyhands::drafts)`, `binary_id(manyhands::document_promotion)`, `binary_id(manyhands::mutation_contract)`, `binary_id(manyhands::mutation_confirmation)`, `binary_id(manyhands::e2e)`, `binary_id(manyhands::cli_remote)`, `binary_id(manyhands::mutation_remote) & (test(~retirement_) | test(~c4_) | test(~c5_))` and `binary_id(manyhands::bin/manyhands) & (test(~conflict) | test(~operations::attention) | test(~services::scheduler) | test(~documents_tests) | test(~tickets_tests))`: design Part F's Windows rows 1 to 6 and macOS's `/var` row, and Part A's Windows and macOS rows. Record what passes and what still fails; apply the stop rule.
+- [ ] Ask the owner to approve one filtered run, `platforms=all` (or Windows and macOS separately), covering Tasks 1 to 4: `binary_id(manyhands) & (test(~repository::path_identity) | test(~repository::local_sync::) | test(~repository::context_retirement::) | test(~repository::closure::run_tests::pull_request::lifecycles) | test(~repository::promotion::) | test(~repository::setup::) | test(~repository::remote::history) | test(~repository::remote::sync::tests) | test(~repository::integration::) | test(~factory::workflow_tests) | test(~factory::agent_tests))` plus `binary_id(manyhands::cli) & (test(~local_sync::) | test(~retirement::) | test(~skills::) | test(~recovery_tables::) | test(~inventory::) | test(~exits::))`, `binary_id(manyhands::mutation_replay)`, `binary_id(manyhands::read_items)`, `binary_id(manyhands::read_status)`, `binary_id(manyhands::drafts)`, `binary_id(manyhands::document_promotion)`, `binary_id(manyhands::mutation_contract)`, `binary_id(manyhands::mutation_confirmation)`, `binary_id(manyhands::e2e)`, `binary_id(manyhands::cli_remote)`, `binary_id(manyhands::mutation_remote) & (test(~retirement_) | test(~c4_) | test(~c5_))` and `binary_id(manyhands::bin/manyhands) & (test(~conflict) | test(~operations::attention) | test(~services::scheduler) | test(~desktop::view::documents::tests) | test(~desktop::view::tickets::tests) | test(~settings) | test(~a_case_variant_of_git_is_refused))` and `binary_id(manyhands::cli) & test(=factory::the_reads_change_nothing)`: design Part F's Windows rows 1 to 7 and its last row's named tests, macOS's `/var` row, and Part A's Windows and macOS rows. Record what passes and what still fails; apply the stop rule.
 
 ### Task 5: The Manage Button (design Part F; K-8)
 
 - [ ] Write the long-path test in `repositories_manage_tests.rs`; run it by exact name: it fails (the button not visible).
-- [ ] Change the row (design Part F, R-12); the test passes; the existing `settings::repositories`, `workspace::settings_sheet` and `keyboard_tests::settings` tests pass on Linux.
+- [ ] Change the row (design Part F, R-12); the test passes.
+- [ ] Once (decision 17): the existing `desktop::view::settings`, `desktop::view::workspace::settings_sheet` and `desktop::view::keyboard_tests::settings` tests pass on Linux.
 - [ ] The desktop release lint (`cargo clippy --locked --features desktop --bin manyhands -- -D warnings`); commit; publish; comment.
 
 ### Task 6: macOS's Single Causes (design Part F's macOS table; K-9)
@@ -106,17 +112,17 @@ Status: **draft**, revision 2, 2026-12-19. Revision 1 had two independent review
 - [ ] E-13 (the `secondary-enter` tests by exact name on Linux, where they must still pass), E-14, E-17, E-18 as the table says.
 - [ ] E-15 and E-16 as the table says, each gate in the ledger's list.
 - [ ] Clippy; commit; publish; comment.
-- [ ] Ask the owner to approve a filtered macOS run of Tasks 5 and 6's tests and every macOS failure the Task 4 run left: `binary_id(manyhands::bin/manyhands) & (test(~settings) | test(~shell::title) | test(~conflict) | test(~resolve_sheet) | test(~keyboard_tests::settings))`, `binary_id(manyhands::bin/manyhands-cli) & test(~terminal::platform)`, `binary_id(manyhands::ssh_transport) & test(=verify_through_agent)`, `binary_id(manyhands::mutation_remote) & test(=c4_conflict_read_display_path)`, `binary_id(manyhands) & (test(~instance_tests) | test(~checkout_write_tests))` and the names the Task 4 run left. What still fails is diagnosed (R-9) and fixed in this task, within the stop rule.
+- [ ] Ask the owner to approve a filtered macOS run of Tasks 5 and 6's tests and every macOS failure the Task 4 run left: `binary_id(manyhands::bin/manyhands) & (test(~settings) | test(~shell::title) | test(~conflict) | test(~resolve_sheet) | test(~keyboard_tests::settings))`, `binary_id(manyhands::bin/manyhands-cli) & test(~terminal::platform)`, `binary_id(manyhands::ssh_transport) & test(=verify_through_agent)`, `binary_id(manyhands::mutation_remote) & test(=c4_conflict_read_display_path)`, `binary_id(manyhands) & (test(~repository::context_retirement::instance::tests) | test(~checkout_write_tests))` and the names the Task 4 run left. What still fails is diagnosed (R-9) and fixed in this task, within the stop rule.
 
 ### Task 7: Windows's Single Causes (design Part F's Windows table, Part G; K-10, K-11)
 
 Known items first:
 
 - [ ] Decision 15: `factory setup` stops with `SetupStop::Failed { code: ResultCode::PlatformUnsupported, … }` on `LockError::Unsupported` (R-15); E-19's tests assert it on Windows and today's behaviour on Unix; the Unix side by exact name.
-- [ ] R-8: the Windows-only key-store test in `src/repository/keys/`.
+- [ ] R-8: the Windows-only key-store test in `src/repository/keys/`, under the CLI tests' environment variables.
 - [ ] Part G: the Windows-only override; `cargo nextest show-config test-groups --profile regression --all-features --locked` and `cargo nextest list --profile regression --all-features --locked` succeed.
 - [ ] Clippy; commit; publish; comment.
-- [ ] Ask the owner to approve a filtered Windows run: `binary_id(manyhands) & test(~repository::keys::)`, `binary_id(manyhands::cli) & (test(~keys::) | test(~mutation::) | test(~human::) | test(~privacy::) | test(~factory::))`, `binary_id(manyhands::bin/manyhands-cli) & test(~dispatcher_tests)`, `binary_id(manyhands::remote_polling) & test(~factory_)`, the six entry-limit tests (Part G's filter), and every Windows failure the Task 4 run left (design Part F's last two Windows rows), by name.
+- [ ] Ask the owner to approve a filtered Windows run: `binary_id(manyhands) & test(~repository::keys::)`, `binary_id(manyhands::cli) & (test(~keys::) | test(~mutation::) | test(~human::) | test(~privacy::) | test(~factory::))`, `binary_id(manyhands::bin/manyhands-cli) & test(~dispatcher::tests)`, `binary_id(manyhands::remote_polling) & test(~factory_)`, the six entry-limit tests (Part G's filter), and every Windows failure the Task 4 run left (design Part F's last two Windows rows), by name.
 
 Then the rest:
 
@@ -161,11 +167,11 @@ Then the rest:
 | --- | --- |
 | K-1 | done (decision 2) |
 | K-2 | 1, 2 |
-| K-3, R-2, R-13, R-14 | 1, 2 |
-| R-1 | 2 |
+| K-3, R-2, R-13, R-14, R-16 | 1, 2 |
+| R-1, Part B2 (O-1 to O-6, the checkpoint) | 2 |
 | K-4, R-11 | 2 |
 | K-5, R-4 | 3 |
-| K-6, K-7, R-5 | 4 |
+| K-6 (with the audit), K-7, R-5 | 4 |
 | R-3 | none: no change (design F-5) |
 | K-8, R-12 | 5 |
 | K-9, R-6 | 6 |
@@ -177,3 +183,4 @@ Then the rest:
 | K-16, R-10, decision 14 | 4, 6, 7, 8, 9, 11 |
 | R-9, the stop rule | 4, 6, 7, 8 |
 | K-15, decision 13, Gates | 12 |
+| Decision 17 | 1, 2, 5 |
