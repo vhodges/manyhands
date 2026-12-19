@@ -698,7 +698,9 @@ fn assert_fixture(name: &str, extension: &str, actual: &str) {
 }
 
 pub fn born_repository_in(parent: &Path, name: &str) -> TestRepository {
-    let tempdir = tempfile::tempdir_in(parent).unwrap();
+    // The root is made under the parent in its canonical form: the library
+    // stores the canonical root, and a test compares what it stored.
+    let tempdir = tempfile::tempdir_in(super::canonical_path(parent)).unwrap();
     let root = tempdir.path().join(name);
     let mut options = RepositoryInitOptions::new();
     options.initial_head("main");

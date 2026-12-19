@@ -585,6 +585,10 @@ fn skills_install_previews_then_copies_then_is_already_applied() {
     fs::create_dir_all(small.join("one/references")).unwrap();
     fs::write(small.join("one/SKILL.md"), "one").unwrap();
     fs::write(small.join("one/references/a.md"), "a").unwrap();
+    // The preview names the source and the working directory as resolved, so
+    // the source is given as resolved: the redaction below then matches it.
+    let root = fs::canonicalize(temp.path()).unwrap();
+    let small = root.join("small");
     let preview = call(&[
         "skills",
         "install",
@@ -594,7 +598,6 @@ fn skills_install_previews_then_copies_then_is_already_applied() {
         "elsewhere",
         "--json",
     ]);
-    let root = fs::canonicalize(temp.path()).unwrap();
     let root = root.to_str().unwrap();
     crate::support::cli::assert_cli_golden("skills_install_preview", &preview, &[(root, "<cwd>")]);
 

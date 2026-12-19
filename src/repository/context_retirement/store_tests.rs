@@ -1,3 +1,4 @@
+use crate::repository::path_identity::test_support::canonical_tempdir;
 use crate::repository::{
     AbandonOperationOutcome, AbandonOperationRequest, AbandonableOperation, OperationId,
     REGISTRY_FILE, RemoteOperationTarget, RemoteRefPlan, RepositoryErrorKind, RepositoryOperation,
@@ -44,7 +45,7 @@ fn quality_verified_present(
 }
 #[test]
 fn retirement_quality_verified_history_cannot_be_cleared_by_update() {
-    let data = tempfile::tempdir().unwrap();
+    let data = canonical_tempdir();
     let db = quality_verified_present(data.path(), OperationId::new(), true);
     let rows = super::execution_tests::registry_image(&db);
     let schema = quality_verified_schema(&db);
@@ -72,7 +73,7 @@ fn retirement_quality_verified_history_is_required_by_observation_audit() {
         "unverified_ad_refused",
         "branch_only_ad",
     ] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         let operation = OperationId::new();
         let verified = case.starts_with("verified_");
         let observed = case.contains("ad");
@@ -140,7 +141,7 @@ fn retirement_quality_q2_partial_worktree_step_requires_correlated_effect() {
         "possible_only",
         "missing_observation",
     ] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         drop(RepositoryService::open_at(data.path()).unwrap());
         let db = Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
         let operation = OperationId::new();
@@ -209,7 +210,7 @@ fn retirement_quality_q2_partial_worktree_step_requires_correlated_effect() {
 
 #[test]
 fn retirement_registry_installs_the_complete_envelope_once() {
-    let data = tempfile::tempdir().unwrap();
+    let data = canonical_tempdir();
     drop(RepositoryService::open_at(data.path()).unwrap());
     let db = Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
     let installed: Vec<_> = TABLES
@@ -241,7 +242,7 @@ fn retirement_registry_installs_the_complete_envelope_once() {
 #[test]
 fn retirement_registry_refuses_partial_unmarked_and_orphan_authority() {
     for case in ["partial", "orphan"] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         drop(RepositoryService::open_at(data.path()).unwrap());
         let db = Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
         match case {
@@ -302,7 +303,7 @@ fn retirement_registry_audits_identity_executor_and_authoritative_phase() {
         "premature_handoff",
         "terminal_pending",
     ] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         let op = OperationId::new().to_string();
         let db = selected(data.path(), &op, "01ARZ3NDEKTSV4RRFFQ69G5FAV");
         // A corrupt fixture writer alone bypasses constraints so it can replace
@@ -383,7 +384,7 @@ fn retirement_registry_audits_identity_executor_and_authoritative_phase() {
 #[test]
 fn retirement_generic_abandon_preserves_pending_and_terminal_identity() {
     for terminal in [false, true] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         let operation = OperationId::new();
         let db = selected(
             data.path(),
@@ -465,7 +466,7 @@ fn retirement_registry_correlates_provenance_binding_and_pin_instead_of_current_
         "consumer_identity",
         "missing_pin",
     ] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         let operation = OperationId::new();
         let db = selected_for(
             data.path(),
@@ -536,7 +537,7 @@ fn retirement_registry_correlates_provenance_binding_and_pin_instead_of_current_
 
 #[test]
 fn retirement_schema_refuses_noncanonical_capture_before_startup_audit() {
-    let data = tempfile::tempdir().unwrap();
+    let data = canonical_tempdir();
     let operation = OperationId::new();
     let db = selected(
         data.path(),
@@ -557,7 +558,7 @@ fn retirement_schema_refuses_noncanonical_capture_before_startup_audit() {
 
 #[test]
 fn retirement_current_envelope_migration_does_not_take_a_write_lock() {
-    let data = tempfile::tempdir().unwrap();
+    let data = canonical_tempdir();
     drop(RepositoryService::open_at(data.path()).unwrap());
     let holder = Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
     holder.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -573,7 +574,7 @@ fn retirement_current_envelope_migration_does_not_take_a_write_lock() {
 
 #[test]
 fn retirement_selected_identity_cannot_be_borrowed_for_refresh() {
-    let data = tempfile::tempdir().unwrap();
+    let data = canonical_tempdir();
     let operation = OperationId::new();
     let mut db = selected(
         data.path(),
@@ -612,7 +613,7 @@ fn retirement_selected_identity_cannot_be_borrowed_for_refresh() {
 
 #[test]
 fn retirement_reserved_observer_cannot_be_replayed_restarted_or_used_as_local_id() {
-    let data = tempfile::tempdir().unwrap();
+    let data = canonical_tempdir();
     let operation = OperationId::new();
     let mut db = selected_for(
         data.path(),
@@ -672,7 +673,7 @@ fn retirement_reserved_observer_cannot_be_replayed_restarted_or_used_as_local_id
 #[test]
 fn retirement_refresh_requires_exact_due_handoff_and_intact_companion() {
     for case in ["due", "wrong_root", "wrong_step", "missing_companion"] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         let operation = OperationId::new();
         let mut db = selected(
             data.path(),
@@ -777,7 +778,7 @@ fn assert_carried_batch(db: &Connection, old: i64) -> i64 {
 
 #[test]
 fn retirement_old_generation_pin_retains_exact_batch_and_children_through_reopen() {
-    let data = tempfile::tempdir().unwrap();
+    let data = canonical_tempdir();
     let operation = OperationId::new();
     let mut db = selected_for(
         data.path(),
@@ -841,7 +842,7 @@ fn retirement_release_history_cannot_excuse_live_or_unsettled_debt() {
         "wrong_repository",
         "source_reason",
     ] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         let operation = OperationId::new();
         let db = selected_for(
             data.path(),
@@ -898,7 +899,7 @@ fn retirement_terminal_result_is_closed_and_correlated_not_merely_json() {
         r#"{"version":1,"code":"invented","outcome":"refused","worktree_removal":"none","branch_removal":"none","materialization_settled":false}"#,
         r#"{"version":1,"code":"external_change","outcome":"refused","worktree_removal":"observed","branch_removal":"none","materialization_settled":false}"#,
     ] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         let operation = OperationId::new();
         let db = selected(
             data.path(),
@@ -927,7 +928,7 @@ fn retirement_audit_checks_reverse_handoff_and_domain_request_correlations() {
         "observer_local_collision",
         "source_fence_without_attempt_end",
     ] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         let operation = OperationId::new();
         let db = selected_for(
             data.path(),
@@ -998,7 +999,7 @@ fn retirement_absence_cannot_invent_effect_or_materialization_authority() {
         "effect_on_branch_only_worktree",
         "settled_unverified_capture",
     ] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         let operation = OperationId::new();
         let db = selected_for(
             data.path(),
@@ -1028,7 +1029,7 @@ fn retirement_absence_cannot_invent_effect_or_materialization_authority() {
 
 #[test]
 fn retirement_pending_absence_receipt_cannot_be_unsettled() {
-    let data = tempfile::tempdir().unwrap();
+    let data = canonical_tempdir();
     let operation = OperationId::new();
     let db = selected(
         data.path(),
@@ -1049,7 +1050,7 @@ fn retirement_pending_absence_receipt_cannot_be_unsettled() {
 #[test]
 fn retirement_z_keeps_a_valid_integration_window_and_its_batch() {
     // Inert ownership/evidence setup; actual standalone metadata refusal and Z.
-    let data = tempfile::tempdir().unwrap();
+    let data = canonical_tempdir();
     git2::Repository::init(data.path()).unwrap();
     let operation = OperationId::new();
     let mut db = selected_for(
@@ -1159,7 +1160,7 @@ fn retirement_last_pin_release_is_atomic_with_refusal_collection_and_reopen() {
         Some("batch"),
         Some("journal"),
     ] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         git2::Repository::init(data.path()).unwrap();
         let operation = OperationId::new();
         let mut db = selected_for(

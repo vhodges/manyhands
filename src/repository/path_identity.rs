@@ -101,3 +101,46 @@ fn redirected(metadata: &fs::Metadata) -> bool {
 #[cfg(test)]
 #[path = "path_identity_tests.rs"]
 mod tests;
+
+/// Test support: where the library's tests make their roots. A root a test
+/// hands the library is then the root the library stores, whatever the
+/// spelling of the temporary directory (macOS's `/var` link, Windows'
+/// `RUNNER~1` short form, a `TMPDIR` that goes through a link).
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::{fs, path::PathBuf};
+
+    /// `std::env::temp_dir()` canonicalized. On Windows the verbatim prefix
+    /// is removed when the rest is a plain drive path (`\\?\C:\...` becomes
+    /// `C:\...`), because tests hand roots to Git, which may not accept it;
+    /// verbatim UNC and other forms stay as they are.
+    pub(crate) fn canonical_temp_dir() -> PathBuf {
+        plain_drive(fs::canonicalize(std::env::temp_dir()).unwrap())
+    }
+
+    /// A temporary directory under [`canonical_temp_dir`].
+    pub(crate) fn canonical_tempdir() -> tempfile::TempDir {
+        tempfile::tempdir_in(canonical_temp_dir()).unwrap()
+    }
+
+    #[cfg(windows)]
+    fn plain_drive(path: PathBuf) -> PathBuf {
+        use std::path::{Component, Prefix};
+
+        let drive = match path.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::VerbatimDisk(letter) => letter,
+                _ => return path,
+            },
+            _ => return path,
+        };
+        let mut plain = PathBuf::from(format!("{}:", char::from(drive)));
+        plain.extend(path.components().skip(1));
+        plain
+    }
+
+    #[cfg(not(windows))]
+    fn plain_drive(path: PathBuf) -> PathBuf {
+        path
+    }
+}

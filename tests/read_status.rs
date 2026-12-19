@@ -1104,9 +1104,12 @@ fn index_status_is_stale_when_the_index_holds_an_item_twice() {
         .execute(
             "INSERT INTO contexts (repository_id, kind, branch, worktree_path, head_oid)
              SELECT repository_id, 'active', 'manyhands/document/x',
-                    worktree_path || '/.manyhands/worktrees/x', head_oid
+                    worktree_path || ?1, head_oid
                FROM contexts",
-            [],
+            [format!(
+                "{sep}.manyhands{sep}worktrees{sep}x",
+                sep = std::path::MAIN_SEPARATOR
+            )],
         )
         .unwrap();
     index

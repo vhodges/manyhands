@@ -1,3 +1,4 @@
+use crate::repository::path_identity::test_support::canonical_tempdir;
 use crate::repository::*;
 use rusqlite::{Connection, params};
 #[path = "index_claim_tests.rs"]
@@ -126,8 +127,8 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let data = tempfile::tempdir().unwrap();
+        let root = canonical_tempdir();
+        let data = canonical_tempdir();
         let git = git2::Repository::init(root.path()).unwrap();
         git.set_head("refs/heads/main").unwrap();
         // Enabling takes its identity from Git; without one it writes no

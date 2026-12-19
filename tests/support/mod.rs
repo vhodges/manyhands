@@ -20,6 +20,14 @@ use manyhands::{
 use rusqlite::{Connection, params};
 
 pub mod cli;
+// The canonical temporary directory is its own file so that the SSH targets,
+// which mount `remote_world.rs` without this module, share it.
+// `cli_remote` mounts this file through both modules.
+#[allow(clippy::duplicate_mod)]
+#[path = "canonical_temp.rs"]
+mod canonical_temp;
+#[allow(unused_imports)]
+pub use canonical_temp::{canonical_path, canonical_temp_dir, canonical_tempdir};
 pub mod comment_publication;
 pub mod confirmation;
 pub mod conformance;
@@ -259,7 +267,7 @@ fn collect_canonical_file_bytes(
 }
 
 pub fn unborn_repository() -> TestRepository {
-    let tempdir = tempfile::tempdir().unwrap();
+    let tempdir = canonical_tempdir();
     let root = tempdir.path().to_owned();
     let repository = Repository::init(&root).unwrap();
     // Source fixtures declare LF checkout policy independently of the user's Git config.
@@ -294,7 +302,7 @@ impl FailOnce {
 }
 
 pub fn born_repository() -> TestRepository {
-    let tempdir = tempfile::tempdir().unwrap();
+    let tempdir = canonical_tempdir();
     let root = tempdir.path().to_owned();
     let mut options = RepositoryInitOptions::new();
     options.initial_head("main");
@@ -360,7 +368,7 @@ pub fn enabled_repository(fixture: &TestRepository) -> EnabledRepository {
 }
 
 pub fn bare_repository() -> TestRepository {
-    let tempdir = tempfile::tempdir().unwrap();
+    let tempdir = canonical_tempdir();
     let root = tempdir.path().to_owned();
     let repository = Repository::init_bare(&root).unwrap();
 

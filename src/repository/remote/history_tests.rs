@@ -1,3 +1,4 @@
+use crate::repository::path_identity::test_support::canonical_tempdir;
 use git2::Oid;
 use rusqlite::Connection;
 
@@ -247,8 +248,8 @@ fn history_reports_unknown_and_resolved_contexts_with_relations_and_choices() {
         ),
     ];
     for (name, cache_loss, layout, want) in rows {
-        let data = tempfile::tempdir().unwrap();
-        let root = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
+        let root = canonical_tempdir();
         let service = RepositoryService::open_at(data.path()).unwrap();
         Connection::open(data.path().join(REGISTRY_FILE))
             .unwrap()
@@ -397,8 +398,8 @@ fn history_reports_unknown_and_resolved_contexts_with_relations_and_choices() {
 #[test]
 fn an_unknown_row_without_an_active_context_is_not_reported() {
     for active in [true, false] {
-        let data = tempfile::tempdir().unwrap();
-        let root = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
+        let root = canonical_tempdir();
         let service = RepositoryService::open_at(data.path()).unwrap();
         let db = Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
         db.execute_batch(&format!(

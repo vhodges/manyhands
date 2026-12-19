@@ -21,7 +21,7 @@ fn commit(repo: &git2::Repository, text: &str, parent: Option<git2::Oid>) -> git
 }
 
 fn fixture() -> (tempfile::TempDir, git2::Repository, git2::Oid, git2::Oid) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::repository::path_identity::test_support::canonical_tempdir();
     let repo = git2::Repository::init(dir.path()).unwrap();
     repo.config()
         .unwrap()

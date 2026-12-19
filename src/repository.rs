@@ -14648,7 +14648,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn guarded_missing_file_install_rejects_a_renamed_temp_source() {
-        let root = tempfile::tempdir().unwrap();
+        // The guarded writer opens every component without following links,
+        // so the root is the canonical one.
+        let root = path_identity::test_support::canonical_tempdir();
         std::fs::create_dir(root.path().join("docs")).unwrap();
         let data = tempfile::tempdir().unwrap();
         let service = RepositoryService::open_at(data.path()).unwrap();
