@@ -1,6 +1,6 @@
 //! The path-identity functions on real directories and links.
 use super::*;
-use std::fs;
+use std::{fs, sync::LazyLock};
 
 struct World {
     _dir: tempfile::TempDir,
@@ -335,4 +335,622 @@ mod macos {
         assert!(resolved.starts_with("/private"));
         assert!(!is_at(&resolved, &spelled).unwrap());
     }
+}
+
+// ---------------------------------------------------------------------------
+// The source scan (design Part C, R-11)
+// ---------------------------------------------------------------------------
+//
+// Path identity is decided in this module alone. The scan reads the product's
+// text, statement by statement, and reports a comparison of a reported path
+// that is written by hand: it over-matches rather than misses, and the
+// allowlist holds the same-source sites it absorbs, each with its reason.
+
+/// One reported statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Finding {
+    /// The file, relative to the scanned root, with `/` separators.
+    file: String,
+    line: usize,
+    pattern: u8,
+    /// The statement, whitespace collapsed.
+    text: String,
+}
+
+/// Replaces comments and string and character literals by spaces, keeping
+/// every newline and the text's length, so braces and operators inside them do
+/// not count.
+fn blank_literals(text: &str) -> String {
+    blank_source(text, true)
+}
+
+/// `blank_literals`, or with `strings` false only the comments blanked (a
+/// `#[path = "x.rs"]` stays readable); strings are still skipped over.
+fn blank_source(text: &str, strings: bool) -> String {
+    let bytes = text.as_bytes();
+    let mut out = bytes.to_vec();
+    let blank_text = |out: &mut Vec<u8>, from: usize, to: usize| {
+        for byte in &mut out[from..to] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    };
+    let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
+        if strings {
+            blank_text(out, from, to)
+        }
+    };
+    let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if byte == b'/' && bytes.get(at + 1) == Some(&b'/') {
+            let end = bytes[at..]
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(bytes.len(), |n| at + n);
+            blank_text(&mut out, at, end);
+            at = end;
+        } else if byte == b'/' && bytes.get(at + 1) == Some(&b'*') {
+            let mut depth = 0;
+            let mut end = at;
+            while end < bytes.len() {
+                if bytes[end..].starts_with(b"/*") {
+                    depth += 1;
+                    end += 2;
+                } else if bytes[end..].starts_with(b"*/") {
+                    depth -= 1;
+                    end += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    end += 1;
+                }
+            }
+            blank_text(&mut out, at, end);
+            at = end;
+        } else if byte == b'r' && (at == 0 || !ident(bytes[at - 1])) && {
+            let hashes = bytes[at + 1..].iter().take_while(|b| **b == b'#').count();
+            bytes.get(at + 1 + hashes) == Some(&b'"')
+        } {
+            let hashes = bytes[at + 1..].iter().take_while(|b| **b == b'#').count();
+            let mut closing = vec![b'"'];
+            closing.extend(std::iter::repeat_n(b'#', hashes));
+            let start = at + 2 + hashes;
+            let end = bytes[start..]
+                .windows(closing.len())
+                .position(|w| w == closing.as_slice())
+                .map_or(bytes.len(), |n| start + n + closing.len());
+            blank(&mut out, at, end);
+            at = end;
+        } else if byte == b'"' {
+            let mut end = at + 1;
+            while end < bytes.len() && bytes[end] != b'"' {
+                end += if bytes[end] == b'\\' { 2 } else { 1 };
+            }
+            let end = (end + 1).min(bytes.len());
+            blank(&mut out, at, end);
+            at = end;
+        } else if byte == b'\'' {
+            // A character literal, not a lifetime: `'\…'` or one character
+            // and a closing quote.
+            let literal_end = if bytes.get(at + 1) == Some(&b'\\') {
+                bytes[at + 2..]
+                    .iter()
+                    .position(|b| *b == b'\'')
+                    .map(|n| at + 2 + n + 1)
+            } else {
+                let width = text[at + 1..].chars().next().map_or(0, char::len_utf8);
+                (width > 0 && bytes.get(at + 1 + width) == Some(&b'\'')).then_some(at + 2 + width)
+            };
+            match literal_end {
+                Some(end) => {
+                    blank(&mut out, at, end);
+                    at = end;
+                }
+                None => at += 1,
+            }
+        } else {
+            at += 1;
+        }
+    }
+    String::from_utf8(out).expect("blanking keeps UTF-8 valid")
+}
+
+/// Blanks every item a `#[cfg(test)]` attribute guards (to its matching brace
+/// or semicolon), including the attributes between it and the item.
+fn blank_cfg_test_items(blanked: &str) -> String {
+    static MARKER: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"#\s*\[\s*cfg\s*\(\s*(?:all\s*\([^\]]*?\btest\b|test\s*\))[^\]]*\]")
+            .unwrap()
+    });
+    let marker = &*MARKER;
+    let mut out = blanked.as_bytes().to_vec();
+    for found in marker.find_iter(blanked) {
+        let bytes = blanked.as_bytes();
+        let mut at = found.end();
+        // Further attributes on the same item.
+        loop {
+            let rest = &blanked[at..];
+            let trimmed = rest.trim_start();
+            if trimmed.starts_with("#[") {
+                let start = at + (rest.len() - trimmed.len());
+                let mut depth = 0;
+                let mut end = start;
+                while end < bytes.len() {
+                    match bytes[end] {
+                        b'[' => depth += 1,
+                        b']' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end += 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    end += 1;
+                }
+                at = end;
+            } else {
+                break;
+            }
+        }
+        // The item: to the first `;` or the matching `}` of the first `{`,
+        // outside parentheses and brackets.
+        let mut nesting = 0;
+        let mut end = at;
+        while end < bytes.len() {
+            match bytes[end] {
+                b'(' | b'[' => nesting += 1,
+                b')' | b']' => nesting -= 1,
+                b';' if nesting == 0 => {
+                    end += 1;
+                    break;
+                }
+                b'{' if nesting == 0 => {
+                    let mut depth = 0;
+                    while end < bytes.len() {
+                        match bytes[end] {
+                            b'{' => depth += 1,
+                            b'}' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    end += 1;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        end += 1;
+                    }
+                    break;
+                }
+                _ => {}
+            }
+            end += 1;
+        }
+        for byte in &mut out[found.start()..end.min(bytes.len())] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    }
+    String::from_utf8(out).expect("blanking keeps UTF-8 valid")
+}
+
+/// The statements of blanked text: up to `;`, `{` or `}`, whitespace
+/// collapsed, with the line each starts on.
+fn statements(blanked: &str) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    let mut line = 1;
+    let mut start_line = None;
+    let mut current = String::new();
+    for character in blanked.chars() {
+        match character {
+            ';' | '{' | '}' => {
+                if let Some(first) = start_line.take() {
+                    found.push((
+                        first,
+                        current.split_whitespace().collect::<Vec<_>>().join(" "),
+                    ));
+                }
+                current.clear();
+            }
+            other => {
+                if !other.is_whitespace() && start_line.is_none() {
+                    start_line = Some(line);
+                }
+                current.push(other);
+            }
+        }
+        if character == '\n' {
+            line += 1;
+        }
+    }
+    if let Some(first) = start_line {
+        found.push((
+            first,
+            current.split_whitespace().collect::<Vec<_>>().join(" "),
+        ));
+    }
+    found
+}
+
+/// The sides of every `==` and `!=` in a statement, after splitting it at
+/// `&&` and `||`.
+fn operands(statement: &str) -> Vec<String> {
+    let mut sides = Vec::new();
+    for part in statement.split("&&").flat_map(|part| part.split("||")) {
+        let bytes = part.as_bytes();
+        let mut segments = Vec::new();
+        let mut from = 0;
+        let mut at = 0;
+        while at + 1 < bytes.len() {
+            let before = if at == 0 { b' ' } else { bytes[at - 1] };
+            let after = bytes.get(at + 2).copied().unwrap_or(b' ');
+            let equals = bytes[at] == b'=' && bytes[at + 1] == b'=';
+            let not_equals = bytes[at] == b'!' && bytes[at + 1] == b'=';
+            if (equals && !matches!(before, b'<' | b'>' | b'=' | b'!') && after != b'=')
+                || (not_equals && after != b'=')
+            {
+                segments.push(&part[from..at]);
+                from = at + 2;
+                at += 2;
+            } else {
+                at += 1;
+            }
+        }
+        if !segments.is_empty() {
+            segments.push(&part[from..]);
+            sides.extend(segments.into_iter().map(str::to_owned));
+        }
+    }
+    sides
+}
+
+/// Which patterns a statement matches, given the five statements before it
+/// in its function (for the worktree's `.path()`).
+fn matched_patterns(file: &str, statement: &str, before: &[&str]) -> Vec<u8> {
+    static CANONICALIZED: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"canonicalize\s*\(").unwrap());
+    static JOINED: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(\.commondir\(\)|\.path\(\))\s*\.join\(").unwrap());
+    let canonicalized = &*CANONICALIZED;
+    let mut found = Vec::new();
+    let sides = operands(statement);
+    if sides
+        .iter()
+        .any(|side| side.contains(".workdir()") || side.contains(".commondir()"))
+    {
+        found.push(1);
+    }
+    if sides
+        .iter()
+        .any(|side| canonicalized.is_match(side) && (side.contains(".ok()") || side.contains('?')))
+    {
+        found.push(2);
+    }
+    let from_worktree =
+        |text: &str| text.contains("find_worktree(") || text.contains(".worktrees()");
+    if sides.iter().any(|side| side.contains(".path()"))
+        && (from_worktree(statement) || before.iter().any(|text| from_worktree(text)))
+    {
+        found.push(3);
+    }
+    if file.contains("repository/context_retirement/") && JOINED.is_match(statement) {
+        found.push(4);
+    }
+    found
+}
+
+/// The `.rs` files under `root` the scan reads, as paths relative to it:
+/// not test files, not files a `#[cfg(test)] mod x;` compiles.
+fn scanned_files(root: &Path) -> Vec<PathBuf> {
+    fn walk(root: &Path, at: &Path, found: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            if path.is_dir() {
+                if !(name.ends_with("_tests") || name == "test_support") {
+                    walk(root, &path, found);
+                }
+            } else if name.ends_with(".rs") && !(name.ends_with("_tests.rs") || name == "tests.rs")
+            {
+                found.push(path.strip_prefix(root).unwrap().to_owned());
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(root, root, &mut files);
+    // Files a `#[cfg(test)] mod x;` declaration compiles, and, from those,
+    // the modules they declare.
+    let declaration = regex::Regex::new(
+        r#"(?s)#\s*\[\s*cfg\s*\(\s*(?:all\s*\([^\]]*?\btest\b|test\s*\))[^\]]*\]((?:\s*#\s*\[[^\]]*\])*)\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;"#,
+    )
+    .unwrap();
+    let any_declaration = regex::Regex::new(
+        r#"(?s)((?:#\s*\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;"#,
+    )
+    .unwrap();
+    let path_attribute = regex::Regex::new(r#"path\s*=\s*"([^"]*)""#).unwrap();
+    let resolve = |from: &Path, attributes: &str, name: &str| -> Option<PathBuf> {
+        let directory = from.parent().unwrap_or(Path::new(""));
+        if let Some(path) = path_attribute.captures(attributes) {
+            return Some(directory.join(&path[1]));
+        }
+        let own = from.file_stem().unwrap().to_str().unwrap();
+        let base = if matches!(own, "mod" | "lib" | "main") {
+            directory.to_owned()
+        } else {
+            directory.join(own)
+        };
+        [
+            base.join(format!("{name}.rs")),
+            base.join(name).join("mod.rs"),
+        ]
+        .into_iter()
+        .find(|candidate| root.join(candidate).exists())
+    };
+    let mut test_only: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+    let mut queue: Vec<PathBuf> = Vec::new();
+    let all: Vec<PathBuf> = {
+        let mut every = Vec::new();
+        // Every file, tests included: a declaration may sit in one.
+        fn every_file(root: &Path, at: &Path, found: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(at).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    every_file(root, &path, found);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    found.push(path.strip_prefix(root).unwrap().to_owned());
+                }
+            }
+        }
+        every_file(root, root, &mut every);
+        every
+    };
+    for file in &all {
+        let text = blank_source(&fs::read_to_string(root.join(file)).unwrap(), false);
+        for found in declaration.captures_iter(&text) {
+            if let Some(target) = resolve(file, &found[1], &found[2])
+                && test_only.insert(target.clone())
+            {
+                queue.push(target);
+            }
+        }
+    }
+    while let Some(file) = queue.pop() {
+        let Ok(text) = fs::read_to_string(root.join(&file)) else {
+            continue;
+        };
+        let text = blank_source(&text, false);
+        for found in any_declaration.captures_iter(&text) {
+            if let Some(target) = resolve(&file, &found[1], &found[2])
+                && test_only.insert(target.clone())
+            {
+                queue.push(target);
+            }
+        }
+    }
+    files.retain(|file| !test_only.contains(file));
+    files.sort();
+    files
+}
+
+/// The findings under `root` (a `src` directory): a statement outside
+/// `path_identity.rs` that compares a path libgit2 reports, or a
+/// canonicalization, by hand (design Part C's four patterns).
+fn scan(root: &Path) -> Vec<Finding> {
+    static FUNCTION: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\bfn\s+\w+").unwrap());
+    let mut found = Vec::new();
+    for file in scanned_files(root) {
+        let relative = file
+            .components()
+            .map(|c| c.as_os_str().to_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("/");
+        if relative == "repository/path_identity.rs" || relative == "path_identity.rs" {
+            continue;
+        }
+        let text = fs::read_to_string(root.join(&file)).unwrap();
+        let text = blank_cfg_test_items(&blank_literals(&text));
+        let all = statements(&text);
+        for (index, (line, statement)) in all.iter().enumerate() {
+            // The statements before this one, back to the start of its function.
+            let mut before: Vec<&str> = Vec::new();
+            for (_, earlier) in all[..index].iter().rev().take(5) {
+                before.push(earlier);
+                if FUNCTION.is_match(earlier) {
+                    break;
+                }
+            }
+            for pattern in matched_patterns(&relative, statement, &before) {
+                found.push(Finding {
+                    file: relative.clone(),
+                    line: *line,
+                    pattern,
+                    text: statement.clone(),
+                });
+            }
+        }
+    }
+    found
+}
+
+/// Writes `files` (path under the root, text) into a new temporary directory
+/// and scans it.
+fn scan_of(files: &[(&str, &str)]) -> Vec<Finding> {
+    let w = world();
+    for (path, text) in files {
+        let at = w.root.join(path);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(at, text).unwrap();
+    }
+    scan(&w.root)
+}
+
+#[test]
+fn the_scan_reports_each_pattern_and_skips_what_is_not_product_code() {
+    // (a name, a function body, the patterns it must report)
+    let rows: &[(&str, &str, &[u8])] = &[
+        (
+            "workdir against a stored path",
+            "if git.workdir() != Some(row.worktree) { return; }",
+            &[1],
+        ),
+        (
+            "commondir after &&",
+            "let ok = a == b && git.commondir() != other;",
+            &[1],
+        ),
+        (
+            "commondir after ||, on the right of ==",
+            "if flag || ours == git.commondir() { return; }",
+            &[1],
+        ),
+        (
+            "fs::canonicalize chain rustfmt splits",
+            "let same = fs::canonicalize(a)\n        .ok()\n        == Some(b);",
+            &[2],
+        ),
+        (
+            "both sides canonicalized",
+            "if x.canonicalize().ok() != y.canonicalize().ok() { return; }",
+            &[2],
+        ),
+        (
+            "canonicalize with ?",
+            "if p.canonicalize()? != q { return; }",
+            &[2],
+        ),
+        (
+            "a worktree's path, the lookup in the same statement",
+            "let same = repo.find_worktree(\"x\").unwrap().path() == stored;",
+            &[3],
+        ),
+        (
+            "a worktree's path, the lookup earlier in the function",
+            "let w = repo.find_worktree(\"x\")?;\n    let a = 1;\n    let same = w.path()\n        == stored;",
+            &[3],
+        ),
+        (
+            "no pattern: a plain comparison",
+            "if a == b { return; }\n    let w = git.workdir();\n    let c = git.commondir().to_owned();",
+            &[],
+        ),
+        (
+            "a path from no worktree lookup",
+            "let a = 1;\n    if dir.path() == stored { return; }",
+            &[],
+        ),
+        (
+            "text in a comment or a string",
+            "// if git.workdir() != x { }\n    /* if p.canonicalize()? != q { } */\n    let s = \"git.commondir() == x\";\n    let r = r#\"a.canonicalize().ok() == b\"#;\n    let c = '\\'';",
+            &[],
+        ),
+    ];
+    for (name, body, expected) in rows {
+        let source = format!("fn site() {{\n    {body}\n}}\n");
+        let found: Vec<u8> = scan_of(&[("repository/site.rs", &source)])
+            .iter()
+            .map(|finding| finding.pattern)
+            .collect();
+        assert_eq!(&found, expected, "{name}: {source}");
+        // The same text where it is not product code: reported nowhere.
+        let guarded = format!(
+            "#[cfg(test)]\nmod guarded {{\n{source}}}\n#[cfg(test)]\n{source}#[cfg(all(test, unix))]\nmod unix_only {{\n{source}}}\n"
+        );
+        for (path, text) in [
+            ("repository/site_tests.rs", source.as_str()),
+            ("repository/tests.rs", source.as_str()),
+            ("repository/things_tests/site.rs", source.as_str()),
+            ("repository/test_support/site.rs", source.as_str()),
+            ("repository/path_identity.rs", source.as_str()),
+            ("repository/guarded.rs", guarded.as_str()),
+        ] {
+            assert!(
+                scan_of(&[(path, text)]).is_empty(),
+                "{name}: reported in {path}"
+            );
+        }
+        // A file a `#[cfg(test)] mod x;` compiles, by name, by `#[path]`, and
+        // one it declares in turn.
+        assert!(
+            scan_of(&[
+                (
+                    "repository/world.rs",
+                    "#[cfg(test)]\nmod support;\n#[cfg(test)]\n#[path = \"elsewhere/other.rs\"]\nmod other;\n"
+                ),
+                ("repository/world/support.rs", source.as_str()),
+                ("repository/elsewhere/other.rs", "mod nested;\n"),
+                ("repository/elsewhere/other/nested.rs", source.as_str()),
+            ])
+            .is_empty(),
+            "{name}: reported in a file a cfg(test) mod compiles"
+        );
+    }
+}
+
+#[test]
+fn the_scan_reports_pattern_four_only_in_context_retirement() {
+    let source = "fn site() {\n    let p = git.commondir().join(\"packed-refs\");\n    let q = repo.path().join(\"HEAD\");\n}\n";
+    let found = scan_of(&[
+        ("repository/context_retirement/site.rs", source),
+        ("repository/other.rs", source),
+    ]);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|f| f.pattern == 4 && f.file == "repository/context_retirement/site.rs")
+    );
+}
+
+/// The sites the scan reports that stay, each a statement of the product
+/// that compares two paths read from one source, with the reason. A site
+/// that compares a reported path with a stored or another reported one goes
+/// through `path_identity` instead (decision 3).
+const SAME_SOURCE: &[(&str, &str, &str)] = &[
+    (
+        "factory/history.rs",
+        "repository.commondir() != repository.path()",
+        "both paths are read from one libgit2 repository: the check asks whether it is a \
+         linked worktree, not whether two paths name one directory",
+    ),
+    (
+        "repository/remote/sync.rs",
+        "owned_result_digest(",
+        "a false match: the compared values are a digest of the worktree's file and the \
+         blob's hash; `workdir()` is only an argument",
+    ),
+];
+
+#[test]
+fn no_path_comparison_is_written_by_hand_outside_the_module() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let found = scan(&src);
+    let outside: Vec<String> = found
+        .iter()
+        .filter(|finding| {
+            !SAME_SOURCE
+                .iter()
+                .any(|(file, text, _)| finding.file == *file && finding.text.contains(text))
+        })
+        .map(|finding| {
+            format!(
+                "{}:{} (pattern {}): {}",
+                finding.file, finding.line, finding.pattern, finding.text
+            )
+        })
+        .collect();
+    assert!(
+        outside.is_empty(),
+        "a path comparison written by hand outside path_identity; convert it, or list it in \
+         SAME_SOURCE with its reason:\n{}",
+        outside.join("\n")
+    );
 }

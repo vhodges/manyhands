@@ -1132,30 +1132,29 @@ fn read_item_context(
             "the worktree is not registered by the repository root",
         );
     };
-    let Ok(registered_path) = registered_worktree.path().canonicalize() else {
+    let Ok(registered_at_expected) =
+        super::path_identity::same(registered_worktree.path(), &expected_path)
+    else {
         return invalid(
             unobserved(),
             "the registered worktree path cannot be canonicalized",
         );
     };
-    if registered_path != expected_path {
+    if !registered_at_expected {
         return invalid(
             unobserved(),
             "the registered worktree path does not match the deterministic path",
         );
     }
-    let Ok(repository) = Repository::open(&registered_path) else {
+    let Ok(repository) = Repository::open(&expected_path) else {
         return invalid(
             unobserved(),
             "the registered worktree repository cannot be opened",
         );
     };
-    if repository
-        .workdir()
-        .and_then(|workdir| workdir.canonicalize().ok())
-        .as_deref()
-        != Some(expected_path.as_path())
-    {
+    if !repository.workdir().is_some_and(|workdir| {
+        super::path_identity::is_at(workdir, &expected_path).unwrap_or(false)
+    }) {
         return invalid(
             unobserved(),
             "the registered worktree has an unexpected canonical workdir",

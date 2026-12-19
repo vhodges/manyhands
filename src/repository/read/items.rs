@@ -2551,7 +2551,9 @@ fn guarded_item_file(root: &Path, path: &Path) -> io::Result<GuardedFile> {
         }
         // The root is canonical, so a file reached through no link is where
         // its path says.
-        if !metadata.file_type().is_file() || fs::canonicalize(&file)? != file {
+        if !metadata.file_type().is_file()
+            || !crate::repository::path_identity::is_at(&file, &file)?
+        {
             return Ok(GuardedFile::NotAFile);
         }
         return Ok(GuardedFile::Found {

@@ -1054,8 +1054,11 @@ fn check_clone(
     if repository.is_worktree() {
         return Err(invalid(format!("{} is a linked worktree", clone.display())));
     }
+    // Two failures are not "the same" (R-2).
     let same = |left: Option<&Path>, right: &Path| {
-        left.and_then(|left| fs::canonicalize(left).ok()) == fs::canonicalize(right).ok()
+        left.is_some_and(|left| {
+            crate::repository::path_identity::same(left, right).unwrap_or(false)
+        })
     };
     if !same(repository.workdir(), clone) || !same(Some(repository.path()), &git_directory) {
         return Err(invalid(format!(

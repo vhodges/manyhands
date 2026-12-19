@@ -715,8 +715,9 @@ fn require_cleanup_clean(
             .find_submodule(path)
             .and_then(|module| module.open())
             .map_err(|_| Precheck::Changed)?;
-        if child.workdir().and_then(|p| p.canonicalize().ok())
-            != Some(child_path.canonicalize().map_err(|_| Precheck::Changed)?)
+        if !child
+            .workdir()
+            .is_some_and(|workdir| path_identity::same(workdir, &child_path).unwrap_or(false))
             || child.head().ok().and_then(|head| head.target()) != Some(entry.id)
             || child.is_worktree()
         {
@@ -864,7 +865,6 @@ pub(super) fn branch_is_checked_out(
         Err(_) => return Err(()),
         Ok(_) => plain_metadata(&inventory, true)?,
     }
-    let common = repository.commondir().canonicalize().map_err(|_| ())?;
     for entry in std::fs::read_dir(&inventory).map_err(|_| ())? {
         let entry = entry.map_err(|_| ())?;
         let admin = entry.path();
@@ -880,21 +880,17 @@ pub(super) fn branch_is_checked_out(
             }
             // Absolute links remain absolute; relative metadata links are
             // interpreted at their registration, as Git's commondir is.
-            admin.join(text).canonicalize().map_err(|_| ())
+            Ok(admin.join(text))
         };
-        if read_link("commondir")? != common {
+        if !path_identity::same(&read_link("commondir")?, repository.commondir()).map_err(|_| ())? {
             return Err(());
         }
         let name = entry.file_name();
         let worktree = repository
             .find_worktree(name.to_str().ok_or(())?)
             .map_err(|_| ())?;
-        if read_link("gitdir")?
-            != worktree
-                .path()
-                .join(".git")
-                .canonicalize()
-                .map_err(|_| ())?
+        if !path_identity::same(&read_link("gitdir")?, &worktree.path().join(".git"))
+            .map_err(|_| ())?
         {
             return Err(());
         }

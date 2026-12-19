@@ -12338,11 +12338,9 @@ fn validate_context_worktree_identity(
                 error,
             )
         })?;
-    let actual = std::fs::canonicalize(worktree.path())
+    let at_expected = path_identity::same(worktree.path(), &context.worktree)
         .map_err(|error| RepositoryError::io(operation, Some(context.root.clone()), error))?;
-    let expected = std::fs::canonicalize(&context.worktree)
-        .map_err(|error| RepositoryError::io(operation, Some(context.root.clone()), error))?;
-    if actual != expected {
+    if !at_expected {
         return Err(RepositoryError::new(
             operation,
             Some(context.root.clone()),
@@ -12999,7 +12997,7 @@ impl OwnedTarget {
                 "the operation-created target was replaced before cleanup",
             ));
         }
-        if std::fs::canonicalize(&self.root)? != self.root {
+        if !path_identity::is_at(&self.root, &self.root)? {
             return Err(std::io::Error::other(
                 "the operation-created target no longer resolves to its original path",
             ));

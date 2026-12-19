@@ -154,25 +154,25 @@ fn poll_materialized_target(
     }
     .canonicalize()
     .map_err(|_| invalid())?;
-    if linked
-        .workdir()
-        .and_then(|p| p.canonicalize().ok())
-        .as_ref()
-        != Some(&expected_path)
-    {
+    if !linked.workdir().is_some_and(|workdir| {
+        super::super::path_identity::is_at(workdir, &expected_path).unwrap_or(false)
+    }) {
         return Err(invalid());
     }
     if let SynchronizationTarget::Context { item_id, .. } = target {
         let owner = git2::Repository::open(root).map_err(|_| invalid())?;
         let common = owner.commondir().canonicalize().map_err(|_| invalid())?;
-        if !linked.is_worktree() || linked.commondir().canonicalize().ok().as_ref() != Some(&common)
+        if !linked.is_worktree()
+            || !super::super::path_identity::same(linked.commondir(), owner.commondir())
+                .unwrap_or(false)
         {
             return Err(invalid());
         }
         let name = item_id.to_string();
         let registered = owner.find_worktree(&name).map_err(|_| invalid())?;
         if registered.name() != Some(name.as_str())
-            || registered.path().canonicalize().ok().as_ref() != Some(&expected_path)
+            || !super::super::path_identity::same(registered.path(), &expected_path)
+                .unwrap_or(false)
         {
             return Err(invalid());
         }
@@ -185,7 +185,7 @@ fn poll_materialized_target(
             }
         }
         let admin = admin.canonicalize().map_err(|_| invalid())?;
-        if linked.path().canonicalize().ok().as_ref() != Some(&admin) {
+        if !super::super::path_identity::is_at(linked.path(), &admin).unwrap_or(false) {
             return Err(invalid());
         }
         let gitfile = expected_path.join(".git");
@@ -208,9 +208,7 @@ fn poll_materialized_target(
         } else {
             admin.join(backlink)
         };
-        if backlink.canonicalize().map_err(|_| invalid())?
-            != gitfile.canonicalize().map_err(|_| invalid())?
-        {
+        if !super::super::path_identity::same(&backlink, &gitfile).map_err(|_| invalid())? {
             return Err(invalid());
         }
     }
