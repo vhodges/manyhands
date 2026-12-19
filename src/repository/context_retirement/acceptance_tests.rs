@@ -337,6 +337,14 @@ fn retirement_reads_the_ticket_file_a_git_clone_checked_out_as_the_primary_holds
         .unwrap();
     git.remote_set_url("origin", "ssh://fixture@127.0.0.1:1/fixture")
         .unwrap();
+    // The clone's own setting, not the machine's, makes Git write CRLF, so that
+    // every machine (and CI) checks the proof against the file it reads as the
+    // blob holds it: the ticket's file is removed and checked out again under it.
+    let ticket = format!(".manyhands/tickets/{ITEM}/ticket.md");
+    config.set_bool("core.autocrlf", true).unwrap();
+    std::fs::remove_file(root.path().join(&ticket)).unwrap();
+    git.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .unwrap();
     let data = canonical_tempdir();
     let service = RepositoryService::open_at(data.path()).unwrap();
     service
@@ -353,9 +361,8 @@ fn retirement_reads_the_ticket_file_a_git_clone_checked_out_as_the_primary_holds
         service,
     };
     attach_context(&f, branch.clone(), tip, true);
-    // Git wrote the ticket's file: its bytes are the blob's as the machine's
+    // Git wrote the ticket's file: its bytes are the blob's as the clone's
     // setting checks it out, and the proof is not handed a file the test wrote.
-    let ticket = format!(".manyhands/tickets/{ITEM}/ticket.md");
     let blob = git
         .find_blob(
             git.find_commit(tip)
@@ -367,8 +374,13 @@ fn retirement_reads_the_ticket_file_a_git_clone_checked_out_as_the_primary_holds
                 .id(),
         )
         .unwrap();
+    let checked_out = std::fs::read(f.root.path().join(&ticket)).unwrap();
+    assert!(
+        checked_out.windows(2).any(|pair| pair == b"\r\n"),
+        "the clone's own autocrlf wrote CRLF"
+    );
     assert_eq!(
-        std::fs::read(f.root.path().join(&ticket)).unwrap(),
+        checked_out,
         crate::repository::git_fixtures::as_checked_out(&git, blob.content())
     );
     git.reference("refs/remotes/origin/main", tip, true, "fixture Fetch setup")

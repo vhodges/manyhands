@@ -3371,7 +3371,8 @@ fn the_harness_cannot_remove_a_rule(tools: &Tools) -> Result<(), String> {
 
 /// `resolv.conf` bound at a link's target under the sandbox's `/run` and
 /// under `/var/run` (which the sandbox does not mount) is read through the
-/// link; bubblewrap refuses to bind onto a link.
+/// link; the bind is made at the link's target, because versions of bubblewrap
+/// differ over a link at a bind target (0.9 follows it, 0.12 refuses).
 fn resolv_conf_through_links(tools: &Tools) -> Result<(), String> {
     let lab = Lab::new(tools);
     let links = lab.root.path().join("links");

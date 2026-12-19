@@ -56,7 +56,7 @@ fn first_write_child() {
                         },
                     );
                     assert_ne!(signal, libc::SIG_ERR);
-                    original.set(Some((old.rlim_cur, old.rlim_max, signal)));
+                    original.set(Some((old.rlim_cur, old.rlim_max)));
                     assert_eq!(
                         libc::setrlimit(
                             libc::RLIMIT_FSIZE,
@@ -69,8 +69,9 @@ fn first_write_child() {
                     );
                 }
             } else if point == FailurePoint::LocalSyncAfterCheckoutBackend {
-                let (cur, max, _) = original.take().expect("backend was entered");
-                // SAFETY: restore the child-only limit/handler before any SQL write.
+                let (cur, max) = original.take().expect("backend was entered");
+                // SAFETY: restore the child-only limit (the handler stays, below)
+                // before any SQL write.
                 unsafe {
                     assert_eq!(
                         libc::setrlimit(

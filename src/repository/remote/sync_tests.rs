@@ -53,11 +53,7 @@ impl SessionCredentialProvider for NoPrompt {
 /// `path` without the verbatim prefix of a drive (`\\?\C:\x` is `C:\x`), so that
 /// a `..` joined onto it stays in the path; other paths as they are.
 fn without_verbatim_prefix(path: &Path) -> PathBuf {
-    let text = path.to_string_lossy();
-    match text.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
-        _ => path.to_owned(),
-    }
+    crate::repository::path_identity::test_support::plain_drive(path.to_owned())
 }
 
 fn fixture_tempdir() -> tempfile::TempDir {

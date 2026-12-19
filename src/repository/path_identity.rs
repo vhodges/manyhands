@@ -123,8 +123,11 @@ pub(crate) mod test_support {
         tempfile::tempdir_in(canonical_temp_dir()).unwrap()
     }
 
+    /// The verbatim-prefix strip has a twin in the integration targets' test
+    /// support, `tests/support/canonical_temp.rs` (`without_verbatim_drive_prefix`):
+    /// a fix to one reaches the other.
     #[cfg(windows)]
-    fn plain_drive(path: PathBuf) -> PathBuf {
+    pub(crate) fn plain_drive(path: PathBuf) -> PathBuf {
         use std::path::{Component, Prefix};
 
         let drive = match path.components().next() {
@@ -139,8 +142,9 @@ pub(crate) mod test_support {
         plain
     }
 
+    /// Off Windows a path has no verbatim prefix to strip.
     #[cfg(not(windows))]
-    fn plain_drive(path: PathBuf) -> PathBuf {
+    pub(crate) fn plain_drive(path: PathBuf) -> PathBuf {
         path
     }
 }

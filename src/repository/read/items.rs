@@ -42,7 +42,7 @@ use crate::{
     },
     results::{
         ProblemCode, RecoveryAction, RecoveryActionKind, ResultCode, absolute_path_string,
-        timestamp_string,
+        relative_path_string, timestamp_string,
     },
 };
 
@@ -1667,7 +1667,7 @@ pub(super) fn presented_problems_with(
                     ProblemPlacement::Primary => {
                         let worktree = context_directory(repo, &context.worktree)
                             .filter(|directory| !directory.as_os_str().is_empty())
-                            .and_then(|directory| slash_path(&directory))
+                            .and_then(|directory| relative_path_string(&directory))
                             .ok_or_else(invalid_stored_data)?;
                         (
                             Some(root_context.clone()),
@@ -2431,16 +2431,6 @@ fn context_directory(repo: &ResolvedRepository, worktree: &str) -> Option<PathBu
     let id = relative.strip_prefix(WORKTREES_DIRECTORY).ok()?.to_str()?;
     id.parse::<ItemId>().ok()?;
     Some(Path::new(WORKTREES_DIRECTORY).join(id))
-}
-
-/// `path`, a path relative to the root, written with forward slashes as the
-/// reads present one, whatever separator the platform joined it with
-/// (`Path::join` writes `\` on Windows). `None` when it is not UTF-8.
-fn slash_path(path: &Path) -> Option<String> {
-    path.components()
-        .map(|component| component.as_os_str().to_str())
-        .collect::<Option<Vec<_>>>()
-        .map(|parts| parts.join("/"))
 }
 
 /// `root` followed by each component of `relative`, which is written with

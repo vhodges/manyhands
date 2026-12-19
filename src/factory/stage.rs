@@ -7,8 +7,8 @@
 //! - `launch <stage> <control> [--secret <NAME> <FILE>] [<ip> <address>/<prefix> ...] -- <bwrap> ...`
 //!   is the first process of every sandbox (the stages `prepare`, `harness`,
 //!   `login` and `pack`; addresses go to `harness` and `login` only). A
-//!   harness's and a sign-in's first closes every descriptor it inherited
-//!   beyond the standard three. For a
+//!   harness's and a sign-in's `launch` first closes every descriptor it
+//!   inherited beyond the standard three. For a
 //!   token (a harness's sandbox only) it first reads `<FILE>` and removes it, checks the token's
 //!   form (K-7's) and keeps it for a pipe holding
 //!   `--setenv <NAME> <token>`; it then sets its own parent-death signal,

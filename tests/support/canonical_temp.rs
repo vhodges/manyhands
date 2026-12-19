@@ -4,7 +4,10 @@
 //! the root the library stores: macOS's `/var` is a link to `/private/var`,
 //! Windows' `TEMP` is the 8.3 short form `C:\Users\RUNNER~1\...`, and a
 //! `TMPDIR` may go through a link on Linux.
-#![allow(dead_code)]
+//!
+//! The verbatim-prefix strip below has a twin in the library's own test support,
+//! `src/repository/path_identity.rs` (`test_support::plain_drive`): a fix to one
+//! reaches the other.
 
 use std::{
     fs,

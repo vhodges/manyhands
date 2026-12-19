@@ -33,7 +33,6 @@ fn commit(repository: &git2::Repository, parent: Option<Oid>, message: &str) -> 
         .unwrap()
 }
 
-/// The registry-level remote read; full discovery needs real worktrees.
 /// The root the registry holds for the repository at `root`: the canonical
 /// form `with_transaction` looks it up by. On Windows a root under
 /// `canonical_tempdir()` is not that form (no verbatim prefix).
@@ -45,6 +44,7 @@ fn stored_root(root: &std::path::Path) -> String {
         .to_owned()
 }
 
+/// The registry-level remote read; full discovery needs real worktrees.
 fn snapshot(service: &RepositoryService, root: &std::path::Path) -> RemoteSnapshot {
     state::with_transaction(service, root, |tx, id| state::read_snapshot(tx, id)).unwrap()
 }
