@@ -12716,16 +12716,24 @@ fn committed_configuration_matches_worktree(
     repository: &Repository,
     root: &Path,
 ) -> Result<bool, ()> {
-    let tree = repository
+    let head = repository
         .head()
-        .and_then(|head| head.peel_to_tree())
+        .and_then(|head| head.peel_to_commit())
         .map_err(|_| ())?;
-    let entry = tree
-        .get_path(Path::new(canonical::CONFIG_PATH))
+    let entry = head
+        .tree()
+        .and_then(|tree| tree.get_path(Path::new(canonical::CONFIG_PATH)))
         .map_err(|_| ())?;
-    let blob = repository.find_blob(entry.id()).map_err(|_| ())?;
     let source = std::fs::read(root.join(canonical::CONFIG_PATH)).map_err(|_| ())?;
-    Ok(blob.content() == source)
+    // As Git reads it: a checkout through `core.autocrlf` leaves other bytes
+    // than the blob's.
+    Ok(integration::filtered::disk_holds_blob(
+        repository,
+        head.id(),
+        entry.id(),
+        canonical::CONFIG_PATH,
+        &source,
+    ))
 }
 
 fn read_configuration(root: &Path) -> Result<ConfigurationInspection, RepositoryError> {
@@ -13661,13 +13669,18 @@ fn ensure_configuration_path_clean(
         std::fs::symlink_metadata(root.join(canonical::CONFIG_PATH))
             .ok()
             .filter(regular_nonexecutable_file)
-            .and_then(|_| repository.find_blob(oid).ok())
-            .and_then(|blob| {
-                std::fs::read(root.join(canonical::CONFIG_PATH))
-                    .ok()
-                    .map(|bytes| bytes == blob.content())
+            .and_then(|_| std::fs::read(root.join(canonical::CONFIG_PATH)).ok())
+            .is_some_and(|bytes| {
+                // As Git reads it: a checkout through `core.autocrlf` leaves
+                // other bytes than the blob's.
+                integration::filtered::disk_holds_blob(
+                    repository,
+                    head.id(),
+                    oid,
+                    canonical::CONFIG_PATH,
+                    &bytes,
+                )
             })
-            .unwrap_or(false)
     });
     let index = repository
         .index()

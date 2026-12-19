@@ -1079,8 +1079,17 @@ fn configuration_blob_oid(
     live_source: Option<&[u8]>,
 ) -> Option<git2::Oid> {
     let id = head_configuration_blob(repository)?;
-    let blob = repository.find_blob(id).ok()?;
-    (live_source == Some(blob.content())).then_some(id)
+    // The file as Git leaves it: a checkout through `core.autocrlf` holds
+    // other bytes than the blob's.
+    let head = repository.head().ok()?.peel_to_commit().ok()?.id();
+    super::integration::filtered::disk_holds_blob(
+        repository,
+        head,
+        id,
+        canonical::CONFIG_PATH,
+        live_source?,
+    )
+    .then_some(id)
 }
 
 /// The item context whose worktree is `worktree`, the directory named for

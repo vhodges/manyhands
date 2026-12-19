@@ -989,15 +989,16 @@ pub(super) fn compare_local_proof(
         git2::TreeWalkResult::Ok
     })
     .map_err(|_| recovery_required())?;
-    let (path, oid, mode) = item.ok_or_else(recovery_required)?;
-    let path = request.root.join(path);
+    let (relative, oid, mode) = item.ok_or_else(recovery_required)?;
+    let path = request.root.join(&relative);
     plain_registration_path(&path, false).map_err(|_| recovery_required())?;
-    if std::fs::read(&path).map_err(|_| recovery_required())?
-        != git
-            .find_blob(oid)
-            .map_err(|_| recovery_required())?
-            .content()
-    {
+    // As Git reads the file: a checkout through `core.autocrlf` leaves other
+    // bytes than the blob's.
+    git.find_blob(oid).map_err(|_| recovery_required())?;
+    let disk = std::fs::read(&path).map_err(|_| recovery_required())?;
+    if !crate::repository::integration::filtered::disk_holds_blob(
+        git, primary, oid, &relative, &disk,
+    ) {
         return Ok(LocalProofComparison::Changed);
     }
     #[cfg(unix)]
