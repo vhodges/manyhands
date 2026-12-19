@@ -109,6 +109,10 @@ Done 2026-12-19, commits `6d48b906`, `a464e1c9`, `2f698f28`, `02f2c417`, `a77945
 - Carried items (from Tasks 3, 4, 6, 7b and 8's reviews): the redundant `#![allow(dead_code)]` in `tests/support/canonical_temp.rs` removed; pointers between the two copies of the verbatim-prefix strip; the clone-then-retire test sets `core.autocrlf=true` in its clone's own configuration (CI now guards Task 4's fixes; it fails with `compare_local_proof` reverted); `as_checked_out` reads the setting with `get_bool`; a stale comment and a dead value in `checkout_write_tests.rs`; the descriptor test's own descriptors moved above 100 (so neither the dash allow-list nor a collision can hide a leak); two comments; a misplaced doc comment; `items.rs` uses `results::relative_path_string`; `sync_tests.rs` uses the library's `plain_drive` (the desktop's copy stays: the desktop crate cannot see the library's test-only helper).
 - Linux: clippy all-targets, the desktop release lint, fmt, the scan and every changed test by name clean; `read_items` and `read_status` whole. For the owner at review: module-level allows that predate this Cycle remain (`src/factory/sandbox_tests.rs:2`, `tests/support/mod.rs:1`, `tests/support/remote_world.rs:8`).
 
+### Task 10: AGENTS.md
+
+Done 2026-12-19, commit `cf9efef6` (implementer on Sonnet; review on Sonnet: approved). "Where a new test goes" gains four lines: temporary roots under `canonical_temp_dir()` and comparisons with `fs::canonicalize` where a test checks what was stored; libgit2 paths compared only through `path_identity` (the scan enforces it); how a test whose subject a platform lacks is gated, with the owner's OK; and the two local reproductions with their commands. The area table gains rows for `src/repository/path_identity*` and `.gitattributes`. Nothing in the code reads AGENTS.md's text.
+
 (Each task: base and head commits, what ran by exact name and its result, causes found, test edits beyond E-1 to E-28 with their kind (decision 16), filtered runs with their filters, clause counts and results.)
 
 ## Gate list (K-15)
