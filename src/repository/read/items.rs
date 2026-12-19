@@ -1667,7 +1667,7 @@ pub(super) fn presented_problems_with(
                     ProblemPlacement::Primary => {
                         let worktree = context_directory(repo, &context.worktree)
                             .filter(|directory| !directory.as_os_str().is_empty())
-                            .and_then(|directory| directory.to_str().map(str::to_owned))
+                            .and_then(|directory| slash_path(&directory))
                             .ok_or_else(invalid_stored_data)?;
                         (
                             Some(root_context.clone()),
@@ -2433,6 +2433,16 @@ fn context_directory(repo: &ResolvedRepository, worktree: &str) -> Option<PathBu
     Some(Path::new(WORKTREES_DIRECTORY).join(id))
 }
 
+/// `path`, a path relative to the root, written with forward slashes as the
+/// reads present one, whatever separator the platform joined it with
+/// (`Path::join` writes `\` on Windows). `None` when it is not UTF-8.
+fn slash_path(path: &Path) -> Option<String> {
+    path.components()
+        .map(|component| component.as_os_str().to_str())
+        .collect::<Option<Vec<_>>>()
+        .map(|parts| parts.join("/"))
+}
+
 /// `root` followed by each component of `relative`, which is written with
 /// forward slashes, so that the result uses the platform's own separator.
 fn below(root: &Path, relative: &Path) -> PathBuf {
@@ -2520,6 +2530,12 @@ fn guarded_item_file(root: &Path, path: &Path) -> io::Result<GuardedFile> {
 // the check.
 #[cfg(not(unix))]
 fn guarded_item_file(root: &Path, path: &Path) -> io::Result<GuardedFile> {
+    // As the Unix reader opens the root first, and fails when it cannot: a
+    // repository folder that is gone or moved is inaccessible, not an item
+    // file that is missing.
+    if !fs::symlink_metadata(root)?.file_type().is_dir() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let mut file = root.to_owned();
     let mut components = path.components().peekable();
     while let Some(component) = components.next() {
