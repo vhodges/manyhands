@@ -61,6 +61,10 @@ Done 2026-12-19, commits `ce655ec7`, `ff6805dc`, `6bd185bf` (implementer on Sonn
 - Carried to Task 9: the new test sets `core.autocrlf=true` in its clone's own configuration so CI guards the fixes without run A's setting; the fixture helper reads the setting with `get_bool`. Deferred to the final review: no test that fails without `committed_configuration_matches_worktree`'s fix; a comment on `run.rs`'s lone `find_blob`.
 - Found by the review, outside decision 11's scope, and taken to the owner (R-9): `mutation/observe.rs`'s `is_committed` compares raw bytes with a blob, so under `core.autocrlf=true` the editing verbs misreport a checked-out primary file as not committed.
 
+### Task 5: the Manage button
+
+Done 2026-12-19, commit `0aeebbdb` (implementer on Sonnet; task review on Sonnet: approved). In `src/desktop/view/settings/repositories/manage.rs` the managed row's path sits in a wrapper with `flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start()` (R-12), the Managing text in `flex_none()`; the element's text stays the full path. New test `desktop::view::settings::repositories::manage_tests::manage_is_reachable_for_a_repository_under_a_long_path` (a 120-character directory name): failed before ("Manage is on screen beside the long path"), passes after; it ends in a real click. Decision 17's runs: `desktop::view::settings` 102, `desktop::view::workspace::settings_sheet` 14, `desktop::view::keyboard_tests::settings` 6; the desktop release lint, clippy and fmt clean. The macOS failures are checked by Task 6's filtered run. Deferred to the final review: the visibility check passes for a sliver of a button; the detail line under the list shows the full path unshrunk.
+
 (Each task: base and head commits, what ran by exact name and its result, causes found, test edits beyond E-1 to E-28 with their kind (decision 16), filtered runs with their filters, clause counts and results.)
 
 ## Gate list (K-15)
