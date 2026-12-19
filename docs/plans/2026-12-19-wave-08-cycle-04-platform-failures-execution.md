@@ -91,6 +91,15 @@ Done 2026-12-19, commit `f96e56b9` (implementer on Sonnet; task review on Opus: 
 - `desktop::view::item::edit_tests::done`'s three: two reproduced; the pill was read before the re-read that follows release-on-leave; after it, the settled state is "Viewing the shared copy" (release-on-leave removes an unused context by design, as `edit_release_tests.rs`'s `done_after_an_unused_edit_releases_the_context` pins); the tests wait for the re-read and assert that.
 - Green locally: the six by exact name and in loaded loops; `edit_tests::done::` 31, `confirm_tests` 9, `factory::{stage_tests, host_tests, sandbox_tests}`; scan, fmt, clippy and the desktop release lint. Carried to Task 9: the descriptor test records its own two descriptors' numbers and asserts neither is listed; two comments. Deferred to the final review: the confirm test's last step asserts no focus; only `ENOSYS` falls back. Follow-up for the record: the RFC's Known Limit on inherited descriptors (`docs/RFC/implementation-queues.md`) and vh-vcc7m's premise are now partly outdated.
 
+### Task 7, the rest (7b): Windows' remaining failures
+
+Done 2026-12-19, commits `b119c385`, `77f9248d`, `5eff4475`, `5fd74f1f` (implementer on Sonnet; task review on Opus: one Important finding, a constant left unused on Windows by a gate, which clippy `-D warnings` would have failed; fixed in one round with a ruled-in narrowing; re-review clean). Owner decision 20 (2026-12-19) governed: fix test-side causes, bring contract changes back first; none arose.
+
+- From filtered run 50514040905's 87 Windows failures (at `315bdbdc`): 80 fixed in the tests: roots inserted or passed without the library's canonical (verbatim) form, now `fs::canonicalize`d (R-4); the library's remote-sync fixtures, whose `RUNNER~1` roots now canonicalize their parent on every platform (a deviation from R-4's letter, verbatim on Windows, because those tests compare roots as text with the registry; sound by review: nothing there hands a root to Git or OpenSSH; for the owner at review); test support's file snapshot proving "writes nothing" no longer reads the lease and setup-lock files Windows byte-locks, proving them empty by length instead; a Unix path literal (`/repository`); a path joined with `\` where the API takes `/`; the text-golden helper's redaction writing a path's tail with `/`; and the singles. 3 fixed by two product edits in `src/repository/read/items.rs`, changing no contract: an invalid item worktree's problem path written with `/` (as every other repository-relative path is; Windows answered a mixed `\`/`/` path), and the non-Unix item-file reader failing on a missing root as the Unix reader does (`repository_inaccessible`; uncompiled here). 2 left for R-8's diagnostic (the CLI key verbs).
+- Gated (R-6): `mutation_remote`'s `c4_conflict_read_hostile_path` and `c4_resume_hostile_path` left out of the case list on Windows, which cannot name a file with ESC or LF (their old Windows early return saved no privacy probes).
+- Two remote-sync tests kept their `..` spellings on Windows (a `..` joined on a verbatim base is normalized away).
+- Green on Linux: the lib groups (store, freshness, history, discovery, command_index, `remote::sync` 31, mutation), `mutation_replay` 17, `mutation_remote`'s `retirement_f2_` 14 and `c4_resume_` 17, `cli` whole (557), `cli_remote`'s journey, `read_status`, `drafts`, the desktop tests; scan, clippy, the desktop release lint and fmt clean. Windows by reading until the next filtered run. Carried to Task 9: a misplaced doc comment (`history_tests.rs`), two duplicated helpers (`items.rs`'s `slash_path`, the desktop's `without_verbatim_prefix`). Owed at review-ready: the `cli_remote` users of the text-golden helper (`conflicts.rs`, `hosts.rs`, `polling.rs`), since the helper now replaces only a token's first match.
+
 (Each task: base and head commits, what ran by exact name and its result, causes found, test edits beyond E-1 to E-28 with their kind (decision 16), filtered runs with their filters, clause counts and results.)
 
 ## Gate list (K-15)
@@ -99,6 +108,8 @@ Done 2026-12-19, commit `f96e56b9` (implementer on Sonnet; task review on Opus: 
 | --- | --- | --- | --- |
 | `repository::context_retirement::instance::tests::retirement_quality_unicode_head_is_refused_under_branch_ref_lock` | macOS, Windows | the test writes `refs/heads/manyhand\u{017f}/…`, which a case-folding file system folds onto `manyhands` | 6 (E-15) |
 | `mutation_remote` `c4_conflict_read_display_path` | all but Linux | its subject, display paths of bytes macOS (non-UTF-8) and Windows (a control byte, a backslash) refuse as file names, exists only on Linux | 6 (E-18) |
+| `mutation_remote` `c4_conflict_read_hostile_path` | Windows | its subject, file names holding ESC or LF, cannot exist on Windows | 7b |
+| `mutation_remote` `c4_resume_hostile_path` | Windows | the same | 7b |
 
 ## Rulings in execution
 
