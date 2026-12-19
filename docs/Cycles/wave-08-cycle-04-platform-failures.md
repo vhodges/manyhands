@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-bj81s (`01MA4X8FVDZ4VH3KHZMAE4Q3Q6`), branch `manyhands/ticket/01MA4X8FVDZ4VH3KHZMAE4Q3Q6`. Wave: [Wave 08](../Waves/wave-08-fast-feedback.md) (its sections for Cycles 04 to 06 are added in its next save). Design: [Cycle 04 design](../plans/2026-12-19-wave-08-cycle-04-platform-failures-design.md). Plan: [Cycle 04 implementation plan](../plans/2026-12-19-wave-08-cycle-04-platform-failures-implementation.md). Predecessor: Cycle 03, vh-necew (closed 2026-12-18, `95cdf242`). Successors: Cycle 05, vh-srrac (coverage, a smaller Windows and macOS test set, a time watch) and Cycle 06, vh-smwk9 (Windows and macOS speed).
 
-Status: **draft**, revision 4, 2026-12-19. Revision 1 had two independent reviews, revision 2 a scoped re-review with an adversarial brief, and revision 3 a second scoped re-review (Review Record); revision 4's edits have not been independently reviewed, and retirement's change goes through a design checkpoint with a fresh reviewer before it is written (design Part B2). Nothing in it is approved. Implementation is not authorized, except the Build change of decision 2, which is done.
+Status: **approved**, 2026-12-19 (decision 18): revision 4 (Cycle document `45a771d8`, design `f3064fed`, plan `6a480ef3`), with the approval's edits in revision 5. Revision 1 had two independent reviews, revisions 2 and 3 scoped re-reviews; revision 4's edits have not been independently reviewed, and retirement's change goes through a design checkpoint with a fresh reviewer before it is written (design Part B2). Execution: subagent-driven (decision 18). Implementation: authorized, 2026-12-19. The Build change of decision 2 is done; nothing else of the Cycle has been run.
 
 ## Purpose And Authority
 
@@ -129,6 +129,7 @@ K-16. **The end state:** Build passes with `suite=ci` and with `suite=regression
 15. **`factory setup` on an unsupported lock** (2026-12-19) answers `platform_unsupported`, as `factory run` does; its tests assert it on Windows. Rejected: keeping `invalid_path` and gating the tests.
 16. **Test edits** (2026-12-19): the design's named edits are approved, and so are further edits of the same kinds found during the work (canonical test roots, platform separators, platform keys, waits for what a test asserts, test-only lint gating), each recorded in the ledger. Gates still go to the owner at review (decision 5); an edit of another kind goes to the owner first. Rejected: the named list only.
 17. **Module runs between steps** (2026-12-19): at the end of each of Tasks 1, 2 and 5, the changed module's existing tests run once (retirement's refusal tests among them), recorded in the ledger; everything else between steps stays exact names. Rejected: exact names only.
+18. **Approved** (2026-12-19): the three documents at revision 4, with the named edits (decision 16); execution subagent-driven, implementers on Sonnet 5.5 high, the session as controller driving the dispatches, the ledger and runs A and B; implementation authorized; a follow-on ticket for Windows' verbatim paths in answers (L-2), filed the same day. Rejected: inline execution.
 
 ## Known Limits
 
@@ -142,8 +143,7 @@ K-16. **The end state:** Build passes with `suite=ci` and with `suite=regression
 
 ## Open Questions
 
-- The execution method, at approval: a session implements (it dispatches Build runs and runs the whole-suite measurements), inline or subagent-driven (the owner's preference for implementers is Sonnet 5.5 high).
-- A follow-on ticket for Windows' verbatim paths in answers (L-2), if the owner wants one.
+None. The execution method and the follow-on for Windows' verbatim paths were settled at approval (decision 18).
 
 ## Notes For Other Records
 
