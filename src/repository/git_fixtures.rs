@@ -97,3 +97,30 @@ pub(super) fn active_worktree_at(
         .unwrap();
     worktree
 }
+
+/// The bytes Git leaves in a working tree of `repository` for a text file
+/// whose blob holds `blob`: the blob's LF endings become CRLF where
+/// `core.autocrlf` is `true` for this repository (its own, the global and the
+/// XDG settings are all read), and stay as they are otherwise. A test that
+/// reads a file Git checked out expects these, never the blob's bytes, and
+/// never pins `core.autocrlf` to get them.
+pub(super) fn as_checked_out(repository: &Repository, blob: &[u8]) -> Vec<u8> {
+    let autocrlf = repository
+        .config()
+        .unwrap()
+        .get_string("core.autocrlf")
+        .is_ok_and(|value| value.eq_ignore_ascii_case("true"));
+    if !autocrlf {
+        return blob.to_vec();
+    }
+    let mut out = Vec::with_capacity(blob.len() + blob.len() / 16);
+    let mut previous = 0u8;
+    for &byte in blob {
+        if byte == b'\n' && previous != b'\r' {
+            out.push(b'\r');
+        }
+        out.push(byte);
+        previous = byte;
+    }
+    out
+}

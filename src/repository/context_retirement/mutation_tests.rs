@@ -82,6 +82,18 @@ fn present_with_publication_history(f: &Fixture, previously_published: bool) -> 
             &[&parent],
         )
         .unwrap();
+    attach_context(f, branch, tip, previously_published)
+}
+
+/// The ticket's authoring branch at `tip` (primary's commit that holds the
+/// ticket), its worktree, and the registry's record of an earlier fetch.
+fn attach_context(
+    f: &Fixture,
+    branch: String,
+    tip: git2::Oid,
+    previously_published: bool,
+) -> String {
+    let git = git2::Repository::open(f.root.path()).unwrap();
     git.reference(&branch, tip, true, "fixture").unwrap();
     let reference = git.find_reference(&branch).unwrap();
     let path = f.root.path().join(".manyhands/worktrees").join(ITEM);
