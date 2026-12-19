@@ -3413,8 +3413,16 @@ fn resolv_conf_through_links(tools: &Tools) -> Result<(), String> {
     let mut started = lab.start(&command);
     let status = started.wait()?;
     let output = started.output_text();
+    // Bubblewrap's wording differs by version: 0.12 says "Can't mount on
+    // symlink destination <link>", Ubuntu's 0.9 follows the link to a folder
+    // the sandbox lacks and says "Can't create file at <link>: No such file
+    // or directory". Either way it fails, naming the link.
+    let link = links.join("run-link").display().to_string();
     ensure!(
-        status.code() == Some(1) && output.contains("symlink"),
+        status.code() == Some(1)
+            && output
+                .lines()
+                .any(|line| line.starts_with("bwrap:") && line.contains(&link)),
         "a bind onto a link: {status:?}: {output}"
     );
     Ok(())
@@ -3422,8 +3430,12 @@ fn resolv_conf_through_links(tools: &Tools) -> Result<(), String> {
 
 // F-15 6 ---------------------------------------------------------------------
 
-/// pasta closes inherited descriptors beyond the standard three; without
-/// pasta the same descriptor is inherited (the control).
+/// No descriptor inherited beyond the standard three reaches a harness's
+/// sandbox. Devenv's pasta closes them (recorded, not required: Ubuntu's
+/// 2024-02-20 pasta, which GitHub's runners have, does not), and without pasta
+/// the same descriptor is inherited (the control); what the factory relies on
+/// is `launch`, which closes them whichever pasta runs it, so the descriptor
+/// is looked for inside a sandbox started the way the host starts one.
 fn pasta_closes_inherited_descriptors(tools: &Tools) -> Result<(), String> {
     let lab = Lab::new(tools);
     let file = File::create(lab.root.path().join("inherited")).map_err(|e| e.to_string())?;
@@ -3456,11 +3468,26 @@ fn pasta_closes_inherited_descriptors(tools: &Tools) -> Result<(), String> {
         ],
     )?;
     let direct = seen(Path::new("/usr/bin/env"), &[])?;
+    // Through pasta, `launch`, `ip` and bubblewrap, to a script inside.
+    let inside = format!(
+        "if [ -e /proc/$$/fd/{fd} ]; then echo open; else echo closed; fi > \"$HOME/seen\"\n"
+    );
+    let mut started = lab.harness(&sh_inner(&inside), Vec::new());
+    let status = started.wait()?;
+    let through_the_chain = read_text(&lab.home().join("seen")).trim().to_owned();
     drop(file);
-    eprintln!("F-15 6 descriptor {fd}: through pasta {through_pasta}, directly {direct}");
+    eprintln!(
+        "F-15 6 descriptor {fd}: through pasta {through_pasta}, directly {direct}, \
+         through a harness's sandbox {through_the_chain}"
+    );
     ensure!(
-        through_pasta == "closed" && direct == "open",
-        "through pasta {through_pasta:?}, directly {direct:?}"
+        direct == "open",
+        "the control: directly {direct:?}, through pasta {through_pasta:?}"
+    );
+    ensure!(
+        status.code() == Some(0) && through_the_chain == "closed",
+        "inside a harness's sandbox {through_the_chain:?}, ended {status:?}: {}",
+        started.output_text()
     );
     Ok(())
 }

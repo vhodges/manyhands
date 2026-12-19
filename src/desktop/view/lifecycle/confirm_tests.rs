@@ -344,8 +344,7 @@ async fn status_text_closed_still_closes(cx: &mut TestAppContext) {
 /// A21: from the keyboard, Enter on the header's action opens the dialog;
 /// Escape cancels with nothing sent and gives focus back to the action's
 /// focus stop, from which one Tab is the action; Enter confirms, sending the
-/// close once with its confirmation; Escape then closes, and focus goes back
-/// again.
+/// close once with its confirmation; Escape then closes the dialog.
 #[gpui_kit::test]
 async fn enter_confirms_esc_cancels_and_focus_returns(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -382,10 +381,13 @@ async fn enter_confirms_esc_cancels_and_focus_returns(cx: &mut TestAppContext) {
     let sent = closes(&shell, cx);
     assert_eq!(sent.len(), 1, "Enter confirms once");
     assert_eq!(request(&shell, sent[0], cx).confirmation, Some(held));
+    // The close ends before Escape: the real service answers at a time the
+    // test does not choose, and the answer closes the ticket, whose header
+    // then has no action for focus to go back to. (Focus returning to the
+    // action after Escape is pinned by the two cancellations above.)
+    shell.until_ended(sent[0], cx).await;
     shell.keys("escape", cx);
     assert!(!shell.present("lifecycle-dialog", cx));
-    assert!(returned(&shell, cx), "focus is back at the action");
-    shell.until_ended(sent[0], cx).await;
     assert_eq!(closes(&shell, cx), sent, "sent once");
 }
 
