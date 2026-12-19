@@ -360,31 +360,34 @@ fn branch_only_world() -> Fixture {
 #[cfg(unix)]
 #[test]
 fn retirement_b2_o3_git_swapped_for_a_link_after_the_plain_check_is_refused() {
-    type Entry =
-        fn(&git2::Repository, &RetireContextRequest, git2::Oid) -> Result<(), RepositoryError>;
+    // `Some` is "accepted": `branch_only`'s `Ok(None)` ("not branch-only") is not
+    // a refusal, so the controls pass with `Some` and the swapped rows must be `Err`.
+    type Entry = fn(
+        &git2::Repository,
+        &RetireContextRequest,
+        git2::Oid,
+    ) -> Result<Option<()>, RepositoryError>;
     let entries: [(&str, Entry, bool); 4] = [
         (
             "identity",
-            |git, request, tip| identity(git, request, tip),
+            |git, request, tip| identity(git, request, tip).map(Some),
             false,
         ),
         (
             "require_checkout_inventory(Some)",
-            |git, request, tip| require_checkout_inventory(git, request, Some(tip)),
+            |git, request, tip| require_checkout_inventory(git, request, Some(tip)).map(Some),
             false,
         ),
         (
             "branch_only",
             |git, request, _| {
-                super::super::run::branch_only(git, request)?
-                    .map(|_| ())
-                    .ok_or_else(recovery_required)
+                super::super::run::branch_only(git, request).map(|tip| tip.map(|_| ()))
             },
             true,
         ),
         (
             "require_checkout_inventory(None)",
-            |git, request, _| require_checkout_inventory(git, request, None),
+            |git, request, _| require_checkout_inventory(git, request, None).map(Some),
             true,
         ),
     ];
@@ -399,8 +402,10 @@ fn retirement_b2_o3_git_swapped_for_a_link_after_the_plain_check_is_refused() {
             let tip = git
                 .refname_to_id(&format!("refs/heads/manyhands/ticket/{ID}"))
                 .unwrap();
-            entry(&git, &f.request, tip)
-                .unwrap_or_else(|_| panic!("{entry_name}: the control must pass before the swap"));
+            assert!(
+                matches!(entry(&git, &f.request, tip), Ok(Some(()))),
+                "{entry_name}: the control must pass before the swap"
+            );
             let root = f.request.root.clone();
             let fired = std::rc::Rc::new(std::cell::Cell::new(false));
             let seen = fired.clone();
@@ -425,8 +430,9 @@ fn retirement_b2_o3_git_swapped_for_a_link_after_the_plain_check_is_refused() {
                     .is_symlink()
             );
             assert!(
-                result.is_err(),
-                "{entry_name} (decoy: {decoy}): a `.git` swapped for a link must refuse"
+                matches!(&result, Err(e) if e.kind == RepositoryErrorKind::RecoveryRequired),
+                "{entry_name} (decoy: {decoy}): a `.git` swapped for a link must refuse with \
+                 recovery_required, got {result:?}"
             );
         }
     }
@@ -501,11 +507,11 @@ fn retirement_b2_a_common_directory_other_than_root_dot_git_is_refused() {
         let f = branch_only_world();
         swap(&f.request.root);
         let git = f.git();
-        if matches!(
-            super::super::run::branch_only(&git, &f.request),
-            Ok(Some(_))
-        ) {
-            accepted.push(format!("{name}: branch_only"));
+        // Today the separate Git directory was `Ok(Some(_))`; each row must be a
+        // refusal, not `Ok(None)` ("not branch-only").
+        let branch_only = super::super::run::branch_only(&git, &f.request);
+        if !matches!(&branch_only, Err(e) if e.kind == RepositoryErrorKind::RecoveryRequired) {
+            accepted.push(format!("{name}: branch_only {branch_only:?}"));
         }
         if super::super::execution::initial_inventory(&git, &f.request.root, &f.request)
             != super::super::execution::Inventory::Invalid

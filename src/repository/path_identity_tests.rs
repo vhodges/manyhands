@@ -498,40 +498,7 @@ fn blank_cfg_test_items(blanked: &str) -> String {
                 break;
             }
         }
-        // The item: to the first `;` or the matching `}` of the first `{`,
-        // outside parentheses and brackets.
-        let mut nesting = 0;
-        let mut end = at;
-        while end < bytes.len() {
-            match bytes[end] {
-                b'(' | b'[' => nesting += 1,
-                b')' | b']' => nesting -= 1,
-                b';' if nesting == 0 => {
-                    end += 1;
-                    break;
-                }
-                b'{' if nesting == 0 => {
-                    let mut depth = 0;
-                    while end < bytes.len() {
-                        match bytes[end] {
-                            b'{' => depth += 1,
-                            b'}' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    end += 1;
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                        end += 1;
-                    }
-                    break;
-                }
-                _ => {}
-            }
-            end += 1;
-        }
+        let end = guarded_item_end(blanked, at);
         for byte in &mut out[found.start()..end.min(bytes.len())] {
             if *byte != b'\n' {
                 *byte = b' ';
@@ -539,6 +506,69 @@ fn blank_cfg_test_items(blanked: &str) -> String {
         }
     }
     String::from_utf8(out).expect("blanking keeps UTF-8 valid")
+}
+
+/// Where the item or member a `#[cfg(test)]` guards ends, starting after its
+/// attributes. An item (`fn`, `mod`, `impl`, `struct`, `use`, ...) ends at its
+/// first top-level `;` or after its first `{…}`. Anything else is a member of
+/// an enclosing container (a struct field, an enum variant, a struct-literal
+/// field, a statement) and ends after its top-level `,` or `;`, after a
+/// block that ends it, or where the enclosing container closes.
+fn guarded_item_end(blanked: &str, at: usize) -> usize {
+    static ITEM: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"^\s*(?:pub\s*(?:\([^)]*\)\s*)?)?(?:fn|mod|impl|struct|enum|trait|use|const|static|type|unsafe|async|extern|union|macro_rules|macro)\b",
+        )
+        .unwrap()
+    });
+    let bytes = blanked.as_bytes();
+    let item = ITEM.is_match(&blanked[at..]);
+    let mut nesting = 0i32;
+    let mut end = at;
+    while end < bytes.len() {
+        match bytes[end] {
+            b'(' | b'[' => nesting += 1,
+            b'{' if item && nesting == 0 => {
+                let mut depth = 0;
+                while end < bytes.len() {
+                    match bytes[end] {
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return end + 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                    end += 1;
+                }
+                return bytes.len();
+            }
+            b'{' => nesting += 1,
+            b')' | b']' | b'}' => {
+                nesting -= 1;
+                if nesting < 0 {
+                    // The enclosing container closes here.
+                    return end;
+                }
+                if !item && nesting == 0 && bytes[end] == b'}' {
+                    // A block member ends after its `}`, and its `,` or `;`.
+                    let rest = blanked[end + 1..].trim_start();
+                    return if rest.starts_with([',', ';']) {
+                        end + 1 + (blanked[end + 1..].len() - rest.len()) + 1
+                    } else {
+                        end + 1
+                    };
+                }
+            }
+            b';' if nesting == 0 => return end + 1,
+            b',' if nesting == 0 && !item => return end + 1,
+            _ => {}
+        }
+        end += 1;
+    }
+    bytes.len()
 }
 
 /// The statements of blanked text: up to `;`, `{` or `}`, whitespace
@@ -895,6 +925,50 @@ fn the_scan_reports_each_pattern_and_skips_what_is_not_product_code() {
     }
 }
 
+/// A `#[cfg(test)]` on a member (a field, a variant, a struct-literal field)
+/// guards that member only: the product code after it is still read.
+#[test]
+fn a_cfg_test_member_hides_only_itself() {
+    let site = "fn site() {\n    if git.workdir() != x {}\n}\n";
+    let reported: &[(&str, String)] = &[
+        (
+            "a struct field",
+            format!(
+                "struct S {{\n    a: u8,\n    #[cfg(all(test, unix))]\n    workdir: PathBuf,\n}}\n{site}"
+            ),
+        ),
+        (
+            "the last field, no comma",
+            format!("struct S {{\n    a: u8,\n    #[cfg(test)]\n    w: Vec<(u8, u8)>\n}}\n{site}"),
+        ),
+        (
+            "enum variants",
+            format!(
+                "enum E {{\n    #[cfg(test)]\n    Fixture {{ a: u8 }},\n    #[cfg(test)]\n    Other(u8),\n    Real,\n}}\n{site}"
+            ),
+        ),
+        (
+            "a struct-literal field",
+            format!(
+                "fn make() -> S {{\n    S {{\n        a: 1,\n        #[cfg(test)]\n        workdir: x,\n        b: 2,\n    }}\n}}\n{site}"
+            ),
+        ),
+        (
+            "a guarded statement",
+            "fn make() {\n    #[cfg(test)]\n    let a = 1;\n    if git.workdir() != x {}\n}\n"
+                .to_owned(),
+        ),
+    ];
+    for (name, source) in reported {
+        let found = scan_of(&[("repository/site.rs", source)]);
+        assert_eq!(found.len(), 1, "{name}: {found:?}");
+        assert_eq!(found[0].pattern, 1, "{name}");
+    }
+    // An item still hides its body, generics and all.
+    let hidden = "#[cfg(test)]\nfn t<A, B>(a: A, b: B) -> (A, B) {\n    if git.workdir() != x {}\n}\n#[cfg(test)]\nimpl<A, B> S<A, B> {\n    fn f(&self) { if git.workdir() != x {} }\n}\n";
+    assert!(scan_of(&[("repository/site.rs", hidden)]).is_empty());
+}
+
 #[test]
 fn the_scan_reports_pattern_four_only_in_context_retirement() {
     let source = "fn site() {\n    let p = git.commondir().join(\"packed-refs\");\n    let q = repo.path().join(\"HEAD\");\n}\n";
@@ -914,20 +988,12 @@ fn the_scan_reports_pattern_four_only_in_context_retirement() {
 /// that compares two paths read from one source, with the reason. A site
 /// that compares a reported path with a stored or another reported one goes
 /// through `path_identity` instead (decision 3).
-const SAME_SOURCE: &[(&str, &str, &str)] = &[
-    (
-        "factory/history.rs",
-        "repository.commondir() != repository.path()",
-        "both paths are read from one libgit2 repository: the check asks whether it is a \
+const SAME_SOURCE: &[(&str, &str, &str)] = &[(
+    "factory/history.rs",
+    "repository.commondir() != repository.path()",
+    "both paths are read from one libgit2 repository: the check asks whether it is a \
          linked worktree, not whether two paths name one directory",
-    ),
-    (
-        "repository/remote/sync.rs",
-        "owned_result_digest(",
-        "a false match: the compared values are a digest of the worktree's file and the \
-         blob's hash; `workdir()` is only an argument",
-    ),
-];
+)];
 
 #[test]
 fn no_path_comparison_is_written_by_hand_outside_the_module() {

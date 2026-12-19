@@ -163,15 +163,14 @@ fn poll_materialized_target(
         let owner = git2::Repository::open(root).map_err(|_| invalid())?;
         let common = owner.commondir().canonicalize().map_err(|_| invalid())?;
         if !linked.is_worktree()
-            || !super::super::path_identity::same(linked.commondir(), owner.commondir())
-                .unwrap_or(false)
+            || !super::super::path_identity::is_at(linked.commondir(), &common).unwrap_or(false)
         {
             return Err(invalid());
         }
         let name = item_id.to_string();
         let registered = owner.find_worktree(&name).map_err(|_| invalid())?;
         if registered.name() != Some(name.as_str())
-            || !super::super::path_identity::same(registered.path(), &expected_path)
+            || !super::super::path_identity::is_at(registered.path(), &expected_path)
                 .unwrap_or(false)
         {
             return Err(invalid());

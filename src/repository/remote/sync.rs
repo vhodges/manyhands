@@ -5346,18 +5346,17 @@ impl RepositoryService {
                     let entry = tree
                         .get_path(relative)
                         .map_err(|_| SynchronizationError::RecoveryRequired)?;
+                    let workdir = repository
+                        .workdir()
+                        .ok_or(SynchronizationError::RecoveryRequired)?;
                     if entry.filemode() != 0o100644
                         || repository
                             .find_blob(entry.id())
                             .map_err(|_| SynchronizationError::RecoveryRequired)?
                             .content()
                             != bytes.bytes()
-                        || owned_result_digest(
-                            repository
-                                .workdir()
-                                .ok_or(SynchronizationError::RecoveryRequired)?,
-                            relative,
-                        )? != *blake3::hash(bytes.bytes()).as_bytes()
+                        || owned_result_digest(workdir, relative)?
+                            != *blake3::hash(bytes.bytes()).as_bytes()
                     {
                         return Err(SynchronizationError::ExternalChange);
                     }
@@ -5431,12 +5430,11 @@ impl RepositoryService {
                     std::str::from_utf8(&token.path)
                         .map_err(|_| SynchronizationError::RecoveryRequired)?,
                 );
-                if owned_result_digest(
-                    repository
-                        .workdir()
-                        .ok_or(SynchronizationError::RecoveryRequired)?,
-                    relative,
-                )? != *blake3::hash(bytes.bytes()).as_bytes()
+                let workdir = repository
+                    .workdir()
+                    .ok_or(SynchronizationError::RecoveryRequired)?;
+                if owned_result_digest(workdir, relative)?
+                    != *blake3::hash(bytes.bytes()).as_bytes()
                 {
                     return Err(SynchronizationError::ExternalChange);
                 }

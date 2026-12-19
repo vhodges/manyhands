@@ -151,7 +151,7 @@ fn owner_root(worktree: &Repository, selected: &Path) -> Result<PathBuf, ReadErr
     let root = working_directory(&common)?;
     let owner = open_exactly(&root).map_err(git_failure)?;
     if owner.is_worktree()
-        || !crate::repository::path_identity::same(owner.commondir(), worktree.commondir())
+        || !crate::repository::path_identity::is_at(owner.commondir(), &common_directory)
             .map_err(inaccessible)?
     {
         return Err(ReadError::new(ResultCode::NotRepository));
