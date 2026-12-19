@@ -65,11 +65,21 @@ Done 2026-12-19, commits `ce655ec7`, `ff6805dc`, `6bd185bf` (implementer on Sonn
 
 Done 2026-12-19, commit `0aeebbdb` (implementer on Sonnet; task review on Sonnet: approved). In `src/desktop/view/settings/repositories/manage.rs` the managed row's path sits in a wrapper with `flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start()` (R-12), the Managing text in `flex_none()`; the element's text stays the full path. New test `desktop::view::settings::repositories::manage_tests::manage_is_reachable_for_a_repository_under_a_long_path` (a 120-character directory name): failed before ("Manage is on screen beside the long path"), passes after; it ends in a real click. Decision 17's runs: `desktop::view::settings` 102, `desktop::view::workspace::settings_sheet` 14, `desktop::view::keyboard_tests::settings` 6; the desktop release lint, clippy and fmt clean. The macOS failures are checked by Task 6's filtered run. Deferred to the final review: the visibility check passes for a sliver of a button; the detail line under the list shows the full path unshrunk.
 
+### Task 6: macOS's single causes
+
+Done 2026-12-19, commits `7131b380` and `ae6150bf` (implementer on Sonnet; task review on Sonnet: two Important findings, fixed in one round; re-review clean).
+
+- E-13: the conflict and resolve-sheet tests send `secondary-enter` (ctrl on Linux, cmd on macOS); they pass on Linux. E-14: the terminal-mode test masks Darwin's `PENDIN` (`libc::PENDIN`) on macOS only; passes on Linux. E-17: the fake SSH agent's socket in a short directory under `/tmp`; `ssh_transport`'s `verify_through_agent` passes on Linux. E-18: `mutation_remote`'s `c4_conflict_read_display_path` left out of its case list off Linux, its constants and function gated with it, still listed and passing on Linux (the review caught a gated helper that an ungated case uses, which would have broken the target off Linux; fixed). E-15: `retirement_quality_unicode_head_is_refused_under_branch_ref_lock` gated off macOS and Windows (`cfg_attr(…, ignore = …)`; case-folding file systems). E-16: not gated after review: `quality_first_file_partial_write_is_partial_without_granting_resume_authority`'s child now keeps its `SIGXFSZ` handler (or `SIG_IGN`) installed after the backend, so a late process-directed signal on macOS cannot kill it; it passes on Linux, and the macOS run will show whether macOS's partial write matches.
+- macOS-only code is unbuilt here (no non-Linux target installed); the macOS filtered run is its check. Carried to Task 9: a stale comment and a dead bound value in `checkout_write_tests.rs`. Deferred to the final review: `display_path`'s byte checks now run only on Linux (a library unit test would cover every platform).
+
 (Each task: base and head commits, what ran by exact name and its result, causes found, test edits beyond E-1 to E-28 with their kind (decision 16), filtered runs with their filters, clause counts and results.)
 
 ## Gate list (K-15)
 
-None yet.
+| Test | Platforms gated off | Reason | Task |
+| --- | --- | --- | --- |
+| `repository::context_retirement::instance::tests::retirement_quality_unicode_head_is_refused_under_branch_ref_lock` | macOS, Windows | the test writes `refs/heads/manyhand\u{017f}/…`, which a case-folding file system folds onto `manyhands` | 6 (E-15) |
+| `mutation_remote` `c4_conflict_read_display_path` | all but Linux | its subject, display paths of bytes macOS (non-UTF-8) and Windows (a control byte, a backslash) refuse as file names, exists only on Linux | 6 (E-18) |
 
 ## Rulings in execution
 
