@@ -12460,29 +12460,21 @@ fn branch_checked_out_in_another_worktree(
             // Representation equivalence cannot make an untrusted root alias
             // ours. Check the registered spelling too before exempting it from
             // the other-worktree guard; later context validation stays intact.
-            for ancestor in path.ancestors() {
-                let metadata = std::fs::symlink_metadata(ancestor).map_err(|error| {
-                    RepositoryError::new(
-                        operation,
-                        Some(root.to_owned()),
-                        RepositoryErrorKind::MismatchedAuthoringContext,
-                        error,
-                    )
-                })?;
-                let redirected = metadata.file_type().is_symlink();
-                #[cfg(windows)]
-                let redirected = {
-                    use std::os::windows::fs::MetadataExt;
-                    redirected || metadata.file_attributes() & 0x400 != 0
-                };
-                if redirected || !metadata.is_dir() {
-                    return Err(RepositoryError::new(
-                        operation,
-                        Some(root.to_owned()),
-                        RepositoryErrorKind::MismatchedAuthoringContext,
-                        "the registered authoring worktree path must contain only real directories",
-                    ));
-                }
+            let plain = path_identity::plain_spelling(path).map_err(|error| {
+                RepositoryError::new(
+                    operation,
+                    Some(root.to_owned()),
+                    RepositoryErrorKind::MismatchedAuthoringContext,
+                    error,
+                )
+            })?;
+            if !plain {
+                return Err(RepositoryError::new(
+                    operation,
+                    Some(root.to_owned()),
+                    RepositoryErrorKind::MismatchedAuthoringContext,
+                    "the registered authoring worktree path must contain only real directories",
+                ));
             }
             continue;
         }

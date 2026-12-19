@@ -34,19 +34,32 @@ pub(crate) fn same(a: &Path, b: &Path) -> io::Result<bool> {
 }
 
 /// Whether the path Git recorded for a worktree (`Worktree::path()`, text
-/// Git wrote, not a resolved path) names the stored canonical path `stored`.
-/// False when any ancestor of the recorded spelling is a link or reparse
-/// point: a representation that merely resolves to ours cannot make an
-/// untrusted alias ours. An error when the recorded path or an ancestor
-/// cannot be read.
+/// Git wrote, not a resolved path) names the stored canonical path `stored`
+/// and is a plain spelling of it (`plain_spelling`): a representation that
+/// merely resolves to ours cannot make an untrusted alias ours. An error when
+/// the recorded path cannot be resolved or an ancestor cannot be read. Only a
+/// recorded path that names `stored` is walked.
 pub(crate) fn registered_at(recorded: &Path, stored: &Path) -> io::Result<bool> {
-    for ancestor in recorded.ancestors() {
+    if !is_at(recorded, stored)? {
+        return Ok(false);
+    }
+    plain_spelling(recorded)
+}
+
+/// Whether every component of `path`, as spelled, is a real directory: false
+/// when it or any ancestor is a symbolic link or (on Windows) a reparse
+/// point, or is not a directory. A trailing `.` or separator is dropped
+/// before the walk, so it cannot hide a link in the last component. An error
+/// when a component cannot be read.
+pub(crate) fn plain_spelling(path: &Path) -> io::Result<bool> {
+    let spelled: PathBuf = path.components().collect();
+    for ancestor in spelled.ancestors() {
         let metadata = fs::symlink_metadata(ancestor)?;
         if redirected(&metadata) || !metadata.is_dir() {
             return Ok(false);
         }
     }
-    is_at(recorded, stored)
+    Ok(true)
 }
 
 fn redirected(metadata: &fs::Metadata) -> bool {

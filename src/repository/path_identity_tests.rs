@@ -133,6 +133,15 @@ fn registered_at_refuses_a_recorded_path_with_a_link_among_its_ancestors() {
         assert!(!registered_at(&alias.join("worktree"), &stored).unwrap());
         // The same, with the link as the recorded path itself.
         assert!(!registered_at(&alias, &parent).unwrap());
+        // A trailing `.` or separator does not hide the link in the last
+        // component.
+        assert!(!registered_at(&alias.join("."), &parent).unwrap());
+        let mut trailing = alias.clone().into_os_string();
+        trailing.push(std::path::MAIN_SEPARATOR_STR);
+        assert!(!registered_at(Path::new(&trailing), &parent).unwrap());
+        assert!(!plain_spelling(&alias.join(".")).unwrap());
+        assert!(plain_spelling(&parent.join(".")).unwrap());
+        assert!(plain_spelling(&parent.join("worktree").join(".")).unwrap());
     }
     if let Some(tail) = link(&stored, &parent.join("tail")) {
         assert!(!registered_at(&tail, &stored).unwrap());
@@ -191,9 +200,9 @@ mod windows {
         if written == 0 || written as usize > buffer.len() {
             return None;
         }
-        Some(PathBuf::from(std::ffi::OsString::from_wide(
-            &buffer[..written as usize],
-        )))
+        let short = PathBuf::from(std::ffi::OsString::from_wide(&buffer[..written as usize]));
+        // Without a short name the call succeeds and returns the long path.
+        (short != path).then_some(short)
     }
 
     #[test]
@@ -238,13 +247,15 @@ mod macos {
     fn the_var_spelling_of_the_temporary_directory_names_its_private_var_form() {
         let spelled = std::env::temp_dir();
         let resolved = canonical(&spelled).unwrap();
-        assert!(resolved.starts_with("/private/var") || resolved.starts_with("/private/tmp"));
         assert!(same(&spelled, &resolved).unwrap());
         assert!(is_at(&spelled, &resolved).unwrap());
+        if spelled == resolved {
+            eprintln!("skipped: the temporary directory is already canonical");
+            return;
+        }
         // The stored side is not resolved: the unresolved spelling is not
         // where the resolved path is stored.
-        if spelled != resolved {
-            assert!(!is_at(&resolved, &spelled).unwrap());
-        }
+        assert!(resolved.starts_with("/private"));
+        assert!(!is_at(&resolved, &spelled).unwrap());
     }
 }
