@@ -141,7 +141,6 @@ fn file<'a>(path: &'a str, bytes: &'a [u8]) -> File<'a> {
 }
 
 /// A regular file at a path given as its raw bytes.
-#[cfg(target_os = "linux")]
 fn raw_file(path: &'static [u8], bytes: &'static [u8]) -> File<'static> {
     File {
         path,
