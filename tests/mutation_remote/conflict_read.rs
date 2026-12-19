@@ -91,6 +91,11 @@ pub(crate) const CASES: &[ssh_harness::Case] = &[
         "c4_conflict_read_hostile_path",
         c4_conflict_read_hostile_path,
     ),
+    // Left out off Linux (R-6: the harness has no ignored cases): only Linux
+    // names a file with every one of the bytes it reads back. macOS refuses
+    // the byte that is no UTF-8, and Windows the control byte and the
+    // backslash, so the case would save no privacy probes there.
+    #[cfg(target_os = "linux")]
     (
         "c4_conflict_read_display_path",
         c4_conflict_read_display_path,
@@ -115,7 +120,9 @@ const EXECUTABLE: u32 = 0o100755;
 const HOSTILE_PATH: &[u8] = b"hostile-\x1b[31mred\nline.txt";
 /// R-11's four kinds of byte: a control byte, a backslash, a non-ASCII
 /// UTF-8 character and a byte that is no UTF-8.
+#[cfg(target_os = "linux")]
 const DISPLAY_PATH: &[u8] = b"display-\x01-\\-\xc3\xa9-\xff.txt";
+#[cfg(target_os = "linux")]
 const DISPLAYED: &str = "display-\\x01-\\\\-\\xc3\\xa9-\\xff.txt";
 
 /// One file of a commit.
@@ -134,6 +141,7 @@ fn file<'a>(path: &'a str, bytes: &'a [u8]) -> File<'a> {
 }
 
 /// A regular file at a path given as its raw bytes.
+#[cfg(target_os = "linux")]
 fn raw_file(path: &'static [u8], bytes: &'static [u8]) -> File<'static> {
     File {
         path,
@@ -1370,6 +1378,7 @@ fn c4_conflict_read_hostile_path() -> Result<(), FixtureError> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn c4_conflict_read_display_path() -> Result<(), FixtureError> {
     // R-11, byte for byte.
     assert_eq!(repository::conflict_display_path(DISPLAY_PATH), DISPLAYED);
@@ -1378,12 +1387,7 @@ fn c4_conflict_read_display_path() -> Result<(), FixtureError> {
         " printable~ASCII/kept.md"
     );
     assert_eq!(repository::conflict_display_path(b"\x7f\x1f"), "\\x7f\\x1f");
-    // The same in a read. Only Linux names a file with every one of these
-    // bytes: macOS refuses the byte that is no UTF-8, and Windows the
-    // control byte and the backslash.
-    if !cfg!(target_os = "linux") {
-        return Ok(());
-    }
+    // The same in a read.
     let w = world()?;
     diverge(
         &w,

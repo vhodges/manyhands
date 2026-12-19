@@ -99,6 +99,16 @@ fn first_write_child() {
     assert_eq!(result.outcome(), Outcome::Partial);
 }
 
+// Linux only: the case needs the write that crosses `RLIMIT_FSIZE` to be cut at
+// the limit (the first file keeps `size` bytes) and `SIGXFSZ` to reach the
+// writing thread before the child restores the handler. BSD kernels, Darwin's
+// among them, refuse the whole crossing write and send the signal to the
+// process, whichever of its threads takes it, so the child can end by the
+// signal's default action.
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "RLIMIT_FSIZE cuts a write at the limit, and SIGXFSZ reaches the writer, only on Linux"
+)]
 #[test]
 fn quality_first_file_partial_write_is_partial_without_granting_resume_authority() {
     for kind in [AuthoringKind::Document, AuthoringKind::Ticket] {

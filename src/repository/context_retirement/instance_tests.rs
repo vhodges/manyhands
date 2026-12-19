@@ -533,6 +533,14 @@ fn retirement_b2_a_common_directory_other_than_root_dot_git_is_refused() {
     );
 }
 
+// The ref `refs/heads/manyhand\u{017f}/...` is a different name from
+// `manyhands/...` only where the file system keeps case apart. The default
+// file systems of macOS (APFS) and Windows (NTFS) are case-insensitive and
+// fold U+017F onto `s`, so the two refs would be one file.
+#[cfg_attr(
+    any(target_os = "macos", windows),
+    ignore = "a case-insensitive file system folds manyhand\u{017f} onto manyhands"
+)]
 #[test]
 fn retirement_quality_unicode_head_is_refused_under_branch_ref_lock() {
     // Private predicate/primitive control, not a public reentry capability.
