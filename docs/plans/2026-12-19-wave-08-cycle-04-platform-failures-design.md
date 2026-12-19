@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-bj81s (`01MA4X8FVDZ4VH3KHZMAE4Q3Q6`). Cycle document: [Cycle 04](../Cycles/wave-08-cycle-04-platform-failures.md). Plan: [Cycle 04 implementation plan](2026-12-19-wave-08-cycle-04-platform-failures-implementation.md).
 
-Status: **draft**, revision 4, 2026-12-19. Revision 1 had two independent reviews, revision 2 a scoped re-review with an adversarial brief, and revision 3 a second scoped re-review (the Cycle document's Review Record); revision 4's edits have not been independently reviewed, and Part B2's code goes through a design checkpoint with a fresh reviewer before it is written (plan Task 2). Nothing in it is approved.
+Status: **approved**, 2026-12-19 (decision 18): revision 4 (Cycle document `45a771d8`, design `f3064fed`, plan `6a480ef3`), with the approval's edits in revision 5. Revision 1 had two independent reviews, revisions 2 and 3 scoped re-reviews; revision 4's edits have not been independently reviewed, and retirement's change goes through a design checkpoint with a fresh reviewer before it is written (design Part B2). Execution: subagent-driven (decision 18). Implementation: authorized, 2026-12-19.
 
 ## Intent And Approval Boundary
 
