@@ -193,12 +193,13 @@ jobs:
           components: clippy, rustfmt
 
       - name: Check the toolchain
+        id: toolchain
         shell: bash
         run: sh scripts/check-toolchain.sh
 
       # The version Devenv pins (AGENTS.md, .config/nextest.toml).
       - name: Install nextest
-        if: ${{ !cancelled() && inputs.suite == 'regression' }}
+        if: ${{ !cancelled() && inputs.suite == 'regression' && steps.toolchain.outcome == 'success' }}
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.143
@@ -209,20 +210,20 @@ jobs:
       # The CI suite. Each step reports on its own, so one failure does not
       # hide the next.
       - name: Format
-        if: ${{ !cancelled() && inputs.suite == 'ci' && matrix.target == 'x86_64-unknown-linux-gnu' }}
+        if: ${{ !cancelled() && inputs.suite == 'ci' && matrix.target == 'x86_64-unknown-linux-gnu' && steps.toolchain.outcome == 'success' }}
         run: cargo fmt --check
 
       - name: Check the CLI has no GPUI dependency
-        if: ${{ !cancelled() && inputs.suite == 'ci' }}
+        if: ${{ !cancelled() && inputs.suite == 'ci' && steps.toolchain.outcome == 'success' }}
         shell: bash
         run: sh scripts/check-cli-no-gpui.sh
 
       - name: Lint
-        if: ${{ !cancelled() && inputs.suite == 'ci' }}
+        if: ${{ !cancelled() && inputs.suite == 'ci' && steps.toolchain.outcome == 'success' }}
         run: cargo clippy --all-targets --all-features --locked --target ${{ matrix.target }} -- -D warnings
 
       - name: End-to-end journeys
-        if: ${{ !cancelled() && inputs.suite == 'ci' }}
+        if: ${{ !cancelled() && inputs.suite == 'ci' && steps.toolchain.outcome == 'success' }}
         run: cargo test --locked --target ${{ matrix.target }} --test e2e
 
       # The regression suite: every target, the desktop's tests included,
@@ -230,7 +231,7 @@ jobs:
       # PowerShell on every platform: on Windows, Git's bash puts its MSYS
       # Perl first, which cannot configure the vendored OpenSSL build.
       - name: Every test target
-        if: ${{ !cancelled() && inputs.suite == 'regression' }}
+        if: ${{ !cancelled() && inputs.suite == 'regression' && steps.toolchain.outcome == 'success' }}
         shell: pwsh
         env:
           TARGET: ${{ matrix.target }}
@@ -245,11 +246,11 @@ jobs:
 
       # nextest does not run doctests.
       - name: Doctests
-        if: ${{ !cancelled() && inputs.suite == 'regression' && matrix.first && inputs.filter == '' }}
+        if: ${{ !cancelled() && inputs.suite == 'regression' && matrix.first && inputs.filter == '' && steps.toolchain.outcome == 'success' }}
         run: cargo test --doc --all-features --locked --target ${{ matrix.target }}
 
       - name: Upload the test report
-        if: ${{ !cancelled() && inputs.suite == 'regression' }}
+        if: ${{ !cancelled() && inputs.suite == 'regression' && steps.toolchain.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: junit-${{ matrix.report }}
@@ -261,5 +262,5 @@ jobs:
       # `--all-features`: test-support items that leak into release code
       # compile there and fail only here.
       - name: Lint the desktop release build
-        if: ${{ !cancelled() && matrix.first && inputs.filter == '' }}
+        if: ${{ !cancelled() && matrix.first && inputs.filter == '' && steps.toolchain.outcome == 'success' }}
         run: cargo clippy --locked --target ${{ matrix.target }} --features desktop --bin manyhands -- -D warnings
