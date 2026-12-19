@@ -81,6 +81,16 @@ Done 2026-12-19, commits `5d0824bb`, `6b4e1ca3`, `de2d0b5b` (implementer on Sonn
 - Part G / R-7: `.config/nextest.toml`'s Windows-only override (`platform = 'cfg(windows)'`) for the six entry-limit tests, `slow-timeout = { period = "300s", terminate-after = 4 }`; `nextest show-config test-groups` and `nextest list` succeed, and its filter selects exactly six tests.
 - Decision 19: `mutation/observe.rs`'s `is_committed` compares through `disk_holds_blob`; new test (the clone's own configuration sets `core.autocrlf=true`, so CI runs it) failed before and passes after. `--lib repository::mutation` 227, `--lib repository::integration` 5.
 
+### Task 8: GitHub's Linux runners
+
+Done 2026-12-19, commit `f96e56b9` (implementer on Sonnet; task review on Opus: approved).
+
+- vh-pb7rv, `factory::stage_tests::launch_hands_bubblewrap_its_descriptors`: reproduced with a parent holding descriptors 142 and 145 (and dash as `/bin/sh` giving 10 and 11); cause in the product: `launch` (`src/factory/process.rs`, `src/factory/stage.rs`) now closes inherited descriptors above 2 for the harness and the sign-in, before `ip` and bubblewrap (`close_range`, falling back to closing what `/proc/self/fd` lists on `ENOSYS`); `prepare` and `pack` untouched (vh-vcc7m). The test now holds its own descriptors, so it reproduces anywhere. For the owner at review: the new `unsafe` calls, and the sign-in included beside the hands sandbox.
+- vh-pb7rv, `factory::host_tests::the_design_checkpoint`: F-15 3 assumed bubblewrap 0.12's wording (0.9 follows the link and says something else); F-15 6 asserted pasta's version-specific closing and now asserts the property the product relies on. Neither reproduces locally (Ubuntu's tools); the Linux filtered run is their check. No sandbox or resolver policy changed.
+- vh-ve2se, `desktop::view::lifecycle::confirm_tests::enter_confirms_esc_cancels_and_focus_returns`: reproduced (it failed every run under modest load); a successful close removes the lifecycle action, so focus after the close could never be asserted: the test waits for the close's end and asserts the dialog is gone; the cancel paths still assert focus returning.
+- `desktop::view::item::edit_tests::done`'s three: two reproduced; the pill was read before the re-read that follows release-on-leave; after it, the settled state is "Viewing the shared copy" (release-on-leave removes an unused context by design, as `edit_release_tests.rs`'s `done_after_an_unused_edit_releases_the_context` pins); the tests wait for the re-read and assert that.
+- Green locally: the six by exact name and in loaded loops; `edit_tests::done::` 31, `confirm_tests` 9, `factory::{stage_tests, host_tests, sandbox_tests}`; scan, fmt, clippy and the desktop release lint. Carried to Task 9: the descriptor test records its own two descriptors' numbers and asserts neither is listed; two comments. Deferred to the final review: the confirm test's last step asserts no focus; only `ENOSYS` falls back. Follow-up for the record: the RFC's Known Limit on inherited descriptors (`docs/RFC/implementation-queues.md`) and vh-vcc7m's premise are now partly outdated.
+
 (Each task: base and head commits, what ran by exact name and its result, causes found, test edits beyond E-1 to E-28 with their kind (decision 16), filtered runs with their filters, clause counts and results.)
 
 ## Gate list (K-15)
