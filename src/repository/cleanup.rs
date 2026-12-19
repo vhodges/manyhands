@@ -1,7 +1,7 @@
 #![allow(dead_code)] // Composed by the later promotion runner and Cycle 10.
 use super::{
     AuthoringKind, OperationId, RemoteRefPlan, RepositoryError, RepositoryLease,
-    RepositoryOperation, authoring_kind_segment, item_context, pull_request_links,
+    RepositoryOperation, authoring_kind_segment, item_context, path_identity, pull_request_links,
     remote::{state, sync},
     repository_lease, validate_context_worktree_identity,
 };
@@ -259,9 +259,9 @@ impl ContextCleanup {
         };
         let expected_admin = self.registration(id);
         if !linked.is_worktree()
-            || linked.path().canonicalize().ok() != expected_admin.canonicalize().ok()
-            || linked.commondir().canonicalize().ok()
-                != self.repository.commondir().canonicalize().ok()
+            || !path_identity::same(linked.path(), &expected_admin).unwrap_or(false)
+            || !path_identity::same(linked.commondir(), self.repository.commondir())
+                .unwrap_or(false)
         {
             return Err(Finding::Mismatch);
         }

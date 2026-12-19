@@ -682,7 +682,7 @@ pub(in super::super) fn materialized_target(
             let registered = repository
                 .find_worktree(&item_id.to_string())
                 .map_err(|_| SynchronizationError::TargetNotMaterialized)?;
-            if registered.path().canonicalize().ok() != context.worktree.canonicalize().ok() {
+            if !path_identity::is_at(registered.path(), &context.worktree).unwrap_or(false) {
                 return Err(SynchronizationError::TargetNotMaterialized);
             }
             (context.worktree, context.branch)

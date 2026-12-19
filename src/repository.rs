@@ -87,6 +87,7 @@ mod native_resolution;
 #[cfg(windows)]
 #[path = "repository/native_resolution/windows.rs"]
 mod native_resolution;
+pub(crate) mod path_identity;
 mod promotion;
 pub(crate) use promotion::run::transient_code;
 mod publication;

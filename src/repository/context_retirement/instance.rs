@@ -10,7 +10,7 @@ use crate::{
     repository::{
         OperationId, RemoteReservation, RepositoryError, RepositoryService, authoring_kind_segment,
         cleanup::{ContextCleanup, Precheck, WorktreeRelease},
-        item_context,
+        item_context, path_identity,
         remote::state,
     },
     results::ResultCode,
@@ -320,13 +320,12 @@ pub(super) fn identity(
         crate::repository::RepositoryOperation::RetireContext,
     )?;
     let linked = git2::Repository::open(&context.worktree).map_err(|_| recovery_required())?;
-    if linked.path().canonicalize().ok()
-        != Some(
-            admin(git, &request.item_id)
-                .canonicalize()
-                .map_err(|_| recovery_required())?,
-        )
-        || linked.commondir().canonicalize().ok() != git.commondir().canonicalize().ok()
+    // Task 2 of the path-identity work converts `admin` and the first pair
+    // to `is_at`; both sides are still libgit2's here.
+    let admin = admin(git, &request.item_id);
+    if !path_identity::same(linked.path(), &admin).map_err(|_| recovery_required())?
+        || !path_identity::same(linked.commondir(), git.commondir())
+            .map_err(|_| recovery_required())?
     {
         return Err(recovery_required());
     }
