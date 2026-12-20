@@ -115,6 +115,13 @@ pub(super) fn identity() -> Result<(), FixtureError> {
         assert_eq!(commands, w.server.commands());
         w.privacy()?;
     }
+    Ok(())
+}
+
+/// The request-shape half of `identity`, a case of its own: each of its
+/// worlds costs about six times as much on Windows as on Linux, and the two
+/// halves in one case ran past the harness's 100 s watchdog there.
+pub(super) fn identity_request() -> Result<(), FixtureError> {
     for case in [
         "foreign_owner",
         "duplicate_owner",

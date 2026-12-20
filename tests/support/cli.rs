@@ -641,7 +641,7 @@ pub fn text_golden_scrubbed(
 ) {
     let mut text = run_text(run);
     for (value, label) in replaced {
-        text = text.replace(value, label);
+        text = replace_path_prefix(&text, value, label);
     }
     assert_cli_text_golden(name, &scrub_text(&text, joining, word), &[]);
 }

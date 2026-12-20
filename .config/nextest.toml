@@ -87,8 +87,10 @@ retries = 2
 # The entry-limit tests on Windows (Wave 08 Cycle 04 design Part G, R-7): each
 # creates 100,001 entries against MAX_MANAGED_DIRECTORY_ENTRIES, and hit the
 # 600 s limit (120 s, five periods) in the Windows run where they take 17 to
-# 46 s on the other platforms; the sixth passed in 421 s. They get 20 minutes
-# (300 s, four periods) there and keep the profile's limit elsewhere.
+# 46 s on the other platforms; the sixth passed in 421 s. Four of them then
+# exceeded 20 minutes in Build run 50533086071 (owner decision 21,
+# 2026-12-19). They get 60 minutes (300 s, twelve periods) there and keep the
+# profile's limit elsewhere.
 [[profile.regression.overrides]]
 platform = 'cfg(windows)'
 filter = """
@@ -101,4 +103,4 @@ filter = """
     | test(=context_rejects_comment_directories_exceeding_the_traversal_entry_limit_without_mutation))
   | binary_id(manyhands::read_items) & test(=a_refresh_that_stops_at_its_entry_limit_leaves_the_lists_incomplete)
 """
-slow-timeout = { period = "300s", terminate-after = 4 }
+slow-timeout = { period = "300s", terminate-after = 12 }
