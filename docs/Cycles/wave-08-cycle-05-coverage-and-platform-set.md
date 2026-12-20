@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-srrac (`01MA4X8HMBPVQQSWEZYA0XSBMM`), branch `manyhands/ticket/01MA4X8HMBPVQQSWEZYA0XSBMM`. Wave: [Wave 08](../Waves/wave-08-fast-feedback.md). Design: [Cycle 05 design](../plans/2026-12-20-wave-08-cycle-05-coverage-and-platform-set-design.md). Plan: [Cycle 05 implementation plan](../plans/2026-12-20-wave-08-cycle-05-coverage-and-platform-set-implementation.md). Predecessor: Cycle 04, vh-bj81s (closed 2026-12-20, merged at `f82cbe57`). Successor: Cycle 06, vh-smwk9 (Windows and macOS speed), which measures with this Cycle's smaller set.
 
-Status: **draft**, revision 2, 2026-12-20. Revision 1 had two independent reviews (Review Record); revision 2's edits have not been reviewed yet. Nothing of the Cycle has been run.
+Status: **draft**, revision 3, 2026-12-20. Revision 1 had two independent reviews and revision 2 a scoped re-review (Review Record); revision 3's edits have not been reviewed. Nothing of the Cycle has been run.
 
 ## Purpose And Authority
 
@@ -75,11 +75,11 @@ K-2. **The command and the baseline** (design Parts B and C). AGENTS.md document
 
 The numbers are in the execution ledger and the review-ready comment.
 
-K-3. **The per-module measurement** (decision 2; design Part C). The same run files each test's coverage, together with the processes the test starts, under its group (design Conventions), and a report gives each group's covered product lines. The tooling is committed under `scripts/coverage/`, so the measurement can be repeated, and its pure logic has unit tests.
+K-3. **The per-module measurement** (decision 2; design Part C). The same run files each test's coverage, together with the processes the test starts, under its group (design Conventions), and a report gives each candidate group's covered product lines, and each binary's small groups' together. The tooling is committed under `scripts/coverage/`, so the measurement can be repeated, and its pure logic has unit tests.
 
 K-4. **The smaller set** (decisions 2 to 4; design Parts D and E). It is a list of excluded groups, chosen by the selection rule from each group's Windows and macOS seconds in run 50615081947 and its covered lines, and then reviewed by hand. The list never excludes a group that:
 - holds a test that runs only on Windows or macOS;
-- holds a test that failed, was stopped, or left no profile under coverage;
+- holds a test that failed or was stopped under coverage, or left no profile;
 - holds the last kept failing test of a Cycle 04 cause;
 - is the only kept coverage of a line in a platform file.
 
@@ -153,7 +153,7 @@ K-10. **The end state:**
 6. **The nightly's timeout in this Cycle** (2026-12-20): set from the slow runners, about 240 minutes, under the 345 cap. Build's matrix timeouts stay with Cycle 06, and the red night of 2026-12-20 gets no follow-on ticket. Rejected: leaving it to Cycle 06; a separate ticket.
 7. **The planning documents are managed documents** (standing owner preference, 2026-11-25), and the owner said to write them on 2026-12-20.
 
-Decision 8 will record the owner's acceptance of the trade, or the changes asked (plan Task 9).
+Decision 8 will record the owner's acceptance of the trade, or the changes asked (plan Task 9), in a save of this document after its approval.
 
 ## Known Limits
 
@@ -169,6 +169,7 @@ Decision 8 will record the owner's acceptance of the trade, or the changes asked
 
 ## Open Questions
 
+- **What makes a file a platform file** (decision 3's "files with platform gates"). The documents count a file whose product code is gated, or that a platform `cfg` declaration brings in, and not one whose gates are only in its inline tests (design R-20). Three product files have gates only in their tests (design F-17); one of them, `discovery.rs`, holds the entry-limit code behind 3,328 seconds of Windows and macOS time. Recommended: product code only.
 - The execution method is settled at approval. Cycle 04 was subagent-driven, with this session as controller.
 
 ## Notes For Other Records
@@ -191,9 +192,10 @@ Decision 8 will record the owner's acceptance of the trade, or the changes asked
 | Planning | Which runs use the set | decision | Windows and macOS by default, with a whole-suite input (decision 4) | the owner's answer in chat |
 | Planning | GitHub's runners vary 1.0 to 1.8 times | decision | A normalized budget with a raw ceiling (decision 5) | design F-8 |
 | Planning | The nightly of 2026-12-20 was cut off | decision | Its timeout in this Cycle (decision 6) | run 50615983719 (design F-9) |
-| Planning | Most of Cycle 04's Windows failures came from shared code | settled | The set drops repetition within modules, never a module's only coverage of a platform file (K-4) | design F-10 |
+| Planning | Most of Cycle 04's Windows failures came from shared code | settled | The set drops groups whose coverage other kept groups repeat, never the only kept coverage of a platform file's line (K-4) | design F-10 |
 | Review round 1, source and feasibility, at revision 1 | 0 Blocking, 4 Important, 15 Minor | settled | Summarized after the table | design F-3, F-5, F-7, F-10; the reviewer's counts from the reference JUnit |
 | Review round 1, contract and consistency, at revision 1 | 0 Blocking, 11 Important, 12 Minor | settled | Summarized after the table | Departure 4, K-2 and K-4 to K-6, decision 6's wording, L-7 to L-9, the plan's Tasks 0 to 11 |
+| Review round 2, scoped re-review, at revision 2 | 0 Blocking, 5 Important, 15 Minor | settled, except the open question on platform files | Summarized after the table | design Parts B to D, F-16, F-17, R-13, R-20; the plan's Tasks 1 to 11 |
 
 Round 1's resolutions, source and feasibility (Important findings):
 - Groups as first defined gave 1,913 groups, not 692. They are now modules, SSH case names by three words and other short names by two, with tests of 300 seconds or more alone and groups under 30 seconds never candidates: 2,343 groups, 681 candidates.
@@ -216,3 +218,12 @@ Round 1's resolutions, contract and consistency (Important findings):
 - The vh-smwk9 note is widened.
 
 Its Minor findings were fixed in place.
+
+Round 2's resolutions (Important findings):
+- A module's or key's clause left its solo tests in, so it now leaves them out.
+- The review's restorations reach `check` through `restored.json`.
+- The measurement runs in its own systemd unit, since systemd-oomd kills by cgroup and `setsid` stays in the terminal's.
+- The cause table's unit test reads a fixture, not the downloads.
+- `check` writes one output per list.
+
+Its Minor findings were fixed in place: the check's restoration fallback and ties; `report --inputs`; a stale JUnit file; the revert rule; the product-code scan; the trial's groups, now candidates; the group example; this document's wording; the stop's task; decision 8's save; checks that can fail; the self-review rows. One, M-6, became the open question on platform files.
