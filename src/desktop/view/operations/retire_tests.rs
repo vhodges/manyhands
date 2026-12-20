@@ -13,6 +13,8 @@ use manyhands::{
     results::ResultCode as Code,
 };
 
+#[cfg(unix)]
+use crate::desktop::test_support::drafts::{FolderMode, superuser};
 use crate::desktop::{
     model::{
         activity::rows::RowKey,
@@ -30,7 +32,6 @@ use crate::desktop::{
         requests::{DesktopRequest, Intent, Lane},
     },
     test_support::{
-        drafts::{FolderMode, superuser},
         fixtures::Fixture,
         retire::{answer, original_request, pending_row},
     },

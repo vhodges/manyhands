@@ -30,7 +30,8 @@ pub(crate) mod needs_attention;
 pub(crate) mod new_folder;
 pub(crate) mod operations;
 pub(crate) mod passphrase;
-#[cfg(all(test, feature = "desktop-test-support"))]
+// Its unkept-text step needs a read-only drafts folder, a Unix mode.
+#[cfg(all(test, feature = "desktop-test-support", unix))]
 mod polling_privacy_tests;
 #[cfg(all(test, feature = "desktop-test-support"))]
 mod polling_window;

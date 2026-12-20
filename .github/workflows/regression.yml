@@ -1,0 +1,107 @@
+name: Regression
+
+# The regression suite: every test target, nightly on main. A red night
+# becomes a follow-on ticket (AGENTS.md, "CI"). It can be dispatched on any
+# branch (`gh workflow run regression.yml --ref <branch>`), since this file
+# is on the default branch; Build's `regression` suite runs the same
+# commands on every platform.
+on:
+  schedule:
+    # Off the hour: GitHub delays scheduled runs most at the top of the hour.
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: regression-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  regression:
+    name: Regression suite (Linux x86_64)
+    runs-on: ubuntu-24.04
+    # About 1.5 times a measured run (108.7 min, 2026-12-18).
+    timeout-minutes: 165
+    env:
+      MANYHANDS_REQUIRE_SANDBOX: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            git \
+            openssl \
+            libasound2-dev \
+            libfontconfig-dev \
+            libglib2.0-dev \
+            libgtk-3-dev \
+            libssl-dev \
+            libvulkan-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libxkbcommon-x11-dev \
+            pkg-config \
+            bubblewrap \
+            passt \
+            iproute2
+
+      - name: Allow unprivileged user namespaces
+        run: |
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: Read the pinned tools
+        id: tools
+        run: python3 -B scripts/release/workflow.py tools
+
+      - name: Install the pinned Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.tools.outputs.rust }}
+          components: clippy
+
+      - name: Check the toolchain
+        run: sh scripts/check-toolchain.sh
+
+      # The version Devenv pins (AGENTS.md, .config/nextest.toml).
+      - name: Install nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.143
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: regression-${{ steps.tools.outputs.rust }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+
+      - name: Every test target
+        run: cargo nextest run --profile regression --all-features --locked --no-fail-fast
+
+      # nextest does not run doctests.
+      - name: Doctests
+        if: ${{ !cancelled() }}
+        run: cargo test --doc --all-features --locked
+
+      - name: Upload the test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-x86_64-unknown-linux-gnu
+          path: target/nextest/regression/junit.xml
+          # A rerun of the job uploads it again.
+          overwrite: true
+
+      # Not `--all-features`: test-support items that leak into release
+      # code compile there and fail only here.
+      - name: Lint the desktop release build
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --features desktop --bin manyhands -- -D warnings
