@@ -32,6 +32,7 @@ function it is given.
 
 import math
 import re
+from decimal import ROUND_DOWN, Decimal
 
 import causes
 import group
@@ -161,6 +162,60 @@ def analyse_causes(table, present, solo, owner):
 
 
 # ---------------------------------------------------------------------------
+# Groups that lose profiles (F-6): the review by hand's list
+
+
+def load_sites(data):
+    """The committed list of known sites where a group's coverage is
+    under-measured (`under-measured.json`):
+    `{"sites": [{"site", "why", "binary"?, "modules"?: [...],
+    "test_pattern"?: "<regex>"}]}`. A site matches a group when the binary
+    is the one named (if any) and one of the group's tests is in a listed
+    module (a name that starts with `<module>::`) or matches the pattern.
+    Returns the sites with their patterns compiled."""
+    if not isinstance(data, dict) or set(data) != {"sites"} or not isinstance(data["sites"], list):
+        raise SelectionError('the list of under-measured sites must be {"sites": [...]}')
+    found = []
+    for number, site in enumerate(data["sites"]):
+        where = f"under-measured site {number}"
+        if not isinstance(site, dict) or not {"site", "why"} <= set(site) <= {
+            "site", "why", "binary", "modules", "test_pattern"
+        }:
+            raise SelectionError(f"{where} must hold site and why, and binary, modules or test_pattern")
+        for field in ("site", "why", "binary", "test_pattern"):
+            if field in site and (not isinstance(site[field], str) or not site[field].strip()):
+                raise SelectionError(f"{where}: {field} must be a non-empty string")
+        modules = site.get("modules")
+        if modules is not None and (
+            not isinstance(modules, list) or not modules or not all(isinstance(m, str) and m for m in modules)
+        ):
+            raise SelectionError(f"{where}: modules must be a non-empty list of names")
+        if modules is None and "test_pattern" not in site:
+            raise SelectionError(f"{where} names neither modules nor a test_pattern")
+        try:
+            pattern = re.compile(site["test_pattern"]) if "test_pattern" in site else None
+        except re.error as error:
+            raise SelectionError(f"{where}: test_pattern: {error}") from None
+        found.append({**site, "modules": modules or [], "pattern": pattern})
+    return found
+
+
+def sites_of(entry, sites):
+    """`[{"site", "why", "example"}]` of the sites that the group holds."""
+    found = []
+    for site in sites:
+        if "binary" in site and site["binary"] != entry["binary"]:
+            continue
+        for name in entry["tests"]:
+            if any(name.startswith(module + "::") for module in site["modules"]) or (
+                site["pattern"] is not None and site["pattern"].search(name)
+            ):
+                found.append({"site": site["site"], "why": site["why"], "example": name})
+                break
+    return found
+
+
+# ---------------------------------------------------------------------------
 # The greedy selection
 
 
@@ -229,12 +284,12 @@ class _Engine:
 
 
 def _percent(part, whole):
-    return round(100.0 * part / whole, 3) if whole else 0.0
+    return percent_down(part, whole) if whole else 0.0
 
 
 def select(
     groups_doc, summary, seconds, linux_names, present, platform_files, table, solo, aim, floor,
-    commit=None,
+    commit=None, sites=(),
 ):
     """The selection (design Part D) as the dictionary `selection.json`
     holds. Inputs: groups.json and summary.json (as `report` writes them);
@@ -319,6 +374,11 @@ def select(
             },
             "retained": retained,
             "excluded": entries,
+            "under_measured": [
+                {"key": entry["key"], "sites": found}
+                for entry in entries
+                if (found := sites_of(entry, sites))
+            ],
             "causes": cause_tests(cause_rows, gone, owner, solo),
         }
     return {
@@ -347,6 +407,11 @@ def select(
             if key in by_key
         ],
         "zero_lines_review": list(summary["groups"].get("zero_lines_review", [])),
+        "profile_losses": {
+            "stray": summary.get("stray_profiles", 0),
+            "unfiled": summary["groups"].get("unfiled_profiles", 0),
+            "keyless": len(summary["groups"].get("keyless_directories", [])),
+        },
         "tests_compared": {
             "run": comparison["run"],
             "reference_linux": comparison["reference_linux"],
@@ -555,7 +620,7 @@ def toml_block(date, commit, regions_percent, excluded, clauses):
             raise SelectionError(f"a clause holds ''': {text}")
     lines = [
         "# The smaller Windows and macOS set (Wave 08 Cycle 05, decisions 2 to 4):",
-        f"# measured {date} at {commit}; kept product regions {regions_percent:.1f}% of the whole",
+        f"# measured {date} at {commit}; kept product regions {format_percent(regions_percent)}% of the whole",
         "# suite's; each excluded group with its Windows + macOS seconds in run",
         f"# {REFERENCE_RUN}:",
     ]
@@ -586,40 +651,90 @@ def _covers_file(entry, file):
     return bool(entry["lines"].get(file))
 
 
-def run_check(order, entries, suite_regions, platform_files, measure, floor, aim, max_passes=MAX_PASSES):
+class CheckFailed(SelectionError):
+    """The check could not settle; `partial` holds what it had done (the
+    exclusion list as it stood, the restorations, the passes)."""
+
+    def __init__(self, message, partial):
+        super().__init__(message)
+        self.partial = partial
+
+
+def percent_down(part, whole, digits=3):
+    """`100 * part / whole` cut (never rounded up) to `digits` decimals, so
+    that a figure just under the aim or the floor never reads as reaching it."""
+    if not whole:
+        return 100.0
+    scale = 10 ** digits
+    return (part * 100 * scale // whole) / scale
+
+
+def format_percent(value):
+    """A percentage with two decimals, cut and not rounded."""
+    return str(Decimal(repr(float(value))).quantize(Decimal("0.01"), rounding=ROUND_DOWN))
+
+
+def run_check(order, entries, suite_regions, platform_files, measure, floor, aim, max_passes=None):
     """Restores groups until every covered region of a platform file is kept
     and the kept regions reach the floor.
 
     `order`: the keys of the excluded groups, in the order of their
-    exclusion. `entries`: `{key: {"cost": seconds, "lines": {file: ranges},
-    "only_lines": n}}` for every group. `suite_regions`: the whole suite's
-    covered regions, `(file, first line, first column, last line, last
-    column)`. `measure(kept keys)` returns the covered regions of the kept
-    groups. Returns `{"excluded": [...], "restorations": [{"key", "pass",
-    "kind", "reason"}], "passes": [...], "kept_regions", "suite_regions",
-    "percent", "aim_reached", "floor_reached"}`.
+    exclusion. `entries`: `{key: {"cost": seconds, "lines": {file: ranges}}}`
+    for every group. `suite_regions`: the whole suite's covered regions,
+    `(file, first line, first column, last line, last column)`.
+    `measure(kept keys)` returns the covered regions of the kept groups and
+    never loses a region by keeping more groups. Returns `{"excluded": [...],
+    "restorations": [{"key", "pass", "kind", "reason"}], "passes": [...],
+    "measurements", "kept_regions", "suite_regions", "platform_regions":
+    {"suite", "kept"}, "percent", "aim_reached", "floor_reached"}`. At most
+    `len(order) + 1` passes: each pass but the last restores a group.
 
     Platform pass: for each lost region of a platform file, the cheapest
     excluded group whose lines include the region's first line (ties by key);
     else the excluded groups that cover any line of the file, in the reverse
-    order of exclusion; else it stops (SelectionError). A region whose first
-    line a group restored in this pass covers is left to the next pass.
-    Floor pass: excluded groups in the reverse order of exclusion, as many as
-    their estimated regions need to reach the floor; it measures again.
+    order of exclusion; else it stops. A region whose first line a group
+    restored in this pass covers is left to the next pass.
+    Floor pass: the excluded groups in the reverse order of their exclusion,
+    the shortest run of them that brings the kept regions to the floor (found
+    by bisection: `measure` only grows with the kept set).
+    A failure raises CheckFailed with what was done so far.
     """
     excluded = list(order)
     suite = set(suite_regions)
     platform_suite = {region for region in suite if region[0] in platform_files}
     restorations, passes = [], []
     all_keys = list(entries)
-    for number in range(1, max_passes + 1):
-        gone = set(excluded)
-        kept_regions = set(measure([key for key in all_keys if key not in gone])) & suite
-        percent = 100.0 * len(kept_regions) / len(suite) if suite else 100.0
+    memo = {}
+    state = {"kept": 0, "platform": 0}
+
+    def measured(gone):
+        kept = frozenset(key for key in all_keys if key not in gone)
+        if kept not in memo:
+            memo[kept] = set(measure(sorted(kept))) & suite
+        return memo[kept]
+
+    def reaches(regions):
+        return len(regions) * 100 >= floor * len(suite)
+
+    def fail(message):
+        raise CheckFailed(
+            message,
+            {
+                "excluded": list(excluded), "restorations": list(restorations), "passes": list(passes),
+                "measurements": len(memo), "suite_regions": len(suite),
+                "kept_regions": state["kept"], "platform_regions": {"suite": len(platform_suite), "kept": state["platform"]},
+            },
+        )
+
+    limit = len(order) + 1 if max_passes is None else max_passes
+    for number in range(1, limit + 1):
+        kept_regions = measured(set(excluded))
+        state["kept"] = len(kept_regions)
+        state["platform"] = len(platform_suite & kept_regions)
         lost = sorted(platform_suite - kept_regions)
         passes.append(
             {"pass": number, "excluded": len(excluded), "kept_regions": len(kept_regions),
-             "percent": round(percent, 3), "lost_platform_regions": len(lost)}
+             "percent": percent_down(len(kept_regions), len(suite)), "lost_platform_regions": len(lost)}
         )
         if lost:
             restored_now = []
@@ -638,7 +753,7 @@ def run_check(order, entries, suite_regions, platform_files, measure, floor, aim
                             pick, why = key, f"the last excluded group that covers any line of {file}"
                             break
                 if pick is None:
-                    raise SelectionError(
+                    fail(
                         f"no excluded group covers {file} (region {line}:{region[2]}-{region[3]}:{region[4]}): "
                         "it cannot be kept; stop and report it"
                     )
@@ -649,42 +764,81 @@ def run_check(order, entries, suite_regions, platform_files, measure, floor, aim
                      "reason": f"region {file}:{line}:{region[2]}-{region[3]}:{region[4]} was lost; {why}"}
                 )
             continue
-        if len(kept_regions) * 100 < floor * len(suite):
-            need = math.ceil(floor * len(suite) / 100) - len(kept_regions)
-            lost_regions = len(suite) - len(kept_regions)
-            excluded_lines = sum(entries[key].get("only_lines", 0) for key in excluded)
-            density = lost_regions / excluded_lines if excluded_lines else 0.0
-            take, estimate = [], 0.0
-            for key in reversed(excluded):
-                take.append(key)
-                estimate += entries[key].get("only_lines", 0) * density
-                # Without an estimate (no line is known to be lost) one group
-                # comes back per pass.
-                if estimate >= need or not density:
-                    break
-            if not take:
-                raise SelectionError(
-                    f"the kept regions are {percent:.1f}% of the suite's, under the floor ({floor}%), "
-                    "and no excluded group is left to restore"
+        if not reaches(kept_regions):
+            reverse = list(reversed(excluded))
+            if not reverse or not reaches(measured(set())):
+                fail(
+                    f"the kept regions are {format_percent(percent_down(len(kept_regions), len(suite)))}% of "
+                    f"the suite's, under the floor ({floor}%), and restoring every excluded group does not "
+                    "reach it"
                 )
-            for key in take:
+            low, high = 1, len(reverse)
+            while low < high:
+                middle = (low + high) // 2
+                if reaches(measured(set(excluded) - set(reverse[:middle]))):
+                    high = middle
+                else:
+                    low = middle + 1
+            for key in reverse[:low]:
                 excluded.remove(key)
                 restorations.append(
                     {"key": key, "pass": number, "kind": "floor",
-                     "reason": f"the kept regions were {percent:.1f}% of the suite's, under the floor ({floor}%)"}
+                     "reason": f"the kept regions were {format_percent(percent_down(len(kept_regions), len(suite)))}% "
+                               f"of the suite's, under the floor ({floor}%)"}
                 )
             continue
         return {
             "excluded": excluded,
             "restorations": restorations,
             "passes": passes,
+            "measurements": len(memo),
             "kept_regions": len(kept_regions),
             "suite_regions": len(suite),
-            "percent": round(percent, 3),
+            "platform_regions": {"suite": len(platform_suite), "kept": len(platform_suite & kept_regions)},
+            "percent": percent_down(len(kept_regions), len(suite)),
             "aim_reached": len(kept_regions) * 100 >= aim * len(suite),
             "floor_reached": True,
         }
-    raise SelectionError(f"the check did not settle within {max_passes} passes")
+    fail(f"the check did not settle within {limit} passes")
+
+
+def binary_measurer(binary_of, with_profile, compute_many, whole):
+    """`measure(kept keys)` for `run_check`, one binary at a time.
+
+    `binary_of`: key to binary id; `with_profile`: `{binary: frozenset of the
+    keys that have a merged profile}`; `compute_many([(binary, keys)])` returns
+    the covered regions of each (the keys merged and exported together);
+    `whole`: `{binary: the regions of its whole export}`. A binary is
+    measured once per set of kept groups; one with all its groups kept reuses
+    its whole export, and nothing is measured for a binary with none kept."""
+    cache = {}
+
+    def measure(kept):
+        wanted = {}
+        for key in kept:
+            binary = binary_of[key]
+            if key in with_profile.get(binary, ()):
+                wanted.setdefault(binary, set()).add(key)
+        regions = {}
+        missing = []
+        for binary in sorted(wanted):
+            keys = frozenset(wanted[binary])
+            if keys == with_profile[binary] and binary in whole:
+                regions[binary] = whole[binary]
+            elif (binary, keys) in cache:
+                regions[binary] = cache[(binary, keys)]
+            else:
+                missing.append((binary, keys))
+        if missing:
+            found = compute_many([(binary, tuple(sorted(keys))) for binary, keys in missing])
+            for (binary, keys), value in zip(missing, found):
+                cache[(binary, keys)] = regions[binary] = value
+        merged = set()
+        for value in regions.values():
+            merged |= value
+        return merged
+
+    return measure
 
 
 # ---------------------------------------------------------------------------
@@ -750,6 +904,17 @@ def render_selection(selection, restored=None):
         "",
     ]
     lines += [f"- {key}" for key in selection["zero_lines_review"]] or ["None."]
+    losses = selection["profile_losses"]
+    lines += [
+        "",
+        "## Coverage the measurement could not see (for the review by hand)",
+        "",
+        f"The report found {losses['stray']} stray profiles (children with a cleared environment), "
+        f"{losses['unfiled']} unfiled and {losses['keyless']} keyless group directories: their "
+        "coverage is in no group and in no figure here (F-6). A process ended by a signal, `_exit` "
+        "or `abort` writes none either. Read each excluded group below that holds a known site as "
+        "under-measured.",
+    ]
     for name in LISTS:
         chosen = selection["lists"][name]
         saved = chosen["saved_seconds"]
@@ -773,6 +938,14 @@ def render_selection(selection, restored=None):
                 f"| {entry['order']} | {entry['key']} | {entry['windows_seconds']:.0f} | "
                 f"{entry['macos_seconds']:.0f} | {entry['only_lines']} | {len(entry['tests'])} |"
             )
+        lines += ["", f"### Excluded groups on known under-measured sites, for the review by hand ({name})", ""]
+        for entry in chosen["under_measured"]:
+            lines.append(
+                f"- {entry['key']}: "
+                + "; ".join(f"{site['site']} ({site['why']}; e.g. {site['example']})" for site in entry["sites"])
+            )
+        if not chosen["under_measured"]:
+            lines.append("None.")
         lines += ["", f"### Causes and their kept failing tests ({name})", ""]
         for cause in chosen["causes"]:
             if cause["unrepresentable"]:
@@ -801,14 +974,15 @@ def render_check(name, selection_list, result, hand, entries, clauses, floor, ai
         f"{len(result['excluded'])} groups stay excluded.",
         "",
         f"Kept covered product regions: {result['kept_regions']} of {result['suite_regions']} "
-        f"({result['percent']:.1f}%). Floor {floor}%: "
+        f"({format_percent(result['percent'])}%). Floor {floor}%: "
         f"{'reached' if result['floor_reached'] else 'NOT reached'}. Aim {aim}%: "
         f"{'reached' if result['aim_reached'] else 'not reached'}.",
         "",
         f"Saved test-seconds: Windows {_hours(saved_w)}, macOS {_hours(saved_m)}, together "
         f"{_hours(saved_w + saved_m)}.",
         "",
-        "Every covered region of a platform file is kept.",
+        f"Covered regions of the platform files: {result['platform_regions']['kept']} of "
+        f"{result['platform_regions']['suite']} of the whole suite's are kept (all of them, by the check).",
         "",
         "## Restored by the review by hand",
         "",
@@ -823,7 +997,7 @@ def render_check(name, selection_list, result, hand, entries, clauses, floor, ai
     for entry in result["passes"]:
         lines.append(
             f"| {entry['pass']} | {entry['excluded']} | {entry['kept_regions']} | "
-            f"{entry['percent']:.1f} | {entry['lost_platform_regions']} |"
+            f"{format_percent(entry['percent'])} | {entry['lost_platform_regions']} |"
         )
     lines += ["", "## Causes and their kept failing tests", ""]
     for cause in causes:
@@ -838,4 +1012,37 @@ def render_check(name, selection_list, result, hand, entries, clauses, floor, ai
     lines += ["", f"## The excluded groups and their clauses ({len(result['excluded'])})", ""]
     for key in result["excluded"]:
         lines.append(f"- {key}  {entries[key]['seconds']:.0f} s: `{clauses[key]}`")
+    return "\n".join(lines) + "\n"
+
+
+def render_check_failure(name, error, hand, floor, aim, commit, date):
+    """The Markdown `check-<list>.md` of a check that could not settle, from
+    the CheckFailed it raised: what it tried, so the attempt is on record."""
+    partial = error.partial
+    lines = [
+        f"# The check of the {name} list could not be settled",
+        "",
+        f"Measured {date} at `{commit}`: {error}.",
+        "",
+        f"Floor {floor}%, aim {aim}%. After {len(partial['passes'])} passes, {partial['kept_regions']} of "
+        f"{partial['suite_regions']} covered regions were kept; the platform files' covered regions kept: "
+        f"{partial['platform_regions']['kept']} of {partial['platform_regions']['suite']}. "
+        f"{len(partial['excluded'])} groups were still excluded, and {partial['measurements']} kept sets "
+        "were measured.",
+        "",
+        "## Restored by the review by hand",
+        "",
+    ]
+    lines += [f"- {entry['key']}: {entry['reason']}" for entry in hand] or ["None."]
+    lines += ["", "## Restored by the check before it stopped", ""]
+    lines += [
+        f"- pass {r['pass']}, {r['kind']}: {r['key']}: {r['reason']}" for r in partial["restorations"]
+    ] or ["None."]
+    lines += ["", "## Passes", "", "| pass | excluded | kept regions | % | lost platform regions |",
+              "| ---: | ---: | ---: | ---: | ---: |"]
+    for entry in partial["passes"]:
+        lines.append(
+            f"| {entry['pass']} | {entry['excluded']} | {entry['kept_regions']} | "
+            f"{format_percent(entry['percent'])} | {entry['lost_platform_regions']} |"
+        )
     return "\n".join(lines) + "\n"

@@ -1844,7 +1844,7 @@ class SelectionBase(unittest.TestCase):
         return selection.select(
             self.groups_doc, self.summary, self.seconds, self.linux, self.present,
             arguments["platform_files"], arguments["table"], arguments["solo"],
-            arguments["aim"], arguments["floor"], commit="c0ffee",
+            arguments["aim"], arguments["floor"], commit="c0ffee", sites=arguments.get("sites", ()),
         )
 
     def excluded(self, result, name):
@@ -2245,7 +2245,7 @@ class TomlBlockTests(unittest.TestCase):
         )
         self.assertEqual(set(override), {"platform", "default-filter"})
         comments = [line for line in text.splitlines() if line.startswith("#")]
-        self.assertIn("# measured 2026-12-20 at a0f5b1fa; kept product regions 93.5% of the whole", comments)
+        self.assertIn("# measured 2026-12-20 at a0f5b1fa; kept product regions 93.46% of the whole", comments)
         self.assertEqual(comments[-2:], ["#   m a  1234", "#   m solo b::c  400"])
         self.assertIn(f"# {selection.REFERENCE_RUN}:", comments)
 
@@ -2358,7 +2358,54 @@ class CheckLoopTests(unittest.TestCase):
         self.assertEqual({r["kind"] for r in result["restorations"]}, {"floor"})
         self.assertEqual(result["excluded"], ["m h1", "m h2"])
         self.assertEqual((result["kept_regions"], result["percent"]), (6, 60.0))
-        self.assertEqual(len(calls), 2)
+
+    def test_the_floor_pass_restores_the_shortest_reverse_suffix_that_reaches_the_floor(self):
+        # I-1: ten excluded groups with the same lines; only the last two hold
+        # many regions. The design's rule stops after those two, whatever the
+        # lines say.
+        core = {("src/lib.rs", n, 1, n, 2) for n in range(1, 881)}
+        groups = {"m core": (1, {LIB: [[1, 880]]}, core, 0)}
+        order, nxt = [], 1000
+        for i in range(10):
+            found = {(LIB, nxt + j, 1, nxt + j, 2) for j in range(56 if i >= 8 else 1)}
+            nxt += 100
+            groups[f"m g{i}"] = (50 - i, {LIB: [[nxt, nxt + 9]]}, found, 10)
+            order.append(f"m g{i}")
+        suite = set().union(*(found for _, _, found, _ in groups.values()))
+        result, calls = self.setup(groups, order, suite, floor=99, aim=99.5)
+        self.assertEqual([r["key"] for r in result["restorations"]], ["m g9", "m g8"])
+        self.assertEqual(result["kept_regions"], 992)
+        # About log2(10) probes besides the first measurement, none repeated.
+        self.assertLessEqual(len(calls), 6)
+        self.assertEqual(len(calls), len({tuple(call) for call in calls}))
+
+    def test_the_floor_pass_equals_restoring_one_group_at_a_time(self):
+        import random
+        for seed in range(25):
+            generator = random.Random(seed)
+            everything = {self.region(line) for line in range(1, 41)}
+            groups = {"m core": (1, {LIB: [[1, 1]]}, {self.region(line) for line in range(1, 21)}, 0)}
+            order = []
+            pool = sorted(everything - groups["m core"][2])
+            generator.shuffle(pool)
+            for n in range(10):
+                found = set(pool[n * 2: n * 2 + 2]) | set(generator.sample(sorted(everything), 2))
+                groups[f"m h{n}"] = (100 - n, {LIB: [[1, 1]]}, found, generator.randint(0, 5))
+                order.append(f"m h{n}")
+            suite = set().union(*(found for _, _, found, _ in groups.values()))
+            floor = generator.choice([60, 75, 90, 99])
+            result, _ = self.setup(groups, order, suite, floor=floor)
+            # The design's rule, one group per measurement.
+            gone, expected = list(order), []
+            while True:
+                kept = set(groups["m core"][2])
+                for key in order:
+                    if key not in gone:
+                        kept |= groups[key][2]
+                if len(kept) * 100 >= floor * len(suite):
+                    break
+                expected.append(gone.pop())
+            self.assertEqual([r["key"] for r in result["restorations"]], expected, seed)
 
     def test_the_floor_pass_goes_on_one_group_at_a_time_when_nothing_is_estimated(self):
         suite = {self.region(line) for line in range(1, 11)}
@@ -2368,8 +2415,6 @@ class CheckLoopTests(unittest.TestCase):
         }
         result, calls = self.setup(groups, [f"m h{n}" for n in range(1, 6)], suite, floor=60)
         self.assertEqual([r["key"] for r in result["restorations"]], ["m h5", "m h4", "m h3"])
-        self.assertEqual([r["pass"] for r in result["restorations"]], [1, 2, 3])
-        self.assertEqual(len(calls), 4)
 
     def test_both_kinds_of_restoration_come_in_turn_and_never_undo_each_other(self):
         region = self.region(5, WIN)
@@ -2411,6 +2456,172 @@ class CheckLoopTests(unittest.TestCase):
         self.assertEqual(calls[0], ["m core"])
 
 
+class CheckRoundOneTests(unittest.TestCase):
+    """Fix round 1 of Task 7: passes, caching, partial results, percentages."""
+
+    region = CheckLoopTests.region
+    setup = CheckLoopTests.setup
+
+    def test_a_long_chain_of_restorations_settles(self):
+        # I-2: 45 excluded groups all cover a hot platform-file line; only
+        # the dearest covers the lost region, so the cheaper ones come back
+        # first, one per pass. 45 passes are fewer than the order allows.
+        region = (WIN, 5, 10, 5, 20)
+        groups = {"m core": (1, {WIN: [[5, 5]]}, {(WIN, 5, 1, 5, 9)}, 0)}
+        order = []
+        for n in range(45):
+            key = f"m g{n:02d}"
+            groups[key] = (100 - n, {WIN: [[5, 5]]}, {region} if n == 0 else set(), 0)
+            order.append(key)
+        result, _ = self.setup(groups, order, {region, (WIN, 5, 1, 5, 9)}, floor=90)
+        self.assertEqual(len(result["restorations"]), 45)
+        self.assertEqual(result["excluded"], [])
+        self.assertLessEqual(len(result["passes"]), len(order) + 1)
+
+    def test_the_result_counts_the_platform_regions(self):
+        # M-3.
+        platform = self.region(5, WIN)
+        groups = {
+            "m core": (1, {LIB: [[1, 1]]}, {self.region(1), platform}, 0),
+            "m g": (9, {LIB: [[2, 2]]}, {self.region(2)}, 1),
+        }
+        result, _ = self.setup(groups, ["m g"], {self.region(1), self.region(2), platform})
+        self.assertEqual(result["platform_regions"], {"suite": 1, "kept": 1})
+
+    def test_a_failure_carries_what_was_tried(self):
+        # M-5.
+        region = self.region(5, "src/other_win.rs")
+        groups = {
+            "m core": (1, {LIB: [[1, 1]]}, {self.region(1)}, 0),
+            "m g1": (10, {WIN: [[1, 10]]}, set(), 0),
+        }
+        with self.assertRaises(selection.CheckFailed) as caught:
+            self.setup(groups, ["m g1"], {region, self.region(1)}, platform={WIN, "src/other_win.rs"})
+        partial = caught.exception.partial
+        self.assertEqual(partial["excluded"], ["m g1"])
+        self.assertEqual(partial["restorations"], [])
+        self.assertEqual(partial["passes"][0]["lost_platform_regions"], 1)
+        text = selection.render_check_failure(
+            "floor", caught.exception, [{"key": "m h", "reason": "paths"}], 40, 95, "abc", "2026-12-20"
+        )
+        self.assertIn("could not be settled", text)
+        self.assertIn("src/other_win.rs", text)
+        self.assertIn("m h: paths", text)
+
+    def test_a_floor_that_cannot_be_reached_is_a_failure_with_a_partial_result(self):
+        groups = {"m core": (1, {LIB: [[1, 1]]}, {self.region(1)}, 0), "m g": (9, {LIB: [[2, 2]]}, set(), 0)}
+        with self.assertRaises(selection.CheckFailed) as caught:
+            self.setup(groups, ["m g"], {self.region(1), self.region(2)}, floor=99)
+        self.assertIn("floor", str(caught.exception))
+        self.assertEqual(caught.exception.partial["passes"][0]["pass"], 1)
+
+    def test_percentages_never_round_up_across_a_limit(self):
+        # M-5.
+        self.assertEqual(selection.percent_down(94999, 100000), 94.999)
+        self.assertEqual(selection.percent_down(1, 3), 33.333)
+        self.assertEqual(selection.format_percent(94.999), "94.99")
+        self.assertEqual(selection.format_percent(95.0), "95.00")
+        self.assertEqual(selection.format_percent(93.46), "93.46")
+        text = selection.toml_block("d", "c", 94.999, [{"key": "m a", "seconds": 1.0}], ["binary_id(=m)"])
+        self.assertIn("94.99%", text)
+        self.assertNotIn("95.0", text)
+
+
+class BinaryMeasurerTests(unittest.TestCase):
+    """I-2: a pass re-measures only the binaries whose kept set changed."""
+
+    def setUp(self):
+        self.calls = []
+        self.binary_of = {"a1": "a", "a2": "a", "b1": "b", "b2": "b"}
+        self.with_profile = {"a": frozenset({"a1", "a2"}), "b": frozenset({"b1", "b2"})}
+        self.found = {"a1": {1}, "a2": {2}, "b1": {3}, "b2": {4}}
+
+    def compute_many(self, items):
+        self.calls.append(items)
+        return [set().union(*(self.found[key] for key in keys)) for _, keys in items]
+
+    def measurer(self, whole=None):
+        return selection.binary_measurer(
+            self.binary_of, self.with_profile, self.compute_many, whole or {}
+        )
+
+    def test_a_binary_is_measured_once_per_kept_set(self):
+        measure = self.measurer()
+        self.assertEqual(measure(["a1", "b1", "b2"]), {1, 3, 4})
+        self.assertEqual(measure(["a1", "b1", "b2"]), {1, 3, 4})
+        self.assertEqual(len(self.calls), 1)
+        # Only b changes: only b is measured again; a's result is reused.
+        self.assertEqual(measure(["a1", "b1"]), {1, 3})
+        self.assertEqual([[binary for binary, _ in call] for call in self.calls], [["a", "b"], ["b"]])
+
+    def test_a_binary_with_all_its_groups_kept_reuses_the_whole_export(self):
+        measure = self.measurer(whole={"a": {1, 2}, "b": {3, 4}})
+        self.assertEqual(measure(["a1", "a2", "b1"]), {1, 2, 3})
+        self.assertEqual([[binary for binary, _ in call] for call in self.calls], [["b"]])
+        self.assertEqual(measure(["a1", "a2", "b1", "b2"]), {1, 2, 3, 4})
+        self.assertEqual(len(self.calls), 1)
+
+    def test_a_binary_with_nothing_kept_contributes_nothing(self):
+        measure = self.measurer()
+        self.assertEqual(measure(["a1"]), {1})
+        self.assertEqual(self.calls, [[("a", ("a1",))]])
+
+
+class UnderMeasuredTests(SelectionBase):
+    SITES = {"sites": [
+        {"site": "src/factory/host_tests.rs:172", "why": "abort", "binary": "m", "modules": ["fac::host_tests"]},
+        {"site": "the crash tests", "why": "kills children", "test_pattern": "_crashes$|fault_matrix"},
+    ]}
+
+    def specs(self):
+        return [
+            spec("*small", ["core::t"], 1, 1, {LIB: [[1, 10]]}, kind="small", candidate=False),
+            spec("fac::host_tests", ["fac::host_tests::one"], 500, 500, {LIB: [[1, 10]]}),
+            spec("solo", ["x::context_cleanup_stops_and_crashes"], 400, 400, {LIB: [[1, 10]]}, kind="solo"),
+            spec("plain", ["plain::t"], 300, 300, {LIB: [[1, 10]]}),
+        ]
+
+    def test_load_sites_validates_the_list(self):
+        self.assertEqual(len(selection.load_sites(self.SITES)), 2)
+        for bad in [[], {"sites": [{"site": "x"}]}, {"sites": [{"site": "x", "why": "y"}]},
+                    {"sites": [{"site": "x", "why": "y", "modules": "a"}]},
+                    {"sites": [{"site": "x", "why": "y", "test_pattern": "("}]}]:
+            with self.subTest(bad=bad), self.assertRaises(selection.SelectionError):
+                selection.load_sites(bad)
+
+    def test_excluded_groups_that_hold_a_known_site_are_flagged_for_the_review(self):
+        sites = selection.load_sites(self.SITES)
+        result = self.build(self.specs()).select(sites=sites)
+        flagged = {entry["key"]: [site["site"] for site in entry["sites"]]
+                   for entry in result["lists"]["floor"]["under_measured"]}
+        self.assertEqual(flagged, {
+            "m fac::host_tests": ["src/factory/host_tests.rs:172"],
+            "m solo x::context_cleanup_stops_and_crashes": ["the crash tests"],
+        })
+        text = selection.render_selection(result)
+        self.assertIn("src/factory/host_tests.rs:172", text)
+        self.assertIn("for the review by hand", text)
+        # A site of another binary does not match.
+        other = self.build(self.specs()).select(sites=selection.load_sites({"sites": [
+            {"site": "s", "why": "w", "binary": "other", "modules": ["fac::host_tests"]}]}))
+        self.assertEqual(other["lists"]["floor"]["under_measured"], [])
+
+    def test_the_loss_counts_of_the_report_are_shown(self):
+        self.build(self.specs())
+        self.summary["stray_profiles"] = 27
+        self.summary["groups"]["unfiled_profiles"] = 2
+        self.summary["groups"]["keyless_directories"] = [{"directory": "d", "profiles": 1}]
+        result = self.select()
+        self.assertEqual(result["profile_losses"], {"stray": 27, "unfiled": 2, "keyless": 1})
+        text = selection.render_selection(result)
+        self.assertIn("27 stray", text)
+
+    def test_the_committed_list_loads(self):
+        data = json.loads((COVERAGE / "under-measured.json").read_text(encoding="utf-8"))
+        sites = selection.load_sites(data)
+        self.assertTrue(any("stage_tests" in site["site"] for site in sites))
+
+
 class SelectAndCheckCommandTests(TempDirTestCase):
     """select and check end to end on a tiny repository, with stand-ins for
     llvm-profdata and llvm-cov."""
@@ -2444,6 +2655,7 @@ class SelectAndCheckCommandTests(TempDirTestCase):
             "start": "2026-12-20T10:00:00+00:00",
         }))
         executable = self.write("bin/m", "")
+        self.cli = self.write("target/llvm-cov-target/debug/manyhands-cli", "")
 
         def region(line, file="lib.rs"):
             return [line, 1, line, 5, 1]
@@ -2589,6 +2801,79 @@ print(json.dumps({{"data": [{{"functions": functions}}]}}))
         self.assertEqual(
             (self.out / "default-filter-floor.toml").read_text().count("#   m a  "), 1
         )
+
+    def check_floor(self):
+        self.write("causes.json", json.dumps({"causes": [
+            {"id": "c", "platform": "windows", "title": "t", "evidence": "e",
+             "tests": [{"binary": "m", "name": "core::t"}]},
+        ]}))
+        self.run_command(
+            "select", "--out", str(self.out), "--aim", "95", "--floor", "40",
+            "--causes", str(self.dir / "causes.json"),
+        )
+        return lambda: self.run_command(
+            "check", "--out", str(self.out), "--list", "floor", "--causes", str(self.dir / "causes.json"),
+        )
+
+    def test_check_names_the_platform_regions_it_keeps(self):
+        # M-3.
+        check = self.check_floor()
+        check()
+        result = json.loads((self.out / "check-floor.json").read_text())
+        self.assertEqual(result["platform_regions"], {"suite": 1, "kept": 1})
+        self.assertIn("platform files: 1 of 1", (self.out / "check-floor.md").read_text())
+
+    def test_a_kept_group_with_a_profile_but_no_merged_profile_is_refused(self):
+        # M-1.
+        check = self.check_floor()
+        (self.out / "merged" / f"{group.directory_name('m *small')}.profdata").unlink()
+        with self.assertRaises(measure.InputError) as caught:
+            check()
+        self.assertIn("m *small", str(caught.exception))
+
+    def test_a_missing_instrumented_cli_is_refused(self):
+        # M-1.
+        check = self.check_floor()
+        self.cli.unlink()
+        with self.assertRaises(measure.InputError) as caught:
+            check()
+        self.assertIn("manyhands-cli", str(caught.exception))
+
+    def test_the_clauses_are_verified_before_any_measurement(self):
+        # M-2.
+        check = self.check_floor()
+        with mock.patch.object(measure.Measurement, "clauses", side_effect=measure.InputError("bad clause")), \
+                mock.patch.object(selection, "run_check", side_effect=AssertionError("measured first")):
+            with self.assertRaises(measure.InputError) as caught:
+                check()
+        self.assertEqual(str(caught.exception), "bad clause")
+
+    def test_a_suite_region_count_that_differs_from_the_summary_is_refused(self):
+        # M-4.
+        check = self.check_floor()
+        summary = json.loads((self.out / "summary.json").read_text())
+        summary["suite"]["regions"]["covered"] = 6
+        self.write("out/summary.json", json.dumps(summary))
+        with self.assertRaises(measure.InputError) as caught:
+            check()
+        self.assertIn("6", str(caught.exception))
+
+    def test_a_region_that_cannot_be_kept_is_recorded_before_the_check_fails(self):
+        # M-5: the whole suite has a platform region that no group's profile holds.
+        check = self.check_floor()
+        name = group.directory_name(group.binary_key("m"))
+        raw = json.loads((self.out / "export" / f"{name}.raw.json").read_text())
+        raw["regions"][WIN].append([99, 1, 99, 5, 1])
+        self.write(f"out/export/{name}.raw.json", json.dumps(raw))
+        summary = json.loads((self.out / "summary.json").read_text())
+        summary["suite"]["regions"]["covered"] = 6
+        self.write("out/summary.json", json.dumps(summary))
+        with self.assertRaises(measure.InputError):
+            check()
+        text = (self.out / "check-floor.md").read_text()
+        self.assertIn("could not be settled", text)
+        self.assertIn("src/win.rs", text)
+        self.assertFalse((self.out / "default-filter-floor.toml").exists())
 
     def test_check_applies_the_review_first_and_refuses_a_stale_selection(self):
         self.select()

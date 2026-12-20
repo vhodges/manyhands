@@ -1,0 +1,39 @@
+{
+  "sites": [
+    {
+      "site": "src/factory/stage_tests.rs:104",
+      "why": "the stage runs as a child with a cleared environment: it does not see LLVM_PROFILE_FILE, so its profile is lost or lands in the stray files (F-6)",
+      "binary": "manyhands",
+      "modules": ["factory::stage_tests"]
+    },
+    {
+      "site": "src/factory/sandbox.rs:706",
+      "why": "the sandbox starts its command with --clearenv: an instrumented child there writes no profile in its group (F-6)",
+      "binary": "manyhands",
+      "modules": ["factory::sandbox", "factory::sandbox_tests"]
+    },
+    {
+      "site": "src/factory/host_tests.rs:172",
+      "why": "a child ends by std::process::abort(), which writes no profile (F-6)",
+      "binary": "manyhands",
+      "modules": ["factory::host_tests"]
+    },
+    {
+      "site": "src/repository/local_sync/checkout_write_tests.rs:10",
+      "why": "a child ends by libc::_exit, which writes no profile (F-6)",
+      "binary": "manyhands",
+      "modules": ["repository::local_sync::checkout_write_tests"]
+    },
+    {
+      "site": "src/repository/remote/sync_tests.rs:16578",
+      "why": "a child ends by libc::_exit, which writes no profile (F-6)",
+      "binary": "manyhands",
+      "modules": ["repository::remote::sync_tests"]
+    },
+    {
+      "site": "the solo crash and fault-matrix tests",
+      "why": "they end children by _exit, abort or a kill, so the work in those children is not in the group's coverage (F-6)",
+      "test_pattern": "_crashes$|fault_matrix"
+    }
+  ]
+}

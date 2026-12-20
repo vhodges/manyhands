@@ -186,6 +186,7 @@ REPOSITORY = COVERAGE_DIRECTORY.parent.parent
 DEFAULT_INPUTS = REPOSITORY / "target" / "coverage" / "inputs"
 RUNNER = COVERAGE_DIRECTORY / "runner.sh"
 CAUSES_FILE = COVERAGE_DIRECTORY / "cycle-04-causes.json"
+UNDER_MEASURED_FILE = COVERAGE_DIRECTORY / "under-measured.json"
 # A group costing at least this many seconds is a candidate (design Conventions).
 CANDIDATE_SECONDS = 30.0
 DEFAULT_JOBS = 2
@@ -1448,13 +1449,17 @@ def command_select(args):
     measurement = Measurement(args.out, args.inputs, args.causes)
     out = measurement.out
     restored = read_restored(out)
+    try:
+        sites = selection.load_sites(read_json(UNDER_MEASURED_FILE, "it is committed"))
+    except selection.SelectionError as error:
+        raise InputError(f"{UNDER_MEASURED_FILE}: {error}") from None
     total = causes.counts(measurement.table)
     print(f"causes: {total['causes']}; holding a single failure: {total['single']}")
     try:
         result = selection.select(
             measurement.groups_doc, measurement.summary, measurement.seconds, measurement.linux,
             measurement.present, measurement.platform_files, measurement.table, measurement.solo,
-            args.aim, args.floor, commit=measurement.run.get("commit"),
+            args.aim, args.floor, commit=measurement.run.get("commit"), sites=sites,
         )
         for name in selection.LISTS:
             selection.apply_restored([entry["key"] for entry in result["lists"][name]["excluded"]], restored[name])
@@ -1492,43 +1497,57 @@ def covered_regions(raws, tests):
     return found
 
 
-def kept_measurer(measurement, name, tools, jobs, tests):
+def kept_measurer(measurement, name, tools, jobs, tests, whole):
     """`measure(kept keys)` for `selection.run_check`: merges the kept groups'
     profiles (those `report` merged, under DIR/merged) per binary, exports
     each against its test binary and the instrumented CLI, and returns the
-    covered product regions."""
+    covered product regions. A binary is measured once per set of kept
+    groups, and one with all its groups kept reuses `whole[binary]`, its
+    export of the whole suite. A group that has a profile but no merged one,
+    or a missing instrumented CLI, is an error."""
     out = measurement.out
     work = out / f"check-{name}"
     root = str(REPOSITORY)
     ignore = ignore_regexes(root)
     product_files = set(measurement.analysis.product_files)
     cli = _target_directory() / "llvm-cov-target" / "debug" / CLI_BINARY
+    if not cli.is_file():
+        raise InputError(f"{cli} not found: the kept regions would miss the CLI's own regions")
     counter = itertools.count(1)
+    binary_of, with_profile = {}, {}
+    for entry in measurement.groups:
+        key = entry["key"]
+        binary_of[key] = entry["binary"]
+        profile = out / "merged" / f"{group.directory_name(key)}.profdata"
+        if profile.is_file():
+            with_profile.setdefault(entry["binary"], set()).add(key)
+        elif entry.get("has_profile") and "error" not in entry:
+            raise InputError(f"{profile}: the merged profile of {key} is missing; run `report` again")
+    with_profile = {binary: frozenset(keys) for binary, keys in with_profile.items()}
 
-    def measure(kept):
+    def compute_many(items):
         number = next(counter)
-        by_binary = {}
-        for key in kept:
-            entry = measurement.by_key[key]
-            profile = out / "merged" / f"{group.directory_name(key)}.profdata"
-            if profile.is_file():
-                by_binary.setdefault(entry["binary"], []).append((key, profile, entry.get("executable")))
 
-        def one(binary):
+        def one(item):
+            binary, keys = item
             tag = f"pass{number}-{group.directory_name(group.binary_key(binary))}"
-            members = sorted(by_binary[binary])
-            executable = next((path for _, _, path in members if path), None)
+            members = [(key, out / "merged" / f"{group.directory_name(key)}.profdata") for key in keys]
+            executable = next(
+                (measurement.by_key[key].get("executable") for key, _ in members
+                 if measurement.by_key[key].get("executable")),
+                None,
+            )
             if not executable or not Path(executable).exists():
                 raise InputError(f"the test binary of {binary} is missing ({executable})")
             (work / "merged").mkdir(parents=True, exist_ok=True)
             (work / "export").mkdir(parents=True, exist_ok=True)
             listing = work / "merged" / f"{tag}.list"
-            listing.write_text("\n".join(str(profile) for _, profile, _ in members) + "\n", encoding="utf-8")
+            listing.write_text("\n".join(str(profile) for _, profile in members) + "\n", encoding="utf-8")
             merged = work / "merged" / f"{tag}.profdata"
             partial = Path(f"{merged}.partial")
             tools.run(f"check-{name}-merge-{tag}", "merge", merge_argv(tools.profdata, listing, partial))
             partial.replace(merged)
-            objects = [executable] + ([str(cli)] if cli.is_file() and str(cli) != executable else [])
+            objects = [executable] + ([str(cli)] if str(cli) != executable else [])
             exported = tools.run(
                 f"check-{name}-export-{tag}", "export-text",
                 export_argv(tools.cov, merged, objects, "text", ignore),
@@ -1540,14 +1559,14 @@ def kept_measurer(measurement, name, tools, jobs, tests):
             raw["lines"] = {}
             return _tally_sets(raw, tests)[1]["regions"]
 
-        found = set()
-        for binary, regions, error in _run_all(jobs, sorted(by_binary), one):
+        found = []
+        for (binary, _), regions, error in _run_all(jobs, items, one):
             if error:
                 raise InputError(f"check {binary}: {error}")
-            found |= regions
+            found.append(regions)
         return found
 
-    return measure
+    return selection.binary_measurer(binary_of, with_profile, compute_many, whole)
 
 
 def command_check(args):
@@ -1565,16 +1584,20 @@ def command_check(args):
         order = selection.apply_restored([entry["key"] for entry in chosen["excluded"]], restored)
     except selection.SelectionError as error:
         raise InputError(f"restored.json: {error}") from None
+    # Everything that can be refused is refused before the first measurement.
+    clauses = measurement.clauses()
     tools = llvm_tools(out)
     raws = load_suite_raws(out, measurement.summary)
     tests = test_line_sets(raws, measurement.analysis.test_spans)
     suite_regions = covered_regions(raws, tests)
-    notes = list(measurement.notes)
     expected = measurement.summary["suite"]["regions"]["covered"]
     if len(suite_regions) != expected:
-        notes.append(
-            f"the exports hold {len(suite_regions)} covered regions, summary.json counts {expected}"
+        raise InputError(
+            f"the exports in {out / 'export'} hold {len(suite_regions)} covered regions, summary.json "
+            f"counts {expected}: run `report --fresh`"
         )
+    notes = list(measurement.notes)
+    whole = {binary: _tally_sets(raw, tests)[1]["regions"] for binary, raw in raws.items()}
     shown = {entry["key"]: entry for entry in chosen["excluded"]}
     entries = {}
     for entry in measurement.groups:
@@ -1587,23 +1610,30 @@ def command_check(args):
             "lines": entry["lines"],
             "only_lines": shown.get(entry["key"], {}).get("only_lines", 0),
         }
-    measure = kept_measurer(measurement, name, tools, args.jobs, tests)
+    measure = kept_measurer(measurement, name, tools, args.jobs, tests, whole)
+    date = (measurement.run.get("start") or measurement.summary.get("generated") or "")[:10]
+    commit = (measurement.run.get("commit") or "")[:8]
     try:
         result = selection.run_check(
             order, entries, suite_regions, measurement.platform_files, measure,
             selected["floor"], selected["aim"],
         )
-        clauses = measurement.clauses()
         rows = selection.analyse_causes(measurement.table, measurement.present, measurement.solo, measurement.owner)
         gone = set(result["excluded"])
         cause_list = selection.cause_tests(rows, gone, measurement.owner, measurement.solo)
         for cause in cause_list:
             if not cause["unrepresentable"] and not cause["kept_tests"]:
                 raise selection.SelectionError(f"cause {cause['id']} keeps no failing test")
+    except selection.CheckFailed as error:
+        (out / f"check-{name}.md").write_text(
+            selection.render_check_failure(
+                name, error, restored, selected["floor"], selected["aim"], commit, date
+            ),
+            encoding="utf-8",
+        )
+        raise InputError(f"{error} (the attempt is in {out}/check-{name}.md)") from None
     except selection.SelectionError as error:
         raise InputError(str(error)) from None
-    date = (measurement.run.get("start") or measurement.summary.get("generated") or "")[:10]
-    commit = (measurement.run.get("commit") or "")[:8]
     excluded_entries = [dict(entries[key], key=key) for key in result["excluded"]]
     document = selection.render_check(
         name, chosen, result, restored, entries, clauses, selected["floor"], selected["aim"],
@@ -1624,6 +1654,8 @@ def command_check(args):
                 "passes": result["passes"],
                 "kept_regions": result["kept_regions"],
                 "suite_regions": result["suite_regions"],
+                "platform_regions": result["platform_regions"],
+                "measurements": result["measurements"],
                 "percent": result["percent"],
                 "aim_reached": result["aim_reached"],
                 "saved_seconds": {
@@ -1644,7 +1676,7 @@ def command_check(args):
         raise InputError(str(error)) from None
     (out / f"default-filter-{name}.toml").write_text(block, encoding="utf-8")
     print(
-        f"{name}: {len(result['excluded'])} groups excluded, kept regions {result['percent']:.1f}% "
+        f"{name}: {len(result['excluded'])} groups excluded, kept regions {selection.format_percent(result['percent'])}% "
         f"(aim {'reached' if result['aim_reached'] else 'not reached'}); "
         f"wrote {out}/check-{name}.md, check-{name}.json and default-filter-{name}.toml"
     )
