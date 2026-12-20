@@ -229,3 +229,8 @@ Each binary (its tally includes the instrumented CLI's lines, so the denominator
 - Checks on Linux (the implementer's; the first non-instrumented build in this worktree): the real configuration lists 9,030 tests, and 9,030 with `--ignore-default-filter`; `-E` of the excluded clauses lists 2,702, exactly the excluded set from `check-aim.json` and `groups.json`; a scratch copy with `platform = 'cfg(target_os = "linux")'` lists 6,328 kept (9,030 − 2,702, the same set), 9,030 ignoring the default filter, and 1,075 with `--partition count:1/6` (per binary, after the default filter); AGENTS.md's `.config/nextest.toml` row (`list`, `show-config test-groups`) succeeds. The controller ran actionlint 1.7.12 (pinned nixpkgs) on `build.yml` and `regression.yml`: no findings. The filtered run's clause `binary_id(=manyhands) & test(=repository::remote::state::persistence_tests::idempotent_sync_migration_does_not_scan_retained_operation_history)` (an excluded test, about 1 s on Windows) lists 1 test.
 - Task review (Sonnet 5.5): spec compliant, approved; the block is byte-identical to `default-filter-aim.toml` (one blank line before it), the file parses, no override changed, the expressions and the PowerShell condition correct, Linux unaffected. Minor: AGENTS.md's CI section is Task 10's.
 - Task 8: complete (commits 9db8c2b1..c879fd98, review clean).
+
+## Task 9: The Evidence (dispatched 2026-12-20, approved in advance, decision 9)
+
+- Build 50681487190: `suite=regression`, `platforms=all`, at `7c792120`.
+- Build 50681504717: `suite=regression`, `platforms=x86_64-pc-windows-msvc`, `filter` the one excluded test above, at `7c792120`.
