@@ -115,7 +115,7 @@ pub(crate) fn resolve_root(
     let repository = service
         .resolve_repository(root)
         .map_err(|error| not_registered(&error))?;
-    if std::fs::canonicalize(root).ok().as_deref() != Some(repository.root()) {
+    if !crate::repository::path_identity::is_at(root, repository.root()).unwrap_or(false) {
         return Err(Answer::stopped(ResultCode::NotRepositoryRoot));
     }
     Ok(repository)

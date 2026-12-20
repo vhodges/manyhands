@@ -641,7 +641,7 @@ pub fn text_golden_scrubbed(
 ) {
     let mut text = run_text(run);
     for (value, label) in replaced {
-        text = text.replace(value, label);
+        text = replace_path_prefix(&text, value, label);
     }
     assert_cli_text_golden(name, &scrub_text(&text, joining, word), &[]);
 }
@@ -667,9 +667,33 @@ pub fn assert_cli_text_golden(name: &str, text: &str, placeholders: &[(&str, &st
             &[(value, replacement)],
         ))
         .unwrap();
-        actual = actual.replace(value, &normalized);
+        actual = replace_path_prefix(&actual, value, &normalized);
     }
     assert_fixture(name, "txt", &actual);
+}
+
+/// `text` with each `value` replaced by `replacement`. What follows a value
+/// as the rest of an absolute path (up to whitespace) is written with `/`, as
+/// `golden::render` writes the rest of a path in a JSON string: the platform
+/// writes it with its own separator, and the fixtures are one for all.
+fn replace_path_prefix(text: &str, value: &str, replacement: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(value) {
+        out.push_str(&rest[..at]);
+        out.push_str(replacement);
+        rest = &rest[at + value.len()..];
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let (tail, after) = rest.split_at(end);
+        if std::path::MAIN_SEPARATOR == '\\' && tail.starts_with(['/', '\\']) {
+            out.push_str(&tail.replace('\\', "/"));
+        } else {
+            out.push_str(tail);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn assert_fixture(name: &str, extension: &str, actual: &str) {
@@ -698,7 +722,9 @@ fn assert_fixture(name: &str, extension: &str, actual: &str) {
 }
 
 pub fn born_repository_in(parent: &Path, name: &str) -> TestRepository {
-    let tempdir = tempfile::tempdir_in(parent).unwrap();
+    // The root is made under the parent in its canonical form: the library
+    // stores the canonical root, and a test compares what it stored.
+    let tempdir = tempfile::tempdir_in(super::canonical_path(parent)).unwrap();
     let root = tempdir.path().join(name);
     let mut options = RepositoryInitOptions::new();
     options.initial_head("main");

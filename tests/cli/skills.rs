@@ -521,7 +521,11 @@ fn skills_install_previews_then_copies_then_is_already_applied() {
     use crate::support::cli::{CliEnv, json, run_cli};
     use std::ffi::OsStr;
 
-    let temp = tempfile::tempdir().unwrap();
+    // The working directory is made in its canonical form: the preview names
+    // it as the process reports it (on Windows a `TEMP` of the 8.3 short form
+    // `C:\Users\RUNNER~1\...` is reported as it was given), and the golden's
+    // redaction below must match it.
+    let temp = crate::support::canonical_tempdir();
     let env = CliEnv::new(temp.path().join("absent-data")).in_dir(temp.path().to_owned());
     let source = skills_directory();
     let call = |args: &[&str]| {
@@ -585,6 +589,11 @@ fn skills_install_previews_then_copies_then_is_already_applied() {
     fs::create_dir_all(small.join("one/references")).unwrap();
     fs::write(small.join("one/SKILL.md"), "one").unwrap();
     fs::write(small.join("one/references/a.md"), "a").unwrap();
+    // The preview names the source as given and the working directory as the
+    // process reports it, so the source is given in the working directory's
+    // spelling: the redaction below then matches both.
+    let root = crate::support::canonical_path(temp.path());
+    let small = root.join("small");
     let preview = call(&[
         "skills",
         "install",
@@ -594,7 +603,6 @@ fn skills_install_previews_then_copies_then_is_already_applied() {
         "elsewhere",
         "--json",
     ]);
-    let root = fs::canonicalize(temp.path()).unwrap();
     let root = root.to_str().unwrap();
     crate::support::cli::assert_cli_golden("skills_install_preview", &preview, &[(root, "<cwd>")]);
 

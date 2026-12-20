@@ -72,7 +72,8 @@
   stay `cargo test`. Its profile is `.config/nextest.toml`'s `regression`.
   - **The slowest tests:** each run writes
     `target/nextest/regression/junit.xml`, and the Regression and Build
-    workflows upload it as the artifact `junit-<target>`.
+    workflows upload it as the artifact `junit-<target>` (Build's split
+    Windows and macOS runs as `junit-<target>-<k>of<n>`, one per job).
     `python3 scripts/slowest-tests.py target/nextest/regression/junit.xml 40`
     prints its 40 slowest tests.
   - **Flaky tests:** a test that fails under load and passes alone is listed
@@ -116,6 +117,7 @@ for the module or area the change touches.
 | `src/factory/` | `--lib factory` | `--test cli factory::` |
 | `src/repository.rs` | `--lib repository::tests` | `local_authoring`, `mutation_relationships` |
 | other files directly under `src/repository/` | `--lib repository::<module>` for each touched module | `discovery_rebuild` for `discovery.rs`; `recovery_foundation_gate`, `journal_rejection` for `recovery.rs`; `local_authoring` for the item-writing modules |
+| `src/repository/path_identity*` | `--lib repository::path_identity` | none |
 | `src/repository/native_resolution/` | `--lib repository::native_resolution` | none |
 | `src/repository/mutation/` | `--lib repository::mutation` | `mutation_contract`, `mutation_replay`, `mutation_confirmation`; a bind file also takes its verb's row: `bind/lifecycle*.rs` closure and promotion, `bind/comment.rs` comment publication, `bind/retire.rs` and `bind/poll_retirement.rs` context retirement, `bind/setup_cancel.rs` setup, the bridge verbs' files the bridges row; `mutation_remote` and `cli_remote` by their case filters |
 | `src/repository/read/` | `--lib repository::read` | `read_boundary`, `read_comments`, `read_contract`, `read_credentials`, `read_items`, `read_relationships`, `read_repository`, `read_status`, `mutation_relationships` (relationship reads); `read_characterization` is `#[ignore]`d and not run |
@@ -137,6 +139,7 @@ for the module or area the change touches.
 | `docs/RFC/`, `docs/research/` (compiled into tests) | `--lib factory::workflow_tests`, `--lib factory::agent_tests` | `--test cli inventory::`, `--test cli exits::` (it also selects `authoring_exits::` and `collaboration_exits::`), `--test cli recovery_tables::` |
 | `tests/editor_feasibility.rs`, `examples/`, `assets/`, `tests/fixtures/editor_feasibility/` | none | `editor_feasibility` |
 | `scripts/release/` | `python3 -B -m unittest discover -s scripts/release/tests` (not Cargo) | none |
+| `.gitattributes` | none | `git ls-files --eol`'s `i/` column unchanged, and the release scripts' tests (`python3 -B -m unittest discover -s scripts/release/tests`) |
 | `tests/support/ssh_*` | none | `e2e` and every SSH-harness target (the `harness = false` targets in `Cargo.toml`), whole: they are that file's own |
 | other files under `tests/support/` | none | the targets that use the changed file (`grep` for its module name) |
 | a target's own files under `tests/` | none | that target's changed modules, by filter; for `mutation_remote` and `cli_remote`, a module file runs its case prefix and the top-level file runs the target whole |
@@ -235,6 +238,28 @@ Also:
 - **The SSH fixture inherits the test process's environment.** Its Git
   helpers see your `HOME` and Git configuration in a local run, so a failure
   that only one machine shows points there first.
+- **Temporary directories:** a test that creates a repository, a world or a
+  data directory in a temporary directory makes it under `canonical_temp_dir()`
+  (from `tests/support/` for integration targets;
+  `crate::repository::path_identity::test_support` for the library's tests). A
+  test that checks what the library stored compares with `fs::canonicalize` of
+  its root, because on Windows the library stores the verbatim form.
+- **Paths libgit2 reports:** product code compares a path libgit2 reports with
+  a stored or another reported path only through
+  `src/repository/path_identity.rs`. The module's source scan test fails
+  otherwise.
+- **A platform lacks the subject:** gate the test with
+  `#[cfg_attr(<platforms>, ignore = "<reason>")]`; for an SSH-harness case,
+  leave it out of its target's case list on those platforms, with the reason
+  beside it. Never write a test that checks its platform and passes. Each gate
+  needs the owner's OK.
+- **Two local reproductions** of the platform classes, on Linux:
+  - Windows' `core.autocrlf=true` class:
+    `devenv shell -- env XDG_CONFIG_HOME=<dir> cargo test …`, where
+    `<dir>/git/config` holds `[core]` and `autocrlf = true`.
+  - The alias class of macOS's `/private/var` and Windows' 8.3 short names:
+    `devenv shell -- env TMPDIR=<link> cargo test …`, where `<link>` is a
+    symlink to a real directory.
 
 ## CI
 
@@ -260,6 +285,12 @@ Owner decisions, 2026-12-17 (Wave 08).
   `suite=ci` runs the CI tier and the desktop release lint; `suite=regression`
   runs the regression suite (every test target under nextest, then the
   doctests; the real sandbox required on Linux) and the desktop release lint.
+  Windows and macOS split the regression suite across several jobs
+  (nextest's `--partition`; the matrix entry's `partitions`). To check a fix,
+  add `--field filter='<filterset>'` to a `suite=regression` dispatch, for
+  example `test(=repository::local_sync::record_tests::<name>)`: only the
+  tests the nextest filterset selects run, in one job per platform, without
+  the doctests and the desktop release lint.
   It builds no release binaries; Release does.
 - Each dispatch of Build or Regression needs the owner's approval; approval
   for one run does not carry over to the next.

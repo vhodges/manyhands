@@ -1109,6 +1109,7 @@ fn a_concurrent_duplicate_is_busy_and_a_third_call_finishes_the_record() {
 /// what that writer is answered depend on the load. The row stays live by
 /// the clock of a `waiting_service`, which reads its claim's heartbeat as
 /// fresh. Once let go, the heartbeat beats as ever.
+#[cfg(unix)]
 fn first_writer_held_in_its_hand_off(
     world: &World,
     token: &str,
@@ -1125,6 +1126,7 @@ fn first_writer_held_in_its_hand_off(
 /// observation and its store, its row `indexing` with the heartbeat of its
 /// claim. A running whole-repository refresh is in every call's way (Table
 /// B), so every writer waits for it. Returns what that function returns.
+#[cfg(unix)]
 fn refresh_held_in_its_observation(
     world: &World,
 ) -> (
@@ -1141,6 +1143,7 @@ fn refresh_held_in_its_observation(
 }
 
 /// `first_writer_held_in_its_hand_off`, for the request `mutation`.
+#[cfg(unix)]
 fn writer_held_in_its_hand_off(
     world: &World,
     mutation: Mutation,
@@ -1235,6 +1238,7 @@ fn a_second_writer_held_off_by_the_lease_waits_for_the_live_peer_and_names_it() 
 }
 
 /// How many rows the local journal holds, whatever their state.
+#[cfg(unix)]
 fn journal_rows(world: &World) -> i64 {
     crate::support::items::index(world.data.path())
         .query_row("SELECT COUNT(*) FROM operation_records", [], |row| {
