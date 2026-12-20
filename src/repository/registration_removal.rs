@@ -16,7 +16,7 @@ use super::{
     begin_or_reconcile_operation, bootstrap_lease, cache_read_guard, cache_write_guard,
     canonical_repository_root,
     mutation::{finish_requests_of_removal, finished_by_removal},
-    open_registry_read_only, registry_root_key, repository_lease,
+    open_registry_read_only, path_identity, registry_root_key, repository_lease,
 };
 
 const OPERATION: RepositoryOperation = RepositoryOperation::RemoveRegistration;
@@ -122,8 +122,11 @@ pub(super) fn repository_at(root: &Path) -> Result<Option<Repository>, Repositor
             "repository has no working directory",
         )
     })?;
-    let actual = fs::canonicalize(directory).map_err(|e| path_failure(root, e))?;
-    if repo.is_worktree() || actual != root {
+    // `root` is the registry's stored root: only the reported working
+    // directory is resolved, so a registration recorded through a link is
+    // still refused.
+    let at_root = path_identity::is_at(directory, root).map_err(|e| path_failure(root, e))?;
+    if repo.is_worktree() || !at_root {
         return Err(error(
             root,
             RepositoryErrorKind::InvalidPath,

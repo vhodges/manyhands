@@ -20,6 +20,14 @@ use manyhands::{
 use rusqlite::{Connection, params};
 
 pub mod cli;
+// The canonical temporary directory is its own file so that the SSH targets,
+// which mount `remote_world.rs` without this module, share it.
+// `cli_remote` mounts this file through both modules.
+#[allow(clippy::duplicate_mod)]
+#[path = "canonical_temp.rs"]
+mod canonical_temp;
+#[allow(unused_imports)]
+pub use canonical_temp::{canonical_path, canonical_temp_dir, canonical_tempdir};
 pub mod comment_publication;
 pub mod confirmation;
 pub mod conformance;
@@ -248,18 +256,34 @@ fn collect_canonical_file_bytes(
         } else if file_type.is_dir() {
             collect_canonical_file_bytes(root, &path, files);
         } else if file_type.is_file() {
-            files.insert(
-                relative.to_owned(),
-                FilesystemEntry::File {
-                    bytes: fs::read(path).unwrap(),
-                },
-            );
+            let bytes = if is_coordination_file(root, relative) {
+                // A lease or setup lock a live holder has taken: Windows'
+                // mandatory byte-range lock forbids a second handle's read,
+                // even in this process (os error 33). The file is never
+                // written to, so its content is proven empty by its length,
+                // and its entry stays, so that a removal is still seen.
+                let metadata = fs::symlink_metadata(&path).unwrap();
+                assert_eq!(metadata.len(), 0, "{relative:?} must remain empty");
+                Vec::new()
+            } else {
+                fs::read(&path).unwrap()
+            };
+            files.insert(relative.to_owned(), FilesystemEntry::File { bytes });
         }
     }
 }
 
+/// Whether `relative`, below `root`, is one of the two coordination files the
+/// library keeps in a repository's Git directory (`root` itself, named
+/// `.git`): exactly those, never a namesake elsewhere.
+fn is_coordination_file(root: &Path, relative: &Path) -> bool {
+    root.file_name() == Some(std::ffi::OsStr::new(".git"))
+        && (relative == Path::new("manyhands-operation.lock")
+            || relative == Path::new("manyhands-setup.lock"))
+}
+
 pub fn unborn_repository() -> TestRepository {
-    let tempdir = tempfile::tempdir().unwrap();
+    let tempdir = canonical_tempdir();
     let root = tempdir.path().to_owned();
     let repository = Repository::init(&root).unwrap();
     // Source fixtures declare LF checkout policy independently of the user's Git config.
@@ -294,7 +318,7 @@ impl FailOnce {
 }
 
 pub fn born_repository() -> TestRepository {
-    let tempdir = tempfile::tempdir().unwrap();
+    let tempdir = canonical_tempdir();
     let root = tempdir.path().to_owned();
     let mut options = RepositoryInitOptions::new();
     options.initial_head("main");
@@ -360,7 +384,7 @@ pub fn enabled_repository(fixture: &TestRepository) -> EnabledRepository {
 }
 
 pub fn bare_repository() -> TestRepository {
-    let tempdir = tempfile::tempdir().unwrap();
+    let tempdir = canonical_tempdir();
     let root = tempdir.path().to_owned();
     let repository = Repository::init_bare(&root).unwrap();
 

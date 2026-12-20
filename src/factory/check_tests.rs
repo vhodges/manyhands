@@ -24,6 +24,8 @@ use std::{
 };
 
 use tempfile::TempDir;
+
+use crate::repository::path_identity::test_support::canonical_tempdir;
 use time::OffsetDateTime;
 
 use super::{
@@ -879,7 +881,7 @@ fn the_harness_checks() {
 
     // The states and their order, from a probe that answers by harness, and
     // no reason names a path of the operator's.
-    let root = TempDir::new().expect("a folder");
+    let root = canonical_tempdir();
     let world = harness_world(root.path(), &tools);
     keep_login(&world, "claude", "token", TOKEN, 10, now);
     keep_login(&world, "codex", "auth.json", codex_login, 10, now);
@@ -918,7 +920,7 @@ fn the_harness_checks() {
 
     // `missing` wins over `skipped`: the sandbox did not pass, `codex` is not
     // found; nothing is asked of the probe, and a login does not wait for it.
-    let root = TempDir::new().expect("a folder");
+    let root = canonical_tempdir();
     let world = harness_world(root.path(), &[("claude", ""), ("opencode", "")]);
     keep_login(&world, "claude", "token", TOKEN, 1, now);
     let mut probe = answers(&["claude", "codex", "opencode"]);
@@ -940,7 +942,7 @@ fn the_harness_checks() {
     // A token's age comes from its file's modification time and the clock:
     // failed past 365 days.
     for (days, state) in [(10, Ok), (340, Ok), (366, Failed)] {
-        let root = TempDir::new().expect("a folder");
+        let root = canonical_tempdir();
         let world = harness_world(root.path(), &tools);
         keep_login(&world, "claude", "token", TOKEN, days, now);
         let checks = harness_checks(&world, true, &mut answers(&[]), &clock);
@@ -1094,7 +1096,7 @@ fn the_harness_checks() {
         ),
     ];
     for (label, harness, setup, expected) in rows {
-        let root = TempDir::new().expect("a folder");
+        let root = canonical_tempdir();
         let world = harness_world(root.path(), &tools);
         setup(&world);
         let checks = harness_checks(&world, true, &mut answers(&[]), &clock);

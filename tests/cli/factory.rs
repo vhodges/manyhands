@@ -2048,12 +2048,14 @@ fn tree_bytes(directory: &std::path::Path, skip: &str) -> BTreeMap<String, Vec<u
         for found in entries {
             let found = found.unwrap();
             let path = found.path();
+            // Joined with `/` on every platform: the callers name `data/...`.
             let name = path
                 .strip_prefix(base)
                 .unwrap()
-                .to_str()
-                .unwrap()
-                .to_owned();
+                .components()
+                .map(|part| part.as_os_str().to_str().unwrap())
+                .collect::<Vec<_>>()
+                .join("/");
             if name == skip {
                 continue;
             }
