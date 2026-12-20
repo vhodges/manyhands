@@ -1,0 +1,1049 @@
+#!/usr/bin/env python3
+"""Measure which product code each group of tests covers (Wave 08 Cycle 05,
+design Parts B and C).
+
+usage:
+  measure.py run --out DIR [--inputs DIR] [-E FILTERSET]
+  measure.py report --out DIR [--inputs DIR] [--jobs N] [--fresh]
+
+Run it inside Devenv (it does not call `devenv shell` itself); `LLVM_COV` and
+`LLVM_PROFDATA` name the LLVM tools. `DIR` lives under target/coverage/.
+`--inputs` (default target/coverage/inputs) holds `reference/<artifact>/
+junit.xml` (the reference run's files), `inventory/` and `solo.txt`. The
+`select` and `check` subcommands (design Part D) are added to `COMMANDS`.
+
+`run` removes target/nextest/regression/junit.xml, then runs
+
+  cargo llvm-cov nextest --profile regression --all-features --locked
+      --no-fail-fast --no-report [-E FILTERSET]
+
+with runner.sh as the host's target runner and MANYHANDS_COVERAGE_GROUPS=
+DIR/groups and MANYHANDS_COVERAGE_SOLO=INPUTS/solo.txt, so each test's
+profile is filed in its group's directory under DIR/groups (runner.sh, group.py).
+It copies the JUnit file, if the run wrote one after its start, to
+DIR/junit.xml and writes DIR/run.json (commit, inputs, start, end, exit
+status). Its exit status is cargo's (nextest answers 100 when tests failed).
+It refuses a DIR whose groups directory already holds a run.
+
+`report` merges the profiles of each candidate group (a group of at least 30
+seconds' cost in the reference Windows and macOS runs, or a solo test) and,
+together, of each binary's small groups (one kept group per binary), exports
+each against the group's test binary and the instrumented manyhands-cli, and
+counts covered and instrumented product lines, regions and functions (product
+code: product.py). Regions are keyed by file and span and functions by file
+and name, so one instantiated in several binaries counts once. It writes
+DIR/summary.json, DIR/groups.json, DIR/summary.md and DIR/timings.json, and
+works under DIR/merged and DIR/export, which it reuses on a rerun unless
+`--fresh` is given. At most --jobs LLVM tools run at once (default 2). It
+exits 1, after writing its files, when a merge or an export failed (listed
+under `errors`).
+
+The JSON shapes (version 1; Task 7's `select` and `check` read the first two):
+
+DIR/groups.json
+  {"version": 1,
+   "groups": [GROUP, ...]}              sorted by key
+  GROUP = {"key": "manyhands repository::activity::tests",
+                                        group.py's key; a binary's small
+                                        groups, kept together, are
+                                        "<binary id> *small"
+           "binary": "manyhands",       the nextest binary id
+           "kind": "module" | "words" | "short" | "solo" | "small",
+           "candidate": true | false,   at least 30 seconds, or solo;
+                                        false for a small group
+           "tests": ["name", ...],      sorted; those of the run
+           "cost": 42.1,                Windows + macOS seconds, reference run
+           "members": ["key", ...],     small groups only: the groups pooled
+           "has_profile": true | false, any profile file in the group's
+                                        directory (a small group: in any
+                                        member's)
+           "executable": "/path",       the test binary (when known)
+           "lines": {"src/a.rs": [[10, 14], [20, 20]], ...},
+                                        covered product lines per file, as
+                                        sorted, inclusive line ranges
+           "error": "..."}              only when the export failed
+
+DIR/summary.json
+  {"version": 1, "generated": "<UTC time>", "out": "DIR",
+   "tests": {"total": 9030, "source": "junit" | "reference-linux",
+             "failed": [{"binary", "name", "message"}, ...],
+             "stopped": [{"binary", "name", "message"}, ...]},
+   "groups": {"total": 2343, "candidates": 681, "small_binaries": 52,
+              "no_profile": [{"key", "binary", "tests": <count>,
+                              "directory": <the directory exists>}, ...]},
+   "suite": TALLY,
+   "binaries": {"<binary id>": TALLY, ...},
+   "errors": [{"what", "message"}, ...],
+   "warnings": ["...", ...]}
+  TALLY = {"lines": COUNT, "regions": COUNT, "functions": COUNT}
+  COUNT = {"covered": n, "instrumented": n}
+
+A `failed` test has a `failure` or `error` child in DIR/junit.xml; a `stopped`
+one is a failure whose message, type or text says it timed out (nextest's
+stop). DIR/timings.json lists each LLVM run: {"name", "kind", "seconds",
+"max_rss_kb", "exit"}.
+"""
+
+import argparse
+import concurrent.futures
+import datetime
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import xml.etree.ElementTree as ElementTree
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import group  # noqa: E402
+import product  # noqa: E402
+
+COVERAGE_DIRECTORY = Path(__file__).resolve().parent
+REPOSITORY = COVERAGE_DIRECTORY.parent.parent
+DEFAULT_INPUTS = REPOSITORY / "target" / "coverage" / "inputs"
+RUNNER = COVERAGE_DIRECTORY / "runner.sh"
+# A group costing at least this many seconds is a candidate (design Conventions).
+CANDIDATE_SECONDS = 30.0
+DEFAULT_JOBS = 2
+VERSION = 1
+CLI_BINARY = "manyhands-cli"
+TIMED_OUT = re.compile(r"time[ds]?[ _-]?out", re.IGNORECASE)
+LEGACY_TAIL = re.compile(r"17h[0-9a-f]{16}E$")
+V0_CRATE = re.compile(r"Cs[0-9a-zA-Z]+_")
+TALLY_KINDS = ("lines", "regions", "functions")
+
+
+class InputError(Exception):
+    """A file or setting that cannot be used."""
+
+
+# ---------------------------------------------------------------------------
+# Line sets and LLVM's output
+
+
+def to_ranges(lines):
+    """Sorted, inclusive `[first, last]` ranges of a set of line numbers."""
+    ranges = []
+    for line in sorted(lines):
+        if ranges and line == ranges[-1][1] + 1:
+            ranges[-1][1] = line
+        else:
+            ranges.append([line, line])
+    return ranges
+
+
+def from_ranges(ranges):
+    lines = set()
+    for first, last in ranges:
+        lines.update(range(first, last + 1))
+    return lines
+
+
+def parse_lcov(text):
+    """`{file: {line: count}}` of an lcov export; a line seen twice keeps the
+    larger count."""
+    files = {}
+    current = None
+    for line in text.splitlines():
+        if line.startswith("SF:"):
+            current = files.setdefault(line[3:], {})
+        elif line.startswith("DA:") and current is not None:
+            fields = line[3:].split(",")
+            number, count = int(fields[0]), int(fields[1])
+            current[number] = max(count, current.get(number, 0))
+        elif line == "end_of_record":
+            current = None
+    return files
+
+
+def relative_path(path, root):
+    """A path under `root` as a `/`-separated relative path, else None."""
+    root = str(root).rstrip("/")
+    if path.startswith(root + "/"):
+        return path[len(root) + 1 :]
+    return None
+
+
+def function_identity(name):
+    """A function's name without the parts that differ between binaries: the
+    legacy hash and v0's crate disambiguators."""
+    return V0_CRATE.sub("C", LEGACY_TAIL.sub("E", name))
+
+
+def ignore_regexes(root):
+    """`-ignore-filename-regex` values (POSIX extended) for test files."""
+    escaped = re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", str(root).rstrip("/"))
+    return [
+        f"^{escaped}/(tests|examples|benches)/",
+        f"^{escaped}/src/(.*/)?(tests|test_support)(/|\\.rs$)",
+        f"^{escaped}/src/(.*/)?[^/]*_tests(/|\\.rs$)",
+    ]
+
+
+def parse_export(export, root, is_product=None):
+    """The regions, functions and test-code lines of a `llvm-cov export
+    -format=text` document, for product files only.
+
+    `{"lines": {}, "regions": {file: [[ls, cs, le, ce, covered]]},
+    "functions": [[identity, file, first line, covered]],
+    "test_lines": {file: [[first, last]]}}`. Only code regions count. The
+    lines of a test function's regions are test code, and its regions and the
+    function are dropped.
+    """
+    if is_product is None:
+        is_product = product.is_product_path
+    regions = {}
+    functions = []
+    test_lines = {}
+
+    def product_file(path):
+        relative = relative_path(path, root)
+        return relative if relative is not None and is_product(relative) else None
+
+    for entry in export["data"][0]["functions"]:
+        name = entry["name"]
+        filenames = entry["filenames"]
+        files = [product_file(path) for path in filenames]
+        is_test = product.is_test_function(name)
+        first_line = None
+        for region in entry["regions"]:
+            start_line, start_column, end_line, end_column, count, file_id, _, kind = region
+            if kind != 0 or file_id >= len(files):
+                continue
+            file = files[file_id]
+            if file is None:
+                continue
+            if is_test:
+                test_lines.setdefault(file, set()).update(range(start_line, end_line + 1))
+                continue
+            regions.setdefault(file, []).append(
+                [start_line, start_column, end_line, end_column, 1 if count > 0 else 0]
+            )
+            if file_id == 0 and first_line is None:
+                first_line = start_line
+        if not is_test and files and files[0] is not None and first_line is not None:
+            functions.append(
+                [function_identity(name), files[0], first_line, 1 if entry.get("count", 0) > 0 else 0]
+            )
+    return {
+        "lines": {},
+        "regions": regions,
+        "functions": functions,
+        "test_lines": {file: to_ranges(lines) for file, lines in test_lines.items()},
+    }
+
+
+def lcov_lines(parsed, root, is_product):
+    """`{file: {"instrumented": ranges, "covered": ranges}}` of the product
+    files of a parsed lcov export."""
+    lines = {}
+    for path, counts in parsed.items():
+        relative = relative_path(path, root)
+        if relative is None or not is_product(relative):
+            continue
+        lines[relative] = {
+            "instrumented": to_ranges(counts),
+            "covered": to_ranges(line for line, count in counts.items() if count > 0),
+        }
+    return lines
+
+
+# ---------------------------------------------------------------------------
+# Counting
+
+
+def test_line_sets(raws, spans):
+    """`{file: set of lines}` of test code: every binary's test functions'
+    lines and the `#[cfg(test)]` item spans of the sources."""
+    tests = {}
+    for raw in raws.values():
+        for file, ranges in raw["test_lines"].items():
+            tests.setdefault(file, set()).update(from_ranges(ranges))
+    for file, file_spans in spans.items():
+        for first, last in file_spans:
+            tests.setdefault(file, set()).update(range(first, last + 1))
+    return tests
+
+
+def _tally_sets(raw, tests):
+    instrumented = {kind: set() for kind in TALLY_KINDS}
+    covered = {kind: set() for kind in TALLY_KINDS}
+    for file, entry in raw["lines"].items():
+        blocked = tests.get(file, set())
+        every = from_ranges(entry["instrumented"]) - blocked
+        hit = from_ranges(entry["covered"]) - blocked
+        instrumented["lines"].update((file, line) for line in every)
+        covered["lines"].update((file, line) for line in hit)
+    for file, regions in raw["regions"].items():
+        blocked = tests.get(file, set())
+        for start_line, start_column, end_line, end_column, hit in regions:
+            if start_line in blocked:
+                continue
+            key = (file, start_line, start_column, end_line, end_column)
+            instrumented["regions"].add(key)
+            if hit:
+                covered["regions"].add(key)
+    for identity, file, line, hit in raw["functions"]:
+        if line in tests.get(file, set()):
+            continue
+        key = (file, identity)
+        instrumented["functions"].add(key)
+        if hit:
+            covered["functions"].add(key)
+    return instrumented, covered
+
+
+def _counts(instrumented, covered):
+    return {
+        kind: {"covered": len(covered[kind]), "instrumented": len(instrumented[kind])}
+        for kind in TALLY_KINDS
+    }
+
+
+def assemble(raws, spans):
+    """The counts of each binary's raw export and of the whole suite:
+    `{"binaries": {id: TALLY}, "suite": TALLY}` over product code."""
+    tests = test_line_sets(raws, spans)
+    suite_instrumented = {kind: set() for kind in TALLY_KINDS}
+    suite_covered = {kind: set() for kind in TALLY_KINDS}
+    binaries = {}
+    for binary in sorted(raws):
+        instrumented, covered = _tally_sets(raws[binary], tests)
+        binaries[binary] = _counts(instrumented, covered)
+        for kind in TALLY_KINDS:
+            suite_instrumented[kind] |= instrumented[kind]
+            suite_covered[kind] |= covered[kind]
+    return {"binaries": binaries, "suite": _counts(suite_instrumented, suite_covered)}
+
+
+def product_lines(covered, test_lines, product_files):
+    """A group's covered lines as `{file: ranges}`: product files only, test
+    code removed."""
+    lines = {}
+    for file, numbers in covered.items():
+        if file not in product_files:
+            continue
+        kept = set(numbers) - test_lines.get(file, set())
+        if kept:
+            lines[file] = to_ranges(kept)
+    return lines
+
+
+def percent(count):
+    if not count["instrumented"]:
+        return "n/a"
+    return f"{100.0 * count['covered'] / count['instrumented']:.1f}%"
+
+
+# ---------------------------------------------------------------------------
+# Inputs: JUnit files, costs and groups
+
+
+def read_junit(path):
+    """The tests that ran, as `{"binary", "name", "seconds", "status",
+    "message"}` (status `passed`, `failed` or `stopped`). A skipped test did not
+    run; a flaky one that passed on a retry passed."""
+    try:
+        root = ElementTree.parse(path).getroot()
+    except (OSError, ElementTree.ParseError) as error:
+        raise InputError(f"{path}: {error}") from None
+    if root.tag not in ("testsuites", "testsuite"):
+        raise InputError(f"{path}: not a JUnit file (root `{root.tag}`)")
+    cases = []
+    for case in root.iter("testcase"):
+        name, binary = case.get("name"), case.get("classname")
+        if not name or not binary:
+            raise InputError(f"{path}: a testcase without a name or classname")
+        if case.find("skipped") is not None:
+            continue
+        status, message = "passed", ""
+        for child in case:
+            if child.tag in ("failure", "error"):
+                message = child.get("message") or (child.text or "").strip()
+                text = " ".join([child.get("message") or "", child.get("type") or "", child.text or ""])
+                status = "stopped" if TIMED_OUT.search(text) else "failed"
+                break
+        try:
+            seconds = float(case.get("time") or 0)
+        except ValueError:
+            raise InputError(f"{path}: time of {name} is not a number") from None
+        cases.append(
+            {"binary": binary, "name": name, "seconds": seconds, "status": status, "message": message}
+        )
+    return cases
+
+
+def reference_files(reference):
+    return sorted(Path(reference).glob("*/junit.xml"))
+
+
+def read_costs(reference):
+    """`{(binary, name): seconds}`: a test's Windows plus macOS seconds in the
+    reference run (partitions read together; Linux's times do not count)."""
+    costs = {}
+    found = False
+    for path in reference_files(reference):
+        artifact = path.parent.name
+        if "windows" not in artifact and "apple-darwin" not in artifact:
+            continue
+        found = True
+        for case in read_junit(path):
+            key = (case["binary"], case["name"])
+            costs[key] = costs.get(key, 0.0) + case["seconds"]
+    if not found:
+        raise InputError(f"{reference}: no Windows or macOS junit.xml under it")
+    return costs
+
+
+def read_reference_linux(reference):
+    for path in reference_files(reference):
+        if "linux" in path.parent.name:
+            return read_junit(path)
+    raise InputError(f"{reference}: no Linux junit.xml under it")
+
+
+def partition_groups(tests, solo, costs, threshold=CANDIDATE_SECONDS):
+    """Every group of `tests` (`(binary, name)` pairs) as `{"key", "binary",
+    "kind", "tests", "cost", "candidate"}`, sorted by key."""
+    groups = {}
+    for binary, name in tests:
+        key = group.group_key(binary, name, solo)
+        entry = groups.setdefault(
+            key,
+            {
+                "key": key,
+                "binary": binary,
+                "kind": group.group_kind(binary, name, solo),
+                "tests": [],
+                "cost": 0.0,
+            },
+        )
+        entry["tests"].append(name)
+        entry["cost"] += costs.get((binary, name), 0.0)
+    for entry in groups.values():
+        entry["tests"].sort()
+        entry["candidate"] = entry["kind"] == "solo" or entry["cost"] >= threshold
+    return [groups[key] for key in sorted(groups)]
+
+
+def pool_small(groups):
+    """The candidates, and each binary's other groups together as one kept
+    group `<binary> *small` (kind `small`, listing its members)."""
+    pooled = [entry for entry in groups if entry["candidate"]]
+    small = {}
+    for entry in groups:
+        if entry["candidate"]:
+            continue
+        kept = small.setdefault(
+            entry["binary"],
+            {
+                "key": group.small_key(entry["binary"]),
+                "binary": entry["binary"],
+                "kind": "small",
+                "tests": [],
+                "cost": 0.0,
+                "candidate": False,
+                "members": [],
+            },
+        )
+        kept["tests"].extend(entry["tests"])
+        kept["cost"] += entry["cost"]
+        kept["members"].append(entry["key"])
+    for kept in small.values():
+        kept["tests"].sort()
+        kept["members"].sort()
+    pooled.extend(small.values())
+    return sorted(pooled, key=lambda entry: entry["key"])
+
+
+def build_groups(tests, solo, costs, threshold=CANDIDATE_SECONDS):
+    return pool_small(partition_groups(tests, solo, costs, threshold))
+
+
+def scan_group_directories(groups_directory):
+    """`{key: {"directory", "executable", "profiles"}}` of the group
+    directories that runner.sh made (those with a `key` file)."""
+    found = {}
+    groups_directory = Path(groups_directory)
+    if not groups_directory.is_dir():
+        return found
+    for directory in sorted(groups_directory.iterdir()):
+        key_file = directory / "key"
+        if not directory.is_dir() or not key_file.is_file():
+            continue
+        key = key_file.read_text(encoding="utf-8").strip()
+        binary_file = directory / "binary"
+        executable = (
+            binary_file.read_text(encoding="utf-8").strip() if binary_file.is_file() else None
+        )
+        found[key] = {
+            "directory": directory,
+            "executable": executable or None,
+            "profiles": sorted(directory.glob("*.profraw")),
+        }
+    return found
+
+
+def groups_without_profile(groups, found):
+    """The groups whose directory holds no profile file (or is missing)."""
+    missing = []
+    for entry in groups:
+        directory = found.get(entry["key"])
+        if directory is not None and directory["profiles"]:
+            continue
+        missing.append(
+            {
+                "key": entry["key"],
+                "binary": entry["binary"],
+                "tests": len(entry["tests"]),
+                "directory": directory is not None,
+            }
+        )
+    return missing
+
+
+# ---------------------------------------------------------------------------
+# The run
+
+
+def parse_host_triple(text):
+    for line in text.splitlines():
+        if line.startswith("host:"):
+            return line.split(":", 1)[1].strip()
+    raise InputError("`rustc -vV` names no host")
+
+
+def runner_variable(triple):
+    return "CARGO_TARGET_" + triple.upper().replace("-", "_") + "_RUNNER"
+
+
+def plan_run(out, inputs, filterset, host_triple, cwd, environ):
+    """The command and environment of `run`, with `DIR` made absolute."""
+    out = Path(cwd) / out if not Path(out).is_absolute() else Path(out)
+    inputs = Path(cwd) / inputs if not Path(inputs).is_absolute() else Path(inputs)
+    argv = [
+        "cargo", "llvm-cov", "nextest", "--profile", "regression", "--all-features",
+        "--locked", "--no-fail-fast", "--no-report",
+    ]
+    if filterset:
+        argv += ["-E", filterset]
+    env = dict(environ)
+    env[runner_variable(host_triple)] = str(RUNNER)
+    env["MANYHANDS_COVERAGE_GROUPS"] = str(out / "groups")
+    env["MANYHANDS_COVERAGE_SOLO"] = str(inputs / "solo.txt")
+    env["MANYHANDS_COVERAGE_PYTHON"] = sys.executable
+    return {"out": out, "inputs": inputs, "argv": argv, "env": env}
+
+
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def _git_head():
+    done = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=REPOSITORY, capture_output=True, text=True
+    )
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def command_run(args):
+    inputs = Path(args.inputs)
+    done = subprocess.run(["rustc", "-vV"], capture_output=True, text=True)
+    if done.returncode != 0:
+        raise InputError(f"`rustc -vV` failed: {done.stderr.strip()}")
+    plan = plan_run(
+        Path(args.out), inputs, args.filterset, parse_host_triple(done.stdout), Path.cwd(), os.environ
+    )
+    out = plan["out"]
+    if not (plan["inputs"] / "solo.txt").is_file():
+        raise InputError(f"{plan['inputs'] / 'solo.txt'}: no solo list; see the plan's Task 0")
+    groups = out / "groups"
+    if groups.exists() and any(groups.iterdir()):
+        raise InputError(f"{out} already holds a run; use a new --out")
+    out.mkdir(parents=True, exist_ok=True)
+    junit = REPOSITORY / "target" / "nextest" / "regression" / "junit.xml"
+    junit.unlink(missing_ok=True)
+    start, started = time.time(), _now()
+    status = subprocess.run(plan["argv"], cwd=REPOSITORY, env=plan["env"]).returncode
+    copied = junit.is_file() and junit.stat().st_mtime >= start
+    if copied:
+        shutil.copyfile(junit, out / "junit.xml")
+    (out / "run.json").write_text(
+        json.dumps(
+            {
+                "version": VERSION,
+                "commit": _git_head(),
+                "inputs": str(plan["inputs"]),
+                "filterset": args.filterset,
+                "argv": plan["argv"],
+                "start": started,
+                "end": _now(),
+                "exit_status": status,
+                "junit": copied,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return status
+
+
+# ---------------------------------------------------------------------------
+# The report
+
+
+def merge_argv(profdata, list_file, output):
+    return [profdata, "merge", "-sparse", "-failure-mode=all", f"-input-files={list_file}", "-o", str(output)]
+
+
+def export_argv(cov, profdata, objects, form, ignore):
+    argv = [cov, "export", f"-instr-profile={profdata}", f"-format={form}"]
+    if form == "lcov":
+        argv.append("-skip-functions")
+    argv += [f"-ignore-filename-regex={regex}" for regex in ignore]
+    argv.append(str(objects[0]))
+    for extra in objects[1:]:
+        argv += ["-object", str(extra)]
+    return argv
+
+
+class Tools:
+    """The LLVM tools, the job pool's limit, and the record of each run."""
+
+    def __init__(self, cov, profdata, logs):
+        self.cov, self.profdata, self.logs = cov, profdata, Path(logs)
+        self.timings = []
+        self.lock = threading.Lock()
+        self.logs.mkdir(parents=True, exist_ok=True)
+
+    def run(self, name, kind, argv, stdout=None):
+        """Runs a tool; `stdout` (a path) is written whole or not at all.
+        Returns the output path. Raises InputError on a failure."""
+        log = self.logs / f"{name}.log"
+        partial = Path(f"{stdout}.partial") if stdout else None
+        started = time.monotonic()
+        with open(partial if partial else os.devnull, "wb") as output, open(log, "wb") as errors:
+            process = subprocess.Popen(argv, stdout=output, stderr=errors)
+            _, status, usage = os.wait4(process.pid, 0)
+            process.returncode = os.waitstatus_to_exitcode(status)
+        seconds = time.monotonic() - started
+        with self.lock:
+            self.timings.append(
+                {
+                    "name": name,
+                    "kind": kind,
+                    "seconds": round(seconds, 2),
+                    "max_rss_kb": usage.ru_maxrss,
+                    "exit": process.returncode,
+                }
+            )
+        if process.returncode != 0:
+            if partial:
+                partial.unlink(missing_ok=True)
+            raise InputError(f"{kind} failed with status {process.returncode}; see {log}")
+        if partial:
+            partial.replace(stdout)
+        return stdout
+
+
+def llvm_tools(out):
+    cov, profdata = os.environ.get("LLVM_COV"), os.environ.get("LLVM_PROFDATA")
+    if not cov or not profdata:
+        raise InputError("LLVM_COV and LLVM_PROFDATA are not set; run inside `devenv shell`")
+    return Tools(cov, profdata, Path(out) / "logs")
+
+
+def _target_directory():
+    return Path(os.environ.get("CARGO_TARGET_DIR") or REPOSITORY / "target")
+
+
+def load_cases(out, inputs):
+    junit = Path(out) / "junit.xml"
+    if junit.is_file():
+        return read_junit(junit), "junit", []
+    cases = read_reference_linux(Path(inputs) / "reference")
+    return cases, "reference-linux", [
+        f"{junit} is missing: the tests are the reference run's Linux tests, and failed or stopped tests are unknown"
+    ]
+
+
+def _cached(path, fresh, compute):
+    path = Path(path)
+    if not fresh and path.is_file():
+        return json.loads(path.read_text(encoding="utf-8"))
+    value = compute()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = Path(f"{path}.partial")
+    partial.write_text(json.dumps(value, separators=(",", ":")), encoding="utf-8")
+    partial.replace(path)
+    return value
+
+
+def _run_all(jobs, items, function):
+    """Applies `function` to each item with at most `jobs` at once; returns
+    `[(item, result or None, error or None)]` in order."""
+    results = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        futures = [(item, pool.submit(function, item)) for item in items]
+        for item, future in futures:
+            try:
+                results.append((item, future.result(), None))
+            except Exception as error:  # one failed export must not end the report
+                results.append((item, None, str(error) or type(error).__name__))
+    return results
+
+
+def build_report(out, inputs, jobs, fresh, tools):
+    """Merges, exports and counts; returns `(summary, groups)` dictionaries."""
+    out = Path(out)
+    errors, warnings = [], []
+    solo = _load_solo(Path(inputs) / "solo.txt")
+    cases, source, notes = load_cases(out, inputs)
+    warnings.extend(notes)
+    costs = read_costs(Path(inputs) / "reference")
+    everything = partition_groups([(c["binary"], c["name"]) for c in cases], solo, costs)
+    pooled = pool_small(everything)
+    found = scan_group_directories(out / "groups")
+    for key in sorted(set(found) - {entry["key"] for entry in everything}):
+        warnings.append(f"the directory of group `{key}` holds no test of the run")
+
+    analysis = product.analyse(REPOSITORY)
+    product_files = set(analysis.product_files)
+    root = str(REPOSITORY)
+    ignore = ignore_regexes(root)
+    cli = _target_directory() / "llvm-cov-target" / "debug" / CLI_BINARY
+    cli_objects = [str(cli)] if cli.is_file() else []
+    if not cli_objects:
+        warnings.append(f"{cli} not found: the CLI's own lines are not exported")
+
+    merged, exported = out / "merged", out / "export"
+    merged.mkdir(parents=True, exist_ok=True)
+
+    # What each pooled group is made of.
+    unit = {}
+    for entry in pooled:
+        members = entry.get("members") or [entry["key"]]
+        profiles, executable = [], None
+        for member in members:
+            directory = found.get(member)
+            if directory is None:
+                continue
+            profiles.extend(directory["profiles"])
+            executable = executable or directory["executable"]
+        unit[entry["key"]] = {"profiles": profiles, "executable": executable}
+
+    def merge_group(key):
+        output = merged / f"{group.directory_name(key)}.profdata"
+        if output.is_file() and not fresh:
+            return output
+        listing = Path(f"{output}.list")
+        listing.write_text("\n".join(str(p) for p in unit[key]["profiles"]) + "\n", encoding="utf-8")
+        tools.run(
+            f"merge-{group.directory_name(key)}", "merge",
+            merge_argv(tools.profdata, listing, output),
+        )
+        return output
+
+    with_profile = [key for key in unit if unit[key]["profiles"]]
+    group_profiles = {}
+    for key, _, error in _run_all(jobs, with_profile, merge_group):
+        if error:
+            errors.append({"what": f"merge {key}", "message": error})
+    for key in with_profile:
+        path = merged / f"{group.directory_name(key)}.profdata"
+        if path.is_file():
+            group_profiles[key] = path
+
+    # One merged profile per binary, from its groups'.
+    binaries = {}
+    for entry in pooled:
+        if entry["key"] in group_profiles:
+            binaries.setdefault(entry["binary"], []).append(entry["key"])
+
+    def binary_executable(binary):
+        for key in binaries[binary]:
+            if unit[key]["executable"]:
+                return unit[key]["executable"]
+        return None
+
+    def merge_binary(binary):
+        output = merged / f"{group.directory_name(group.binary_key(binary))}.profdata"
+        if output.is_file() and not fresh:
+            return output
+        listing = Path(f"{output}.list")
+        listing.write_text(
+            "\n".join(str(group_profiles[key]) for key in binaries[binary]) + "\n", encoding="utf-8"
+        )
+        tools.run(
+            f"merge-{group.directory_name(group.binary_key(binary))}", "merge",
+            merge_argv(tools.profdata, listing, output),
+        )
+        return output
+
+    binary_profiles = {}
+    for binary, _, error in _run_all(jobs, sorted(binaries), merge_binary):
+        if error:
+            errors.append({"what": f"merge binary {binary}", "message": error})
+        else:
+            binary_profiles[binary] = merged / f"{group.directory_name(group.binary_key(binary))}.profdata"
+
+    def objects_of(executable):
+        objects = [executable] + [path for path in cli_objects if path != executable]
+        return objects
+
+    def export_group(key):
+        name = group.directory_name(key)
+
+        def compute():
+            executable = unit[key]["executable"]
+            if not executable or not Path(executable).exists():
+                raise InputError(f"the test binary of {key} is missing ({executable})")
+            text = tools.run(
+                f"export-{name}", "export-lcov",
+                export_argv(tools.cov, group_profiles[key], objects_of(executable), "lcov", ignore),
+                stdout=exported / f"{name}.lcov",
+            )
+            parsed = parse_lcov(Path(text).read_text(encoding="utf-8", errors="replace"))
+            Path(text).unlink()
+            covered = {}
+            for path, counts in parsed.items():
+                relative = relative_path(path, root)
+                if relative is not None and relative in product_files:
+                    covered[relative] = to_ranges(line for line, count in counts.items() if count > 0)
+            return covered
+
+        return _cached(exported / f"{name}.lines.json", fresh, compute)
+
+    def export_binary(binary):
+        name = group.directory_name(group.binary_key(binary))
+
+        def compute():
+            executable = binary_executable(binary)
+            if not executable or not Path(executable).exists():
+                raise InputError(f"the test binary of {binary} is missing ({executable})")
+            objects = objects_of(executable)
+            profile = binary_profiles[binary]
+            lcov = tools.run(
+                f"export-{name}-lcov", "export-lcov",
+                export_argv(tools.cov, profile, objects, "lcov", ignore),
+                stdout=exported / f"{name}.lcov",
+            )
+            lines = lcov_lines(
+                parse_lcov(Path(lcov).read_text(encoding="utf-8", errors="replace")),
+                root, product_files.__contains__,
+            )
+            Path(lcov).unlink()
+            text = tools.run(
+                f"export-{name}-text", "export-text",
+                export_argv(tools.cov, profile, objects, "text", ignore),
+                stdout=exported / f"{name}.json",
+            )
+            with open(text, encoding="utf-8", errors="replace") as handle:
+                raw = parse_export(json.load(handle), root, product_files.__contains__)
+            Path(text).unlink()
+            raw["lines"] = lines
+            return raw
+
+        return _cached(exported / f"{name}.raw.json", fresh, compute)
+
+    exported.mkdir(parents=True, exist_ok=True)
+    work = [("group", key) for key in sorted(group_profiles)] + [
+        ("binary", binary) for binary in sorted(binary_profiles)
+    ]
+    covered_lines, raws, export_errors = {}, {}, {}
+    for (kind, name), result, error in _run_all(
+        jobs, work, lambda item: export_group(item[1]) if item[0] == "group" else export_binary(item[1])
+    ):
+        if error:
+            errors.append({"what": f"export {name}", "message": error})
+            if kind == "group":
+                export_errors[name] = error
+        elif kind == "group":
+            covered_lines[name] = result
+        else:
+            raws[name] = result
+
+    totals = assemble(raws, analysis.test_spans)
+    tests = test_line_sets(raws, analysis.test_spans)
+    groups_out = []
+    for entry in pooled:
+        key = entry["key"]
+        item = {
+            "key": key,
+            "binary": entry["binary"],
+            "kind": entry["kind"],
+            "candidate": entry["candidate"],
+            "tests": entry["tests"],
+            "cost": round(entry["cost"], 3),
+        }
+        if "members" in entry:
+            item["members"] = entry["members"]
+        item["has_profile"] = bool(unit[key]["profiles"])
+        if unit[key]["executable"]:
+            item["executable"] = unit[key]["executable"]
+        item["lines"] = product_lines(
+            {file: from_ranges(ranges) for file, ranges in covered_lines.get(key, {}).items()},
+            tests,
+            product_files,
+        )
+        if key in export_errors:
+            item["error"] = export_errors[key]
+        groups_out.append(item)
+
+    summary = {
+        "version": VERSION,
+        "generated": _now(),
+        "out": str(out),
+        "tests": {
+            "total": len(cases),
+            "source": source,
+            "failed": [
+                {"binary": c["binary"], "name": c["name"], "message": c["message"]}
+                for c in cases if c["status"] == "failed"
+            ],
+            "stopped": [
+                {"binary": c["binary"], "name": c["name"], "message": c["message"]}
+                for c in cases if c["status"] == "stopped"
+            ],
+        },
+        "groups": {
+            "total": len(everything),
+            "candidates": sum(1 for entry in everything if entry["candidate"]),
+            "small_binaries": sum(1 for entry in pooled if entry["kind"] == "small"),
+            "no_profile": groups_without_profile(everything, found),
+        },
+        "suite": totals["suite"],
+        "binaries": totals["binaries"],
+        "errors": errors,
+        "warnings": warnings,
+    }
+    return summary, {"version": VERSION, "groups": groups_out}
+
+
+def _load_solo(path):
+    try:
+        return group.load_solo(path)
+    except group.SoloError as error:
+        raise InputError(str(error)) from None
+
+
+def render_summary(summary):
+    """The Markdown `summary.md`."""
+    lines = ["# Coverage baseline", "", f"Generated {summary['generated']}.", ""]
+    lines += ["## The whole suite (product code)", "", "| | covered | instrumented | |", "| --- | ---: | ---: | ---: |"]
+    for kind in TALLY_KINDS:
+        count = summary["suite"][kind]
+        lines.append(f"| {kind} | {count['covered']} | {count['instrumented']} | {percent(count)} |")
+    tests = summary["tests"]
+    groups = summary["groups"]
+    lines += [
+        "",
+        f"{tests['total']} tests ({tests['source']}) in {groups['total']} groups: "
+        f"{groups['candidates']} candidates, and the small groups of "
+        f"{groups['small_binaries']} binaries kept together.",
+        "",
+        "## Each binary",
+        "",
+        "| binary | lines | regions | functions |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for binary, tally in sorted(summary["binaries"].items()):
+        cells = " | ".join(
+            f"{tally[kind]['covered']}/{tally[kind]['instrumented']} ({percent(tally[kind])})"
+            for kind in TALLY_KINDS
+        )
+        lines.append(f"| {binary} | {cells} |")
+    for title, entries in (("Failed tests", tests["failed"]), ("Stopped tests", tests["stopped"])):
+        lines += ["", f"## {title} ({len(entries)})", ""]
+        lines += [f"- {entry['binary']} {entry['name']}" for entry in entries] or ["None."]
+    missing = groups["no_profile"]
+    lines += ["", f"## Groups that left no profile ({len(missing)})", ""]
+    lines += [
+        f"- {entry['key']} ({entry['tests']} tests"
+        + ("" if entry["directory"] else ", no directory")
+        + ")"
+        for entry in missing
+    ] or ["None."]
+    lines += [
+        "",
+        "Not measured: doctests and branch coverage (F-4). A single lost profile inside a "
+        "pooled group cannot be seen (R-7).",
+    ]
+    if summary["errors"]:
+        lines += ["", "## Errors", ""] + [f"- {e['what']}: {e['message']}" for e in summary["errors"]]
+    if summary["warnings"]:
+        lines += ["", "## Warnings", ""] + [f"- {w}" for w in summary["warnings"]]
+    return "\n".join(lines) + "\n"
+
+
+def command_report(args):
+    out = Path(args.out).resolve()
+    if not out.is_dir():
+        raise InputError(f"{out}: not a directory; `run` first")
+    tools = llvm_tools(out)
+    summary, groups = build_report(out, Path(args.inputs).resolve(), args.jobs, args.fresh, tools)
+    (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    (out / "groups.json").write_text(json.dumps(groups, separators=(",", ":")) + "\n", encoding="utf-8")
+    (out / "summary.md").write_text(render_summary(summary), encoding="utf-8")
+    (out / "timings.json").write_text(json.dumps(tools.timings, indent=2) + "\n", encoding="utf-8")
+    print(f"wrote {out}/summary.json, groups.json, summary.md and timings.json")
+    return 1 if summary["errors"] else 0
+
+
+# ---------------------------------------------------------------------------
+# The command line
+
+
+def _add_run_arguments(parser):
+    parser.add_argument("--out", required=True, help="the measurement's directory, under target/coverage/")
+    parser.add_argument("--inputs", default=str(DEFAULT_INPUTS), help="the inputs (default: target/coverage/inputs)")
+    parser.add_argument(
+        "-E", dest="filterset", metavar="FILTERSET", default=None,
+        help="a nextest filterset, passed through to cargo llvm-cov nextest",
+    )
+
+
+def _add_report_arguments(parser):
+    parser.add_argument("--out", required=True, help="the directory of the run")
+    parser.add_argument("--inputs", default=str(DEFAULT_INPUTS), help="the inputs (default: target/coverage/inputs)")
+    parser.add_argument(
+        "--jobs", type=int, default=DEFAULT_JOBS,
+        help="LLVM tools run at once (default %(default)s)",
+    )
+    parser.add_argument("--fresh", action="store_true", help="redo the merges and exports that DIR already holds")
+
+
+# Subcommand -> (help, adds its arguments, handler). Task 7 adds `select` and `check`.
+COMMANDS = {
+    "run": ("run the whole suite instrumented, filing each test's profile by group", _add_run_arguments, command_run),
+    "report": ("merge and export each group's profiles and count the coverage", _add_report_arguments, command_report),
+}
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="measure.py", description="Measure which product code each group of tests covers."
+    )
+    subcommands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    for name, (summary, add_arguments, _) in COMMANDS.items():
+        add_arguments(subcommands.add_parser(name, help=summary, description=summary))
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    try:
+        return COMMANDS[args.command][2](args)
+    except InputError as error:
+        print(f"measure.py: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

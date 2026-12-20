@@ -23,6 +23,7 @@ COVERAGE = REPOSITORY / "scripts" / "coverage"
 sys.path.insert(0, str(COVERAGE))
 
 import group  # noqa: E402
+import measure  # noqa: E402
 import product  # noqa: E402
 
 
@@ -481,6 +482,22 @@ class TestFunctionTests(unittest.TestCase):
                 ("_RNvMs_NtC9manyhands1aNtC9manyhands1a3Foo3bar", False),
                 # A trailing instantiating-crate backreference.
                 ("_RNvNtNtCs8aB_9manyhands10repository5tests3fooB3_", True),
+                # As rustc 1.98.1 writes them (Devenv's toolchain, U-6): a
+                # module's disambiguator `s_` comes before the next name.
+                ("_RNvNtCsl5MbHe3qObT_9manyhands5testss_6a_case", True),
+                ("_RNvCsl5MbHe3qObT_9manyhands7product", False),
+                (
+                    "_RINvCsl5MbHe3qObT_9manyhands7genericNtNtB2_5tests7FixtureEB2_",
+                    False,
+                ),
+                (
+                    "_RNvXNtCsl5MbHe3qObT_9manyhands5testsNtB2_7FixtureNtNtCs6Xa2QwhY5JM_4core7default7Default7default",
+                    True,
+                ),
+                (
+                    "_RNvXCsl5MbHe3qObT_9manyhandsNtB2_3FooNtNtCs6Xa2QwhY5JM_4core7default7Default7default",
+                    False,
+                ),
             ]
         )
 
@@ -671,6 +688,510 @@ class ProductCodeOfTheRepositoryTests(unittest.TestCase):
         self.assertNotIn("src/repository/bridges/folder.rs", analysis.platform_files)
         # ... and a file that its parent declares under `cfg(unix)`.
         self.assertIn("src/bin/manyhands-cli/terminal/unix.rs", analysis.platform_files)
+
+
+def junit(cases, wall=100.0):
+    """JUnit text for cases of (binary, name, seconds[, child, attributes])."""
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        f'<testsuites name="nextest-run" tests="{len(cases)}" time="{wall}">',
+    ]
+    for case in cases:
+        binary, name, seconds = case[:3]
+        child = case[3] if len(case) > 3 else None
+        head = f'<testcase name="{name}" classname="{binary}" time="{seconds}"'
+        lines.append(head + (f">{child}</testcase>" if child else "/>"))
+    lines.append("</testsuites>")
+    return "\n".join(lines) + "\n"
+
+
+class RangeTests(unittest.TestCase):
+    def test_ranges_round_trip(self):
+        lines = {1, 2, 3, 7, 9, 10, 40}
+        ranges = measure.to_ranges(lines)
+        self.assertEqual(ranges, [[1, 3], [7, 7], [9, 10], [40, 40]])
+        self.assertEqual(measure.from_ranges(ranges), lines)
+        self.assertEqual(measure.to_ranges(set()), [])
+
+
+class LcovTests(unittest.TestCase):
+    def test_parse_lcov(self):
+        text = (
+            "SF:/repo/src/a.rs\nDA:1,0\nDA:2,5\nDA:3,1,abc\nend_of_record\n"
+            "SF:/repo/src/b.rs\nFN:1,f\nDA:7,2\nend_of_record\n"
+        )
+        self.assertEqual(
+            measure.parse_lcov(text),
+            {"/repo/src/a.rs": {1: 0, 2: 5, 3: 1}, "/repo/src/b.rs": {7: 2}},
+        )
+
+    def test_a_line_seen_twice_keeps_the_larger_count(self):
+        text = "SF:/x.rs\nDA:1,0\nDA:1,3\nend_of_record\n"
+        self.assertEqual(measure.parse_lcov(text), {"/x.rs": {1: 3}})
+
+
+def function(name, filenames, regions, count=1):
+    return {"name": name, "count": count, "filenames": filenames, "regions": regions}
+
+
+class ExportTests(unittest.TestCase):
+    ROOT = "/repo"
+
+    def export(self, functions):
+        return {"data": [{"functions": functions, "files": []}], "type": "llvm.coverage.json.export"}
+
+    def test_regions_functions_and_test_code(self):
+        legacy = TestFunctionTests.legacy
+        export = self.export(
+            [
+                function(
+                    legacy("manyhands", "a", "run"),
+                    ["/repo/src/a.rs"],
+                    [
+                        [10, 1, 14, 2, 3, 0, 0, 0],
+                        [11, 5, 11, 9, 0, 0, 0, 0],
+                        # An expansion region and a gap region are not code.
+                        [12, 1, 12, 4, 3, 0, 0, 1],
+                        [13, 1, 13, 4, 3, 0, 0, 3],
+                    ],
+                ),
+                # A test function: its lines are test code, its regions drop.
+                function(
+                    legacy("manyhands", "a", "tests", "case"),
+                    ["/repo/src/a.rs"],
+                    [[30, 1, 35, 2, 1, 0, 0, 0]],
+                ),
+                # A function of a test file: not product code at all.
+                function(
+                    legacy("manyhands", "a_tests", "other"),
+                    ["/repo/src/a_tests.rs"],
+                    [[1, 1, 2, 2, 1, 0, 0, 0]],
+                ),
+                # A region of another file (a macro's), counted in its file.
+                function(
+                    legacy("manyhands", "b", "uses_macro"),
+                    ["/repo/src/b.rs", "/repo/src/c.rs"],
+                    [[5, 1, 6, 2, 0, 0, 0, 0], [2, 1, 2, 9, 4, 1, 0, 0]],
+                    count=0,
+                ),
+                # A file outside src/.
+                function("build::main", ["/repo/build.rs"], [[1, 1, 2, 2, 1, 0, 0, 0]]),
+            ]
+        )
+        raw = measure.parse_export(export, self.ROOT)
+        self.assertEqual(
+            raw["regions"],
+            {
+                "src/a.rs": [[10, 1, 14, 2, 1], [11, 5, 11, 9, 0]],
+                "src/b.rs": [[5, 1, 6, 2, 0]],
+                "src/c.rs": [[2, 1, 2, 9, 1]],
+            },
+        )
+        self.assertEqual(raw["test_lines"], {"src/a.rs": [[30, 35]]})
+        functions = {(entry[1], entry[2]): entry[3] for entry in raw["functions"]}
+        self.assertEqual(functions, {("src/a.rs", 10): 1, ("src/b.rs", 5): 0})
+
+    def test_a_function_is_the_same_in_two_binaries(self):
+        one = measure.function_identity("_ZN9manyhands1a3run17h0123456789abcdefE")
+        two = measure.function_identity("_ZN9manyhands1a3run17hfedcba9876543210E")
+        self.assertEqual(one, two)
+        self.assertNotEqual(one, measure.function_identity("_ZN9manyhands1a4stop17h0123456789abcdefE"))
+        self.assertEqual(
+            measure.function_identity("_RNvNtCs8aB_9manyhands1a3run"),
+            measure.function_identity("_RNvNtCsZZ9_9manyhands1a3run"),
+        )
+
+    def test_paths_are_relative_to_the_root(self):
+        self.assertEqual(measure.relative_path("/repo/src/a.rs", "/repo"), "src/a.rs")
+        self.assertEqual(measure.relative_path("/elsewhere/src/a.rs", "/repo"), None)
+        self.assertEqual(measure.relative_path("/repo-two/src/a.rs", "/repo"), None)
+
+    def test_the_ignore_regexes_escape_the_root(self):
+        regexes = measure.ignore_regexes("/home/a.b/repo")
+        self.assertTrue(all("/home/a\\.b/repo" in regex for regex in regexes))
+
+
+class AssembleTests(unittest.TestCase):
+    def raw(self, instrumented, covered, regions, functions=(), test_lines=None):
+        return {
+            "lines": {
+                file: {
+                    "instrumented": measure.to_ranges(instrumented[file]),
+                    "covered": measure.to_ranges(covered.get(file, set())),
+                }
+                for file in instrumented
+            },
+            "regions": regions,
+            "functions": [list(entry) for entry in functions],
+            "test_lines": test_lines or {},
+        }
+
+    def test_counts_per_binary_and_for_the_suite(self):
+        one = self.raw(
+            {"src/a.rs": {1, 2, 3, 4}, "src/b.rs": {1, 2}},
+            {"src/a.rs": {1, 2}},
+            {"src/a.rs": [[1, 1, 2, 2, 1], [3, 1, 4, 2, 0]]},
+            [("f", "src/a.rs", 1, 1), ("g", "src/a.rs", 3, 0)],
+        )
+        two = self.raw(
+            {"src/a.rs": {1, 2, 3, 4}, "src/b.rs": {1, 2, 9}},
+            {"src/a.rs": {3}, "src/b.rs": {9}},
+            # The same region as in `one`, covered here: counts once.
+            {"src/a.rs": [[3, 1, 4, 2, 1]], "src/b.rs": [[9, 1, 9, 5, 1]]},
+            [("g", "src/a.rs", 3, 1), ("h", "src/b.rs", 9, 1)],
+        )
+        totals = measure.assemble({"one": one, "two": two}, {})
+        self.assertEqual(
+            totals["binaries"]["one"],
+            {
+                "lines": {"covered": 2, "instrumented": 6},
+                "regions": {"covered": 1, "instrumented": 2},
+                "functions": {"covered": 1, "instrumented": 2},
+            },
+        )
+        self.assertEqual(
+            totals["suite"],
+            {
+                "lines": {"covered": 4, "instrumented": 7},
+                "regions": {"covered": 3, "instrumented": 3},
+                "functions": {"covered": 3, "instrumented": 3},
+            },
+        )
+
+    def test_test_code_lines_and_spans_are_not_product(self):
+        one = self.raw(
+            {"src/a.rs": {1, 2, 3, 20, 21, 30}},
+            {"src/a.rs": {1, 20, 30}},
+            {"src/a.rs": [[1, 1, 2, 2, 1], [20, 1, 21, 2, 1], [30, 1, 30, 4, 1]]},
+            [("f", "src/a.rs", 1, 1), ("t", "src/a.rs", 20, 1)],
+            test_lines={"src/a.rs": [[20, 21]]},
+        )
+        totals = measure.assemble({"one": one}, {"src/a.rs": [(30, 31)]})
+        self.assertEqual(
+            totals["suite"],
+            {
+                "lines": {"covered": 1, "instrumented": 3},
+                "regions": {"covered": 1, "instrumented": 1},
+                "functions": {"covered": 1, "instrumented": 1},
+            },
+        )
+
+    def test_product_lines_of_a_group(self):
+        covered = {"src/a.rs": {1, 2, 20, 30}, "src/gone.rs": {1}}
+        lines = measure.product_lines(
+            covered,
+            test_lines={"src/a.rs": {20}},
+            product_files={"src/a.rs"},
+        )
+        self.assertEqual(lines, {"src/a.rs": [[1, 2], [30, 30]]})
+
+
+class JunitTests(TempDirTestCase):
+    def test_outcomes(self):
+        path = self.write(
+            "junit.xml",
+            junit(
+                [
+                    ("manyhands", "a::ok", 1.5),
+                    ("manyhands", "a::bad", 2.0, '<failure message="boom" type="test failure"/>'),
+                    ("manyhands", "a::err", 2.0, '<error message="x" type="test error"/>'),
+                    ("manyhands", "a::slow", 600, '<failure message="Test failed due to timeout" type="test failure (timeout)"/>'),
+                    ("manyhands", "a::slow_two", 600, '<failure type="test failure">test timed out after 600s</failure>'),
+                    ("manyhands", "a::ign", 0, "<skipped/>"),
+                    ("manyhands", "a::flaky", 3, '<flakyFailure message="x" type="y"/>'),
+                ]
+            ),
+        )
+        cases = {(case["binary"], case["name"]): case for case in measure.read_junit(path)}
+        statuses = {name: case["status"] for (_, name), case in cases.items()}
+        self.assertEqual(
+            statuses,
+            {
+                "a::ok": "passed",
+                "a::bad": "failed",
+                "a::err": "failed",
+                "a::slow": "stopped",
+                "a::slow_two": "stopped",
+                "a::flaky": "passed",
+            },
+        )
+        self.assertEqual(cases[("manyhands", "a::ok")]["seconds"], 1.5)
+
+    def test_a_file_that_is_not_junit_is_an_input_error(self):
+        path = self.write("junit.xml", "<html/>")
+        with self.assertRaises(measure.InputError):
+            measure.read_junit(path)
+        with self.assertRaises(measure.InputError):
+            measure.read_junit(self.dir / "missing.xml")
+
+
+class CostTests(TempDirTestCase):
+    def test_cost_is_windows_plus_macos_seconds(self):
+        reference = self.dir / "reference"
+        for artifact, cases in {
+            "junit-x86_64-unknown-linux-gnu": [("m", "a::x", 100.0)],
+            "junit-x86_64-pc-windows-msvc-1of2": [("m", "a::x", 30.0), ("m", "a::y", 5.0)],
+            "junit-x86_64-pc-windows-msvc-2of2": [("m", "a::z", 7.0)],
+            "junit-aarch64-apple-darwin-1of1": [("m", "a::x", 10.0), ("m", "a::z", 1.0)],
+        }.items():
+            (reference / artifact).mkdir(parents=True)
+            (reference / artifact / "junit.xml").write_text(junit(cases), encoding="utf-8")
+        costs = measure.read_costs(reference)
+        self.assertEqual(costs, {("m", "a::x"): 40.0, ("m", "a::y"): 5.0, ("m", "a::z"): 8.0})
+
+    def test_no_reference_files_is_an_input_error(self):
+        (self.dir / "reference").mkdir()
+        with self.assertRaises(measure.InputError):
+            measure.read_costs(self.dir / "reference")
+
+
+class BuildGroupsTests(unittest.TestCase):
+    def test_candidates_small_groups_and_solo_tests(self):
+        tests = [
+            ("manyhands", "m::big::one"),
+            ("manyhands", "m::big::two"),
+            ("manyhands", "m::edge::one"),
+            ("manyhands", "m::under::one"),
+            ("manyhands", "m::tiny::one"),
+            ("manyhands", "m::huge::one"),
+            ("manyhands", "m::huge::two"),
+            ("manyhands::cli", "index_lists_one"),
+        ]
+        costs = {
+            ("manyhands", "m::big::one"): 20.0,
+            ("manyhands", "m::big::two"): 15.0,
+            ("manyhands", "m::edge::one"): 30.0,
+            ("manyhands", "m::under::one"): 29.99,
+            ("manyhands", "m::huge::one"): 400.0,
+            ("manyhands", "m::huge::two"): 1.0,
+        }
+        solo = {("manyhands", "m::huge::one")}
+        groups = {entry["key"]: entry for entry in measure.build_groups(tests, solo, costs)}
+        self.assertEqual(
+            sorted(groups),
+            [
+                "manyhands *small",
+                "manyhands m::big",
+                "manyhands m::edge",
+                "manyhands solo m::huge::one",
+                "manyhands::cli *small",
+            ],
+        )
+        big = groups["manyhands m::big"]
+        self.assertEqual(big["tests"], ["m::big::one", "m::big::two"])
+        self.assertEqual(big["cost"], 35.0)
+        self.assertTrue(big["candidate"])
+        self.assertEqual(big["kind"], "module")
+        self.assertTrue(groups["manyhands m::edge"]["candidate"])
+        self.assertTrue(groups["manyhands solo m::huge::one"]["candidate"])
+        self.assertEqual(groups["manyhands solo m::huge::one"]["kind"], "solo")
+        small = groups["manyhands *small"]
+        self.assertFalse(small["candidate"])
+        self.assertEqual(small["kind"], "small")
+        self.assertEqual(small["binary"], "manyhands")
+        self.assertEqual(
+            small["tests"], ["m::huge::two", "m::tiny::one", "m::under::one"]
+        )
+        self.assertEqual(
+            small["members"],
+            ["manyhands m::huge", "manyhands m::tiny", "manyhands m::under"],
+        )
+        self.assertAlmostEqual(small["cost"], 29.99 + 1.0)
+        self.assertEqual(groups["manyhands::cli *small"]["tests"], ["index_lists_one"])
+
+    def test_every_group_is_partitioned_before_the_small_ones_are_pooled(self):
+        everything = measure.partition_groups(
+            [("manyhands", "m::a::one"), ("manyhands", "m::b::one")],
+            set(),
+            {("manyhands", "m::a::one"): 50.0},
+        )
+        self.assertEqual(
+            [(entry["key"], entry["candidate"]) for entry in everything],
+            [("manyhands m::a", True), ("manyhands m::b", False)],
+        )
+
+    def test_a_binary_without_small_groups_has_no_small_group(self):
+        groups = measure.build_groups(
+            [("manyhands", "a::b::c")], set(), {("manyhands", "a::b::c"): 99.0}
+        )
+        self.assertEqual([entry["key"] for entry in groups], ["manyhands a::b"])
+
+
+class GroupDirectoryTests(TempDirTestCase):
+    def test_directories_with_and_without_profiles(self):
+        groups = self.dir / "groups"
+        for key, files in {
+            "m a": ["x.profraw", "binary", "key"],
+            "m b": ["binary", "key"],
+        }.items():
+            directory = groups / group.directory_name(key)
+            directory.mkdir(parents=True)
+            for name in files:
+                text = key if name == "key" else "/bin/m"
+                (directory / name).write_text(text + "\n", encoding="utf-8")
+        (groups / "no-key").mkdir()
+        found = measure.scan_group_directories(groups)
+        self.assertEqual(sorted(found), ["m a", "m b"])
+        self.assertEqual(len(found["m a"]["profiles"]), 1)
+        self.assertEqual(found["m a"]["executable"], "/bin/m")
+        self.assertEqual(found["m b"]["profiles"], [])
+        self.assertEqual(
+            found["m a"]["directory"], groups / group.directory_name("m a")
+        )
+
+    def test_a_missing_groups_directory_is_empty(self):
+        self.assertEqual(measure.scan_group_directories(self.dir / "none"), {})
+
+
+class SummaryTests(unittest.TestCase):
+    def test_the_groups_that_left_no_profile(self):
+        groups = [
+            {"key": "m a", "binary": "m", "tests": ["t1"]},
+            {"key": "m b", "binary": "m", "tests": ["t2", "t3"]},
+            {"key": "m c", "binary": "m", "tests": ["t4"]},
+        ]
+        found = {
+            "m a": {"profiles": ["x"]},
+            "m b": {"profiles": []},
+        }
+        self.assertEqual(
+            measure.groups_without_profile(groups, found),
+            [
+                {"key": "m b", "binary": "m", "tests": 2, "directory": True},
+                {"key": "m c", "binary": "m", "tests": 1, "directory": False},
+            ],
+        )
+
+    def test_the_markdown_summary_names_each_part(self):
+        count = {"covered": 1, "instrumented": 2}
+        tally = {"lines": count, "regions": count, "functions": count}
+        text = measure.render_summary(
+            {
+                "generated": "now",
+                "suite": tally,
+                "binaries": {"manyhands": tally},
+                "tests": {
+                    "total": 3,
+                    "source": "junit",
+                    "failed": [{"binary": "manyhands", "name": "a::b", "message": ""}],
+                    "stopped": [],
+                },
+                "groups": {
+                    "total": 2,
+                    "candidates": 1,
+                    "small_binaries": 1,
+                    "no_profile": [{"key": "m a", "binary": "m", "tests": 2, "directory": False}],
+                },
+                "errors": [],
+                "warnings": [],
+            }
+        )
+        for part in ["50.0%", "manyhands a::b", "Stopped tests (0)", "m a (2 tests, no directory)"]:
+            self.assertIn(part, text)
+
+    def test_percent(self):
+        self.assertEqual(measure.percent({"covered": 1, "instrumented": 8}), "12.5%")
+        self.assertEqual(measure.percent({"covered": 0, "instrumented": 0}), "n/a")
+
+
+class RunPlanTests(TempDirTestCase):
+    def test_host_triple(self):
+        text = "rustc 1.98.1\nbinary: rustc\nhost: x86_64-unknown-linux-gnu\nrelease: 1.98.1\n"
+        self.assertEqual(measure.parse_host_triple(text), "x86_64-unknown-linux-gnu")
+        self.assertEqual(
+            measure.runner_variable("x86_64-unknown-linux-gnu"),
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER",
+        )
+        with self.assertRaises(measure.InputError):
+            measure.parse_host_triple("no host here")
+
+    def test_the_command_and_environment_of_a_run(self):
+        plan = measure.plan_run(
+            out=Path("relative/out"),
+            inputs=self.dir / "inputs",
+            filterset="binary_id(=manyhands) & test(/^a::/)",
+            host_triple="x86_64-unknown-linux-gnu",
+            cwd=self.dir,
+            environ={"PATH": "/bin"},
+        )
+        self.assertEqual(plan["out"], self.dir / "relative" / "out")
+        self.assertEqual(
+            plan["argv"],
+            [
+                "cargo", "llvm-cov", "nextest", "--profile", "regression",
+                "--all-features", "--locked", "--no-fail-fast", "--no-report",
+                "-E", "binary_id(=manyhands) & test(/^a::/)",
+            ],
+        )
+        environment = plan["env"]
+        self.assertEqual(environment["PATH"], "/bin")
+        self.assertEqual(
+            environment["CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"],
+            str(COVERAGE / "runner.sh"),
+        )
+        self.assertEqual(
+            environment["MANYHANDS_COVERAGE_GROUPS"],
+            str(self.dir / "relative" / "out" / "groups"),
+        )
+        self.assertEqual(
+            environment["MANYHANDS_COVERAGE_SOLO"], str(self.dir / "inputs" / "solo.txt")
+        )
+
+    def test_without_a_filterset_there_is_no_dash_e(self):
+        plan = measure.plan_run(
+            out=self.dir / "out",
+            inputs=self.dir / "inputs",
+            filterset=None,
+            host_triple="aarch64-apple-darwin",
+            cwd=self.dir,
+            environ={},
+        )
+        self.assertNotIn("-E", plan["argv"])
+        self.assertIn("CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER", plan["env"])
+
+
+class ArgumentTests(unittest.TestCase):
+    def run_measure(self, *args):
+        return subprocess.run(
+            [sys.executable, "-B", str(COVERAGE / "measure.py"), *args],
+            capture_output=True,
+            text=True,
+        )
+
+    def test_help_of_each_command(self):
+        for command, option in [("run", "--out"), ("report", "--jobs")]:
+            with self.subTest(command=command):
+                done = self.run_measure(command, "--help")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn(option, done.stdout)
+        done = self.run_measure("--help")
+        self.assertEqual(done.returncode, 0)
+        self.assertIn("run", done.stdout)
+        self.assertIn("report", done.stdout)
+
+    def test_usage_errors_exit_2(self):
+        self.assertEqual(self.run_measure().returncode, 2)
+        self.assertEqual(self.run_measure("report").returncode, 2)
+
+    def test_the_tool_commands_name_the_llvm_tools(self):
+        merge = measure.merge_argv("/llvm/profdata", "/list.txt", "/out.profdata")
+        self.assertEqual(
+            merge,
+            ["/llvm/profdata", "merge", "-sparse", "-failure-mode=all",
+             "-input-files=/list.txt", "-o", "/out.profdata"],
+        )
+        export = measure.export_argv(
+            "/llvm/cov", "/p.profdata", ["/bin/one", "/bin/two"], "lcov", ["^/r/tests/"]
+        )
+        self.assertEqual(
+            export,
+            ["/llvm/cov", "export", "-instr-profile=/p.profdata", "-format=lcov",
+             "-skip-functions", "-ignore-filename-regex=^/r/tests/",
+             "/bin/one", "-object", "/bin/two"],
+        )
+        text = measure.export_argv("/llvm/cov", "/p.profdata", ["/bin/one"], "text", [])
+        self.assertIn("-format=text", text)
+        self.assertNotIn("-skip-functions", text)
 
 
 if __name__ == "__main__":

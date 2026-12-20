@@ -112,6 +112,11 @@ def small_key(binary_id):
     return f"{binary_id} {SMALL_TEXT}"
 
 
+def binary_key(binary_id):
+    """The key that names a binary's merged profile in the report."""
+    return f"{binary_id} *all"
+
+
 def split_key(key):
     """`(binary id, kind, text)` of a key; kind is `solo`, `small` or `group`."""
     binary_id, rest = key.split(" ", 1)
