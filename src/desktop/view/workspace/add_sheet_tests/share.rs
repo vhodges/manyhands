@@ -200,6 +200,17 @@ fn selections_run(shell: &Shell) -> usize {
         .count()
 }
 
+/// `path` without the verbatim prefix of a drive (`\\?\C:\x` is `C:\x`): onto a
+/// verbatim path `join` resolves a `..` it is given, so that the path is the
+/// same one and not another way of writing it. Other paths as they are.
+fn without_verbatim_prefix(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_owned(),
+    }
+}
+
 /// The row `row`: the worker was sent `wanted` for `root`, each on the
 /// user lane, as Settings sends it.
 pub(super) fn expect(
@@ -270,9 +281,7 @@ async fn choices(table: &mut Table, cx: &mut TestAppContext) {
 
     // R-29: the root the library registered, not the one typed.
     let registered = with_origin(&shell, "registered");
-    let typed = shell
-        .fixture
-        .empty_directory("sub")
+    let typed = without_verbatim_prefix(&shell.fixture.empty_directory("sub"))
         .join("..")
         .join("registered");
     press_plus(&shell, cx);

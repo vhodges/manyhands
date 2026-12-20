@@ -42,7 +42,7 @@ use crate::{
     },
     results::{
         ProblemCode, RecoveryAction, RecoveryActionKind, ResultCode, absolute_path_string,
-        timestamp_string,
+        relative_path_string, timestamp_string,
     },
 };
 
@@ -1667,7 +1667,7 @@ pub(super) fn presented_problems_with(
                     ProblemPlacement::Primary => {
                         let worktree = context_directory(repo, &context.worktree)
                             .filter(|directory| !directory.as_os_str().is_empty())
-                            .and_then(|directory| directory.to_str().map(str::to_owned))
+                            .and_then(|directory| relative_path_string(&directory))
                             .ok_or_else(invalid_stored_data)?;
                         (
                             Some(root_context.clone()),
@@ -2520,6 +2520,12 @@ fn guarded_item_file(root: &Path, path: &Path) -> io::Result<GuardedFile> {
 // the check.
 #[cfg(not(unix))]
 fn guarded_item_file(root: &Path, path: &Path) -> io::Result<GuardedFile> {
+    // As the Unix reader opens the root first, and fails when it cannot: a
+    // repository folder that is gone or moved is inaccessible, not an item
+    // file that is missing.
+    if !fs::symlink_metadata(root)?.file_type().is_dir() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let mut file = root.to_owned();
     let mut components = path.components().peekable();
     while let Some(component) = components.next() {
@@ -2551,7 +2557,9 @@ fn guarded_item_file(root: &Path, path: &Path) -> io::Result<GuardedFile> {
         }
         // The root is canonical, so a file reached through no link is where
         // its path says.
-        if !metadata.file_type().is_file() || fs::canonicalize(&file)? != file {
+        if !metadata.file_type().is_file()
+            || !crate::repository::path_identity::is_at(&file, &file)?
+        {
             return Ok(GuardedFile::NotAFile);
         }
         return Ok(GuardedFile::Found {

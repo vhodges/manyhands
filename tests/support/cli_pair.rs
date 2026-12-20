@@ -66,7 +66,7 @@ impl CliPair {
         let server = SshRemoteFixture::start()?;
         crate::private_fixture(&server);
         seed(&server)?;
-        let directory = fixed(tempfile::tempdir())?;
+        let directory = crate::support::canonical_tempdir();
         let a = CliClone::new(&server, directory.path(), "a", "Clone A")?;
         let b = CliClone::new(&server, directory.path(), "b", "Clone B")?;
         Ok(Self {
