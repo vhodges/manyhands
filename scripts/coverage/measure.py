@@ -58,7 +58,9 @@ or when a group's filterset clause does not match exactly its group's tests.
 `check` applies DIR/restored.json (the review by hand's restorations) to a
 list, merges the kept groups' profiles per binary (the ones `report` merged,
 under DIR/merged), exports them, restores groups until every covered region of
-a platform file is kept and the kept regions reach the floor, and writes
+a platform file is kept (for a lost region, the cheapest excluded group whose own
+export holds it, cached per group in DIR/export/<dir>.platform-regions.json) and
+the kept regions reach the floor, and writes
 DIR/check-<list>.md, DIR/check-<list>.json and DIR/default-filter-<list>.toml
 (design Part E's block). Both run in Devenv (`check` needs LLVM_COV and
 LLVM_PROFDATA) and read the binaries and exports of the run.
@@ -1497,6 +1499,80 @@ def covered_regions(raws, tests):
     return found
 
 
+def instrumented_cli():
+    cli = _target_directory() / "llvm-cov-target" / "debug" / CLI_BINARY
+    if not cli.is_file():
+        raise InputError(f"{cli} not found: the kept regions would miss the CLI's own regions")
+    return cli
+
+
+def group_platform_regions(measurement, name, tools, jobs, tests):
+    """`group_regions(keys)` for `selection.run_check`: `{key: set of the
+    covered regions of the group in platform files}`, from a text export of
+    the group's merged profile (against its test binary and the instrumented
+    CLI, with report's rules). Each is cached in
+    DIR/export/<dir>.platform-regions.json beside the profile's size and
+    modification time, so it is reused across passes, lists and runs of
+    `check` and redone when `report` made the profile again."""
+    out = measurement.out
+    root = str(REPOSITORY)
+    ignore = ignore_regexes(root)
+    product_files = set(measurement.analysis.product_files)
+    platform_files = measurement.platform_files
+    cli = instrumented_cli()
+
+    def one(key):
+        tag = group.directory_name(key)
+        profile = out / "merged" / f"{tag}.profdata"
+        if not profile.is_file():
+            raise InputError(f"{profile}: the merged profile of {key} is missing; run `report` again")
+        info = profile.stat()
+        stamp = {"size": info.st_size, "mtime_ns": info.st_mtime_ns}
+        cache = out / "export" / f"{tag}.platform-regions.json"
+        if cache.is_file():
+            try:
+                saved = json.loads(cache.read_text(encoding="utf-8"))
+                if saved.get("profile") == stamp:
+                    return {tuple(region) for region in saved["regions"]}
+            except (ValueError, KeyError, TypeError):
+                pass
+        executable = measurement.by_key[key].get("executable")
+        if not executable or not Path(executable).exists():
+            raise InputError(f"the test binary of {key} is missing ({executable})")
+        work = out / f"check-{name}" / "export"
+        work.mkdir(parents=True, exist_ok=True)
+        objects = [executable] + ([str(cli)] if str(cli) != executable else [])
+        exported = tools.run(
+            f"check-{name}-group-{tag}", "export-text",
+            export_argv(tools.cov, profile, objects, "text", ignore),
+            stdout=work / f"group-{tag}.json",
+        )
+        with open(exported, encoding="utf-8", errors="replace") as handle:
+            raw = parse_export(json.load(handle), root, product_files.__contains__)
+        Path(exported).unlink()
+        raw["lines"] = {}
+        covered = {
+            region for region in _tally_sets(raw, tests)[1]["regions"] if region[0] in platform_files
+        }
+        partial = Path(f"{cache}.partial")
+        partial.write_text(
+            json.dumps({"profile": stamp, "regions": sorted(covered)}, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        partial.replace(cache)
+        return covered
+
+    def group_regions(keys):
+        found = {}
+        for key, regions, error in _run_all(jobs, keys, one):
+            if error:
+                raise InputError(f"check {key}: {error}")
+            found[key] = regions
+        return found
+
+    return group_regions
+
+
 def kept_measurer(measurement, name, tools, jobs, tests, whole):
     """`measure(kept keys)` for `selection.run_check`: merges the kept groups'
     profiles (those `report` merged, under DIR/merged) per binary, exports
@@ -1510,9 +1586,7 @@ def kept_measurer(measurement, name, tools, jobs, tests, whole):
     root = str(REPOSITORY)
     ignore = ignore_regexes(root)
     product_files = set(measurement.analysis.product_files)
-    cli = _target_directory() / "llvm-cov-target" / "debug" / CLI_BINARY
-    if not cli.is_file():
-        raise InputError(f"{cli} not found: the kept regions would miss the CLI's own regions")
+    cli = instrumented_cli()
     counter = itertools.count(1)
     binary_of, with_profile = {}, {}
     for entry in measurement.groups:
@@ -1617,6 +1691,8 @@ def command_check(args):
         result = selection.run_check(
             order, entries, suite_regions, measurement.platform_files, measure,
             selected["floor"], selected["aim"],
+            group_regions=group_platform_regions(measurement, name, tools, args.jobs, tests),
+            batch=max(8, 4 * args.jobs),
         )
         rows = selection.analyse_causes(measurement.table, measurement.present, measurement.solo, measurement.owner)
         gone = set(result["excluded"])

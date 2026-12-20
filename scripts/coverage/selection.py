@@ -698,7 +698,10 @@ def format_percent(value):
     return str(Decimal(repr(float(value))).quantize(Decimal("0.01"), rounding=ROUND_DOWN))
 
 
-def run_check(order, entries, suite_regions, platform_files, measure, floor, aim, max_passes=None):
+def run_check(
+    order, entries, suite_regions, platform_files, measure, floor, aim, max_passes=None,
+    group_regions=None, batch=8,
+):
     """Restores groups until every covered region of a platform file is kept
     and the kept regions reach the floor.
 
@@ -714,10 +717,15 @@ def run_check(order, entries, suite_regions, platform_files, measure, floor, aim
     `len(order) + 1` passes: each pass but the last restores a group.
 
     Platform pass: for each lost region of a platform file, the cheapest
-    excluded group whose lines include the region's first line (ties by key);
-    else the excluded groups that cover any line of the file, in the reverse
-    order of exclusion; else it stops. A region whose first line a group
-    restored in this pass covers is left to the next pass.
+    excluded group (ties by key) whose own export holds the region.
+    `group_regions(keys)` returns `{key: the group's covered regions in
+    platform files}`; the groups that cover the region's line are asked first,
+    cheapest first, `batch` at a time, each group once. A restoration made
+    for a region must recover it: the next pass fails if it did not. If no
+    excluded group's export holds the region (or without `group_regions`),
+    the cheapest excluded group whose lines include the region's first line,
+    else the excluded groups that cover any line of the file in the reverse
+    order of exclusion, else it stops.
     Floor pass: the excluded groups in the reverse order of their exclusion,
     the shortest run of them that brings the kept regions to the floor (found
     by bisection: `measure` only grows with the kept set).
@@ -730,6 +738,24 @@ def run_check(order, entries, suite_regions, platform_files, measure, floor, aim
     all_keys = list(entries)
     memo = {}
     state = {"kept": 0, "platform": 0}
+    loaded, promised = {}, {}
+
+    def regions_of(keys):
+        missing = [key for key in keys if key not in loaded]
+        if missing:
+            found = group_regions(missing)
+            for key in missing:
+                loaded[key] = frozenset(found[key])
+        return loaded
+
+    def holder(region, pool):
+        for start in range(0, len(pool), batch):
+            chunk = pool[start:start + batch]
+            regions_of(chunk)
+            for key in chunk:
+                if region in loaded[key]:
+                    return key
+        return None
 
     def measured(gone):
         kept = frozenset(key for key in all_keys if key not in gone)
@@ -760,29 +786,53 @@ def run_check(order, entries, suite_regions, platform_files, measure, floor, aim
             {"pass": number, "excluded": len(excluded), "kept_regions": len(kept_regions),
              "percent": percent_down(len(kept_regions), len(suite)), "lost_platform_regions": len(lost)}
         )
+        broken = [region for region in lost if region in promised]
+        if broken:
+            region = broken[0]
+            fail(
+                f"restoring {promised[region]} did not recover region {region[0]}:{region[1]}:"
+                f"{region[2]}-{region[3]}:{region[4]}, which its export holds: the export and the "
+                "profile that was measured disagree"
+            )
         if lost:
             restored_now = []
             for region in lost:
                 file, line = region[0], region[1]
-                if any(_covers(entries[key], file, line) for key in restored_now):
+                if any(
+                    (region in loaded[key]) if exact else _covers(entries[key], file, line)
+                    for key, exact in restored_now
+                ):
                     continue
-                pick, why = None, ""
-                covering = [key for key in excluded if _covers(entries[key], file, line)]
-                if covering:
-                    pick = min(covering, key=lambda key: (entries[key]["cost"], key))
-                    why = f"the cheapest excluded group that covers line {line}"
-                else:
-                    for key in reversed(excluded):
-                        if _covers_file(entries[key], file):
-                            pick, why = key, f"the last excluded group that covers any line of {file}"
-                            break
+                pick, why, exact = None, "", False
+                if group_regions is not None:
+                    pool = sorted(excluded, key=lambda key: (entries[key]["cost"], key))
+                    near = [key for key in pool if _covers(entries[key], file, line)]
+                    near_set = set(near)
+                    pick = holder(region, near) or holder(region, [k for k in pool if k not in near_set])
+                    if pick is not None:
+                        exact = True
+                        why = "the cheapest excluded group whose own export holds the region"
+                if pick is None:
+                    prefix = "no excluded group's export holds the region; " if group_regions is not None else ""
+                    covering = [key for key in excluded if _covers(entries[key], file, line)]
+                    if covering:
+                        pick = min(covering, key=lambda key: (entries[key]["cost"], key))
+                        why = prefix + f"the cheapest excluded group that covers line {line}"
+                    else:
+                        for key in reversed(excluded):
+                            if _covers_file(entries[key], file):
+                                pick = key
+                                why = prefix + f"the last excluded group that covers any line of {file}"
+                                break
                 if pick is None:
                     fail(
                         f"no excluded group covers {file} (region {line}:{region[2]}-{region[3]}:{region[4]}): "
                         "it cannot be kept; stop and report it"
                     )
                 excluded.remove(pick)
-                restored_now.append(pick)
+                restored_now.append((pick, exact))
+                if exact:
+                    promised[region] = pick
                 restorations.append(
                     {"key": pick, "pass": number, "kind": "platform-region",
                      "reason": f"region {file}:{line}:{region[2]}-{region[3]}:{region[4]} was lost; {why}"}

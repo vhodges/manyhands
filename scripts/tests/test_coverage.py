@@ -2263,8 +2263,12 @@ class CheckLoopTests(unittest.TestCase):
     def region(self, line, file=LIB):
         return (file, line, 1, line, 5)
 
-    def setup(self, groups, order, suite, platform=(WIN,), floor=40, aim=95):
-        """`groups`: key -> (cost, lines, regions, only_lines)."""
+    def setup(self, groups, order, suite, platform=(WIN,), floor=40, aim=95, exports=None):
+        """`groups`: key -> (cost, lines, regions, only_lines). `exports`:
+        key -> the platform-file regions of the group's own export (None: no
+        export, the restoration goes by lines); the keys asked for are in
+        `self.exported`."""
+        self.exported = []
         entries = {
             key: {"cost": cost, "lines": lines, "only_lines": only}
             for key, (cost, lines, _, only) in groups.items()
@@ -2279,7 +2283,14 @@ class CheckLoopTests(unittest.TestCase):
                 found |= regions[key]
             return found
 
-        result = selection.run_check(order, entries, suite, set(platform), measure, floor, aim)
+        def group_regions(keys):
+            self.exported.extend(keys)
+            return {key: set(exports[key]) for key in keys}
+
+        result = selection.run_check(
+            order, entries, suite, set(platform), measure, floor, aim,
+            group_regions=None if exports is None else group_regions,
+        )
         return result, calls
 
     def test_a_lost_platform_region_restores_the_cheapest_covering_group(self):
@@ -2528,6 +2539,86 @@ class CheckRoundOneTests(unittest.TestCase):
         self.assertNotIn("95.0", text)
 
 
+class PlatformRegionPickTests(unittest.TestCase):
+    """Fix round 3 (R-1): a lost platform region is restored from the
+    excluded group whose own export holds it, not by the line."""
+
+    region = CheckLoopTests.region
+    setup = CheckLoopTests.setup
+
+    def chain(self, count, holder, extra=None):
+        """`count` excluded groups that all cover the region's line; only
+        `holder` holds the region itself."""
+        region = (WIN, 5, 10, 5, 20)
+        groups = {"m core": (1, {WIN: [[5, 5]]}, {(WIN, 5, 1, 5, 9)}, 0)}
+        exports = {}
+        order = []
+        for n in range(count):
+            key = f"m g{n:02d}"
+            holds = n in holder
+            groups[key] = (100 - n, {WIN: [[5, 5]]}, {region} if holds else set(), 0)
+            exports[key] = {region} if holds else set()
+            order.append(key)
+        return groups, order, exports, region
+
+    def test_the_group_that_holds_the_region_is_the_only_one_restored(self):
+        # The probe1 case of round 1: 45 groups cover the line; one holds the region.
+        groups, order, exports, region = self.chain(45, {0})
+        result, _ = self.setup(groups, order, {region, (WIN, 5, 1, 5, 9)}, floor=90, exports=exports)
+        self.assertEqual([r["key"] for r in result["restorations"]], ["m g00"])
+        self.assertEqual(len(result["passes"]), 2)
+        self.assertEqual(len(result["excluded"]), 44)
+        self.assertIn("holds the region", result["restorations"][0]["reason"])
+
+    def test_the_cheapest_of_the_groups_that_hold_it_is_taken_and_ties_go_by_key(self):
+        groups, order, exports, region = self.chain(10, {2, 5, 9})
+        result, _ = self.setup(groups, order, {region, (WIN, 5, 1, 5, 9)}, floor=90, exports=exports)
+        self.assertEqual([r["key"] for r in result["restorations"]], ["m g09"])
+        groups, order, exports, region = self.chain(4, {1, 2})
+        for key in ("m g01", "m g02"):
+            groups[key] = (50, groups[key][1], groups[key][2], 0)
+        result, _ = self.setup(groups, order, {region, (WIN, 5, 1, 5, 9)}, floor=90, exports=exports)
+        self.assertEqual([r["key"] for r in result["restorations"]], ["m g01"])
+
+    def test_a_group_restored_for_one_region_serves_the_others_it_holds(self):
+        first, second = (WIN, 5, 10, 5, 20), (WIN, 6, 1, 6, 2)
+        groups = {
+            "m core": (1, {LIB: [[1, 1]]}, {self.region(1)}, 0),
+            "m a": (10, {WIN: [[5, 6]]}, {first, second}, 0),
+            "m b": (20, {WIN: [[5, 6]]}, {first, second}, 0),
+        }
+        exports = {"m a": {first, second}, "m b": {first, second}}
+        result, _ = self.setup(groups, ["m a", "m b"], {first, second, self.region(1)}, floor=1, exports=exports)
+        self.assertEqual([r["key"] for r in result["restorations"]], ["m a"])
+
+    def test_only_excluded_groups_are_exported_each_once_and_cheapest_first(self):
+        groups, order, exports, region = self.chain(30, {20})
+        result, _ = self.setup(groups, order, {region, (WIN, 5, 1, 5, 9)}, floor=90, exports=exports)
+        self.assertEqual(len(self.exported), len(set(self.exported)))
+        self.assertTrue(set(self.exported) <= set(order))
+        self.assertNotIn("m core", self.exported)
+        # The holder costs 80; the groups dearer than it are not exported.
+        self.assertNotIn("m g00", self.exported)
+        self.assertIn("m g20", self.exported)
+        self.assertEqual([r["key"] for r in result["restorations"]], ["m g20"])
+
+    def test_a_restoration_that_does_not_recover_its_region_is_a_failure(self):
+        groups, order, exports, region = self.chain(3, {1})
+        groups["m g01"] = (groups["m g01"][0], groups["m g01"][1], set(), 0)  # the export lies
+        with self.assertRaises(selection.CheckFailed) as caught:
+            self.setup(groups, order, {region, (WIN, 5, 1, 5, 9)}, floor=90, exports=exports)
+        self.assertIn("m g01", str(caught.exception))
+        self.assertIn("did not recover", str(caught.exception))
+
+    def test_when_no_export_holds_the_region_the_line_rule_is_the_fallback_and_says_so(self):
+        groups, order, exports, region = self.chain(3, set())
+        groups["m g02"] = (groups["m g02"][0], groups["m g02"][1], {region}, 0)
+        result, _ = self.setup(groups, order, {region, (WIN, 5, 1, 5, 9)}, floor=90, exports=exports)
+        [restoration] = result["restorations"]
+        self.assertEqual(restoration["key"], "m g02")  # the cheapest that covers the line
+        self.assertIn("no excluded group's export holds", restoration["reason"])
+
+
 class BinaryMeasurerTests(unittest.TestCase):
     """I-2: a pass re-measures only the binaries whose kept set changed."""
 
@@ -2750,6 +2841,7 @@ open(output, "w").write(" ".join(sorted(tokens)))
         self.cov = self.stub("cov", f"""
 import json, sys
 profile = [a for a in sys.argv if a.startswith("-instr-profile=")][0].split("=", 1)[1]
+open("{self.dir}/cov-calls.log", "a").write(profile + "\\n")
 tokens = open(profile).read().split()
 places = {{"r1": ("lib.rs", 1), "r2": ("lib.rs", 2), "r3": ("lib.rs", 3), "r4": ("lib.rs", 4), "W": ("win.rs", 1)}}
 functions = []
@@ -2880,6 +2972,32 @@ print(json.dumps({{"data": [{{"functions": functions}}]}}))
         result = json.loads((self.out / "check-floor.json").read_text())
         self.assertEqual(result["platform_regions"], {"suite": 1, "kept": 1})
         self.assertIn("platform files: 1 of 1", (self.out / "check-floor.md").read_text())
+
+    def group_export_calls(self, key):
+        log = self.dir / "cov-calls.log"
+        if not log.is_file():
+            return 0
+        wanted = str(self.out / "merged" / f"{group.directory_name(key)}.profdata")
+        return log.read_text().splitlines().count(wanted)
+
+    def test_a_groups_platform_regions_are_exported_once_and_cached(self):
+        check = self.check_floor()
+        check()
+        self.assertEqual(self.group_export_calls("m b"), 1)
+        cache = self.out / "export" / f"{group.directory_name('m b')}.platform-regions.json"
+        self.assertEqual(json.loads(cache.read_text())["regions"], [[WIN, 1, 1, 1, 5]])
+        check()
+        self.assertEqual(self.group_export_calls("m b"), 1)
+        # Only a group the list excludes and a lost region needs is exported.
+        self.assertEqual(self.group_export_calls("m a"), 0)
+
+    def test_a_cache_of_another_profile_is_exported_again(self):
+        check = self.check_floor()
+        check()
+        profile = self.out / "merged" / f"{group.directory_name('m b')}.profdata"
+        profile.write_text("r3 r4 W r1")
+        check()
+        self.assertEqual(self.group_export_calls("m b"), 2)
 
     def test_a_kept_group_with_a_profile_but_no_merged_profile_is_refused(self):
         # M-1.
