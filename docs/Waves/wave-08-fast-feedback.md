@@ -10,7 +10,7 @@ manyhands_kind: document
 
 The test suite has outgrown the loop it is meant to serve. The full suite took 4 h 21 min on the owner's machine (2026-12-14). The fast tier that AGENTS.md asks for at every review-ready takes over two hours, and the SSH tier adds more than one and a half. On GitHub the last Build run took 3.5 to 5.3 hours per platform (2026-11-23), the last green run was 2026-10-20, and nothing has run since. Agents working a ticket spend most of their wall clock waiting for tests, and a factory worker cannot hold a run that long.
 
-This Wave sets up a fast feedback loop. A new CI tier of end-to-end journeys drives the CLI binary through the flows people use, and runs with the static gates on every push in under ten minutes, the journeys themselves ideally in under two. Every existing test stays, as a regression suite that runs nightly and before a release, and is made faster. AGENTS.md, CONTRIBUTING and the skills move to the new regime.
+This Wave sets up a fast feedback loop. A new CI tier of end-to-end journeys drives the CLI binary through the flows people use, and runs with the static gates on every push in under ten minutes, the journeys themselves ideally in under two. Every existing test stays, as a regression suite that runs nightly and before a release, and is made faster. AGENTS.md, CONTRIBUTING and the skills move to the new regime. From 2026-12-18 (decision 11) the Wave also brings the regression suite green on Windows, macOS and GitHub's Linux runners, and makes it fit their jobs.
 
 Planned with the owner in chat on 2026-12-17, from four tickets in this area: vh-necew (speed up the test suite), vh-x0fx2 (shorten the native CI loop), vh-fdp7z (hygiene and test-support leftovers) and vh-fcpb6 (a real context retirement in tests without SSH). There is no PRD or RFC: the owner's decisions below are the design authority, and each Cycle's own documents carry the detail.
 
@@ -18,7 +18,7 @@ Each ticket is one Cycle with its own branch and worktree, and carries `wave: "0
 
 ## Owner decisions
 
-Made in chat on 2026-12-17: decisions 1 to 8 while the Wave was planned, 9 and 10 while Cycle 01 was planned.
+Made in chat on 2026-12-17: decisions 1 to 8 while the Wave was planned, 9 and 10 while Cycle 01 was planned. Decisions 11 to 13 were made on 2026-12-18, after Cycle 03.
 
 1. **The CI tier** is the static gates (`cargo fmt --check`, `cargo clippy --all-targets --all-features -D warnings`, `cargo check --all-features`) and a new end-to-end target. Unit and integration tests run for the code a change touches at review-ready, and all together in the regression suite. It replaces AGENTS.md's fast tier, its SSH-tier path table and its 2026-11-02 stopgap.
 2. **The end-to-end journeys** drive the `manyhands-cli` binary with `--json` and cover: initialize a repository, add a key, approve the remote's host key, create a ticket, update a ticket, add a comment, create a document, update a document, close a ticket, promote a document, `repo inspect` and `ticket list`. Their edge cases: enabling an existing repository and a changed host key refused; a close and a promote made with no remote, published once the remote is approved; a collaborator's clone that sees the other's ticket and comments and retires a ticket the other closed; and refusals (a stale save, a protected key in a non-interactive run, `ticket list --ready` and `--blocked` with a dependency).
@@ -30,6 +30,9 @@ Made in chat on 2026-12-17: decisions 1 to 8 while the Wave was planned, 9 and 1
 8. **Tickets.** vh-x0fx2 (`01M4R1K5VRSRXFM58VQCTQ9F3W`, given its short code on 2026-12-17) becomes Cycle 02 and vh-necew becomes Cycle 03, narrowed (moving SSH cases down a layer and removing real sleeps are dropped). vh-fcpb6 is closed as superseded by Cycle 01's collaborator journey, and its desktop-only rows are dropped. vh-fdp7z stays open outside the Wave; Cycle 02 replaces the stale AGENTS.md timing line it lists.
 9. **Initializing and sharing** (made while Cycle 01 was planned). The golden path starts from a clone of an existing remote (`repo enable`). A new repository (`repo create`) gets its own journey that follows the documented way to share it: the person pushes the first main branch with Git, which the test does, and Manyhands publishes the rest. Manyhands cannot yet publish a first main branch to an empty remote; that gap is filed as vh-km5zg, outside the Wave.
 10. **Build-time tuning** (made while Cycle 01 was planned): Cargo profile changes belong to Cycle 02, against CI's measured timings. Cycle 01 only measures.
+11. **Cycles 04 to 06** (2026-12-18). The Wave takes on the other platforms' regression runs, in the owner's order: their failures (Cycle 04), coverage tooling and a smaller test set for GitHub's slow hosted Windows and macOS runners (Cycle 05), then those platforms' speed (Cycle 06). The local regression suite (22 min 50 s with its build) and the 11 SSH-harness targets (10 min 7 s) are where the owner wants them, and are watched so that they do not creep back up (decision 13).
+12. **A filter and partitions first** (2026-12-18). Before Cycle 04's plan, Build gains a nextest filter input and splits Windows' and macOS's regression runs across several jobs, so that one run lists every failure (only 1,749 of Windows' 8,525 tests had run) and a fix is checked in about the compile time (20 minutes on Windows, 30 on macOS). The repository is public, so the extra hosted jobs cost nothing.
+13. **The time watch warns** (2026-12-18). The nightly Regression run writes each test binary's total and the 40 slowest tests to its summary page, and raises a warning, not a failure, when the SSH-harness targets or the whole run go over a budget kept in the repository, about 1.25 times the measured times. GitHub's runners vary more than first assumed (one Linux x86_64 run was 1.83 times slower than another on the same image, 2026-12-18), so Cycle 05 sets the budget from several runs or from a measure less sensitive to the runner's speed (vh-srrac).
 
 ## Baseline
 
@@ -46,7 +49,7 @@ Measured before the Wave, from the execution ledgers and `gh run view`:
 
 ## Implementation Cycles
 
-Filed and rewritten on 2026-12-17. Cycle 02 depends on Cycle 01, and Cycle 03 on Cycle 02.
+Filed and rewritten on 2026-12-17. Cycle 02 depends on Cycle 01, and Cycle 03 on Cycle 02. Cycles 04 to 06 were filed on 2026-12-18 (decision 11); each depends on the one before.
 
 ### Cycle 01, vh-4nrmr: Golden-path end-to-end suite
 
@@ -60,18 +63,39 @@ Filed and rewritten on 2026-12-17. Cycle 02 depends on Cycle 01, and Cycle 03 on
 
 ### Cycle 02, vh-x0fx2: CI and the new test regime
 
-- [ ] A CI workflow on push and pull request (Linux x86_64): the static gates and `e2e`, under ten minutes
-- [ ] A nightly regression workflow on main (Linux x86_64); the Build workflow on dispatch and before a release (four platforms)
-- [ ] One pinned Rust toolchain for CI and release; job timeouts; Cargo profile changes if CI's timings call for them (decision 10)
-- [ ] AGENTS.md, CONTRIBUTING, the published and installed skills and the factory role checks on the new regime
-- [ ] Reviewed and closed
+- [x] A CI workflow on push and pull request (Linux x86_64): the static gates and `e2e`, under ten minutes (main's first warm run, 50324155331 on `95cdf242`: lint 3.3 min and `e2e` 1.4 min, in parallel; the cold first run, 50277651003: 5.7 and 2.2)
+- [x] A nightly regression workflow on main (Linux x86_64); the Build workflow on dispatch and before a release (four platforms) (the first nightly, 50478434908 on 2026-12-19 under nextest: 122 min, the tests 112 min after a 7.8-minute build; red with three known failures, vh-pb7rv's two and vh-ve2se's, folded into Cycle 04)
+- [x] One pinned Rust toolchain for CI and release; job timeouts; Cargo profile changes if CI's timings call for them (decision 10)
+- [x] AGENTS.md, CONTRIBUTING, the published and installed skills and the factory role checks on the new regime
+- [x] Reviewed and closed (merged 2026-12-18 at `ed153223`)
 
 ### Cycle 03, vh-necew: A faster regression suite
 
-- [ ] `cargo-nextest` in Devenv and in the regression workflows, with this project's profiles
-- [ ] The SSH harness speaks nextest's list and exact protocol, so its cases run in parallel
-- [ ] A documented slowest-tests report; before and after numbers recorded
+- [x] `cargo-nextest` in Devenv and in the regression workflows, with this project's profiles
+- [x] The SSH harness speaks nextest's list and exact protocol, so its cases run in parallel (the 11 SSH targets in 10 min 7 s on the owner's machine, from 101 min; the whole local suite 22 min 50 s with its build, from 4 h 21 min; Windows' gate moved to vh-nnt39, its Cycle decision 15)
+- [x] A documented slowest-tests report; before and after numbers recorded (GitHub Linux x86_64 about 108 min, from 274.8)
+- [x] Reviewed and closed (merged 2026-12-18 at `95cdf242`)
+
+### Cycle 04, vh-bj81s: The regression suite passes on every platform
+
+- [ ] Build's filter input and the Windows and macOS partitions (decision 12)
+- [ ] Every failure on Windows, macOS and GitHub's Linux runners fixed at its cause, or gated to the platforms where it can run, with its reason and the owner's OK
+- [ ] Clippy and the desktop release lint clean on Windows and macOS
+- [ ] Build green with `suite=ci` and with `suite=regression` on all four platforms
+- [ ] Reviewed and closed, with the tickets it folds in (vh-8wpw1, vh-8ntfh, vh-g2tw6, vh-fq505, vh-ve2se, vh-pb7rv, vh-2cp89)
+
+### Cycle 05, vh-srrac: Coverage, a smaller platform test set and a time watch
+
+- [ ] A coverage tool in Devenv, a documented command, and a baseline recorded
+- [ ] A smaller Windows and macOS test set chosen from that measurement, with its coverage, its time and what it leaves out recorded, and the owner's acceptance
+- [ ] The nightly's summary page and budget warning (decision 13)
 - [ ] Reviewed and closed
+
+### Cycle 06, vh-smwk9: Faster regression runs on Windows and macOS
+
+- [ ] Measured speed-ups kept (Microsoft Defender or a Dev Drive, test threads, a shared test archive, the number of partitions)
+- [ ] Every platform's regression run inside its timeout, set from a measured run
+- [ ] Reviewed and closed, with vh-nnt39
 
 ## Related tickets
 
@@ -79,3 +103,6 @@ Filed and rewritten on 2026-12-17. Cycle 02 depends on Cycle 01, and Cycle 03 on
 - **vh-fcpb6** (`01M73V523V9Y51FVSC7CRZH839`, a real context retirement in tests without SSH): superseded by Cycle 01's collaborator journey (decision 8).
 - **vh-h461k** (factory mode's long-command rule): the regime of decision 7 shortens what a factory worker runs at review-ready, but a regression run can still outlast a harness's foreground limit, so its skill text still applies.
 - **vh-km5zg** (publish a new repository's first main branch to an empty remote): found while Cycle 01 was planned, filed outside the Wave (decision 9). When it lands, Cycle 01's new-repository journey drops its Git push.
+- **Folded into Cycle 04** (decision 11): vh-nnt39's failures (its speed part is Cycle 06's, which closes it), vh-8wpw1 (macOS), vh-8ntfh (Windows `e2e`), vh-g2tw6 and vh-fq505 (clippy on Windows and macOS), vh-ve2se and vh-pb7rv (GitHub's Linux runners) and vh-2cp89 (Build's toolchain condition).
+- **vh-ewntb, vh-tcnyx** (the load flakes the regression profile retries) and **vh-s3hqv** (a random sentinel clash): Cycle 03's follow-ons, outside the Wave.
+- **vh-w0nd1** (the factory under `core.autocrlf=true`) and **vh-fzd2g** (Windows answers showing verbatim paths): Cycle 04's follow-ons, outside the Wave.
