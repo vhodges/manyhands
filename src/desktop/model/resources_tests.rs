@@ -7,7 +7,7 @@
 use std::{
     fs,
     io::Cursor,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use image::{
@@ -48,10 +48,36 @@ fn canonical(path: &Path) -> Option<PathBuf> {
     Some(path.canonicalize().unwrap())
 }
 
-/// Writes `bytes` at `path`, making its folders.
+/// Writes `bytes` at `path`, making its folders. The names are literal: on
+/// Windows a name such as `.git /x.png` is otherwise read as `.git` when the
+/// folder is made and as a folder that is not there when the file is
+/// written (the trailing space of a segment inside a path is kept).
 fn write(path: &Path, bytes: &[u8]) {
+    let path = literal(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
+    fs::write(&path, bytes).unwrap();
+}
+
+/// `path` as the `\\?\` form on Windows, which Win32 takes as it is spelled
+/// (a trailing space or period of a name is kept); `path` itself elsewhere.
+fn literal(path: &Path) -> PathBuf {
+    if !cfg!(windows) || path.to_string_lossy().starts_with(r"\\?\") {
+        return path.to_owned();
+    }
+    let mut text = String::from(r"\\?\");
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => text.push_str(&prefix.as_os_str().to_string_lossy()),
+            Component::RootDir => text.push('\\'),
+            other => {
+                if !text.ends_with('\\') {
+                    text.push('\\');
+                }
+                text.push_str(&other.as_os_str().to_string_lossy());
+            }
+        }
+    }
+    PathBuf::from(text)
 }
 
 /// `image` encoded as `format`.

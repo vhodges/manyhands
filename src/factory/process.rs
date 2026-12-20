@@ -1,8 +1,9 @@
 //! The factory's process calls that need `unsafe` (design R-2): the only
 //! place in the factory where a raw system call is made.
 //!
-//! Three calls live here for the worker's side of the sandbox: the
-//! parent-death signal `launch` sets on itself, the clearing of
+//! These calls live here for the worker's side of the sandbox: the
+//! parent-death signal `launch` sets on itself, the closing of the
+//! descriptors a harness's `launch` inherited, the clearing of
 //! close-on-exec on the descriptors `launch` hands to bubblewrap, and the
 //! three keyring calls a probe makes to see that the seccomp program refuses
 //! them. The host adds its own beside them: [`spawn`], which starts a stage's
@@ -37,6 +38,51 @@ pub(super) fn set_parent_death_signal() -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// Closes every descriptor this process inherited beyond the standard three,
+/// so that a parent's open files (a runner's agent leaves some, a dispatcher
+/// that inherited one without close-on-exec passes it on) reach neither the
+/// `ip` that `launch` runs nor the sandbox it starts. It is called before
+/// `launch` makes any descriptor of its own.
+///
+/// `close_range` does it in one call (Linux 5.9); when it answers any error
+/// (`ENOSYS` on an older kernel, `EPERM` from a seccomp profile that does
+/// not know it) the descriptors listed in `/proc/self/fd` are closed one by
+/// one.
+pub(super) fn close_inherited_descriptors() -> io::Result<()> {
+    // SAFETY: `close_range(3, u32::MAX, 0)` takes three integers and touches
+    // no memory of this process; it closes descriptors this process holds,
+    // and `launch` holds none of its own yet.
+    let status = unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            3 as libc::c_long,
+            libc::c_uint::MAX as libc::c_long,
+            0 as libc::c_long,
+        )
+    };
+    if status == 0 {
+        return Ok(());
+    }
+    let mut open = Vec::new();
+    for entry in std::fs::read_dir("/proc/self/fd")? {
+        if let Some(fd) = entry?
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<RawFd>().ok())
+            .filter(|fd| *fd >= 3)
+        {
+            open.push(fd);
+        }
+    }
+    for fd in open {
+        // SAFETY: `close` takes the descriptor and touches no memory; one
+        // that is not open (the listing's own, already closed) answers
+        // `EBADF`, which is ignored.
+        unsafe { libc::close(fd) };
+    }
+    Ok(())
 }
 
 /// Clears `FD_CLOEXEC` on `fd`, so that the descriptor survives the `exec`

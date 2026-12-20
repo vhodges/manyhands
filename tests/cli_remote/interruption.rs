@@ -2104,6 +2104,7 @@ mod c5 {
     /// A parent begun through the domain's own entry point and stopped at
     /// its first safe point, as `tests/cli_remote/lifecycle.rs` begins one:
     /// no request record holds it.
+    #[cfg(unix)]
     pub(super) fn begun_outside(clone: &CliClone, verb: Verb) -> Result<String, FixtureError> {
         use repository::{
             CloseTicketRequest, DocumentPromotionPreflight, FailurePoint, OperationId,

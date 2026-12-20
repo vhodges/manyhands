@@ -1,3 +1,4 @@
+use crate::repository::path_identity::test_support::canonical_tempdir;
 use git2::Oid;
 use rusqlite::Connection;
 
@@ -30,6 +31,17 @@ fn commit(repository: &git2::Repository, parent: Option<Oid>, message: &str) -> 
             &parent.iter().collect::<Vec<_>>(),
         )
         .unwrap()
+}
+
+/// The root the registry holds for the repository at `root`: the canonical
+/// form `with_transaction` looks it up by. On Windows a root under
+/// `canonical_tempdir()` is not that form (no verbatim prefix).
+fn stored_root(root: &std::path::Path) -> String {
+    std::fs::canonicalize(root)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned()
 }
 
 /// The registry-level remote read; full discovery needs real worktrees.
@@ -247,15 +259,15 @@ fn history_reports_unknown_and_resolved_contexts_with_relations_and_choices() {
         ),
     ];
     for (name, cache_loss, layout, want) in rows {
-        let data = tempfile::tempdir().unwrap();
-        let root = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
+        let root = canonical_tempdir();
         let service = RepositoryService::open_at(data.path()).unwrap();
         Connection::open(data.path().join(REGISTRY_FILE))
             .unwrap()
             .execute_batch(&format!(
                 "INSERT INTO repositories(root_path,enabled_at,accessibility,refresh_required) VALUES ('{}',123,'accessible',0);
                  INSERT INTO contexts(repository_id,kind,branch,worktree_path,item_id) VALUES(1,'active','manyhands/ticket/{ITEM}','/active','{ITEM}');",
-                root.path().to_str().unwrap()
+                stored_root(root.path())
             ))
             .unwrap();
         let repository = git2::Repository::init(root.path()).unwrap();
@@ -397,14 +409,14 @@ fn history_reports_unknown_and_resolved_contexts_with_relations_and_choices() {
 #[test]
 fn an_unknown_row_without_an_active_context_is_not_reported() {
     for active in [true, false] {
-        let data = tempfile::tempdir().unwrap();
-        let root = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
+        let root = canonical_tempdir();
         let service = RepositoryService::open_at(data.path()).unwrap();
         let db = Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
         db.execute_batch(&format!(
             "INSERT INTO repositories(root_path,enabled_at,accessibility,refresh_required) VALUES ('{}',123,'accessible',0);
              INSERT INTO contexts(repository_id,kind,branch,worktree_path,item_id) VALUES(1,'active','manyhands/ticket/{ITEM}','/active','{ITEM}');",
-            root.path().to_str().unwrap()
+            stored_root(root.path())
         ))
         .unwrap();
         git2::Repository::init(root.path()).unwrap();
