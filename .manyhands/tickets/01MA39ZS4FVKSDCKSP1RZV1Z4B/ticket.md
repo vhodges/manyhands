@@ -3,7 +3,7 @@ slug: vh-fq505
 id: 01MA39ZS4FVKSDCKSP1RZV1Z4B
 title: 'Clippy fails on macOS: two lint errors in the factory''s tests'
 type: defect
-status: open
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
