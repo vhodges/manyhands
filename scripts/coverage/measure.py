@@ -20,9 +20,11 @@ junit.xml` (the reference run's files), `inventory/` and `solo.txt`. The
 with runner.sh as the host's target runner and MANYHANDS_COVERAGE_GROUPS=
 DIR/groups and MANYHANDS_COVERAGE_SOLO=INPUTS/solo.txt, so each test's
 profile is filed in its group's directory under DIR/groups (runner.sh, group.py).
-It copies the JUnit file, if the run wrote one after its start, to
-DIR/junit.xml and writes DIR/run.json (commit, inputs, start, end, exit
-status). Its exit status is cargo's (nextest answers 100 when tests failed).
+It refuses uncommitted changes in src/ and a malformed solo list. It writes
+DIR/run.json before cargo starts and again after (commit, inputs, solo_sha256,
+start, end, exit status), and copies the JUnit file, if the run wrote one
+after its start, to DIR/junit.xml. `report` refuses a src/ or inputs other
+than run.json's. Its exit status is cargo's (nextest answers 100 when tests failed).
 It refuses a DIR whose groups directory already holds a run.
 
 `report` merges the profiles of each candidate group (a group of at least 30
@@ -64,7 +66,7 @@ DIR/groups.json
            "lines": {"src/a.rs": [[10, 14], [20, 20]], ...},
                                         covered product lines per file, as
                                         sorted, inclusive line ranges
-           "error": "..."}              only when the export failed
+           "error": "..."}              only when the merge or export failed
 
 DIR/summary.json
   {"version": 1, "generated": "<UTC time>", "out": "DIR",
@@ -73,7 +75,9 @@ DIR/summary.json
              "stopped": [{"binary", "name", "message"}, ...]},
    "groups": {"total": 2343, "candidates": 681, "small_binaries": 52,
               "no_profile": [{"key", "binary", "tests": <count>,
-                              "directory": <the directory exists>}, ...]},
+                              "directory": <the directory exists>}, ...],
+              "unfiled_profiles": <profile files in DIR/unfiled>},
+   "unmeasured_binaries": {"<binary id>": "<why its merge failed>"},
    "suite": TALLY,
    "binaries": {"<binary id>": TALLY, ...},
    "errors": [{"what", "message"}, ...],
