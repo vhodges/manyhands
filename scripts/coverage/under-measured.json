@@ -10,7 +10,7 @@
       "site": "src/factory/sandbox.rs:706",
       "why": "the sandbox starts its command with --clearenv: an instrumented child there writes no profile in its group (F-6)",
       "binary": "manyhands",
-      "modules": ["factory::sandbox", "factory::sandbox_tests"]
+      "modules": ["factory::sandbox_tests"]
     },
     {
       "site": "src/factory/host_tests.rs:172",
@@ -22,13 +22,13 @@
       "site": "src/repository/local_sync/checkout_write_tests.rs:10",
       "why": "a child ends by libc::_exit, which writes no profile (F-6)",
       "binary": "manyhands",
-      "modules": ["repository::local_sync::checkout_write_tests"]
+      "modules": ["repository::local_sync::run_tests::checkout_write_tests"]
     },
     {
       "site": "src/repository/remote/sync_tests.rs:16578",
       "why": "a child ends by libc::_exit, which writes no profile (F-6)",
       "binary": "manyhands",
-      "modules": ["repository::remote::sync_tests"]
+      "modules": ["repository::remote::sync::tests"]
     },
     {
       "site": "the solo crash and fault-matrix tests",

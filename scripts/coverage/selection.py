@@ -215,6 +215,23 @@ def sites_of(entry, sites):
     return found
 
 
+def unmatched_sites(sites, tests):
+    """The sites that match no test of `tests` (`(binary, name)` pairs): a
+    module named after a file, not a test path, never matches."""
+    found = []
+    for site in sites:
+        for binary, name in tests:
+            if "binary" in site and site["binary"] != binary:
+                continue
+            if any(name.startswith(module + "::") for module in site["modules"]) or (
+                site["pattern"] is not None and site["pattern"].search(name)
+            ):
+                break
+        else:
+            found.append(site)
+    return found
+
+
 # ---------------------------------------------------------------------------
 # The greedy selection
 
@@ -289,7 +306,7 @@ def _percent(part, whole):
 
 def select(
     groups_doc, summary, seconds, linux_names, present, platform_files, table, solo, aim, floor,
-    commit=None, sites=(),
+    commit=None, sites=(), require_sites=False,
 ):
     """The selection (design Part D) as the dictionary `selection.json`
     holds. Inputs: groups.json and summary.json (as `report` writes them);
@@ -317,6 +334,13 @@ def select(
         )
 
     run_tests = {(entry["binary"], name) for entry in groups for name in entry["tests"]}
+    if require_sites:
+        lost = unmatched_sites(sites, run_tests)
+        if lost:
+            raise SelectionError(
+                "under-measured sites that match no test of the run: "
+                + "; ".join(f"{site['site']} (modules {site['modules']})" for site in lost)
+            )
     comparison = {
         "run": len(run_tests),
         "reference_linux": len(linux_names),

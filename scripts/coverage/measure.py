@@ -1450,16 +1450,16 @@ def command_select(args):
     out = measurement.out
     restored = read_restored(out)
     try:
-        sites = selection.load_sites(read_json(UNDER_MEASURED_FILE, "it is committed"))
+        sites = selection.load_sites(read_json(args.sites, "it is committed"))
     except selection.SelectionError as error:
-        raise InputError(f"{UNDER_MEASURED_FILE}: {error}") from None
+        raise InputError(f"{args.sites}: {error}") from None
     total = causes.counts(measurement.table)
     print(f"causes: {total['causes']}; holding a single failure: {total['single']}")
     try:
         result = selection.select(
             measurement.groups_doc, measurement.summary, measurement.seconds, measurement.linux,
             measurement.present, measurement.platform_files, measurement.table, measurement.solo,
-            args.aim, args.floor, commit=measurement.run.get("commit"), sites=sites,
+            args.aim, args.floor, commit=measurement.run.get("commit"), sites=sites, require_sites=True,
         )
         for name in selection.LISTS:
             selection.apply_restored([entry["key"] for entry in result["lists"][name]["excluded"]], restored[name])
@@ -1715,6 +1715,10 @@ def _add_select_arguments(parser):
     parser.add_argument("--aim", type=float, default=95.0, help="percent of the suite's lines the aim list keeps (default %(default)s)")
     parser.add_argument("--floor", type=float, default=90.0, help="percent of lines the floor list keeps (default %(default)s)")
     parser.add_argument("--causes", default=str(CAUSES_FILE), help="the cause table (default: cycle-04-causes.json)")
+    parser.add_argument(
+        "--sites", default=str(UNDER_MEASURED_FILE),
+        help="the known under-measured sites (default: under-measured.json); each must match a test of the run",
+    )
 
 
 def _add_check_arguments(parser):

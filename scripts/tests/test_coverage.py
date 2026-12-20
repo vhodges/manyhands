@@ -1845,6 +1845,7 @@ class SelectionBase(unittest.TestCase):
             self.groups_doc, self.summary, self.seconds, self.linux, self.present,
             arguments["platform_files"], arguments["table"], arguments["solo"],
             arguments["aim"], arguments["floor"], commit="c0ffee", sites=arguments.get("sites", ()),
+            require_sites=arguments.get("require_sites", False),
         )
 
     def excluded(self, result, name):
@@ -2616,6 +2617,48 @@ class UnderMeasuredTests(SelectionBase):
         text = selection.render_selection(result)
         self.assertIn("27 stray", text)
 
+    # Names as the library's tests have them (module paths of the test tree,
+    # not file names: a `#[path]` mount or a renamed `mod` changes them).
+    REAL_NAMES = [
+        ("manyhands", "factory::stage_tests::worker_child"),
+        ("manyhands", "factory::sandbox_tests::a_sandbox_runs"),
+        ("manyhands", "factory::host_tests::parent_killed_child"),
+        ("manyhands", "repository::local_sync::run_tests::checkout_write_tests::first_write_child"),
+        ("manyhands", "repository::remote::sync::tests::a_crashed_sync_hand_off_blocks_no_other_item"),
+        ("manyhands", "repository::closure::run_tests::context_cleanup_stops_and_crashes"),
+    ]
+
+    def test_every_site_of_the_committed_list_names_real_tests(self):
+        # Round 2: a module named after a file, not a test path, never matches.
+        data = json.loads((COVERAGE / "under-measured.json").read_text(encoding="utf-8"))
+        sites = selection.load_sites(data)
+        self.assertEqual(selection.unmatched_sites(sites, self.REAL_NAMES), [])
+        stale = ["repository::local_sync::checkout_write_tests", "repository::remote::sync_tests"]
+        for site in sites:
+            self.assertFalse(set(site["modules"]) & set(stale), site["site"])
+
+    def test_a_site_that_matches_no_test_is_found(self):
+        sites = selection.load_sites({"sites": [
+            {"site": "right", "why": "w", "modules": ["a::b"]},
+            {"site": "wrong", "why": "w", "modules": ["a::bb"]},
+            {"site": "other", "why": "w", "binary": "x", "modules": ["a::b"]},
+            {"site": "pattern", "why": "w", "test_pattern": "_crashes$"},
+        ]})
+        names = [("m", "a::b::t"), ("m", "c::d_crashes")]
+        self.assertEqual([site["site"] for site in selection.unmatched_sites(sites, names)], ["wrong", "other"])
+
+    def test_select_can_require_every_site_to_match_a_test_of_the_run(self):
+        sites = selection.load_sites({"sites": [
+            {"site": "real", "why": "w", "modules": ["fac::host_tests"]},
+            {"site": "gone", "why": "w", "modules": ["fac::missing_tests"]},
+        ]})
+        self.build(self.specs())
+        # Opt-in: without it the list is only matched.
+        self.select(sites=sites)
+        with self.assertRaises(selection.SelectionError) as caught:
+            self.select(sites=sites, require_sites=True)
+        self.assertIn("gone", str(caught.exception))
+
     def test_the_committed_list_loads(self):
         data = json.loads((COVERAGE / "under-measured.json").read_text(encoding="utf-8"))
         sites = selection.load_sites(data)
@@ -2744,8 +2787,13 @@ print(json.dumps({{"data": [{{"functions": functions}}]}}))
     def select(self, aim="95", floor="40"):
         return self.run_command(
             "select", "--out", str(self.out), "--aim", aim, "--floor", floor,
-            "--causes", str(self.table()),
+            "--causes", str(self.table()), "--sites", str(self.sites()),
         )
+
+    def sites(self):
+        return self.write("sites.json", json.dumps({"sites": [
+            {"site": "src/a.rs:1", "why": "w", "binary": "m", "modules": ["a"]},
+        ]}))
 
     def test_select_writes_its_files(self):
         self.assertEqual(self.select(), 0)
@@ -2765,6 +2813,16 @@ print(json.dumps({{"data": [{{"functions": functions}}]}}))
             self.select()
         self.assertIn("m b", str(caught.exception))
 
+    def test_select_refuses_a_site_that_matches_no_test_of_the_run(self):
+        sites = self.write("stale-sites.json", json.dumps({"sites": [
+            {"site": "src/x.rs:1", "why": "w", "modules": ["repository::remote::sync_tests"]},
+        ]}))
+        with self.assertRaises(measure.InputError) as caught:
+            self.run_command(
+                "select", "--out", str(self.out), "--causes", str(self.table()), "--sites", str(sites),
+            )
+        self.assertIn("src/x.rs:1", str(caught.exception))
+
     def test_select_refuses_other_sources(self):
         (self.repository / "src" / "lib.rs").write_text("pub fn a() { 1; }\n")
         with self.assertRaises(measure.InputError):
@@ -2780,7 +2838,7 @@ print(json.dumps({{"data": [{{"functions": functions}}]}}))
         ]}))
         self.run_command(
             "select", "--out", str(self.out), "--aim", "95", "--floor", "40",
-            "--causes", str(self.dir / "causes.json"),
+            "--causes", str(self.dir / "causes.json"), "--sites", str(self.sites()),
         )
         selected = json.loads((self.out / "selection.json").read_text())
         self.assertEqual([e["key"] for e in selected["lists"]["floor"]["excluded"]], ["m a", "m b"])
@@ -2809,7 +2867,7 @@ print(json.dumps({{"data": [{{"functions": functions}}]}}))
         ]}))
         self.run_command(
             "select", "--out", str(self.out), "--aim", "95", "--floor", "40",
-            "--causes", str(self.dir / "causes.json"),
+            "--causes", str(self.dir / "causes.json"), "--sites", str(self.sites()),
         )
         return lambda: self.run_command(
             "check", "--out", str(self.out), "--list", "floor", "--causes", str(self.dir / "causes.json"),
