@@ -160,7 +160,14 @@ mod tests {
                 0
             );
             // SAFETY: tcgetattr initialized it.
-            unsafe { mode.assume_init() }.c_lflag
+            let flags = unsafe { mode.assume_init() }.c_lflag;
+            // Darwin's kernel sets PENDIN when ICANON is switched back on,
+            // so a restored mode carries it; it is not part of the mode.
+            #[cfg(target_os = "macos")]
+            const NOT_THE_MODE: libc::tcflag_t = libc::PENDIN;
+            #[cfg(not(target_os = "macos"))]
+            const NOT_THE_MODE: libc::tcflag_t = 0;
+            flags & !NOT_THE_MODE
         };
         let saved = TerminalMode::save(&terminal).unwrap();
         let before = local_flags(&terminal);

@@ -93,7 +93,7 @@ pub(crate) use banners::{LINK_NOT_FOUND, LINK_NOT_OPENED, NEAREST_MATCH};
 pub(crate) use chips::relative_time;
 pub(crate) use chips::{ChipField, OpenDetails};
 pub(super) use details::text;
-#[cfg(all(test, feature = "desktop-test-support"))]
+#[cfg(all(test, feature = "desktop-test-support", unix))]
 pub(crate) use draft::NOT_SAVED;
 pub(crate) use draft::{NOT_DISCARDED, ReviewInDrafts, refused_label};
 pub(crate) use draft_actions::DraftDiscarded;

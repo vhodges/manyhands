@@ -14,6 +14,13 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 
+// Shared with the targets that mount this file without `support`.
+// `cli_remote` mounts this file through both modules.
+#[allow(clippy::duplicate_mod)]
+#[path = "canonical_temp.rs"]
+mod canonical_temp;
+pub use canonical_temp::canonical_tempdir;
+
 pub const ITEM: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 pub const CONTEXT: &str = "refs/heads/manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FAW";
 /// Has the registry refuse an index hand-off: it fails an `operation_records`
@@ -192,7 +199,7 @@ impl World {
         } else {
             None
         };
-        let directory = fixed(tempfile::tempdir())?;
+        let directory = canonical_tempdir();
         let root = directory.path().join("clone-a");
         let repo = clone_owned(&server, &root)?;
         fixed(fixed(repo.config())?.set_str("user.name", "Fixture"))?;

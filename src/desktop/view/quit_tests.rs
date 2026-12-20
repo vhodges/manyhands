@@ -15,6 +15,8 @@ use super::{
     support::{Rig, held_poll},
 };
 #[cfg(unix)]
+use crate::desktop::services::ReadKind;
+#[cfg(unix)]
 use crate::desktop::test_support::drafts::{FolderMode, superuser};
 use crate::desktop::{
     model::{
@@ -22,7 +24,7 @@ use crate::desktop::{
         polling::{Phase, Why},
     },
     services::{
-        JobKind, ReadKind,
+        JobKind,
         requests::{Intent, Lane},
     },
     test_support::fixtures::Fixture,
