@@ -12426,7 +12426,7 @@ fn branch_checked_out_in_another_worktree(
     operation: RepositoryOperation,
     root: &Path,
 ) -> Result<bool, RepositoryError> {
-    let expected = expected_path.canonicalize().ok();
+    let expected = path_identity::canonical(expected_path).ok();
     let names = repository
         .worktrees()
         .map_err(|error| RepositoryError::git(operation, Some(root.to_owned()), error))?;
@@ -12446,7 +12446,13 @@ fn branch_checked_out_in_another_worktree(
         // libgit2 can register a plain native path while the validated intended
         // location is canonical (verbatim on Windows). Only an existing path
         // resolving to that location is ours; absent/unavailable paths refuse.
-        let registered = path.canonicalize().map_err(|error| {
+        // `registered_at` answers "not ours" for an alias that is not a plain
+        // spelling, where this guard refuses it, so the two steps stay apart.
+        let ours = match &expected {
+            Some(expected) => path_identity::is_at(path, expected),
+            None => path_identity::canonical(path).map(|_| false),
+        }
+        .map_err(|error| {
             RepositoryError::new(
                 operation,
                 Some(root.to_owned()),
@@ -12454,7 +12460,7 @@ fn branch_checked_out_in_another_worktree(
                 error,
             )
         })?;
-        if expected.as_deref() == Some(registered.as_path()) {
+        if ours {
             // Representation equivalence cannot make an untrusted root alias
             // ours. Check the registered spelling too before exempting it from
             // the other-worktree guard; later context validation stays intact.
@@ -12590,9 +12596,13 @@ fn canonical_repository_root(
             "repository has no working directory",
         )
     })?;
-    let root = std::fs::canonicalize(root)
+    // Both sides are resolved paths: `selected` was canonicalized above and
+    // libgit2 reports the working directory in its own spelling.
+    let at_root = path_identity::same(root, &selected)
         .map_err(|error| RepositoryError::io(operation, Some(selected.clone()), error))?;
-    if selected != root {
+    if !at_root {
+        let root = path_identity::canonical(root)
+            .map_err(|error| RepositoryError::io(operation, Some(selected.clone()), error))?;
         return Err(RepositoryError::new(
             operation,
             Some(root),
@@ -12601,7 +12611,7 @@ fn canonical_repository_root(
         ));
     }
 
-    Ok((repository, root))
+    Ok((repository, selected))
 }
 
 fn canonicalization_error(
@@ -12951,9 +12961,10 @@ fn validate_creation_target(root: &Path) -> Result<(), RepositoryError> {
             "the selected target is no longer a real directory",
         ));
     }
-    let canonical = std::fs::canonicalize(root)
+    // Whether `root` is already its own canonical spelling.
+    let canonical = path_identity::is_at(root, root)
         .map_err(|error| canonicalization_error(RepositoryOperation::CreateAndEnable, error))?;
-    if canonical != root {
+    if !canonical {
         return Err(RepositoryError::new(
             RepositoryOperation::CreateAndEnable,
             Some(root.to_owned()),
