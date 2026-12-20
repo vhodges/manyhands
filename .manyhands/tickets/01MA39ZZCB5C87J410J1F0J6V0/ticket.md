@@ -3,7 +3,7 @@ slug: vh-8ntfh
 id: 01MA39ZZCB5C87J410J1F0J6V0
 title: On Windows the e2e collaborator journey's retirement is refused
 type: defect
-status: open
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
