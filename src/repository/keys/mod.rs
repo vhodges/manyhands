@@ -17,6 +17,27 @@ pub use session::{
 pub(crate) mod storage;
 pub use storage::KeyStore;
 
+/// The current user's home folder; `None` when it cannot be determined.
+///
+/// On Windows this is the home Rust's own `std::env::home_dir` finds:
+/// `USERPROFILE` when it is set and not empty, else the profile API. The
+/// `directories` crate's `BaseDirs` asks the shell for three known folders
+/// (the profile, `AppData\Roaming` and `AppData\Local`) and answers `None`
+/// when any of them does not resolve, although only the home is wanted here;
+/// a profile that `USERPROFILE` moves, as the CLI's tests do, leaves the
+/// AppData folders unresolved. On every other platform it is what
+/// `BaseDirs` answers, as before.
+pub fn user_home() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::home_dir()
+    }
+    #[cfg(not(windows))]
+    {
+        directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned())
+    }
+}
+
 #[cfg(test)]
 pub(super) use generation::failure_code as stored_failure_code;
 pub(crate) use registry::observed_setting;
