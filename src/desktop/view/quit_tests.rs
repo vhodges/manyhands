@@ -14,6 +14,8 @@ use super::{
     QuitPhase,
     support::{Rig, held_poll},
 };
+#[cfg(unix)]
+use crate::desktop::test_support::drafts::{FolderMode, superuser};
 use crate::desktop::{
     model::{
         layout::PanelKind,
@@ -23,10 +25,7 @@ use crate::desktop::{
         JobKind, ReadKind,
         requests::{Intent, Lane},
     },
-    test_support::{
-        drafts::{FolderMode, superuser},
-        fixtures::Fixture,
-    },
+    test_support::fixtures::Fixture,
     view::harness::{Shell, wait_until},
 };
 
