@@ -1546,7 +1546,6 @@ mod review;
 
 /// Quitting and repository removal with unsaved text no draft holds (Part
 /// C fix 1, I1).
-#[cfg(unix)]
 #[path = "edit_quit_tests.rs"]
 mod quit;
 
