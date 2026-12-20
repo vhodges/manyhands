@@ -92,6 +92,27 @@
     or a closed-output deadline, or one that fails only beside others (with
     its ticket and the owner's OK), is listed in the profile's run-alone
     override of its binary, with the line it protects.
+  - **Coverage:** `devenv shell -- python3 scripts/coverage/measure.py run --out target/coverage/<name>`
+    runs the regression profile instrumented, filing each test's profile by
+    group (a module, an SSH case name's first words, or a slow test alone),
+    and `report --out target/coverage/<name>` counts the line, region and
+    function coverage of product code per group and per binary. It is a whole
+    suite run with a second full build (about 20 minutes, then 6 for the
+    report, on this machine): stop the factory, build nothing else, and run
+    each command in its own systemd user unit, outside the terminal's cgroup,
+    with a memory limit
+    (`systemd-run --user -p MemoryHigh=40G -p MemoryMax=48G …`). For one area,
+    `devenv shell -- cargo llvm-cov nextest --profile regression --all-features --locked -E '<filterset>' --html`
+    reports its coverage, and also builds everything instrumented. Coverage is
+    not part of review-ready.
+  - **The smaller Windows and macOS set:** Windows and macOS run the
+    regression profile's default filter, `.config/nextest.toml`'s last
+    override, which `scripts/coverage/measure.py select` and `check` make from
+    a measurement and the review of it by hand. It changes only from a new
+    measurement and with the owner's OK. A test that runs only on Windows or
+    macOS, or that tests platform-specific code, goes in a group the list
+    keeps; a test added to an excluded group is excluded there too. Linux, a
+    filtered Build run and a Build run with `whole=true` run every test there.
 
   A ticket whose acceptance still names the old fast tier or SSH tier runs
   this regime instead, and its review-ready comment says so.
@@ -152,6 +173,7 @@ for the module or area the change touches.
 | other files under `tests/support/` | none | the targets that use the changed file (`grep` for its module name) |
 | a target's own files under `tests/` | none | that target's changed modules, by filter; for `mutation_remote` and `cli_remote`, a module file runs its case prefix and the top-level file runs the target whole |
 | `.github/`, other `scripts/`, `packaging/`, `flake.*`, `devenv.*` | none | the CI run on push; the toolchain check after a Devenv, flake or pin change |
+| `scripts/test-times.py`, `.config/test-times.json`, `scripts/coverage/` | none | `python3 -B -m unittest discover -s scripts/tests` (not Cargo; these tests run locally only, not in CI) |
 | `.config/nextest.toml` | none | `devenv shell -- cargo nextest list --profile regression --all-features --locked` and `devenv shell -- cargo nextest show-config test-groups --profile regression --all-features --locked`: both must succeed |
 
 **`mutation_remote` and `cli_remote`**, the two big SSH-harness targets
@@ -283,9 +305,13 @@ Owner decisions, 2026-12-17 (Wave 08).
   token and no secrets.
 - **The Regression workflow** (`.github/workflows/regression.yml`) runs the
   regression suite (see Development) nightly on main, with the real sandbox
-  required, then lints the desktop release build. A red night becomes a
-  follow-on ticket, filed by the owner or by a session with the owner's
-  go-ahead; it is not held against the Cycle that merged last.
+  required, then lints the desktop release build. Its job timeout is 240
+  minutes, about 1.25 times a run on the slowest runners measured. A "Test
+  times" step writes each binary's time against the baseline to the run's
+  summary page and warns over budget: information for the owner, never a
+  failure. A red night becomes a follow-on ticket, filed by the owner or by a
+  session with the owner's go-ahead; it is not held against the Cycle that
+  merged last.
 - **The Build workflow** (`.github/workflows/build.yml`) runs only when
   dispatched, on Linux x86_64 and aarch64, Windows x86_64 and macOS aarch64
   or on one of them:
@@ -294,11 +320,13 @@ Owner decisions, 2026-12-17 (Wave 08).
   runs the regression suite (every test target under nextest, then the
   doctests; the real sandbox required on Linux) and the desktop release lint.
   Windows and macOS split the regression suite across several jobs
-  (nextest's `--partition`; the matrix entry's `partitions`). To check a fix,
-  add `--field filter='<filterset>'` to a `suite=regression` dispatch, for
-  example `test(=repository::local_sync::record_tests::<name>)`: only the
-  tests the nextest filterset selects run, in one job per platform, without
-  the doctests and the desktop release lint.
+  (nextest's `--partition`; the matrix entry's `partitions`), and run the
+  smaller set (see Development) by default; `--field whole=true` runs every
+  test there. To check a fix, add `--field filter='<filterset>'` to a
+  `suite=regression` dispatch, for example
+  `test(=repository::local_sync::record_tests::<name>)`: only the tests the
+  nextest filterset selects run, selected from every test, in one job per
+  platform, without the doctests and the desktop release lint.
   It builds no release binaries; Release does.
 - Each dispatch of Build or Regression needs the owner's approval; approval
   for one run does not carry over to the next.
