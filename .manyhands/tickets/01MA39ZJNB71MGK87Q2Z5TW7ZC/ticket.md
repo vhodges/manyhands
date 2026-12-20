@@ -3,7 +3,7 @@ slug: vh-g2tw6
 id: 01MA39ZJNB71MGK87Q2Z5TW7ZC
 title: 'Clippy fails on Windows: Windows-only dead code and lints'
 type: defect
-status: open
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
