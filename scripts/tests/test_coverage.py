@@ -817,6 +817,71 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(measure.relative_path("/elsewhere/src/a.rs", "/repo"), None)
         self.assertEqual(measure.relative_path("/repo-two/src/a.rs", "/repo"), None)
 
+    def test_paths_are_normalized_before_they_are_read(self):
+        # T-1: the SSH targets include src/ as `#[path = "../src/lib.rs"]`,
+        # so their coverage names `<root>/tests/../src/...`.
+        self.assertEqual(
+            measure.relative_path("/repo/tests/../src/a.rs", "/repo"), "src/a.rs"
+        )
+        self.assertEqual(measure.relative_path("/repo/./src/b/../a.rs", "/repo"), "src/a.rs")
+        self.assertEqual(measure.relative_path("/repo/../elsewhere/src/a.rs", "/repo"), None)
+        self.assertEqual(measure.relative_path("/repo/src/a.rs", "/repo/"), "src/a.rs")
+
+    def test_the_ignore_regexes_leave_tests_dotdot_src_alone(self):
+        import re
+
+        regexes = [re.compile(regex) for regex in measure.ignore_regexes("/repo")]
+
+        def ignored(path):
+            return any(regex.search(path) for regex in regexes)
+
+        for path in [
+            "/repo/tests/e2e.rs",
+            "/repo/tests/support/cli.rs",
+            "/repo/tests/.hidden/x.rs",
+            "/repo/src/repository/tests.rs",
+            "/repo/src/a_tests/b.rs",
+            "/repo/src/test_support/mod.rs",
+        ]:
+            with self.subTest(path=path):
+                self.assertTrue(ignored(path))
+        for path in [
+            "/repo/tests/../src/repository/discovery.rs",
+            "/repo/tests/../src/lib.rs",
+            "/repo/src/lib.rs",
+        ]:
+            with self.subTest(path=path):
+                self.assertFalse(ignored(path))
+
+    def test_lcov_and_export_read_tests_dotdot_src_paths_as_product(self):
+        lcov = "SF:/repo/tests/../src/a.rs\nDA:1,2\nDA:2,0\nend_of_record\n"
+        lines = measure.lcov_lines(measure.parse_lcov(lcov), "/repo", product.is_product_path)
+        self.assertEqual(
+            lines, {"src/a.rs": {"instrumented": [[1, 2]], "covered": [[1, 1]]}}
+        )
+        raw = measure.parse_export(
+            self.export(
+                [
+                    function(
+                        "_RNvCs1_9manyhands3run",
+                        ["/repo/tests/../src/a.rs"],
+                        [[10, 1, 12, 2, 3, 0, 0, 0]],
+                    ),
+                    function(
+                        TestFunctionTests.legacy("manyhands", "a", "tests", "case"),
+                        ["/repo/tests/../src/a.rs"],
+                        [[30, 1, 31, 2, 1, 0, 0, 0]],
+                    ),
+                    # The target's own file stays out.
+                    function("own", ["/repo/tests/mutation_remote.rs"], [[1, 1, 2, 2, 1, 0, 0, 0]]),
+                ]
+            ),
+            "/repo",
+        )
+        self.assertEqual(raw["regions"], {"src/a.rs": [[10, 1, 12, 2, 1]]})
+        self.assertEqual(raw["test_lines"], {"src/a.rs": [[30, 31]]})
+        self.assertEqual([entry[:3] for entry in raw["functions"]], [["src/a.rs", 10, 1]])
+
     def test_the_ignore_regexes_escape_the_root(self):
         regexes = measure.ignore_regexes("/home/a.b/repo")
         self.assertTrue(all("/home/a\\.b/repo" in regex for regex in regexes))
@@ -1093,7 +1158,9 @@ class SummaryTests(unittest.TestCase):
                     "small_binaries": 1,
                     "no_profile": [{"key": "m a", "binary": "m", "tests": 2, "directory": False}],
                     "unfiled_profiles": 3,
+                    "zero_lines": [],
                 },
+                "zero_line_binaries": [],
                 "unmeasured_binaries": {"manyhands::cli": "merge failed"},
                 "errors": [],
                 "warnings": [],
@@ -1359,6 +1426,51 @@ def head(repository):
     return subprocess.run(
         ["git", "-C", str(repository), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
     ).stdout.strip()
+
+
+class ZeroCoverageTests(StubTools):
+    """T-1: a group whose profiles exist but cover no product line is
+    reported, so a filtering defect cannot pass silently."""
+
+    def stub_cov(self, source):
+        return self.stub(
+            "cov-other",
+            f"""
+import sys
+if "-format=text" in sys.argv:
+    print('{{"data": [{{"functions": []}}]}}')
+else:
+    print("SF:{source}\\nDA:1,1\\nend_of_record")
+""",
+        )
+
+    def only_good(self):
+        for name in ("bad", "ugly"):
+            (self.out / "groups" / group.directory_name(f"m {name}") / f"{name}.profraw").rename(
+                self.out / "groups" / group.directory_name(f"m {name}") / "ok.profraw"
+            )
+
+    def test_tests_dotdot_src_paths_are_counted(self):
+        self.only_good()
+        self.cov = self.stub_cov(f"{self.repository}/tests/../src/lib.rs")
+        summary, groups = self.report()
+        self.assertEqual(self.entries(groups)["m good"]["lines"], {"src/lib.rs": [[1, 1]]})
+        self.assertEqual(summary["suite"]["lines"], {"covered": 1, "instrumented": 1})
+        self.assertEqual(summary["groups"]["zero_lines"], [])
+        self.assertEqual(summary["zero_line_binaries"], [])
+
+    def test_a_group_with_profiles_and_no_product_lines_is_listed(self):
+        self.only_good()
+        self.cov = self.stub_cov(f"{self.repository}/tests/support/other.rs")
+        summary, groups = self.report()
+        # (The stand-in profdata fails for any path that names `bad`, whose
+        # group therefore has a merge error, not zero lines.)
+        self.assertEqual(summary["groups"]["zero_lines"], ["m good", "m ugly"])
+        self.assertEqual(summary["zero_line_binaries"], ["m"])
+        self.assertTrue(any("cover no product line" in warning for warning in summary["warnings"]))
+        text = measure.render_summary(summary)
+        self.assertIn("m good", text)
+        self.assertIn("cover no product line", text)
 
 
 class CheckRunTests(TempDirTestCase):

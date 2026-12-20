@@ -76,7 +76,10 @@ DIR/summary.json
    "groups": {"total": 2343, "candidates": 681, "small_binaries": 52,
               "no_profile": [{"key", "binary", "tests": <count>,
                               "directory": <the directory exists>}, ...],
-              "unfiled_profiles": <profile files in DIR/unfiled>},
+              "unfiled_profiles": <profile files in DIR/unfiled>,
+              "zero_lines": ["<key>", ...]},  groups with profiles and no
+                                        covered product line
+   "zero_line_binaries": ["<binary id>", ...],  likewise for a binary
    "unmeasured_binaries": {"<binary id>": "<why its merge failed>"},
    "suite": TALLY,
    "binaries": {"<binary id>": TALLY, ...},
@@ -168,18 +171,24 @@ def parse_lcov(text):
 
 
 def relative_path(path, root):
-    """A path under `root` as a `/`-separated relative path, else None."""
-    root = str(root).rstrip("/")
+    """A path under `root` as a `/`-separated relative path, else None. The
+    path is normalized first (`.` and `..` resolved lexically): the SSH
+    targets include src/ as `tests/../src/lib.rs`, so their coverage names
+    `<root>/tests/../src/...`."""
+    root = os.path.normpath(str(root))
+    path = os.path.normpath(path)
     if path.startswith(root + "/"):
         return path[len(root) + 1 :]
     return None
 
 
 def ignore_regexes(root):
-    """`-ignore-filename-regex` values (POSIX extended) for test files."""
+    """`-ignore-filename-regex` values (POSIX extended) for test files. The
+    first does not match `tests/../src/...`, which is product code; the
+    paths are normalized and filtered again when they are read."""
     escaped = re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", str(root).rstrip("/"))
     return [
-        f"^{escaped}/(tests|examples|benches)/",
+        f"^{escaped}/(tests|examples|benches)/([^.]|\\.[^.]|\\.\\.[^/])",
         f"^{escaped}/src/(.*/)?(tests|test_support)(/|\\.rs$)",
         f"^{escaped}/src/(.*/)?[^/]*_tests(/|\\.rs$)",
     ]
@@ -986,6 +995,24 @@ def build_report(out, inputs, jobs, fresh, tools):
             item["error"] = export_errors[key]
         groups_out.append(item)
 
+    # A group or binary with profiles and no covered product line points at a
+    # filtering defect (T-1), not at tests that cover nothing.
+    zero_lines = [
+        item["key"]
+        for item in groups_out
+        if item["has_profile"] and "error" not in item and not item["lines"]
+    ]
+    zero_line_binaries = sorted(
+        binary
+        for binary in binary_profiles
+        if binary in totals["binaries"] and totals["binaries"][binary]["lines"]["covered"] == 0
+    )
+    if zero_lines or zero_line_binaries:
+        warnings.append(
+            f"{len(zero_lines)} groups and {len(zero_line_binaries)} binaries have profiles but "
+            "cover no product line: a filtering defect is likelier than a test that covers nothing"
+        )
+
     summary = {
         "version": VERSION,
         "generated": _now(),
@@ -1008,7 +1035,9 @@ def build_report(out, inputs, jobs, fresh, tools):
             "small_binaries": sum(1 for entry in pooled if entry["kind"] == "small"),
             "no_profile": groups_without_profile(everything, found),
             "unfiled_profiles": len(unfiled),
+            "zero_lines": zero_lines,
         },
+        "zero_line_binaries": zero_line_binaries,
         "unmeasured_binaries": unmeasured,
         "suite": totals["suite"],
         "binaries": totals["binaries"],
@@ -1078,6 +1107,16 @@ def render_summary(summary):
         "- A binary's tally counts its test binary and the instrumented manyhands-cli, so "
         "it includes the CLI's lines; the suite's counts do not count a line twice.",
     ]
+    if groups["zero_lines"] or summary["zero_line_binaries"]:
+        lines += [
+            "",
+            "## Profiles that cover no product line (check the filtering)",
+            "",
+            "These have profiles but cover no product line; that is likelier a filtering defect "
+            "than tests that cover nothing.",
+        ]
+        lines += [f"- group {key}" for key in groups["zero_lines"]]
+        lines += [f"- binary {binary}" for binary in summary["zero_line_binaries"]]
     if groups["unfiled_profiles"]:
         lines += ["", f"{groups['unfiled_profiles']} profile files are in `unfiled/` (no group)."]
     if summary["unmeasured_binaries"]:
