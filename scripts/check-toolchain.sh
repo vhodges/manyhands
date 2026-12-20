@@ -15,6 +15,10 @@ fi
 if [ -n "${LLVM_COV:-}" ]; then
   rust_llvm=$(rustc -vV | sed -n 's/^LLVM version: //p' | tr -d '\r' | cut -d . -f 1)
   cov_llvm=$("$LLVM_COV" --version | sed -n 's/.*LLVM version \([0-9][0-9]*\)\..*/\1/p' | head -n 1)
+  if [ -z "$rust_llvm" ]; then
+    echo "no LLVM version in the output of rustc -vV, so llvm-cov (LLVM_COV=$LLVM_COV) cannot be compared." >&2
+    exit 1
+  fi
   if [ "$cov_llvm" != "$rust_llvm" ]; then
     echo "llvm-cov is LLVM ${cov_llvm:-unknown} but rustc is built with LLVM $rust_llvm (LLVM_COV=$LLVM_COV)." >&2
     exit 1

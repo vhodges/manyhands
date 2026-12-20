@@ -166,6 +166,20 @@ class SpeedTest(unittest.TestCase):
         )
         self.assertEqual(sum("stale" in w for w in result["warnings"]), 1)
 
+    def test_a_speed_that_is_not_positive_or_finite_is_stale_not_an_error(self):
+        # Fix wave, finding 10: a median of 0 divided the totals by zero.
+        for label, factor in (("zero", 0.0), ("negative", -1.0), ("infinite", float("inf")), ("nan", float("nan"))):
+            with self.subTest(label):
+                result = self.evaluate(sample_cases(factor))
+                self.assertTrue(result["stale"])
+                self.assertEqual(result["speed"], 1.0)
+                whole = result["totals"]["whole"]
+                self.assertEqual(repr(whole["normalized"]), repr(whole["raw"]))
+                [warning] = [w for w in result["warnings"] if "stale" in w]
+                self.assertIn("not positive", warning)
+                self.assertNotIn("fewer than", warning)
+                self.assertIn("not normalized", tt.render_summary(result, sample_cases(factor), 5))
+
     def test_fifty_present_is_not_stale(self):
         result = self.evaluate(sample_cases(1.5, count=50))
         self.assertFalse(result["stale"])
@@ -476,6 +490,22 @@ class ReportCommandTest(TempDirTestCase):
         self.assertTrue(lines)
         for line in lines:
             self.assertTrue(line.startswith("warning: "), line)
+
+    def test_warnings_come_out_even_when_the_summary_cannot_be_written(self):
+        # Fix wave, finding 10: they used to follow the write.
+        code, out, err = self.report(self.slow, "--summary", str(self.dir))
+        self.assertEqual(code, 1)
+        self.assertIn("summary:", err)
+        self.assertIn("warning: ", err)
+        self.assertLess(err.index("warning: "), err.index("summary:"))
+
+    def test_a_run_whose_sample_took_no_time_still_reports(self):
+        zero = self.write_junit("zero.xml", sample_cases(0.0))
+        target = self.dir / "summary.md"
+        code, out, err = self.report(zero, "--summary", str(target))
+        self.assertEqual((code, out), (0, ""))
+        self.assertIn("Speed", target.read_text(encoding="utf-8"))
+        self.assertIn("stale", err)
 
     def test_only_true_means_github_actions(self):
         _, out, err = self.report(

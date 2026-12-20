@@ -22,11 +22,13 @@ junit.xml` (the reference run's files), `inventory/` and `solo.txt`. The
 with runner.sh as the host's target runner and MANYHANDS_COVERAGE_GROUPS=
 DIR/groups and MANYHANDS_COVERAGE_SOLO=INPUTS/solo.txt, so each test's
 profile is filed in its group's directory under DIR/groups (runner.sh, group.py).
-It refuses uncommitted changes in src/ and a malformed solo list. It writes
-DIR/run.json before cargo starts and again after (commit, inputs, solo_sha256,
+It refuses uncommitted changes in src/, tests/, Cargo.toml, Cargo.lock and
+.config/nextest.toml, a malformed solo list and inputs without reference/RUN
+(the reference Build run's id, one line). It writes
+DIR/run.json before cargo starts and again after (commit, inputs, reference_run, solo_sha256,
 start, end, exit status, the stray default_*.profraw files it moved to
 DIR/stray, and each executable's mtime and size), and copies the JUnit file, if the run wrote one
-after its start, to DIR/junit.xml. `report` refuses a src/ or inputs other
+after its start, to DIR/junit.xml. `report` refuses sources (those paths) or inputs other
 than run.json's. Its exit status is cargo's (nextest answers 100 when tests failed).
 It refuses a DIR whose groups directory already holds a run.
 
@@ -671,12 +673,53 @@ def _git(repository, *arguments):
     return done.returncode, done.stdout
 
 
+# What a measurement measures: the product's sources, the tests that ran, and
+# the manifest, lock file and nextest profile that built and selected them.
+MEASURED_PATHS = ("src", "tests", "Cargo.toml", "Cargo.lock", ".config/nextest.toml")
+
+# The nextest profile gains the smaller set's block only after a measurement
+# (selection.toml_block); it does not belong to what the measurement ran, so
+# the comparison with the run's commit stops reading the profile there.
+PROFILE_PATH = ".config/nextest.toml"
+PROFILE_BLOCK_START = "# The smaller Windows and macOS set"
+
+
 def source_changes(repository):
-    """The `src/` files with uncommitted changes (untracked included)."""
-    status, output = _git(repository, "status", "--porcelain", "--untracked-files=all", "--", "src")
+    """The measured files (MEASURED_PATHS) with uncommitted changes
+    (untracked included)."""
+    status, output = _git(
+        repository, "status", "--porcelain", "--untracked-files=all", "--", *MEASURED_PATHS
+    )
     if status != 0:
         raise InputError(f"{repository}: git status failed")
     return [line[3:] for line in output.splitlines()]
+
+
+def _profile_before_block(text):
+    """The nextest profile without the smaller set's block and what follows."""
+    kept = []
+    for line in text.splitlines(keepends=True):
+        if line.startswith(PROFILE_BLOCK_START):
+            break
+        kept.append(line)
+    return "".join(kept).rstrip()
+
+
+def measured_changes(repository, commit):
+    """The measured files that differ between `commit` and HEAD, the nextest
+    profile's block aside."""
+    status, output = _git(repository, "diff", "--name-only", commit, "HEAD", "--", *MEASURED_PATHS)
+    if status != 0:
+        raise InputError(f"git diff against {commit} failed")
+    changed = output.split()
+    if PROFILE_PATH in changed:
+        texts = []
+        for revision in (commit, "HEAD"):
+            found, text = _git(repository, "show", f"{revision}:{PROFILE_PATH}")
+            texts.append(_profile_before_block(text if found == 0 else ""))
+        if texts[0] == texts[1]:
+            changed.remove(PROFILE_PATH)
+    return changed
 
 
 def solo_checksum(path):
@@ -691,10 +734,34 @@ def check_solo(path):
     return _load_solo(path)
 
 
+def read_reference_run(inputs):
+    """The id of the Build run whose JUnit files `inputs/reference/` holds,
+    from `inputs/reference/RUN` (one line, written when the inputs are made)."""
+    path = Path(inputs) / "reference" / "RUN"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        raise InputError(
+            f"{path}: no reference run id; write the Build run's id there (one line), "
+            "since the filter's header names the run its seconds come from"
+        ) from None
+    lines = text.split()
+    if len(lines) != 1 or not lines[0].isdigit():
+        raise InputError(f"{path}: it must hold the reference Build run's numeric id on one line")
+    return lines[0]
+
+
+def reference_run_id(run, inputs):
+    """The reference run of a measurement: run.json's `reference_run`, else
+    (a run.json made before the field) the inputs' `reference/RUN`."""
+    recorded = run.get("reference_run")
+    return str(recorded) if recorded else read_reference_run(inputs)
+
+
 def check_run(out, requested_inputs, repository=None, warnings=None):
     """What `report` may rely on: `out`'s run.json says which commit and
-    inputs the run used. Refuses when `src/` is dirty or differs from the
-    run's commit, when `--inputs` names other inputs, or when solo.txt
+    inputs the run used. Refuses when the measured files (MEASURED_PATHS) are
+    dirty or differ from the run's commit, when `--inputs` names other inputs, or when solo.txt
     changed. Returns the inputs to use. There is no override: a run is made by
     `run`, so a report of other sources or inputs is a different measurement."""
     repository = REPOSITORY if repository is None else repository
@@ -717,15 +784,14 @@ def check_run(out, requested_inputs, repository=None, warnings=None):
         raise InputError(f"the run's commit {run['commit']} is not in {repository}")
     dirty = source_changes(repository)
     if dirty:
-        raise InputError(f"src/ has uncommitted changes ({', '.join(dirty[:3])}); the run measured {run['commit']}")
-    status, output = _git(repository, "diff", "--name-only", run["commit"], "HEAD", "--", "src")
-    if status != 0:
-        raise InputError(f"git diff against {run['commit']} failed")
-    if output.split():
-        changed = output.split()
         raise InputError(
-            f"src/ differs from the run's commit {run['commit']} ({', '.join(changed[:3])}"
-            f"{', ...' if len(changed) > 3 else ''}); check that commit out, or run again"
+            f"uncommitted changes in {', '.join(dirty[:3])}; the run measured {run['commit']}"
+        )
+    changed = measured_changes(repository, run["commit"])
+    if changed:
+        raise InputError(
+            f"{', '.join(changed[:3])}{', ...' if len(changed) > 3 else ''} differs from the run's "
+            f"commit {run['commit']}; check that commit out, or run again"
         )
     recorded = run.get("executables")
     if recorded is None:
@@ -798,10 +864,11 @@ def command_run(args):
     out = plan["out"]
     solo_file = plan["inputs"] / "solo.txt"
     check_solo(solo_file)
+    reference_run = read_reference_run(plan["inputs"])
     dirty = source_changes(REPOSITORY)
     if dirty:
         raise InputError(
-            f"src/ has uncommitted changes ({', '.join(dirty[:3])}): commit them first, so that "
+            f"uncommitted changes in {', '.join(dirty[:3])}: commit them first, so that "
             "the run's commit says what it measured"
         )
     groups = out / "groups"
@@ -816,6 +883,7 @@ def command_run(args):
         "commit": _git_head(),
         "inputs": str(plan["inputs"]),
         "solo_sha256": solo_checksum(solo_file),
+        "reference_run": reference_run,
         "filterset": args.filterset,
         "argv": plan["argv"],
         "start": started,
@@ -1660,6 +1728,7 @@ def command_check(args):
         raise InputError(f"restored.json: {error}") from None
     # Everything that can be refused is refused before the first measurement.
     clauses = measurement.clauses()
+    reference_run = reference_run_id(measurement.run, measurement.inputs)
     tools = llvm_tools(out)
     raws = load_suite_raws(out, measurement.summary)
     tests = test_line_sets(raws, measurement.analysis.test_spans)
@@ -1746,7 +1815,8 @@ def command_check(args):
     )
     try:
         block = selection.toml_block(
-            date, commit, result["percent"], excluded_entries, [clauses[key] for key in result["excluded"]]
+            date, commit, result["percent"], excluded_entries, [clauses[key] for key in result["excluded"]],
+            reference_run,
         )
     except selection.SelectionError as error:
         raise InputError(str(error)) from None

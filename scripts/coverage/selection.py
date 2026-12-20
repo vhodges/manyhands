@@ -40,8 +40,6 @@ import group
 VERSION = 1
 LISTS = ("aim", "floor")
 PLATFORMS = ("windows", "macos")
-# The run the seconds come from (the design's reference run).
-REFERENCE_RUN = "50615081947"
 PLATFORM_EXPRESSION = 'cfg(any(windows, target_os = "macos"))'
 LINE_BITS = 24
 EXAMPLES = 5
@@ -636,9 +634,12 @@ def default_filter(clauses):
     return f"not (\n  {body}\n)\n"
 
 
-def toml_block(date, commit, regions_percent, excluded, clauses):
+def toml_block(date, commit, regions_percent, excluded, clauses, reference_run):
     """Part E's `default-filter-<list>.toml`: `excluded` is the exclusion
-    entries and `clauses` their clauses, in the same order."""
+    entries and `clauses` their clauses, in the same order; `reference_run` is
+    the id of the Build run whose seconds they are."""
+    if not str(reference_run or "").strip():
+        raise SelectionError("the reference run's id is missing: the block would not say where its seconds come from")
     for text in clauses:
         if "'''" in text:
             raise SelectionError(f"a clause holds ''': {text}")
@@ -646,7 +647,7 @@ def toml_block(date, commit, regions_percent, excluded, clauses):
         "# The smaller Windows and macOS set (Wave 08 Cycle 05, decisions 2 to 4):",
         f"# measured {date} at {commit}; kept product regions {format_percent(regions_percent)}% of the whole",
         "# suite's; each excluded group with its Windows + macOS seconds in run",
-        f"# {REFERENCE_RUN}:",
+        f"# {str(reference_run).strip()}:",
     ]
     lines += [f"#   {entry['key']}  {entry['seconds']:.0f}" for entry in excluded]
     lines += [

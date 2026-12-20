@@ -129,7 +129,7 @@ def split_key(key):
 
 def directory_name(key):
     """A name for the group's directory: filename-safe on every platform, at
-    most 160 characters, and distinct for distinct keys (a hash of the key
+    most 133 characters, and distinct for distinct keys (a hash of the key
     ends it)."""
     readable = re.sub(r"[^A-Za-z0-9_.+-]+", "_", key).strip("._-+") or "group"
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:HASH_LENGTH]

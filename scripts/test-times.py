@@ -27,6 +27,7 @@ Regression and Build workflows upload it as an artifact (AGENTS.md, "CI").
 import argparse
 import hashlib
 import json
+import math
 import os
 import statistics
 import sys
@@ -178,8 +179,14 @@ def evaluate(cases, wall, baseline):
         binary, _, name = key.partition(" ")
         if (binary, name) in times and base > 0:
             ratios.append(times[(binary, name)] / base)
-    stale = len(ratios) < MINIMUM_SAMPLE
-    speed = 1.0 if stale else statistics.median(ratios)
+    too_few = len(ratios) < MINIMUM_SAMPLE
+    speed = 1.0 if too_few else statistics.median(ratios)
+    # A median that is 0 or less, or not finite, is no speed either: dividing
+    # by it would fail or lose the totals.
+    unusable = not too_few and not (math.isfinite(speed) and speed > 0)
+    if unusable:
+        speed = 1.0
+    stale = too_few or unusable
 
     budget = baseline["budget"]
     slowest = baseline["slowest_speed"]
@@ -222,6 +229,7 @@ def evaluate(cases, wall, baseline):
     result = {
         "speed": speed,
         "stale": stale,
+        "speed_unusable": unusable,
         "matched": len(ratios),
         "sample": len(baseline["sample"]),
         "wall": wall,
@@ -245,9 +253,17 @@ def warnings_of(result):
     names = {"whole": "the whole run", "ssh": "the SSH-harness targets"}
     budget = result["budget"]
     if result["stale"]:
+        reason = (
+            f"{result['matched']} of its {result['sample']} sample tests are in this run, "
+            f"fewer than {MINIMUM_SAMPLE}"
+        )
+        if result["speed_unusable"]:
+            reason = (
+                f"the sample's times in this run give a speed that is not positive or "
+                f"finite ({result['matched']} of its {result['sample']} sample tests present)"
+            )
         warnings.append(
-            f"stale baseline: {result['matched']} of its {result['sample']} sample "
-            f"tests are in this run, fewer than {MINIMUM_SAMPLE}, so the runner's "
+            f"stale baseline: {reason}, so the runner's "
             "speed is unknown and times are not normalized. Regenerate it with "
             "`test-times.py baseline` (AGENTS.md)."
         )
@@ -281,9 +297,14 @@ def render_summary(result, cases, slowest):
     lines = ["## Test times", ""]
     speed = f"**Speed:** {result['speed']:.2f}"
     if result["stale"]:
+        why = (
+            "their times give a speed that is not positive or finite"
+            if result["speed_unusable"]
+            else f"fewer than {MINIMUM_SAMPLE}"
+        )
         speed += (
             f" (stale baseline: {result['matched']} of {result['sample']} sample "
-            f"tests present, fewer than {MINIMUM_SAMPLE}; times are not normalized)"
+            f"tests present, {why}; times are not normalized)"
         )
     else:
         speed += (
@@ -364,11 +385,12 @@ def command_report(args):
     baseline = load_baseline(args.baseline)
     cases, wall = parse_junit(args.junit)
     result = evaluate(cases, wall, baseline)
+    # The warnings first: a summary that cannot be written must not lose them.
+    emit_warnings(result["warnings"])
     try:
         write_summary(render_summary(result, cases, args.slowest), args.summary)
     except OSError as error:
         raise InputError(f"summary: {error}") from None
-    emit_warnings(result["warnings"])
     return 0
 
 

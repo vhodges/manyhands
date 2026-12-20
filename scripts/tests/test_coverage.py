@@ -183,15 +183,15 @@ class DirectoryNameTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertRegex(name, r"^[A-Za-z0-9][A-Za-z0-9_.+-]*$")
                 self.assertEqual(name, group.directory_name(key))
-                self.assertLessEqual(len(name), 160)
+                self.assertLessEqual(len(name), 133)
 
     def test_a_very_long_key_is_shortened_and_stays_distinct(self):
         long_one = "manyhands " + "::".join(["module_with_a_long_name"] * 30) + "::a"
         long_two = "manyhands " + "::".join(["module_with_a_long_name"] * 30) + "::b"
         first, second = group.directory_name(long_one), group.directory_name(long_two)
         self.assertNotEqual(first, second)
-        self.assertLessEqual(len(first), 160)
-        self.assertLessEqual(len(second), 160)
+        self.assertLessEqual(len(first), 133)
+        self.assertLessEqual(len(second), 133)
 
 
 class GroupCommandTests(TempDirTestCase):
@@ -1643,7 +1643,11 @@ class CheckRunTests(TempDirTestCase):
     def setUp(self):
         super().setUp()
         self.repository = self.dir / "repo"
-        tree(self.repository, {"src/a.rs": "fn a() {}\n", "docs/x.md": "x\n"})
+        tree(self.repository, {
+            "src/a.rs": "fn a() {}\n", "docs/x.md": "x\n", "tests/t.rs": "fn t() {}\n",
+            "Cargo.toml": "[package]\n", "Cargo.lock": "# lock\n",
+            ".config/nextest.toml": "[profile.regression]\n",
+        })
         git(self.repository, "init", "-q")
         git(self.repository, "add", "-A")
         git(self.repository, "commit", "-q", "-m", "one")
@@ -1653,6 +1657,7 @@ class CheckRunTests(TempDirTestCase):
         self.write_run()
 
     def write_run(self, **changes):
+        self.run_commit = head(self.repository)
         record = {
             "commit": head(self.repository),
             "inputs": str(self.inputs),
@@ -1692,6 +1697,37 @@ class CheckRunTests(TempDirTestCase):
         git(self.repository, "commit", "-q", "-am", "two")
         self.assertIn("differs from the run's commit", self.refused())
 
+    def test_every_path_the_run_measured_is_covered(self):
+        # The tests, the manifest, the lock file and the nextest profile are
+        # measured too (fix wave, finding 11).
+        for path in ("tests/t.rs", "Cargo.toml", "Cargo.lock", ".config/nextest.toml"):
+            with self.subTest(path=path, state="uncommitted"):
+                (self.repository / path).write_text("changed\n")
+                self.assertIn("uncommitted", self.refused())
+                self.assertIn(path, self.refused())
+                git(self.repository, "commit", "-q", "-am", f"change {path}")
+                self.assertIn("differs from the run's commit", self.refused())
+                self.assertIn(path, self.refused())
+                git(self.repository, "reset", "-q", "--hard", self.run_commit)
+        (self.repository / "tests" / "new.rs").write_text("")
+        self.assertIn("uncommitted", self.refused())
+
+    def test_the_block_a_check_appends_to_the_nextest_profile_does_not_matter(self):
+        # The committed default-filter block is the measurement's own output;
+        # the run's commit has no block and HEAD has one.
+        profile = self.repository / ".config" / "nextest.toml"
+        profile.write_text(
+            profile.read_text()
+            + "\n# The smaller Windows and macOS set (Wave 08 Cycle 05, decisions 2 to 4):\n"
+            "[[profile.regression.overrides]]\nplatform = 'cfg(windows)'\n"
+        )
+        git(self.repository, "commit", "-q", "-am", "block")
+        self.assertEqual(self.check(), self.inputs)
+        # A change before the block still counts.
+        profile.write_text("[profile.other]\n" + profile.read_text())
+        git(self.repository, "commit", "-q", "-am", "profile")
+        self.assertIn(".config/nextest.toml", self.refused())
+
     def test_other_inputs_are_refused(self):
         self.assertIn("not", self.refused(self.dir / "elsewhere"))
 
@@ -1704,6 +1740,30 @@ class CheckRunTests(TempDirTestCase):
         self.assertIn("not in", self.refused())
         (self.out / "run.json").unlink()
         self.assertIn("run.json", self.refused())
+
+
+class ReferenceRunTests(TempDirTestCase):
+    """The reference run's id is recorded with the inputs (finding 7)."""
+
+    def inputs_with(self, text):
+        if text is not None:
+            self.write("inputs/reference/RUN", text)
+        return self.dir / "inputs"
+
+    def test_run_json_names_it_or_the_inputs_file_does(self):
+        inputs = self.inputs_with("4242\n")
+        self.assertEqual(measure.reference_run_id({"reference_run": "77"}, inputs), "77")
+        # A run.json that predates the field.
+        self.assertEqual(measure.reference_run_id({}, inputs), "4242")
+        self.assertEqual(measure.read_reference_run(inputs), "4242")
+
+    def test_a_missing_or_blank_id_is_refused(self):
+        for text in (None, "", "  \n", "not-a-number\n", "1\n2\n"):
+            with self.subTest(text=text):
+                with self.assertRaises(measure.InputError) as caught:
+                    measure.reference_run_id({}, self.inputs_with(text))
+                self.assertIn("reference/RUN", str(caught.exception))
+                (self.dir / "inputs" / "reference" / "RUN").unlink(missing_ok=True)
 
 
 class CheckRunExecutableTests(CheckRunTests):
@@ -1760,6 +1820,7 @@ class SoloCheckTests(TempDirTestCase):
         self.assertEqual(calls, ["rustc"])
         # A good list, but uncommitted changes in src/.
         self.write("inputs/solo.txt", "m a::b\n")
+        self.write("inputs/reference/RUN", "1\n")
         with mock.patch.object(measure.subprocess, "run", fake_run), mock.patch.object(
             measure, "source_changes", lambda repository: ["src/a.rs"]
         ):
@@ -1767,6 +1828,69 @@ class SoloCheckTests(TempDirTestCase):
                 measure.command_run(args)
         self.assertIn("uncommitted", str(caught.exception))
         self.assertEqual(calls, ["rustc", "rustc"])
+
+
+    def run_args(self):
+        return measure.build_parser().parse_args(
+            ["run", "--out", str(self.dir / "out"), "--inputs", str(self.dir / "inputs")]
+        )
+
+    def fake_cargo(self, calls):
+        real = subprocess.run
+
+        def fake_run(argv, **keywords):
+            if argv[0] == "git":
+                return real(argv, **keywords)
+            calls.append(argv[0])
+            if argv[0] == "rustc":
+                return subprocess.CompletedProcess(argv, 0, "host: x86_64-unknown-linux-gnu\n", "")
+            return subprocess.CompletedProcess(argv, 0)
+
+        return fake_run
+
+    def test_run_refuses_inputs_without_a_reference_run_id_and_records_it_otherwise(self):
+        repository = self.dir / "repo"
+        tree(repository, {"src/a.rs": "fn a() {}\n"})
+        git(repository, "init", "-q")
+        git(repository, "add", "-A")
+        git(repository, "commit", "-q", "-m", "one")
+        self.write("inputs/solo.txt", "m a::b\n")
+        calls = []
+        with mock.patch.object(measure, "REPOSITORY", repository), mock.patch.object(
+            measure.subprocess, "run", self.fake_cargo(calls)
+        ), mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": str(self.dir / "target")}):
+            with self.assertRaises(measure.InputError) as caught:
+                measure.command_run(self.run_args())
+            self.assertIn("reference/RUN", str(caught.exception))
+            self.assertEqual(calls, ["rustc"])
+            self.write("inputs/reference/RUN", "50615081947\n")
+            self.assertEqual(measure.command_run(self.run_args()), 0)
+        record = json.loads((self.dir / "out" / "run.json").read_text())
+        self.assertEqual(record["reference_run"], "50615081947")
+
+    def test_run_refuses_uncommitted_changes_in_every_measured_path(self):
+        repository = self.dir / "repo"
+        tree(repository, {
+            "src/a.rs": "fn a() {}\n", "tests/t.rs": "fn t() {}\n", "Cargo.toml": "[package]\n",
+            "Cargo.lock": "# lock\n", ".config/nextest.toml": "[profile.regression]\n",
+        })
+        git(repository, "init", "-q")
+        git(repository, "add", "-A")
+        git(repository, "commit", "-q", "-m", "one")
+        self.write("inputs/solo.txt", "m a::b\n")
+        self.write("inputs/reference/RUN", "1\n")
+        for path in ("tests/t.rs", "Cargo.toml", "Cargo.lock", ".config/nextest.toml"):
+            with self.subTest(path=path):
+                (repository / path).write_text("changed\n")
+                calls = []
+                with mock.patch.object(measure, "REPOSITORY", repository), mock.patch.object(
+                    measure.subprocess, "run", self.fake_cargo(calls)
+                ):
+                    with self.assertRaises(measure.InputError) as caught:
+                        measure.command_run(self.run_args())
+                self.assertIn(path, str(caught.exception))
+                self.assertEqual(calls, ["rustc"])
+                git(repository, "checkout", "-q", "--", path)
 
 
 # ---------------------------------------------------------------------------
@@ -2235,7 +2359,7 @@ class TomlBlockTests(unittest.TestCase):
             "binary_id(=m) & test(/^a::[^:]+$/)",
             "binary_id(=m) & test(=b::c)",
         ]
-        text = selection.toml_block("2026-12-20", "a0f5b1fa", 93.46, excluded, clauses)
+        text = selection.toml_block("2026-12-20", "a0f5b1fa", 93.46, excluded, clauses, "4242")
         data = tomllib.loads(text)
         [override] = data["profile"]["regression"]["overrides"]
         self.assertEqual(override["platform"], 'cfg(any(windows, target_os = "macos"))')
@@ -2248,13 +2372,18 @@ class TomlBlockTests(unittest.TestCase):
         comments = [line for line in text.splitlines() if line.startswith("#")]
         self.assertIn("# measured 2026-12-20 at a0f5b1fa; kept product regions 93.46% of the whole", comments)
         self.assertEqual(comments[-2:], ["#   m a  1234", "#   m solo b::c  400"])
-        self.assertIn(f"# {selection.REFERENCE_RUN}:", comments)
+        self.assertIn("# 4242:", comments)
+
+    def test_a_block_without_a_reference_run_is_refused(self):
+        for missing in (None, "", "  "):
+            with self.assertRaises(selection.SelectionError, msg=repr(missing)):
+                selection.toml_block("d", "c", 90.0, [{"key": "m a", "seconds": 1.0}], ["binary_id(=m)"], missing)
 
     def test_a_filter_with_nothing_or_a_triple_quote_is_refused(self):
         with self.assertRaises(selection.SelectionError):
             selection.default_filter([])
         with self.assertRaises(selection.SelectionError):
-            selection.toml_block("d", "c", 90.0, [{"key": "m a", "seconds": 1.0}], ["a ''' b"])
+            selection.toml_block("d", "c", 90.0, [{"key": "m a", "seconds": 1.0}], ["a ''' b"], "1")
 
 
 class CheckLoopTests(unittest.TestCase):
@@ -2534,7 +2663,7 @@ class CheckRoundOneTests(unittest.TestCase):
         self.assertEqual(selection.format_percent(94.999), "94.99")
         self.assertEqual(selection.format_percent(95.0), "95.00")
         self.assertEqual(selection.format_percent(93.46), "93.46")
-        text = selection.toml_block("d", "c", 94.999, [{"key": "m a", "seconds": 1.0}], ["binary_id(=m)"])
+        text = selection.toml_block("d", "c", 94.999, [{"key": "m a", "seconds": 1.0}], ["binary_id(=m)"], "1")
         self.assertIn("94.99%", text)
         self.assertNotIn("95.0", text)
 
@@ -2783,6 +2912,7 @@ class SelectAndCheckCommandTests(TempDirTestCase):
                 [(b, n, s if platform != "linux" else 1.0) for b, n, s in tests]
             ))
         self.write("inputs/solo.txt", "")
+        self.write("inputs/reference/RUN", "50615081947\n")
         self.write("out/run.json", json.dumps({
             "commit": head(self.repository), "inputs": str(self.inputs),
             "solo_sha256": measure.solo_checksum(self.inputs / "solo.txt"),
@@ -2951,6 +3081,24 @@ print(json.dumps({{"data": [{{"functions": functions}}]}}))
         self.assertEqual(
             (self.out / "default-filter-floor.toml").read_text().count("#   m a  "), 1
         )
+        # The header names the inputs' reference run (run.json predates the field).
+        self.assertIn("\n# 50615081947:\n", (self.out / "default-filter-floor.toml").read_text())
+
+    def test_check_names_the_run_json_reference_run_and_refuses_inputs_without_one(self):
+        check = self.check_floor()
+        run = json.loads((self.out / "run.json").read_text())
+        run["reference_run"] = "777"
+        (self.out / "run.json").write_text(json.dumps(run))
+        check()
+        self.assertIn("\n# 777:\n", (self.out / "default-filter-floor.toml").read_text())
+        del run["reference_run"]
+        (self.out / "run.json").write_text(json.dumps(run))
+        (self.inputs / "reference" / "RUN").unlink()
+        (self.out / "default-filter-floor.toml").unlink()
+        with self.assertRaises(measure.InputError) as caught:
+            check()
+        self.assertIn("reference/RUN", str(caught.exception))
+        self.assertFalse((self.out / "default-filter-floor.toml").exists())
 
     def check_floor(self):
         self.write("causes.json", json.dumps({"causes": [
