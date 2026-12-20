@@ -5,7 +5,7 @@
     "commit": "a0f5b1fa",
     "date": "2026-12-20"
   },
-  "budget": 1.25,
+  "budget": 0.5,
   "slowest_speed": 1.8,
   "ssh_targets": [
     "manyhands::cli_remote",
