@@ -7,7 +7,7 @@ wave: '08'
 id: 01MA4X8HMBPVQQSWEZYA0XSBMM
 title: 'Wave 08 Cycle 05: Coverage, a smaller platform test set and a time watch'
 type: cycle
-status: open
+status: in_progress
 project: manyhands
 team: core
 manyhands_managed: true
