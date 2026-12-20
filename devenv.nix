@@ -4,6 +4,10 @@
   # https://devenv.sh/basics/
   env.GREET = "devenv";
   env.MANYHANDS_REQUIRE_SANDBOX = "1";
+  # rustc's own LLVM tools, so they follow rustc when nixpkgs moves and stay
+  # off PATH; scripts/check-toolchain.sh checks their major version.
+  env.LLVM_COV = "${pkgs.rustc.llvmPackages.llvm}/bin/llvm-cov";
+  env.LLVM_PROFDATA = "${pkgs.rustc.llvmPackages.llvm}/bin/llvm-profdata";
   env.LD_LIBRARY_PATH = lib.makeLibraryPath (with pkgs; [
     wayland
     vulkan-loader
@@ -36,6 +40,9 @@
     # The regression suite's runner (AGENTS.md); the workflows install the
     # same version.
     cargo-nextest
+    # The coverage command's runner (scripts/coverage/); it reads rustc's own
+    # LLVM tools through LLVM_COV and LLVM_PROFDATA below.
+    cargo-llvm-cov
     bubblewrap
     passt
     iproute2
