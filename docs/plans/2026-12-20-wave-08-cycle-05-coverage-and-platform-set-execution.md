@@ -241,3 +241,10 @@ Each binary (its tally includes the instrumented CLI's lines, so the denominator
 - Task review (Sonnet 5.5): needs fixes (the inputs prerequisite missing; the systemd command abbreviated, so the measurement could be run in the terminal); with two Minor carried (`select`/`check` prerequisites; which tests an excluded group catches). Task 10: fix round 1/5 (4 addressed, 0 open; commits 9402d862..1a1a01a8); scoped re-review (Sonnet 5.5): all addressed.
 - Deferred Minor, for the final fix wave: `report`'s unit needs its own name (systemd refuses a still-loaded transient unit, as after a failed run; the ledger used `c5-measure` and `c5-measure-report`); "(and `--jobs 2`)" repeats the default; "39 minutes, and up to 22 GB" mixes the two `check` runs (1 h 33 min at 21.9 GB, then 39 min at 10.6 GB); `systemctl --user show -p ExecMainStatus` finds a unit that exited 0 only with `--collect` off and before it is unloaded (`run.json` or the journal holds the status).
 - Task 10: complete (commits abe04c41..1a1a01a8, review clean after 1 fix round).
+
+## Task 11: Review-Ready (in progress)
+
+- Main unchanged since `6888264e`; `git merge-tree --write-tree HEAD origin/main` clean (at `193e9f55`).
+- The gates at `193e9f55`, in the unit `c5-gates`: `cargo check --all-features --locked`, `cargo fmt --check`, `cargo clippy --all-targets --all-features --locked -- -D warnings`, `scripts/check-toolchain.sh`, `scripts/check-cli-no-gpui.sh` all pass; the local CI tier's `cargo test --locked --test e2e`: 5 passed; AGENTS.md's `.config/nextest.toml` row: `nextest list` and `show-config test-groups` with the regression profile succeed; the scripts' unit tests: 248 OK.
+- CI: the latest run covering the last change CI does not ignore (`c879fd98`, `build.yml`) is 50681463194 at `7c792120`: success (AGENTS.md and the ledger are root Markdown and `docs/plans/`, which CI ignores).
+- The final whole-branch review (Opus 5.5) dispatched on `6888264e..193e9f55`.
