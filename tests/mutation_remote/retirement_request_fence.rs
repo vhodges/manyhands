@@ -2,6 +2,17 @@
 use super::*;
 use repository::{RetirementAccepted, request_store::*};
 
+/// The retirement request of the world's item, with the root as the CLI gives
+/// the library: canonical. An accepted request names that root as its scope,
+/// and the library compares it with the request's, so the world's own root
+/// (`canonical_tempdir()`'s, without Windows' verbatim prefix) is not it.
+fn request(w: &World) -> RetireContextRequest {
+    RetireContextRequest {
+        root: std::fs::canonicalize(&w.root).unwrap(),
+        ..super::request(w)
+    }
+}
+
 fn projected(w: &World, r: &RetireContextRequest) -> Result<RetirementAccepted, FixtureError> {
     let id = RequestId::new();
     let scope = ScopeKey::for_repository(&r.root).ok_or(FixtureError)?;
@@ -104,6 +115,13 @@ pub(super) fn identity() -> Result<(), FixtureError> {
         assert_eq!(commands, w.server.commands());
         w.privacy()?;
     }
+    Ok(())
+}
+
+/// The request-shape half of `identity`, a case of its own: each of its
+/// worlds costs about six times as much on Windows as on Linux, and the two
+/// halves in one case ran past the harness's 100 s watchdog there.
+pub(super) fn identity_request() -> Result<(), FixtureError> {
     for case in [
         "foreign_owner",
         "duplicate_owner",
