@@ -46,8 +46,10 @@ pub(super) fn set_parent_death_signal() -> io::Result<()> {
 /// `ip` that `launch` runs nor the sandbox it starts. It is called before
 /// `launch` makes any descriptor of its own.
 ///
-/// `close_range` does it in one call (Linux 5.9); on an older kernel the
-/// descriptors listed in `/proc/self/fd` are closed one by one.
+/// `close_range` does it in one call (Linux 5.9); when it answers any error
+/// (`ENOSYS` on an older kernel, `EPERM` from a seccomp profile that does
+/// not know it) the descriptors listed in `/proc/self/fd` are closed one by
+/// one.
 pub(super) fn close_inherited_descriptors() -> io::Result<()> {
     // SAFETY: `close_range(3, u32::MAX, 0)` takes three integers and touches
     // no memory of this process; it closes descriptors this process holds,
@@ -62,10 +64,6 @@ pub(super) fn close_inherited_descriptors() -> io::Result<()> {
     };
     if status == 0 {
         return Ok(());
-    }
-    let error = io::Error::last_os_error();
-    if error.raw_os_error() != Some(libc::ENOSYS) {
-        return Err(error);
     }
     let mut open = Vec::new();
     for entry in std::fs::read_dir("/proc/self/fd")? {
