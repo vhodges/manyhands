@@ -41,7 +41,7 @@
     # same version.
     cargo-nextest
     # The coverage command's runner (scripts/coverage/); it reads rustc's own
-    # LLVM tools through LLVM_COV and LLVM_PROFDATA below.
+    # LLVM tools through LLVM_COV and LLVM_PROFDATA above.
     cargo-llvm-cov
     bubblewrap
     passt

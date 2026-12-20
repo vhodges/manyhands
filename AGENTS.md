@@ -96,21 +96,33 @@
     runs the regression profile instrumented, filing each test's profile by
     group (a module, an SSH case name's first words, or a slow test alone),
     and `report` counts the line, region and function coverage of product
-    code per group and per binary. It reads a reference run's JUnit files
-    (Build `suite=regression` artifacts, from `gh run download`) and
-    `solo.txt` from `target/coverage/inputs/` (`--inputs`; the Cycle 05
-    design's Part C and its execution ledger's Task 0 say how they are made),
-    and refuses uncommitted changes in `src/`. It is a whole suite run with a
-    second full build (about 20 minutes, then 6 for the report, on this
-    machine): stop the factory, build nothing else, and run each command in
-    its own systemd user unit, never in the terminal, since memory pressure
+    code per group and per binary. It reads from `target/coverage/inputs/`
+    (`--inputs`; the Cycle 05 design's Part C and its execution ledger's
+    Task 0 say how they are made): the JUnit files of a reference run, as
+    `reference/<artifact>/junit.xml`, from `gh run download` of a Build
+    `suite=regression`, `platforms=all`, `whole=true` run within its
+    artifacts' retention (a default run skips the smaller set's tests on
+    Windows and macOS, so they would cost 0 and be missing from the JUnit);
+    `reference/RUN`, that run's id on one line, which the filter's header
+    names and `run.json` records; `inventory/`, Cycle 04's failure runs, for
+    `cycle-04-causes.json` only; and `solo.txt`, the tests whose Windows plus
+    macOS seconds in the reference run are at least 300, as `<binary> <name>`
+    lines, sorted. `run` refuses uncommitted changes in `src/`, `tests/`,
+    `Cargo.toml`, `Cargo.lock` and `.config/nextest.toml`. It is a whole suite
+    run with a second full build (about 20 minutes, then 6 for the report, on
+    this machine): stop the factory, build nothing else, and run each command
+    in its own systemd user unit, never in the terminal, since memory pressure
     ends the whole terminal session:
     ```sh
-    systemd-run --user --unit=<name> -p MemoryHigh=40G -p MemoryMax=48G --working-directory=<worktree> --setenv=PATH="$PATH" --setenv=HOME="$HOME" -- devenv shell -- python3 scripts/coverage/measure.py run --out target/coverage/<name>
+    systemd-run --user --unit=<name>-run -p MemoryHigh=40G -p MemoryMax=48G --working-directory=<worktree> --setenv=PATH="$PATH" --setenv=HOME="$HOME" -- devenv shell -- python3 scripts/coverage/measure.py run --out target/coverage/<name>
     ```
-    then the same with `report --out target/coverage/<name>` (and `--jobs 2`).
-    Read the result with `systemctl --user show -p ExecMainStatus <name>` and
-    `journalctl --user -u <name>`. For one area,
+    then the same with `--unit=<name>-report` and `report --out
+    target/coverage/<name>`, and for `check` `--unit=<name>-check-aim` (one
+    unit per command: a run with a failing test exits 100, which leaves its
+    unit loaded as failed and its name taken). Read the result from
+    `journalctl --user -u <unit>` ("Main process exited … status=N") or
+    `run.json`'s `exit_status`: `systemctl --user show` of a unit that
+    succeeded and was unloaded prints a default 0. For one area,
     `devenv shell -- cargo llvm-cov nextest --profile regression --all-features --locked -E '<filterset>' --html`
     reports its coverage, and also builds everything instrumented. Coverage is
     not part of review-ready.
@@ -118,13 +130,17 @@
     regression profile's default filter, `.config/nextest.toml`'s last
     override. `measure.py select` and `check` make it from a finished `run`
     and `report` and the review of them by hand (`restored.json`); `check`
-    runs in its own unit too (39 minutes, and up to 22 GB). It changes only
-    from a new measurement and with the owner's OK. A test that runs only on
-    Windows or macOS, or that tests platform-specific code, goes in a group
-    the list keeps. A test in an excluded group's module or case-name prefix
-    (the rule in `scripts/coverage/group.py`) is excluded there too; a test
-    in a new module runs everywhere. Linux, a filtered Build run and a Build
-    run with `whole=true` run every test there.
+    runs in its own unit too (about 40 minutes and 11 GB per list). It
+    changes only from a new measurement and with the owner's OK.
+    `scripts/coverage/cycle-04-causes.json` and `under-measured.json` name
+    today's tests: a rename makes `select` fail, and they are updated by
+    hand. A test that runs only on Windows or macOS, or that tests
+    platform-specific code, goes in a group the list keeps. A test in an
+    excluded group's module or case-name prefix (the rule in
+    `scripts/coverage/group.py`) is excluded there too; a test in a new
+    module runs everywhere. Linux and a Build run with `whole=true` run every
+    test there too, and a filtered Build run selects its tests from every
+    test.
 
   A ticket whose acceptance still names the old fast tier or SSH tier runs
   this regime instead, and its review-ready comment says so.
@@ -185,7 +201,7 @@ for the module or area the change touches.
 | other files under `tests/support/` | none | the targets that use the changed file (`grep` for its module name) |
 | a target's own files under `tests/` | none | that target's changed modules, by filter; for `mutation_remote` and `cli_remote`, a module file runs its case prefix and the top-level file runs the target whole |
 | `.github/`, other `scripts/`, `packaging/`, `flake.*`, `devenv.*` | none | the CI run on push; the toolchain check after a Devenv, flake or pin change |
-| `scripts/test-times.py`, `.config/test-times.json`, `scripts/coverage/` | none | `python3 -B -m unittest discover -s scripts/tests` (not Cargo; these tests run locally only, not in CI) |
+| `scripts/test-times.py`, `.config/test-times.json`, `scripts/coverage/`, `scripts/tests/` | none | `python3 -B -m unittest discover -s scripts/tests` (not Cargo; these tests run locally only, not in CI) |
 | `.config/nextest.toml` | none | `devenv shell -- cargo nextest list --profile regression --all-features --locked` and `devenv shell -- cargo nextest show-config test-groups --profile regression --all-features --locked`: both must succeed |
 
 **`mutation_remote` and `cli_remote`**, the two big SSH-harness targets

@@ -238,8 +238,9 @@ jobs:
       # The regression suite: every target, the desktop's tests included,
       # or this job's partition of it, or only the tests the filter selects.
       # Windows and macOS run the regression profile's smaller set by default
-      # (its default-filter) and Linux runs every test; `whole` or a filter
-      # runs every test everywhere.
+      # (its default-filter) and Linux runs every test; `whole` runs every
+      # test on Windows and macOS too, and a filter selects its tests from
+      # every test there.
       # PowerShell on every platform: on Windows, Git's bash puts its MSYS
       # Perl first, which cannot configure the vendored OpenSSL build.
       - name: Every test target
