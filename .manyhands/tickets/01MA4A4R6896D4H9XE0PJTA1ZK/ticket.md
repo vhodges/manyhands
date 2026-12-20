@@ -3,7 +3,7 @@ slug: vh-8wpw1
 id: 01MA4A4R6896D4H9XE0PJTA1ZK
 title: 73 tests fail on macOS in the regression suite
 type: defect
-status: open
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
