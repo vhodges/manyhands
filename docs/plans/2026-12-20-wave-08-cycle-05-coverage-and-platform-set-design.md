@@ -6,7 +6,7 @@ manyhands_kind: document
 ---
 # Wave 08 Cycle 05 Design: Coverage, A Smaller Platform Test Set And A Time Watch
 
-Status: **draft**, revision 3, 2026-12-20. Revision 1 had two independent reviews and revision 2 a scoped re-review (Cycle document, Review Record); revision 3's edits have not been reviewed. Under the [Cycle document](../Cycles/wave-08-cycle-05-coverage-and-platform-set.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
+Status: **approved**, 2026-12-20 (Cycle document, decision 9): revision 3 (`e11d214f`), with the approval's edits in revision 4. Revision 1 had two independent reviews and revision 2 a scoped re-review (Cycle document, Review Record); revisions 3 and 4 have not been independently reviewed. Under the [Cycle document](../Cycles/wave-08-cycle-05-coverage-and-platform-set.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
 
 ## Intent And Approval Boundary
 
@@ -25,7 +25,7 @@ This design says how the Cycle document's contract K-1 to K-10 is built: a Deven
   4. any other name without `::` belongs to its binary id and its first two words, or the whole name if it has fewer.
 - On the reference run's Linux names that gives 2,343 groups; 681 of them cost at least 30 seconds and hold 87.6% of the cost. **Candidates** are those groups; a group below 30 seconds is never excluded, and a binary's small groups are reported together as one kept group.
 - **Product code** is the source under `src/`, except: a path with a component `tests`, ending `_tests` or `_tests.rs`, or `test_support`; a file that a `mod <name>;` declaration under a `cfg` predicate requiring `test` brings in (`#[cfg(test)]`, `#[cfg(all(test, …))]`, with an optional visibility and `#[path = …]`, read textually as the scan at `src/repository/path_identity_tests.rs:908-935` reads them; for example `src/repository/git_fixtures.rs`, `src/factory/sandbox_support.rs`, `src/repository/transport/local_remote.rs`, `src/repository/setup/test_world.rs`, the factory's `history_fixture.rs`, transport's `fake_agent` and the desktop scheduler's `scheduler_support.rs`); and a function inside a module of those names or a `#[cfg(test)]` module, as the coverage data names it (U-6). Coverage figures count product code only.
-- **A platform file** is a product file whose product code holds a platform `cfg` expression (`cfg(windows)`, `cfg(unix)`, `cfg(target_os = …)`, `cfg(target_family = …)`, any of them under `not(…)`, `any(…)` or `all(…)`, or `cfg!(…)` of them), or that a `mod` declaration under such a `cfg` brings in (as `src/bin/manyhands-cli/terminal/unix.rs`). A gate in the file's test code does not count (R-20, an owner question: Cycle document, Open Questions). The test is textual and errs toward including a file, which keeps more groups, not fewer.
+- **A platform file** is a product file whose product code holds a platform `cfg` expression (`cfg(windows)`, `cfg(unix)`, `cfg(target_os = …)`, `cfg(target_family = …)`, any of them under `not(…)`, `any(…)` or `all(…)`, or `cfg!(…)` of them), or that a `mod` declaration under such a `cfg` brings in (as `src/bin/manyhands-cli/terminal/unix.rs`). A gate in the file's test code does not count (R-20; decision 8). The test is textual and errs toward including a file, which keeps more groups, not fewer.
 - **The measurement run** is one run of the coverage command with per-group filing (Parts B and C), on this machine, with the factory stopped.
 - Ruling numbers R-n and unverified items U-n are this design's.
 
@@ -391,7 +391,7 @@ The Wave 08 document at the close (the Cycle document's Notes). Cycle 04's docum
 - R-17. **The cause table is committed data**, `scripts/coverage/cycle-04-causes.json`. A failure not assigned to a named cause is its own cause, and a cause counts only tests that run on its platform today. Cost if wrong: a wrong assignment could leave a cause unrepresented; unassigned failures protect more, not less.
 - R-18. **`whole` is a boolean input,** and `filter` or `whole` adds `--ignore-default-filter`. Cost if wrong: none on Linux, where no default filter applies.
 - R-19. **The aim and the floor bind regions through the check** (decision 3), and lines through the selection. Cost if wrong: a list chosen at 95% of lines may keep fewer regions; the check restores to the floor and reports the aim.
-- R-20. **A platform file is one whose product code is gated** (Conventions), not one whose tests alone are (F-17); an owner question (Cycle document, Open Questions). Cost if wrong: counting gates in test code too would make `discovery.rs` and `bridges/folder.rs` platform files (`terminal/unix.rs` is one either way, by its declaration), and would probably keep the entry-limit solo tests whose code only they cover (3,328 seconds of Windows and macOS time).
+- R-20. **A platform file is one whose product code is gated** (Conventions), not one whose tests alone are (F-17), as the owner decided (decision 8). Cost if wrong: counting gates in test code too would make `discovery.rs` and `bridges/folder.rs` platform files (`terminal/unix.rs` is one either way, by its declaration), and would probably keep the entry-limit solo tests whose code only they cover (3,328 seconds of Windows and macOS time).
 
 ## Unverified
 
