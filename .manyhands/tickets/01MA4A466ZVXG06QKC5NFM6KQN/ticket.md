@@ -3,7 +3,7 @@ slug: vh-pb7rv
 id: 01MA4A466ZVXG06QKC5NFM6KQN
 title: Two factory real-sandbox tests fail on GitHub's Linux runners
 type: defect
-status: open
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
