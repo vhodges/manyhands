@@ -1066,13 +1066,9 @@ impl CommentReceipt {
         let Ok(linked) = Repository::open(&context.worktree) else {
             return Ok(false);
         };
-        let (Ok(root_common), Ok(linked_common)) = (
-            std::fs::canonicalize(repository.commondir()),
-            std::fs::canonicalize(linked.commondir()),
-        ) else {
-            return Ok(false);
-        };
-        if root_common != linked_common {
+        // Both are reported: a common directory that cannot be resolved is
+        // not this repository's.
+        if !path_identity::same(repository.commondir(), linked.commondir()).unwrap_or(false) {
             return Ok(false);
         }
         Ok(repository
