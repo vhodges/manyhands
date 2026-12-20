@@ -430,6 +430,17 @@ fn ends_with(end: RunEnd, wanted: RunEnd) -> Result<(), String> {
     Ok(())
 }
 
+/// `ends_with`, and when the run ended otherwise the run's log (redacted)
+/// in the message, so the failure shows why.
+fn ends_with_logged(end: RunEnd, wanted: RunEnd, fixture: &Fixture) -> Result<(), String> {
+    ensure!(
+        end == wanted,
+        "the run ended {end:?}, not {wanted:?}; the run's log:\n{}",
+        fixture.log_text()
+    );
+    Ok(())
+}
+
 fn present(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
@@ -5709,9 +5720,10 @@ fn an_imported_login_is_imported_in_prepare(tools: &Tools) -> Result<(), String>
         ),
         |_| {},
     );
-    ends_with(
+    ends_with_logged(
         run_to_end(&mut host, &fixture.request("opencode"))?,
         RunEnd::Exited(0),
+        &fixture,
     )?;
     ensure!(
         read_text(&fixture.home().join("imported")).contains(long),
@@ -5745,9 +5757,10 @@ fn an_imported_login_is_imported_in_prepare(tools: &Tools) -> Result<(), String>
         imported_login("exit 5"),
         |_| {},
     );
-    ends_with(
+    ends_with_logged(
         run_to_end(&mut host, &fixture.request("opencode"))?,
         RunEnd::Failed(HostFailure::PrepareFailed),
+        &fixture,
     )
 }
 
