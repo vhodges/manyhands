@@ -3,7 +3,7 @@ slug: vh-2cp89
 id: 01MA3A0CB36MATQVKTK1697XA1
 title: 'Build and Regression: skip the suite steps after a failed toolchain step'
 type: task
-status: open
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
