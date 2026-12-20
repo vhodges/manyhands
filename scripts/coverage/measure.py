@@ -77,9 +77,17 @@ DIR/summary.json
               "no_profile": [{"key", "binary", "tests": <count>,
                               "directory": <the directory exists>}, ...],
               "unfiled_profiles": <profile files in DIR/unfiled>,
-              "zero_lines": ["<key>", ...]},  groups with profiles and no
+              "zero_lines": ["<key>", ...],  groups with profiles and no
                                         covered product line
-   "zero_line_binaries": ["<binary id>", ...],  likewise for a binary
+              "zero_lines_review": [...],  of those, the candidate groups of
+                                        binaries that have product code (for
+                                        the review by hand: a defect, or free
+                                        to exclude)
+              "keyless_directories": [{"directory", "profiles"}, ...]},
+   "zero_line_binaries": ["<binary id>", ...],  product code instrumented and
+                                        none covered
+   "test_code_only_binaries": [...],    profiles, no product code instrumented
+   "stray_profiles": <default_*.profraw files `run` moved to DIR/stray>,
    "unmeasured_binaries": {"<binary id>": "<why its merge failed>"},
    "suite": TALLY,
    "binaries": {"<binary id>": TALLY, ...},
@@ -100,6 +108,7 @@ import datetime
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -175,8 +184,8 @@ def relative_path(path, root):
     path is normalized first (`.` and `..` resolved lexically): the SSH
     targets include src/ as `tests/../src/lib.rs`, so their coverage names
     `<root>/tests/../src/...`."""
-    root = os.path.normpath(str(root))
-    path = os.path.normpath(path)
+    root = posixpath.normpath(str(root))
+    path = posixpath.normpath(path)
     if path.startswith(root + "/"):
         return path[len(root) + 1 :]
     return None
@@ -249,19 +258,36 @@ def parse_export(export, root, is_product=None):
     }
 
 
-def lcov_lines(parsed, root, is_product):
-    """`{file: {"instrumented": ranges, "covered": ranges}}` of the product
-    files of a parsed lcov export."""
-    lines = {}
+def _union_lines(parsed, root, is_product):
+    """`{file: (instrumented lines, covered lines)}` of the product files of
+    a parsed lcov export. Two records that name one file (`<root>/src/a.rs`
+    and `<root>/tests/../src/a.rs`) are unioned."""
+    files = {}
     for path, counts in parsed.items():
         relative = relative_path(path, root)
         if relative is None or not is_product(relative):
             continue
-        lines[relative] = {
-            "instrumented": to_ranges(counts),
-            "covered": to_ranges(line for line, count in counts.items() if count > 0),
-        }
-    return lines
+        instrumented, covered = files.setdefault(relative, (set(), set()))
+        instrumented.update(counts)
+        covered.update(line for line, count in counts.items() if count > 0)
+    return files
+
+
+def lcov_lines(parsed, root, is_product):
+    """`{file: {"instrumented": ranges, "covered": ranges}}` of the product
+    files of a parsed lcov export."""
+    return {
+        file: {"instrumented": to_ranges(instrumented), "covered": to_ranges(covered)}
+        for file, (instrumented, covered) in _union_lines(parsed, root, is_product).items()
+    }
+
+
+def covered_line_ranges(parsed, root, is_product):
+    """`{file: covered ranges}` of the product files of a parsed lcov export."""
+    return {
+        file: to_ranges(covered)
+        for file, (_, covered) in _union_lines(parsed, root, is_product).items()
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -500,6 +526,20 @@ def scan_group_directories(groups_directory):
     return found
 
 
+def keyless_directories(groups_directory):
+    """Group directories that hold profiles but no `key` file (runner.sh's
+    second group.py call failed): `[{"directory", "profiles"}]`."""
+    found = []
+    groups_directory = Path(groups_directory)
+    if groups_directory.is_dir():
+        for directory in sorted(groups_directory.iterdir()):
+            if directory.is_dir() and not (directory / "key").is_file():
+                profiles = len(list(directory.glob("*.profraw")))
+                if profiles:
+                    found.append({"directory": str(directory), "profiles": profiles})
+    return found
+
+
 def groups_without_profile(groups, found):
     """The groups whose directory holds no profile file (or is missing)."""
     missing = []
@@ -589,7 +629,7 @@ def check_solo(path):
     return _load_solo(path)
 
 
-def check_run(out, requested_inputs, repository=None):
+def check_run(out, requested_inputs, repository=None, warnings=None):
     """What `report` may rely on: `out`'s run.json says which commit and
     inputs the run used. Refuses when `src/` is dirty or differs from the
     run's commit, when `--inputs` names other inputs, or when solo.txt
@@ -625,7 +665,64 @@ def check_run(out, requested_inputs, repository=None):
             f"src/ differs from the run's commit {run['commit']} ({', '.join(changed[:3])}"
             f"{', ...' if len(changed) > 3 else ''}); check that commit out, or run again"
         )
+    recorded = run.get("executables")
+    if recorded is None:
+        if warnings is not None:
+            warnings.append("run.json records no executables: whether the test binaries changed since the run is not checked")
+    else:
+        changed = changed_executables(recorded)
+        if changed:
+            raise InputError(
+                "binaries changed since the run (profiles would be exported against other code): "
+                + ", ".join(f"{path} ({reason})" for path, reason in changed[:3])
+            )
     return inputs
+
+
+def collect_stray(repository, out):
+    """Moves the `default_*.profraw` files that children with a cleared
+    environment wrote into the repository root to `out`/stray; returns how
+    many."""
+    stray = sorted(Path(repository).glob("default_*.profraw"))
+    if stray:
+        (Path(out) / "stray").mkdir(parents=True, exist_ok=True)
+    for path in stray:
+        shutil.move(str(path), str(Path(out) / "stray" / path.name))
+    return len(stray)
+
+
+def snapshot_executables(paths):
+    """`{path: {"mtime_ns", "size"}}` of the executables that exist."""
+    snapshot = {}
+    for path in sorted(set(paths)):
+        try:
+            info = os.stat(path)
+        except OSError:
+            continue
+        snapshot[path] = {"mtime_ns": info.st_mtime_ns, "size": info.st_size}
+    return snapshot
+
+
+def changed_executables(recorded):
+    """`[(path, reason)]` of the recorded executables that are missing or
+    differ in modification time or size."""
+    changed = []
+    for path, was in recorded.items():
+        try:
+            info = os.stat(path)
+        except OSError:
+            changed.append((path, "missing"))
+            continue
+        if info.st_mtime_ns != was["mtime_ns"] or info.st_size != was["size"]:
+            changed.append((path, "modified or resized"))
+    return changed
+
+
+def read_run(out):
+    try:
+        return json.loads((Path(out) / "run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def command_run(args):
@@ -670,7 +767,18 @@ def command_run(args):
     copied = junit.is_file() and junit.stat().st_mtime >= start
     if copied:
         shutil.copyfile(junit, out / "junit.xml")
-    record.update({"end": _now(), "exit_status": status, "junit": copied})
+    stray = collect_stray(REPOSITORY, out)
+    executables = [entry["executable"] for entry in scan_group_directories(groups).values() if entry["executable"]]
+    executables.append(str(_target_directory() / "llvm-cov-target" / "debug" / CLI_BINARY))
+    record.update(
+        {
+            "end": _now(),
+            "exit_status": status,
+            "junit": copied,
+            "stray_profiles": stray,
+            "executables": snapshot_executables(executables),
+        }
+    )
     (out / "run.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return status
 
@@ -730,6 +838,12 @@ class Tools:
             if partial:
                 partial.unlink(missing_ok=True)
             raise InputError(f"{kind} failed with status {process.returncode}; see {log}")
+        # A mismatch warning means profiles of other binaries than the
+        # exported ones (C-7): the figures would be wrong, so it is an error.
+        if re.search(rb"mismatch", log.read_bytes(), re.IGNORECASE):
+            if partial:
+                partial.unlink(missing_ok=True)
+            raise InputError(f"{kind} warned of a mismatch between profile and binary; see {log}")
         if partial:
             partial.replace(stdout)
         return stdout
@@ -782,10 +896,10 @@ def _run_all(jobs, items, function):
     return results
 
 
-def build_report(out, inputs, jobs, fresh, tools):
+def build_report(out, inputs, jobs, fresh, tools, warnings=None):
     """Merges, exports and counts; returns `(summary, groups)` dictionaries."""
     out = Path(out)
-    errors, warnings = [], []
+    errors, warnings = [], list(warnings or [])
     solo = _load_solo(Path(inputs) / "solo.txt")
     cases, source, notes = load_cases(out, inputs)
     warnings.extend(notes)
@@ -796,6 +910,14 @@ def build_report(out, inputs, jobs, fresh, tools):
     for key in sorted(set(found) - {entry["key"] for entry in everything}):
         warnings.append(f"the directory of group `{key}` holds no test of the run")
 
+    keyless = keyless_directories(out / "groups")
+    if keyless:
+        warnings.append(
+            f"{len(keyless)} group directories hold profiles but no `key` file (runner.sh's key "
+            "step failed), so their coverage is in no group: "
+            + ", ".join(entry["directory"] for entry in keyless[:3])
+        )
+    stray = read_run(out).get("stray_profiles") or 0
     unfiled = sorted((out / "unfiled").glob("*.profraw"))
     if unfiled:
         warnings.append(
@@ -906,12 +1028,7 @@ def build_report(out, inputs, jobs, fresh, tools):
             )
             parsed = parse_lcov(Path(text).read_text(encoding="utf-8", errors="replace"))
             Path(text).unlink()
-            covered = {}
-            for path, counts in parsed.items():
-                relative = relative_path(path, root)
-                if relative is not None and relative in product_files:
-                    covered[relative] = to_ranges(line for line, count in counts.items() if count > 0)
-            return covered
+            return covered_line_ranges(parsed, root, product_files.__contains__)
 
         return _cached(exported / f"{name}.lines.json", fresh, compute)
 
@@ -995,22 +1112,37 @@ def build_report(out, inputs, jobs, fresh, tools):
             item["error"] = export_errors[key]
         groups_out.append(item)
 
-    # A group or binary with profiles and no covered product line points at a
-    # filtering defect (T-1), not at tests that cover nothing.
-    zero_lines = [
-        item["key"]
-        for item in groups_out
-        if item["has_profile"] and "error" not in item and not item["lines"]
-    ]
+    # A binary with profiles whose product code is not instrumented at all is
+    # test code only (expected, as editor_feasibility). One whose product code
+    # is instrumented but never covered, and a group with profiles and no
+    # covered product line, point at a filtering defect (T-1) or at a group
+    # that is free to exclude: both go to the review by hand.
+    test_code_only = sorted(
+        binary
+        for binary in binary_profiles
+        if binary in totals["binaries"] and totals["binaries"][binary]["lines"]["instrumented"] == 0
+    )
     zero_line_binaries = sorted(
         binary
         for binary in binary_profiles
-        if binary in totals["binaries"] and totals["binaries"][binary]["lines"]["covered"] == 0
+        if binary in totals["binaries"]
+        and totals["binaries"][binary]["lines"]["instrumented"] > 0
+        and totals["binaries"][binary]["lines"]["covered"] == 0
     )
-    if zero_lines or zero_line_binaries:
+    zero_item = [
+        item for item in groups_out
+        if item["has_profile"] and "error" not in item and not item["lines"]
+    ]
+    zero_lines = [item["key"] for item in zero_item]
+    zero_review = [
+        item["key"] for item in zero_item
+        if item["candidate"] and item["binary"] not in test_code_only
+    ]
+    if zero_review or zero_line_binaries:
         warnings.append(
-            f"{len(zero_lines)} groups and {len(zero_line_binaries)} binaries have profiles but "
-            "cover no product line: a filtering defect is likelier than a test that covers nothing"
+            f"{len(zero_review)} candidate groups and {len(zero_line_binaries)} binaries have "
+            "profiles but cover no product line: a filtering defect is likelier than a test that "
+            "covers nothing"
         )
 
     summary = {
@@ -1036,8 +1168,12 @@ def build_report(out, inputs, jobs, fresh, tools):
             "no_profile": groups_without_profile(everything, found),
             "unfiled_profiles": len(unfiled),
             "zero_lines": zero_lines,
+            "zero_lines_review": zero_review,
+            "keyless_directories": keyless,
         },
         "zero_line_binaries": zero_line_binaries,
+        "test_code_only_binaries": test_code_only,
+        "stray_profiles": stray,
         "unmeasured_binaries": unmeasured,
         "suite": totals["suite"],
         "binaries": totals["binaries"],
@@ -1101,22 +1237,30 @@ def render_summary(summary):
         "- The factory's sandbox starts its command with a cleared environment, so an "
         "instrumented child there does not see `LLVM_PROFILE_FILE` and writes its profile "
         "elsewhere or none (F-6).",
+        f"- Children started with a cleared environment wrote {summary['stray_profiles']} stray "
+        "`default_*.profraw` files into the repository root; `run` moved them to `stray/`, "
+        "and their coverage is in no group (F-6).",
         "- A relative profile path would be lost in the temporary homes the tests start "
         "children in (F-6); the runner's path is absolute, so this does not apply here.",
         "- A single lost profile inside a pooled group cannot be seen (R-7).",
         "- A binary's tally counts its test binary and the instrumented manyhands-cli, so "
         "it includes the CLI's lines; the suite's counts do not count a line twice.",
     ]
-    if groups["zero_lines"] or summary["zero_line_binaries"]:
+    if groups["zero_lines_review"] or summary["zero_line_binaries"]:
         lines += [
             "",
             "## Profiles that cover no product line (check the filtering)",
             "",
-            "These have profiles but cover no product line; that is likelier a filtering defect "
-            "than tests that cover nothing.",
+            "A candidate group here covers no product line: either a filtering defect, or a group "
+            "that is free to exclude. Review each by hand before the selection.",
         ]
-        lines += [f"- group {key}" for key in groups["zero_lines"]]
-        lines += [f"- binary {binary}" for binary in summary["zero_line_binaries"]]
+        lines += [f"- group {key}" for key in groups["zero_lines_review"]]
+        lines += [f"- binary {binary} (product code instrumented, none covered)" for binary in summary["zero_line_binaries"]]
+    if summary["test_code_only_binaries"]:
+        lines += ["", "## Binaries whose code is all test code (expected)", ""]
+        lines += [f"- {binary}" for binary in summary["test_code_only_binaries"]]
+    for entry in groups["keyless_directories"]:
+        lines += ["", f"- {entry['directory']} ({entry['profiles']} profile files, no `key` file): in no group"]
     if groups["unfiled_profiles"]:
         lines += ["", f"{groups['unfiled_profiles']} profile files are in `unfiled/` (no group)."]
     if summary["unmeasured_binaries"]:
@@ -1133,9 +1277,10 @@ def command_report(args):
     out = Path(args.out).resolve()
     if not out.is_dir():
         raise InputError(f"{out}: not a directory; `run` first")
-    inputs = check_run(out, args.inputs)
+    notes = []
+    inputs = check_run(out, args.inputs, warnings=notes)
     tools = llvm_tools(out)
-    summary, groups = build_report(out, inputs, args.jobs, args.fresh, tools)
+    summary, groups = build_report(out, inputs, args.jobs, args.fresh, tools, notes)
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     (out / "groups.json").write_text(json.dumps(groups, separators=(",", ":")) + "\n", encoding="utf-8")
     (out / "summary.md").write_text(render_summary(summary), encoding="utf-8")

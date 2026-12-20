@@ -582,6 +582,32 @@ pub fn d() {}
         self.assertEqual(analysis.test_spans["src/lib.rs"], [(2, 5), (7, 10)])
 
 
+class DoubleDeclarationTests(TempDirTestCase):
+    def test_a_file_also_declared_outside_test_code_is_product_code(self):
+        # C-6: windows_path.rs is declared under cfg(test) by native.rs and
+        # plainly by the Windows-only windows.rs.
+        tree(
+            self.dir,
+            {
+                "src/lib.rs": "mod native;\n",
+                "src/native.rs": "#[cfg(test)]\nmod windows_path;\n#[cfg(windows)]\nmod windows;\n",
+                "src/native/windows.rs": '#[path = "windows_path.rs"]\nmod windows_path;\n',
+                "src/native/windows_path.rs": "mod below;\n",
+                "src/native/windows_path/below.rs": "",
+                "src/native/only_test.rs": "",
+            },
+        )
+        # The declarations that only a test brings in stay test-only.
+        (self.dir / "src/native.rs").write_text(
+            "#[cfg(test)]\nmod windows_path;\n#[cfg(test)]\nmod only_test;\n#[cfg(windows)]\nmod windows;\n"
+        )
+        analysis = product.analyse(self.dir)
+        self.assertIn("src/native/windows_path.rs", analysis.product_files)
+        self.assertIn("src/native/windows_path/below.rs", analysis.product_files)
+        self.assertNotIn("src/native/only_test.rs", analysis.product_files)
+        self.assertIn("src/native/windows_path.rs", analysis.platform_files)
+
+
 class PlatformFileTests(TempDirTestCase):
     def platform(self, files):
         tree(self.dir, files)
@@ -826,6 +852,10 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(measure.relative_path("/repo/./src/b/../a.rs", "/repo"), "src/a.rs")
         self.assertEqual(measure.relative_path("/repo/../elsewhere/src/a.rs", "/repo"), None)
         self.assertEqual(measure.relative_path("/repo/src/a.rs", "/repo/"), "src/a.rs")
+        # U-2: `/`-separated whatever the host (a backslash is a file name's).
+        self.assertEqual(measure.relative_path("/repo/src/a\\b.rs", "/repo"), "src/a\\b.rs")
+        self.assertTrue("posixpath" in open(COVERAGE / "measure.py", encoding="utf-8").read())
+        self.assertNotIn("os.path.normpath", open(COVERAGE / "measure.py", encoding="utf-8").read())
 
     def test_the_ignore_regexes_leave_tests_dotdot_src_alone(self):
         import re
@@ -881,6 +911,32 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(raw["regions"], {"src/a.rs": [[10, 1, 12, 2, 1]]})
         self.assertEqual(raw["test_lines"], {"src/a.rs": [[30, 31]]})
         self.assertEqual([entry[:3] for entry in raw["functions"]], [["src/a.rs", 10, 1]])
+
+    def test_two_spellings_of_one_file_are_unioned(self):
+        # U-1: the CLI's mapping names `<root>/src/a.rs`, the SSH target's
+        # `<root>/tests/../src/a.rs`; one export holds both records.
+        lcov = (
+            "SF:/repo/src/a.rs\nDA:1,5\nDA:2,0\nend_of_record\n"
+            "SF:/repo/tests/../src/a.rs\nDA:1,0\nDA:2,3\nDA:3,0\nend_of_record\n"
+        )
+        parsed = measure.parse_lcov(lcov)
+        lines = measure.lcov_lines(parsed, "/repo", product.is_product_path)
+        self.assertEqual(
+            lines, {"src/a.rs": {"instrumented": [[1, 3]], "covered": [[1, 2]]}}
+        )
+        # And in the other order.
+        reversed_lcov = (
+            "SF:/repo/tests/../src/a.rs\nDA:1,0\nDA:2,3\nDA:3,0\nend_of_record\n"
+            "SF:/repo/src/a.rs\nDA:1,5\nDA:2,0\nend_of_record\n"
+        )
+        self.assertEqual(
+            measure.lcov_lines(measure.parse_lcov(reversed_lcov), "/repo", product.is_product_path),
+            lines,
+        )
+        self.assertEqual(
+            measure.covered_line_ranges(parsed, "/repo", product.is_product_path),
+            {"src/a.rs": [[1, 2]]},
+        )
 
     def test_the_ignore_regexes_escape_the_root(self):
         regexes = measure.ignore_regexes("/home/a.b/repo")
@@ -1159,8 +1215,12 @@ class SummaryTests(unittest.TestCase):
                     "no_profile": [{"key": "m a", "binary": "m", "tests": 2, "directory": False}],
                     "unfiled_profiles": 3,
                     "zero_lines": [],
+                    "zero_lines_review": [],
+                    "keyless_directories": [{"directory": "groups/x", "profiles": 2}],
                 },
                 "zero_line_binaries": [],
+                "test_code_only_binaries": [],
+                "stray_profiles": 2,
                 "unmeasured_binaries": {"manyhands::cli": "merge failed"},
                 "errors": [],
                 "warnings": [],
@@ -1179,6 +1239,8 @@ class SummaryTests(unittest.TestCase):
             "includes the CLI's lines",
             "3 profile files are in `unfiled/`",
             "manyhands::cli: merge failed",
+            "2 stray `default_*.profraw`",
+            "groups/x (2 profile files, no `key` file)",
         ]:
             self.assertIn(part, text)
 
@@ -1404,6 +1466,43 @@ open(output, "w").write("p")
         self.assertIn("m", summary["unmeasured_binaries"])
         self.assertEqual(summary["suite"]["lines"], {"covered": 0, "instrumented": 0})
 
+    def test_a_mismatch_warning_is_an_error_on_the_group(self):
+        # C-7: profiles of other binaries than the exported ones.
+        self.profdata = self.stub(
+            "profdata-mismatch",
+            """
+import sys
+arguments = sys.argv[1:]
+output = arguments[arguments.index("-o") + 1]
+sys.stderr.write("warning: 3 functions have mismatched data\\n")
+open(output, "w").write("p")
+""",
+        )
+        summary, groups = self.report()
+        for key in ("m good", "m bad", "m ugly"):
+            self.assertIn("mismatch", self.entries(groups)[key]["error"])
+            self.assertEqual(self.entries(groups)[key]["lines"], {})
+        self.assertFalse(list((self.out / "merged").glob("*.profdata")))
+
+    def test_a_group_directory_without_a_key_is_listed(self):
+        # C-13.
+        orphan = self.out / "groups" / "orphan-dir"
+        orphan.mkdir()
+        (orphan / "a.profraw").write_text("x")
+        (orphan / "b.profraw").write_text("x")
+        summary, _ = self.report()
+        self.assertEqual(
+            summary["groups"]["keyless_directories"],
+            [{"directory": str(orphan), "profiles": 2}],
+        )
+        self.assertTrue(any("no `key` file" in warning for warning in summary["warnings"]))
+        self.assertEqual(measure.keyless_directories(self.out / "groups")[0]["profiles"], 2)
+
+    def test_stray_profiles_of_the_run_are_in_the_summary(self):
+        self.write("out/run.json", json.dumps({"stray_profiles": 3}))
+        summary, _ = self.report()
+        self.assertEqual(summary["stray_profiles"], 3)
+
     def test_unfiled_profiles_are_a_warning(self):
         summary, _ = self.report()
         self.assertEqual(summary["groups"]["unfiled_profiles"], 0)
@@ -1459,18 +1558,80 @@ else:
         self.assertEqual(summary["groups"]["zero_lines"], [])
         self.assertEqual(summary["zero_line_binaries"], [])
 
-    def test_a_group_with_profiles_and_no_product_lines_is_listed(self):
+    def test_a_group_that_covers_nothing_of_code_that_is_instrumented_is_flagged(self):
         self.only_good()
-        self.cov = self.stub_cov(f"{self.repository}/tests/support/other.rs")
+        self.cov = self.stub(
+            "cov-uncovered",
+            f"""
+import sys
+if "-format=text" in sys.argv:
+    print('{{"data": [{{"functions": []}}]}}')
+else:
+    print("SF:{self.repository}/src/lib.rs\\nDA:1,0\\nend_of_record")
+""",
+        )
         summary, groups = self.report()
         # (The stand-in profdata fails for any path that names `bad`, whose
         # group therefore has a merge error, not zero lines.)
         self.assertEqual(summary["groups"]["zero_lines"], ["m good", "m ugly"])
+        self.assertEqual(summary["groups"]["zero_lines_review"], ["m good", "m ugly"])
         self.assertEqual(summary["zero_line_binaries"], ["m"])
+        self.assertEqual(summary["test_code_only_binaries"], [])
         self.assertTrue(any("cover no product line" in warning for warning in summary["warnings"]))
         text = measure.render_summary(summary)
         self.assertIn("m good", text)
-        self.assertIn("cover no product line", text)
+        self.assertIn("free to exclude", text)
+
+    def test_a_binary_whose_code_is_all_test_code_is_expected_not_a_defect(self):
+        # C-3: editor_feasibility's instrumented code is its own tests.
+        self.only_good()
+        self.cov = self.stub_cov(f"{self.repository}/tests/support/other.rs")
+        summary, groups = self.report()
+        self.assertEqual(summary["test_code_only_binaries"], ["m"])
+        self.assertEqual(summary["zero_line_binaries"], [])
+        self.assertEqual(summary["groups"]["zero_lines_review"], [])
+        self.assertFalse(any("cover no product line" in warning for warning in summary["warnings"]))
+        text = measure.render_summary(summary)
+        self.assertIn("all test code", text)
+
+
+class StrayProfileTests(TempDirTestCase):
+    def test_default_profiles_in_the_repository_root_move_into_the_run(self):
+        # C-2: children with a cleared environment write default_*.profraw
+        # into their working directory.
+        repository = self.dir / "repo"
+        for name in ("default_123_0.profraw", "default_456_1.profraw", "other.profraw", "x.txt"):
+            self.write(f"repo/{name}", "x")
+        out = self.dir / "out"
+        self.assertEqual(measure.collect_stray(repository, out), 2)
+        self.assertEqual(
+            sorted(path.name for path in (out / "stray").iterdir()),
+            ["default_123_0.profraw", "default_456_1.profraw"],
+        )
+        self.assertEqual(sorted(path.name for path in repository.iterdir()), ["other.profraw", "x.txt"])
+        self.assertEqual(measure.collect_stray(repository, out), 0)
+
+
+class ExecutableRecordTests(TempDirTestCase):
+    def test_snapshot_and_changes(self):
+        # C-7.
+        one = self.write("bin/one", "aaaa")
+        two = self.write("bin/two", "bb")
+        recorded = measure.snapshot_executables([str(one), str(two)])
+        self.assertEqual(set(recorded), {str(one), str(two)})
+        self.assertEqual(recorded[str(one)]["size"], 4)
+        self.assertEqual(measure.changed_executables(recorded), [])
+        one.write_text("aaaaa")
+        os.utime(two, ns=(1, 1))
+        two.write_text("bb")
+        os.utime(two, ns=(5, 5))
+        self.assertEqual(
+            sorted(path for path, _ in measure.changed_executables(recorded)),
+            [str(one), str(two)],
+        )
+        two.unlink()
+        reasons = dict(measure.changed_executables({str(two): recorded[str(two)]}))
+        self.assertIn("missing", reasons[str(two)])
 
 
 class CheckRunTests(TempDirTestCase):
@@ -1540,6 +1701,29 @@ class CheckRunTests(TempDirTestCase):
         self.assertIn("not in", self.refused())
         (self.out / "run.json").unlink()
         self.assertIn("run.json", self.refused())
+
+
+class CheckRunExecutableTests(CheckRunTests):
+    def record(self, executables):
+        self.write_run(executables=executables)
+
+    def test_unchanged_executables_pass(self):
+        binary = self.write("bin/m", "x")
+        self.record(measure.snapshot_executables([str(binary)]))
+        warnings = []
+        self.assertEqual(measure.check_run(self.out, None, self.repository, warnings), self.inputs)
+        self.assertEqual(warnings, [])
+
+    def test_a_rebuilt_executable_is_refused(self):
+        binary = self.write("bin/m", "x")
+        self.record(measure.snapshot_executables([str(binary)]))
+        binary.write_text("xy")
+        self.assertIn("changed since the run", self.refused())
+
+    def test_a_run_without_the_record_warns(self):
+        warnings = []
+        self.assertEqual(measure.check_run(self.out, None, self.repository, warnings), self.inputs)
+        self.assertTrue(any("executables" in warning for warning in warnings))
 
 
 class SoloCheckTests(TempDirTestCase):

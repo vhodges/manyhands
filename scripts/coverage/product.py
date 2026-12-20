@@ -409,6 +409,30 @@ def analyse(root):
                     first.add(target)
     test_only = declared_below(first, set(first))
 
+    # A file that code outside tests also declares is not test-only (a Windows
+    # module declared under cfg(test) by its parent and plainly by a sibling):
+    # un-exclude it, and what it declares, until nothing changes.
+    def declared_outside_tests(file):
+        ranges = test_item_ranges(literal[file])
+        text = blank_ranges(plain[file], ranges)
+        targets = set()
+        for match in _ANY_MODULE.finditer(text):
+            target = resolve(file, match.group(1), match.group(2))
+            if target is not None:
+                targets.add(target)
+        return targets
+
+    changed = True
+    while changed:
+        changed = False
+        for file in files:
+            if file in test_only or not is_product_path(file):
+                continue
+            for target in declared_outside_tests(file):
+                if target in test_only:
+                    test_only.discard(target)
+                    changed = True
+
     analysis = Analysis(test_only_files=test_only)
     candidates = [
         file for file in files if is_product_path(file) and file not in test_only
