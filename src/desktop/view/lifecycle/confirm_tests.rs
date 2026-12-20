@@ -27,7 +27,7 @@ use super::{closed_by, closed_by_today};
 use crate::desktop::{
     model::item::CLOSE_TICKET,
     test_support::fixtures::{identity, item_id, ticket_path, ticket_source},
-    view::{harness::Shell, item::LIFECYCLE_ACTION},
+    view::{harness::Shell, item::LIFECYCLE_ACTION, workspace::Region},
 };
 
 const COMMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5KF0";
@@ -384,10 +384,17 @@ async fn enter_confirms_esc_cancels_and_focus_returns(cx: &mut TestAppContext) {
     // The close ends before Escape: the real service answers at a time the
     // test does not choose, and the answer closes the ticket, whose header
     // then has no action for focus to go back to. (Focus returning to the
-    // action after Escape is pinned by the two cancellations above.)
+    // action after Escape is pinned by the two cancellations above.) The
+    // dialog hands focus back to the action's stop all the same; that stop
+    // is no longer drawn, so the workspace puts focus on the region that
+    // held it, the item area (R-9, `focus_lost`).
     shell.until_ended(sent[0], cx).await;
     shell.keys("escape", cx);
     assert!(!shell.present("lifecycle-dialog", cx));
+    assert!(
+        shell.holds_focus(Region::Content.id(), cx),
+        "focus is in the item area, the action having gone with the closed ticket"
+    );
     assert_eq!(closes(&shell, cx), sent, "sent once");
 }
 
