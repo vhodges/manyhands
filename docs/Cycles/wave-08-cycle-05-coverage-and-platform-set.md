@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-srrac (`01MA4X8HMBPVQQSWEZYA0XSBMM`), branch `manyhands/ticket/01MA4X8HMBPVQQSWEZYA0XSBMM`. Wave: [Wave 08](../Waves/wave-08-fast-feedback.md). Design: [Cycle 05 design](../plans/2026-12-20-wave-08-cycle-05-coverage-and-platform-set-design.md). Plan: [Cycle 05 implementation plan](../plans/2026-12-20-wave-08-cycle-05-coverage-and-platform-set-implementation.md). Predecessor: Cycle 04, vh-bj81s (closed 2026-12-20, merged at `f82cbe57`). Successor: Cycle 06, vh-smwk9 (Windows and macOS speed), which measures with this Cycle's smaller set.
 
-Status: **draft**, revision 3, 2026-12-20. Revision 1 had two independent reviews and revision 2 a scoped re-review (Review Record); revision 3's edits have not been reviewed. Nothing of the Cycle has been run.
+Status: **approved**, 2026-12-20 (decision 9): revision 3 (Cycle document `d0db8253`, design `e11d214f`, plan `6fce6771`), with the approval's edits in revision 4. Revision 1 had two independent reviews and revision 2 a scoped re-review; revisions 3 and 4 have not been independently reviewed. Execution: subagent-driven (decision 9). Implementation: authorized, 2026-12-20. Nothing of the Cycle has been run.
 
 ## Purpose And Authority
 
@@ -91,7 +91,7 @@ K-5. **The trade, recorded** (decision 3):
 - a table of Cycle 04's causes names, for each cause, a failing test that the set keeps and that runs on that cause's platform today;
 - the excluded groups are named with their seconds;
 - Windows' and macOS's run times with the set come from a Build run;
-- the owner accepts the trade (decision 8, when given).
+- the owner accepts the trade (decision 10, when given).
 
 K-6. **Build** (decision 4; design Part E):
 - Windows' and macOS's `suite=regression` jobs run the set by default;
@@ -135,7 +135,7 @@ K-10. **The end state:**
 | K-2 | The measurement's summary (whole and per binary) in the ledger and the review-ready comment, with the failed and stopped tests, the groups without a profile and the known losses named |
 | K-3 | The per-group report; the tooling's unit tests (`python3 -B -m unittest discover -s scripts/tests`); the trial recorded at the design checkpoint (plan Task 4) |
 | K-4 | The override in `.config/nextest.toml`; `cargo nextest list` counts on Linux with and without it applied (design Part E); the protections and the restorations in `selection.md` |
-| K-5 | The check's output (regions kept, the platform files' regions kept, the cause table); the excluded list with seconds; the Build run's times; decision 8 |
+| K-5 | The check's output (regions kept, the platform files' regions kept, the cause table); the excluded list with seconds; the Build run's times; decision 10 |
 | K-6 | The diff; the Build run with the set, with nextest's skipped count on Windows and macOS (K-10); one filtered Windows run that names an excluded test and runs it; `whole`'s own path by reading (L-8) |
 | K-7 | The script's unit tests; the Regression run's summary page; its warning with the budget lowered |
 | K-8 | The diff |
@@ -152,8 +152,10 @@ K-10. **The end state:**
 5. **The budget** (2026-12-20). Totals are divided by the run's speed (the median per-test ratio against a committed baseline), with a warning over 1.25 times the baseline. A second warning fires when a raw total passes 1.25 times the slowest runner speed measured, which catches a slowdown that hits every test alike. Rejected: normalized only; an absolute budget from several runs.
 6. **The nightly's timeout in this Cycle** (2026-12-20): set from the slow runners, about 240 minutes, under the 345 cap. Build's matrix timeouts stay with Cycle 06, and the red night of 2026-12-20 gets no follow-on ticket. Rejected: leaving it to Cycle 06; a separate ticket.
 7. **The planning documents are managed documents** (standing owner preference, 2026-11-25), and the owner said to write them on 2026-12-20.
+8. **Platform files are those whose product code is gated** (2026-12-20, at approval): a file whose platform gates are only in its inline tests is not one (design R-20, F-17). Rejected: counting gates in test code too, which would keep the entry-limit tests in `discovery.rs`.
+9. **Approved** (2026-12-20): the three documents at revision 3; execution subagent-driven, implementers on Sonnet 5.5 high, this session as controller for the measurement runs, the dispatches and the ledger; implementation authorized; the plan's three dispatches approved in advance (Task 2's Regression run, Task 9's Build runs on all platforms and on Windows with a filter), any other dispatch or rerun needing its own approval; the factory not running (the owner, for Tasks 4 and 5). Rejected: inline execution.
 
-Decision 8 will record the owner's acceptance of the trade, or the changes asked (plan Task 9), in a save of this document after its approval.
+Decision 10 will record the owner's acceptance of the trade, or the changes asked (plan Task 9), in a save of this document.
 
 ## Known Limits
 
@@ -169,19 +171,18 @@ Decision 8 will record the owner's acceptance of the trade, or the changes asked
 
 ## Open Questions
 
-- **What makes a file a platform file** (decision 3's "files with platform gates"). The documents count a file whose product code is gated, or that a platform `cfg` declaration brings in, and not one whose gates are only in its inline tests (design R-20). Three product files have gates only in their tests (design F-17); one of them, `discovery.rs`, holds the entry-limit code behind 3,328 seconds of Windows and macOS time. Recommended: product code only.
-- The execution method is settled at approval. Cycle 04 was subagent-driven, with this session as controller.
+None. What makes a file a platform file, and the execution method, were settled at approval (decisions 8 and 9).
 
 ## Notes For Other Records
 
-- **At approval:** promote the three documents to main, each with its own preview.
-- **vh-smwk9:** a comment covering five points:
+- **At approval:** promote the three documents to main, each with its own preview (promotion pre-authorized by the owner, 2026-12-20).
+- **vh-smwk9:** a comment at approval covering five points, and a follow-up at the close with the set's measured times:
   - the nightly's timeout is now this Cycle's (decision 6), and Build's matrix timeouts stay Cycle 06's;
   - Windows and macOS run the smaller set by default, so Cycle 06 measures that set; `whole=true` runs, which this Cycle does not measure, need their own partitions and timeouts;
   - Windows' and macOS's `regression_timeout` is still 345 minutes, against jobs of 65 to 91 minutes;
   - AGENTS.md's "Windows' regression run does not fit that yet (vh-nnt39)" stays for Cycle 06;
   - Build's Linux x86_64 job can still be cut off on a slow runner (L-5).
-- **At the close:** the Wave 08 document gains a decision recording this Cycle's choices (decisions 2 to 6 and 8), and Cycle 05's boxes are ticked; it is saved and promoted with the owner's go-ahead.
+- **At the close:** the Wave 08 document gains a decision recording this Cycle's choices (decisions 2 to 6, 8 and 10), and Cycle 05's boxes are ticked; it is saved and promoted with the owner's go-ahead.
 
 ## Review Record
 
@@ -195,7 +196,8 @@ Decision 8 will record the owner's acceptance of the trade, or the changes asked
 | Planning | Most of Cycle 04's Windows failures came from shared code | settled | The set drops groups whose coverage other kept groups repeat, never the only kept coverage of a platform file's line (K-4) | design F-10 |
 | Review round 1, source and feasibility, at revision 1 | 0 Blocking, 4 Important, 15 Minor | settled | Summarized after the table | design F-3, F-5, F-7, F-10; the reviewer's counts from the reference JUnit |
 | Review round 1, contract and consistency, at revision 1 | 0 Blocking, 11 Important, 12 Minor | settled | Summarized after the table | Departure 4, K-2 and K-4 to K-6, decision 6's wording, L-7 to L-9, the plan's Tasks 0 to 11 |
-| Review round 2, scoped re-review, at revision 2 | 0 Blocking, 5 Important, 15 Minor | settled, except the open question on platform files | Summarized after the table | design Parts B to D, F-16, F-17, R-13, R-20; the plan's Tasks 1 to 11 |
+| Review round 2, scoped re-review, at revision 2 | 0 Blocking, 5 Important, 15 Minor | settled; its open question became decision 8 | Summarized after the table | design Parts B to D, F-16, F-17, R-13, R-20; the plan's Tasks 1 to 11 |
+| Approval, 2026-12-20 | Platform files; the execution method; dispatches | decision | Decisions 8 and 9 | the owner's answer in chat |
 
 Round 1's resolutions, source and feasibility (Important findings):
 - Groups as first defined gave 1,913 groups, not 692. They are now modules, SSH case names by three words and other short names by two, with tests of 300 seconds or more alone and groups under 30 seconds never candidates: 2,343 groups, 681 candidates.
@@ -214,7 +216,7 @@ Round 1's resolutions, contract and consistency (Important findings):
 - The filtered run is planned, and `whole` is checked by reading (L-8).
 - Linux's cut-off rule is written down.
 - `slowest-tests.py` stays.
-- The acceptance is decision 8, with a path back.
+- The acceptance is a decision (now decision 10), with a path back.
 - The vh-smwk9 note is widened.
 
 Its Minor findings were fixed in place.
@@ -226,4 +228,4 @@ Round 2's resolutions (Important findings):
 - The cause table's unit test reads a fixture, not the downloads.
 - `check` writes one output per list.
 
-Its Minor findings were fixed in place: the check's restoration fallback and ties; `report --inputs`; a stale JUnit file; the revert rule; the product-code scan; the trial's groups, now candidates; the group example; this document's wording; the stop's task; decision 8's save; checks that can fail; the self-review rows. One, M-6, became the open question on platform files.
+Its Minor findings were fixed in place: the check's restoration fallback and ties; `report --inputs`; a stale JUnit file; the revert rule; the product-code scan; the trial's groups, now candidates; the group example; this document's wording; the stop's task; decision 8's save; checks that can fail; the self-review rows. One, M-6, became decision 8.
