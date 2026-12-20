@@ -76,6 +76,14 @@
     Windows and macOS runs as `junit-<target>-<k>of<n>`, one per job).
     `python3 scripts/slowest-tests.py target/nextest/regression/junit.xml 40`
     prints its 40 slowest tests.
+  - **Test times:** `python3 scripts/test-times.py report <junit.xml>...`
+    prints each binary's totals against the baseline and the 40 slowest
+    tests; the nightly writes the same to its summary page and warns over
+    budget (information for the owner, never a failure).
+  - **The baseline:** `.config/test-times.json` is regenerated from a
+    nightly's JUnit file with `test-times.py baseline`, when the owner accepts
+    added test time, in a commit that says why. `budget` and `slowest_speed`
+    change only with the owner's OK.
   - **Flaky tests:** a test that fails under load and passes alone is listed
     in the profile's retry entry (up to two retries) with its ticket, with
     the owner's OK; it leaves the list when its ticket closes. A test is
