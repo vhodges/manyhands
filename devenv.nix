@@ -33,6 +33,9 @@
     glib
     gtk3
     gh
+    # The regression suite's runner (AGENTS.md); the workflows install the
+    # same version.
+    cargo-nextest
     bubblewrap
     passt
     iproute2
