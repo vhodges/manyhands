@@ -1981,6 +1981,7 @@ fn run_with(
     )
 }
 
+#[cfg(unix)]
 fn lines(bytes: &[u8]) -> Vec<Value> {
     std::str::from_utf8(bytes)
         .unwrap()
