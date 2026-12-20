@@ -6,7 +6,7 @@ manyhands_kind: document
 ---
 # Wave 08 Cycle 05 Design: Coverage, A Smaller Platform Test Set And A Time Watch
 
-Status: **draft**, revision 2, 2026-12-20. Revision 1 had two independent reviews (Cycle document, Review Record); revision 2's edits have not been reviewed yet. Under the [Cycle document](../Cycles/wave-08-cycle-05-coverage-and-platform-set.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
+Status: **draft**, revision 3, 2026-12-20. Revision 1 had two independent reviews and revision 2 a scoped re-review (Cycle document, Review Record); revision 3's edits have not been reviewed. Under the [Cycle document](../Cycles/wave-08-cycle-05-coverage-and-platform-set.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
 
 ## Intent And Approval Boundary
 
@@ -21,11 +21,11 @@ This design says how the Cycle document's contract K-1 to K-10 is built: a Deven
 - **A group** is defined by one function, `group_key(binary_id, test_name, solo)` in `scripts/coverage/group.py`, which every tool uses:
   1. a test in `solo` (a test whose cost is at least 300 seconds: 16 tests, 8.7% of the cost) is a group of its own;
   2. a name with `::` belongs to its binary id and its name without the last segment (`manyhands`, `repository::promotion::run_tests`): its test module;
-  3. a name without `::` in one of the 11 SSH-harness targets belongs to its binary id and the name's first three `_`-separated words (`manyhands::mutation_remote`, `c5_lifecycle_close`), or the whole name if it has fewer;
+  3. a name without `::` in one of the 11 SSH-harness targets belongs to its binary id and the name's first three `_`-separated words (`manyhands::mutation_remote`, `c5_lifecycle_child`), or the whole name if it has fewer;
   4. any other name without `::` belongs to its binary id and its first two words, or the whole name if it has fewer.
 - On the reference run's Linux names that gives 2,343 groups; 681 of them cost at least 30 seconds and hold 87.6% of the cost. **Candidates** are those groups; a group below 30 seconds is never excluded, and a binary's small groups are reported together as one kept group.
-- **Product code** is the source under `src/`, except: a path with a component `tests`, ending `_tests` or `_tests.rs`, or `test_support`; a file a `#[cfg(test)] mod <name>;` declaration brings in (a textual scan of `src/`; for example `src/repository/git_fixtures.rs`, `src/factory/sandbox_support.rs`, `src/repository/transport/local_remote.rs`, `src/repository/setup/test_world.rs`, the factory's `history_fixture.rs`); and a function inside a module of those names or a `#[cfg(test)]` module, as the coverage data names it (U-6). Coverage figures count product code only.
-- **A platform file** is a product file whose text holds a platform `cfg` expression: `cfg(windows)`, `cfg(unix)`, `cfg(target_os = …)`, `cfg(target_family = …)`, any of them under `not(…)`, `any(…)` or `all(…)`, or `cfg!(…)` of them. The test is textual and over-includes (a gate in a file's inline tests counts), which keeps more groups, not fewer.
+- **Product code** is the source under `src/`, except: a path with a component `tests`, ending `_tests` or `_tests.rs`, or `test_support`; a file that a `mod <name>;` declaration under a `cfg` predicate requiring `test` brings in (`#[cfg(test)]`, `#[cfg(all(test, …))]`, with an optional visibility and `#[path = …]`, read textually as the scan at `src/repository/path_identity_tests.rs:908-935` reads them; for example `src/repository/git_fixtures.rs`, `src/factory/sandbox_support.rs`, `src/repository/transport/local_remote.rs`, `src/repository/setup/test_world.rs`, the factory's `history_fixture.rs`, transport's `fake_agent` and the desktop scheduler's `scheduler_support.rs`); and a function inside a module of those names or a `#[cfg(test)]` module, as the coverage data names it (U-6). Coverage figures count product code only.
+- **A platform file** is a product file whose product code holds a platform `cfg` expression (`cfg(windows)`, `cfg(unix)`, `cfg(target_os = …)`, `cfg(target_family = …)`, any of them under `not(…)`, `any(…)` or `all(…)`, or `cfg!(…)` of them), or that a `mod` declaration under such a `cfg` brings in (as `src/bin/manyhands-cli/terminal/unix.rs`). A gate in the file's test code does not count (R-20, an owner question: Cycle document, Open Questions). The test is textual and errs toward including a file, which keeps more groups, not fewer.
 - **The measurement run** is one run of the coverage command with per-group filing (Parts B and C), on this machine, with the factory stopped.
 - Ruling numbers R-n and unverified items U-n are this design's.
 
@@ -116,7 +116,9 @@ F-14. **Scripts and AGENTS.md.**
 
 F-15. **The JUnit file** nextest writes: `testsuites` carries `tests`, `failures` and `time` (the run's wall seconds); each `testcase` carries `name`, `classname` (the binary id) and `time`; a retried test keeps its last attempt.
 
-F-16. **This machine:** 32 threads, 62 GB of memory, about 400 GB free on `/home` (2026-12-20); `/tmp` is disk; memory pressure ends the whole terminal session. Devenv's `python3` is 3.14.7; ubuntu-24.04's is 3.12.
+F-16. **This machine:** 32 threads, 62 GB of memory, about 400 GB free on `/home` (2026-12-20); `/tmp` is disk. systemd-oomd kills by cgroup under memory pressure: on 2026-11-21 it ended the terminal's whole scope (`app-ghostty-surface-transient-5161.scope`, 372 processes), and this session's shell runs in `/user.slice/user-1000.slice/session-9.scope` with `ManagedOOMMemoryPressure=auto`; `setsid` does not leave the cgroup. Devenv's `python3` is 3.14.7; ubuntu-24.04's is 3.12.
+
+F-17. **Platform gates only in test code.** Three product files hold platform gates only in their inline tests: `src/repository/discovery.rs` (its `mod tests` from `:3379`, gates `:3380` to `:6538`), `src/repository/bridges/folder.rs` and `src/bin/manyhands-cli/terminal/unix.rs` (which its parent declares under `cfg(unix)`). `discovery.rs` holds the entry-limit code that three of the solo tests exercise, 3,328 seconds of the cost.
 
 ## Part A: The Coverage Tool (K-1)
 
@@ -140,14 +142,14 @@ env.LLVM_PROFDATA = "${pkgs.rustc.llvmPackages.llvm}/bin/llvm-profdata";
 
 | Subcommand | Does |
 | --- | --- |
-| `run --out DIR [--inputs DIR] [-E FILTERSET]` | runs `cargo llvm-cov nextest --profile regression --all-features --locked --no-fail-fast --no-report [-E …]` with Part C's target runner set for the host's triple, `MANYHANDS_COVERAGE_GROUPS=DIR/groups` and `MANYHANDS_COVERAGE_SOLO=<inputs>/solo.txt`; copies the JUnit file to `DIR/junit.xml` and writes `DIR/run.json` (commit, start, end, exit status) |
-| `report --out DIR [--jobs N]` | merges the profiles of each candidate group, and of each binary's small groups together, and exports the covered product lines; counts covered and instrumented product lines, regions and functions per binary and for the whole suite; lists the tests that failed or were stopped (from `DIR/junit.xml`) and the groups that left no profile; writes `DIR/summary.json`, `DIR/groups.json` and a Markdown `DIR/summary.md` |
-| `select --out DIR --inputs DIR --aim 95 --floor 90` | runs Part D's selection; writes `DIR/selection.json`, `DIR/selection.md` and, for each list, the TOML block of Part E |
-| `check --out DIR --inputs DIR --list aim\|floor` | runs Part D's check of one list; writes `DIR/check.md` and the final TOML block |
+| `run --out DIR [--inputs DIR] [-E FILTERSET]` | removes `target/nextest/regression/junit.xml`; runs `cargo llvm-cov nextest --profile regression --all-features --locked --no-fail-fast --no-report [-E …]` with Part C's target runner set for the host's triple, `MANYHANDS_COVERAGE_GROUPS=DIR/groups` and `MANYHANDS_COVERAGE_SOLO=<inputs>/solo.txt`; copies the JUnit file, if the run wrote one after its start, to `DIR/junit.xml`; writes `DIR/run.json` (commit, inputs, start, end, exit status) |
+| `report --out DIR [--inputs DIR] [--jobs N]` | merges the profiles of each candidate group, and of each binary's small groups together, and exports the covered product lines; counts covered and instrumented product lines, regions and functions per binary and for the whole suite; lists the tests that failed or were stopped (from `DIR/junit.xml`) and the groups that left no profile (a group directory holding no profile file); writes `DIR/summary.json`, `DIR/groups.json` and a Markdown `DIR/summary.md` |
+| `select --out DIR [--inputs DIR] --aim 95 --floor 90` | runs Part D's selection; writes `DIR/selection.json` and `DIR/selection.md` |
+| `check --out DIR [--inputs DIR] --list aim\|floor` | applies the review's restorations for that list from `DIR/restored.json`, then runs Part D's check of the list; writes `DIR/check-<list>.md` and Part E's block as `DIR/default-filter-<list>.toml` |
 
 **How it runs:**
 - `--inputs` defaults to `target/coverage/inputs`.
-- The run is a whole-suite run of the regression profile, plus a second full build into `target/llvm-cov-target`. It starts detached from the session (`setsid`), with its output in a log and its exit status in a file, with the factory stopped and nothing else building. nextest's thread count is its default, as in Cycle 04's runs A and B.
+- The run is a whole-suite run of the regression profile, plus a second full build into `target/llvm-cov-target`. It runs, as `report` does, in its own systemd user unit, outside the terminal's cgroup (F-16): `systemd-run --user --unit=<name> -p MemoryHigh=40G -p MemoryMax=48G --working-directory=<worktree> -- devenv shell -- python3 scripts/coverage/measure.py …`, its exit status read with `systemctl --user show -p ExecMainStatus <name>` and its log with `journalctl --user -u <name>`. The factory is stopped and nothing else builds. nextest's thread count is its default, as in Cycle 04's runs A and B.
 - `report` runs at most `--jobs` exports at once (default 2), the number the trial shows memory allows.
 - Lines and regions are counted over product code (Conventions). Regions are keyed by file and span, so a region instantiated in several binaries counts once.
 
@@ -156,7 +158,7 @@ env.LLVM_PROFDATA = "${pkgs.rustc.llvmPackages.llvm}/bin/llvm-profdata";
 - the tests that failed or were stopped under coverage, and the groups that left no profile;
 - the classes of loss the design knows (F-6, F-4). A single lost profile inside a pooled group cannot be seen (R-7).
 
-If more than 1% of the tests fail or are stopped under coverage, the session stops and brings the list to the owner before the selection (plan Task 7). The baseline goes in the execution ledger and the review-ready comment.
+If more than 1% of the tests fail or are stopped under coverage, the session stops at the baseline (plan Task 5) and brings the list to the owner before any selection. The baseline goes in the execution ledger and the review-ready comment.
 
 For a quick look at one area, AGENTS.md also gives the plain command, for example `devenv shell -- cargo llvm-cov nextest --profile regression --all-features --locked -E 'binary_id(=manyhands) & test(/^repository::path_identity/)' --html`. It too does a full instrumented build first.
 
@@ -174,10 +176,12 @@ Without `MANYHANDS_COVERAGE_GROUPS` the runner `exec`s the command unchanged. A 
 **The report** merges each candidate group's profiles (`llvm-profdata merge -sparse`). It exports them with `llvm-cov export -format=lcov -skip-functions`, or `-format=text` where regions are needed, against the group's recorded test binaries and the instrumented `manyhands-cli` binary, with `-ignore-filename-regex` for test files. A binary's small groups are merged and exported as one kept group. The test-code line set, for functions in test modules, comes once from the whole suite's function records.
 
 **Design checkpoint** (plan Task 4). Before the measurement run, a trial runs `measure.py run -E` on four groups, one of each class, and then `report`:
-- a library module: `repository::path_identity::tests`, 12 tests;
-- a desktop module, for example `desktop::model::relations_edit::tests`;
-- a `cli` group whose tests start the CLI: `help`, 12 tests;
-- an SSH target's group of a few cases, chosen with `nextest list`.
+- a library module: `repository::activity::tests`, 6 tests, cost 42 seconds;
+- a desktop module: `desktop::model::relationships::tests`, 7 tests, 70 seconds;
+- a `cli` group, whose tests start the CLI: `index`, 8 tests, 48 seconds;
+- an SSH target's group: `mutation_remote`'s `c5_resume_complete`, 4 cases, 31 seconds.
+
+Each is a candidate (cost at least 30 seconds), so `report` exports it on its own; it also exports each of those binaries' small groups together, which times a roll-up.
 
 The trial records:
 - the files written and their sizes;
@@ -204,8 +208,9 @@ Otherwise a fresh reviewer reads the trial's numbers and `report`'s output again
 
 **Protected groups** are never excluded:
 - (a) a group that holds a test in the reference run's Windows or macOS JUnit that its Linux JUnit lacks (F-11);
-- (b) a group that holds a test that failed or was stopped under coverage, or that left no profile (Part B);
-- (c) for each cause, enough groups that one of its failing tests stays.
+- (b) a group that holds a test that failed or was stopped under coverage, or whose directory holds no profile file (Part B).
+
+Every cause keeps a failing test through the rule's condition (iii).
 
 **The rule** (R-8) is greedy and deterministic. Every group starts kept, and candidates are taken by cost, highest first (ties by key). A candidate that is not protected is excluded if, without it:
 - (i) every line it covers in a platform file is still covered by a kept group;
@@ -214,14 +219,14 @@ Otherwise a fresh reviewer reads the trial's numbers and `report`'s output again
 
 A second list then continues from the first down to the floor (90%) of lines. Lines choose the groups; the check enforces regions.
 
-**The review by hand** (decision 2): before the owner chooses, the session reads each list's excluded groups for the ticket's subjects: paths, the file system, processes, terminals, the SSH agent. It restores a group whose tests are about one of them and that no kept group also tests. Each restoration and its reason go in `selection.md`.
+**The review by hand** (decision 2): before the owner chooses, the session reads each list's excluded groups for the ticket's subjects: paths, the file system, processes, terminals, the SSH agent. It restores a group whose tests are about one of them and that no kept group also tests. Each restoration and its reason go in `DIR/restored.json` (group, list, reason), which `check` applies and lists, and in `selection.md`.
 
 **The check** of the chosen list:
 - It merges the kept groups' profiles per binary and exports them.
 - It compares the kept covered product regions with the whole suite's, checks that every covered region in a platform file is kept, and names a kept failing test for every cause.
-- If a platform file's covered region is lost, it restores the cheapest excluded group whose lines include the region's first line.
+- For the platform files' regions lost in a pass, it restores, for each, the cheapest excluded group whose lines include the region's first line (ties by key); if none does, the excluded groups that cover any line of that file, in the reverse order of their exclusion; if none does either, it stops and reports the region.
 - If the kept regions fall under the floor (90%), it restores excluded groups in the reverse order of their exclusion until they no longer do.
-- It runs again after each restoration, and records each in `check.md`.
+- Restorations only add groups, so neither kind undoes the other. It runs again after each pass, and records each restoration in `check-<list>.md`.
 - It reports whether the kept regions reach the aim (95%).
 
 **The filterset:** each excluded group becomes one clause, with regex characters escaped:
@@ -229,13 +234,13 @@ A second list then continues from the first down to the floor (90%) of lines. Li
 | Group | Clause |
 | --- | --- |
 | A solo test | `binary_id(=<binary>) & test(=<name>)` |
-| A module | `binary_id(=<binary>) & test(/^<module path>::[^:]+$/)` |
-| A word key with its full number of words | `binary_id(=<binary>) & test(/^<key>(_[^:]*)?$/)` |
+| A module | `binary_id(=<binary>) & test(/^<module path>::[^:]+$/)`, and `& not (test(=<solo>) \| …)` for its solo tests |
+| A word key with its full number of words | `binary_id(=<binary>) & test(/^<key>(_[^:]*)?$/)`, and `& not (test(=<solo>) \| …)` for its solo tests |
 | A whole short name | `binary_id(=<binary>) & test(/^<key>$/)` |
 
 - A module clause matches the module's direct tests only, since submodules are their own groups. The key clauses cannot match a name with `::`.
-- The default filter is `not (<clause> | <clause> | …)`. A solo test taken out of a module's group keeps its own clause, whether or not the module is excluded.
-- `select` checks every clause against every Linux test name, and fails unless each clause matches exactly its group's tests.
+- The default filter is `not (<clause> | <clause> | …)`. A solo test is its own group: its module's or key's clause leaves it out, and it is excluded only by its own clause.
+- `select` checks every group's clause, excluded or not, against every Linux test name, and fails unless each matches exactly its group's tests.
 
 ## Part E: The Set In nextest And Build (K-4, K-6)
 
@@ -257,7 +262,7 @@ not (
 '''
 ```
 
-- The block shows the shape; plan Task 8 commits the one `check` writes.
+- The block shows the shape; plan Task 8 commits the `default-filter-<list>.toml` that `check` writes for the chosen list.
 - The filterset is a TOML literal string (`'''`), so no backslash is read as an escape.
 - A filterset holds no comments, so the groups and their seconds are the TOML comment above it, in the same order.
 - Linux matches no `platform` here and runs everything.
@@ -323,7 +328,7 @@ nextest's own summary line says how many tests the default filter skipped.
 - **Development, coverage:**
   - the measurement: `devenv shell -- python3 scripts/coverage/measure.py run --out target/coverage/<name>`, then `report`;
   - what it measures (Part B);
-  - that it is a whole-suite run with a second full build: the factory stopped, the run detached, nothing else building;
+  - that it is a whole-suite run with a second full build: the factory stopped, the run in its own systemd user unit (Part B), nothing else building;
   - the plain `cargo llvm-cov nextest … -E … --html` for one area, which also builds everything instrumented.
 
   It is not part of review-ready.
@@ -346,10 +351,12 @@ nextest's own summary line says how many tests the default filter skipped.
     - that `.config/test-times.json`'s `ssh_targets` are exactly `Cargo.toml`'s `harness = false` targets (read with `tomllib`).
   - `test_coverage.py` covers:
     - `group_key` over a table of names: module paths, SSH case names of three words and fewer, other short names, solo tests;
-    - the product-code rule over a table of paths, `#[cfg(test)] mod` declarations and function names, and the platform-file scan;
+    - `runner.sh`, run with a stand-in command in both phases: the `LLVM_PROFILE_FILE` it sets, the group directory, its `binary` file, and a solo test's own directory;
+    - the product-code rule over a table of paths, `cfg`-requiring-`test` `mod` declarations (with visibility and `#[path]`) and function names, and the platform-file scan (product-code gates, a platform `mod` declaration, a gate in test code only);
+    - the cause table's schema, on a fixture (the unit tests never read `target/coverage/inputs/`);
     - the selection on synthetic groups: each protection, platform lines, the aim and the floor, causes, cause tests absent from a platform, ties;
     - the check's two restorations;
-    - the filterset clauses, matched against a table of names, every group's clause matching exactly its own tests.
+    - the filterset clauses, matched against a table of names, every group's clause matching exactly its own tests, a module holding a solo test among them.
 - **nextest:** AGENTS.md's `.config/nextest.toml` row, and Part E's counts.
 - **Tooling against the real suite:** the trial at Part C's checkpoint, then the measurement run.
 - **Workflows,** each dispatched with the owner's approval: Build with the set (K-10); one filtered Windows run of an excluded test; and a Regression dispatch for the summary and the warning.
@@ -377,13 +384,14 @@ The Wave 08 document at the close (the Cycle document's Notes). Cycle 04's docum
 - R-10. **One list for both platforms**, an exclusion list as a per-platform default filter. Cost if wrong: macOS skips what Windows' cost chose, and a new test runs everywhere until its group is listed.
 - R-11. **`slowest-tests.py` stays**, and `test-times.py` is a new script beside it. Cost if wrong: two scripts read the same file.
 - R-12. **The speed is a hashed sample's median.** Cost if wrong: as tests change the sample thins; under 50 the report says so and asks for a new baseline.
-- R-13. **The baseline is the reference run's Linux x86_64 JUnit file**, with budget 1.25 and slowest speed 1.80. Cost if wrong: an unchanged suite reads about 1.0 normalized on any runner. Raw, a fast night reads about 1.0 of the baseline and a 1.13-class night about 1.13; without creep, only a runner more than 2.25 times slower than the reference trips the raw ceiling.
+- R-13. **The baseline is the reference run's Linux x86_64 JUnit file**, with budget 1.25 and slowest speed 1.80. An unchanged suite reads about 1.0 normalized on any runner; raw, a fast night reads about 1.0 of the baseline and a 1.13-class night about 1.13. Cost if wrong: a runner slower than 2.25 times the reference trips the raw ceiling without creep, and a slowdown that hits every test alike shows only past that ceiling (L-4).
 - R-14. **The step never fails the job.** Cost if wrong: a broken script shows only as a failed step that the job continued past.
 - R-15. **Tests that fail or are stopped under coverage are recorded, not fixed**, and their groups are protected. Cost if wrong: their coverage is under-measured, but protection keeps them on Windows and macOS.
 - R-16. **Measurement output stays out of Git** (`target/coverage/`). The tooling, the cause table and the list are committed, and the numbers go in the ledger. Cost if wrong: repeating the measurement means running it again.
 - R-17. **The cause table is committed data**, `scripts/coverage/cycle-04-causes.json`. A failure not assigned to a named cause is its own cause, and a cause counts only tests that run on its platform today. Cost if wrong: a wrong assignment could leave a cause unrepresented; unassigned failures protect more, not less.
 - R-18. **`whole` is a boolean input,** and `filter` or `whole` adds `--ignore-default-filter`. Cost if wrong: none on Linux, where no default filter applies.
 - R-19. **The aim and the floor bind regions through the check** (decision 3), and lines through the selection. Cost if wrong: a list chosen at 95% of lines may keep fewer regions; the check restores to the floor and reports the aim.
+- R-20. **A platform file is one whose product code is gated** (Conventions), not one whose tests alone are (F-17); an owner question (Cycle document, Open Questions). Cost if wrong: counting gates in test code too would make `discovery.rs` and `bridges/folder.rs` platform files (`terminal/unix.rs` is one either way, by its declaration), and would probably keep the entry-limit solo tests whose code only they cover (3,328 seconds of Windows and macOS time).
 
 ## Unverified
 
@@ -407,7 +415,7 @@ The source review settled the other three (F-5): U-1 (overrides through `inherit
 
 ## Risks
 
-- **The measurement may not fit** the machine's disk, memory or time. The design checkpoint measures before the run (Part C), and the run is detached from the session.
+- **The measurement may not fit** the machine's disk, memory or time. The design checkpoint measures before the run (Part C), and the run and its report each run in their own systemd user unit with a memory limit, outside the terminal's cgroup (F-16).
 - **Instrumented tests run slower**, and load-bound tests fail more under it. Retries apply (the regression profile), and failures are recorded and protected (R-15).
 - **The cut may save little** if modules do not repeat each other, or if the protections hold many costly groups. The owner sees the numbers before accepting (K-5).
 - **New tests in excluded groups** stop running on Windows and macOS (L-3).
