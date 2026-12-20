@@ -31,7 +31,10 @@ together, of each binary's small groups (one kept group per binary), exports
 each against the group's test binary and the instrumented manyhands-cli, and
 counts covered and instrumented product lines, regions and functions (product
 code: product.py). Regions are keyed by file and span and functions by file
-and name, so one instantiated in several binaries counts once. It writes
+and the start of their first region (as llvm-cov groups the instantiations of a
+generic function), so one instantiated in several binaries counts once. Each
+binary's tally is exported against its group's test binary and the
+instrumented manyhands-cli, so it includes the CLI's lines. It writes
 DIR/summary.json, DIR/groups.json, DIR/summary.md and DIR/timings.json, and
 works under DIR/merged and DIR/export, which it reuses on a rerun unless
 `--fresh` is given. At most --jobs LLVM tools run at once (default 2). It
@@ -87,6 +90,7 @@ stop). DIR/timings.json lists each LLVM run: {"name", "kind", "seconds",
 import argparse
 import concurrent.futures
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -113,8 +117,6 @@ DEFAULT_JOBS = 2
 VERSION = 1
 CLI_BINARY = "manyhands-cli"
 TIMED_OUT = re.compile(r"time[ds]?[ _-]?out", re.IGNORECASE)
-LEGACY_TAIL = re.compile(r"17h[0-9a-f]{16}E$")
-V0_CRATE = re.compile(r"Cs[0-9a-zA-Z]+_")
 TALLY_KINDS = ("lines", "regions", "functions")
 
 
@@ -169,12 +171,6 @@ def relative_path(path, root):
     return None
 
 
-def function_identity(name):
-    """A function's name without the parts that differ between binaries: the
-    legacy hash and v0's crate disambiguators."""
-    return V0_CRATE.sub("C", LEGACY_TAIL.sub("E", name))
-
-
 def ignore_regexes(root):
     """`-ignore-filename-regex` values (POSIX extended) for test files."""
     escaped = re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", str(root).rstrip("/"))
@@ -190,7 +186,7 @@ def parse_export(export, root, is_product=None):
     -format=text` document, for product files only.
 
     `{"lines": {}, "regions": {file: [[ls, cs, le, ce, covered]]},
-    "functions": [[identity, file, first line, covered]],
+    "functions": [[file, first line, first column, covered]],
     "test_lines": {file: [[first, last]]}}`. Only code regions count. The
     lines of a test function's regions are test code, and its regions and the
     function are dropped.
@@ -210,7 +206,7 @@ def parse_export(export, root, is_product=None):
         filenames = entry["filenames"]
         files = [product_file(path) for path in filenames]
         is_test = product.is_test_function(name)
-        first_line = None
+        first_region = None
         for region in entry["regions"]:
             start_line, start_column, end_line, end_column, count, file_id, _, kind = region
             if kind != 0 or file_id >= len(files):
@@ -224,11 +220,13 @@ def parse_export(export, root, is_product=None):
             regions.setdefault(file, []).append(
                 [start_line, start_column, end_line, end_column, 1 if count > 0 else 0]
             )
-            if file_id == 0 and first_line is None:
-                first_line = start_line
-        if not is_test and files and files[0] is not None and first_line is not None:
+            if file_id == 0 and first_region is None:
+                first_region = (start_line, start_column)
+        if not is_test and files and files[0] is not None and first_region is not None:
+            # A function is its file and its first region's start, as llvm-cov
+            # groups the instantiations of a generic function.
             functions.append(
-                [function_identity(name), files[0], first_line, 1 if entry.get("count", 0) > 0 else 0]
+                [files[0], first_region[0], first_region[1], 1 if entry.get("count", 0) > 0 else 0]
             )
     return {
         "lines": {},
@@ -288,10 +286,10 @@ def _tally_sets(raw, tests):
             instrumented["regions"].add(key)
             if hit:
                 covered["regions"].add(key)
-    for identity, file, line, hit in raw["functions"]:
+    for file, line, column, hit in raw["functions"]:
         if line in tests.get(file, set()):
             continue
-        key = (file, identity)
+        key = (file, line, column)
         instrumented["functions"].add(key)
         if hit:
             covered["functions"].add(key)
@@ -551,6 +549,72 @@ def _git_head():
     return done.stdout.strip() if done.returncode == 0 else None
 
 
+def _git(repository, *arguments):
+    done = subprocess.run(
+        ["git", "-C", str(repository), *arguments], capture_output=True, text=True
+    )
+    return done.returncode, done.stdout
+
+
+def source_changes(repository):
+    """The `src/` files with uncommitted changes (untracked included)."""
+    status, output = _git(repository, "status", "--porcelain", "--untracked-files=all", "--", "src")
+    if status != 0:
+        raise InputError(f"{repository}: git status failed")
+    return [line[3:] for line in output.splitlines()]
+
+
+def solo_checksum(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def check_solo(path):
+    """The solo list before a run: a bad line would make every group.py call
+    fail and file every test's profile under `unfiled/`."""
+    if not Path(path).is_file():
+        raise InputError(f"{path}: no solo list; see the plan's Task 0")
+    return _load_solo(path)
+
+
+def check_run(out, requested_inputs, repository=None):
+    """What `report` may rely on: `out`'s run.json says which commit and
+    inputs the run used. Refuses when `src/` is dirty or differs from the
+    run's commit, when `--inputs` names other inputs, or when solo.txt
+    changed. Returns the inputs to use. There is no override: a run is made by
+    `run`, so a report of other sources or inputs is a different measurement."""
+    repository = REPOSITORY if repository is None else repository
+    run_file = Path(out) / "run.json"
+    if not run_file.is_file():
+        raise InputError(f"{run_file}: no run.json; `run` writes it")
+    try:
+        run = json.loads(run_file.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise InputError(f"{run_file}: {error}") from None
+    inputs = Path(run.get("inputs") or "")
+    if not run.get("inputs") or not run.get("commit"):
+        raise InputError(f"{run_file}: it names no commit or inputs")
+    if requested_inputs is not None and Path(requested_inputs).resolve() != inputs.resolve():
+        raise InputError(f"the run used the inputs {inputs}, not {requested_inputs}")
+    solo = inputs / "solo.txt"
+    if not solo.is_file() or solo_checksum(solo) != run.get("solo_sha256"):
+        raise InputError(f"{solo} is not the solo list that the run used")
+    if _git(repository, "cat-file", "-e", f"{run['commit']}^{{commit}}")[0] != 0:
+        raise InputError(f"the run's commit {run['commit']} is not in {repository}")
+    dirty = source_changes(repository)
+    if dirty:
+        raise InputError(f"src/ has uncommitted changes ({', '.join(dirty[:3])}); the run measured {run['commit']}")
+    status, output = _git(repository, "diff", "--name-only", run["commit"], "HEAD", "--", "src")
+    if status != 0:
+        raise InputError(f"git diff against {run['commit']} failed")
+    if output.split():
+        changed = output.split()
+        raise InputError(
+            f"src/ differs from the run's commit {run['commit']} ({', '.join(changed[:3])}"
+            f"{', ...' if len(changed) > 3 else ''}); check that commit out, or run again"
+        )
+    return inputs
+
+
 def command_run(args):
     inputs = Path(args.inputs)
     done = subprocess.run(["rustc", "-vV"], capture_output=True, text=True)
@@ -560,8 +624,14 @@ def command_run(args):
         Path(args.out), inputs, args.filterset, parse_host_triple(done.stdout), Path.cwd(), os.environ
     )
     out = plan["out"]
-    if not (plan["inputs"] / "solo.txt").is_file():
-        raise InputError(f"{plan['inputs'] / 'solo.txt'}: no solo list; see the plan's Task 0")
+    solo_file = plan["inputs"] / "solo.txt"
+    check_solo(solo_file)
+    dirty = source_changes(REPOSITORY)
+    if dirty:
+        raise InputError(
+            f"src/ has uncommitted changes ({', '.join(dirty[:3])}): commit them first, so that "
+            "the run's commit says what it measured"
+        )
     groups = out / "groups"
     if groups.exists() and any(groups.iterdir()):
         raise InputError(f"{out} already holds a run; use a new --out")
@@ -569,28 +639,26 @@ def command_run(args):
     junit = REPOSITORY / "target" / "nextest" / "regression" / "junit.xml"
     junit.unlink(missing_ok=True)
     start, started = time.time(), _now()
+    record = {
+        "version": VERSION,
+        "commit": _git_head(),
+        "inputs": str(plan["inputs"]),
+        "solo_sha256": solo_checksum(solo_file),
+        "filterset": args.filterset,
+        "argv": plan["argv"],
+        "start": started,
+        "end": None,
+        "exit_status": None,
+        "junit": False,
+    }
+    # Written first: a run that is killed still says what it measured.
+    (out / "run.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     status = subprocess.run(plan["argv"], cwd=REPOSITORY, env=plan["env"]).returncode
     copied = junit.is_file() and junit.stat().st_mtime >= start
     if copied:
         shutil.copyfile(junit, out / "junit.xml")
-    (out / "run.json").write_text(
-        json.dumps(
-            {
-                "version": VERSION,
-                "commit": _git_head(),
-                "inputs": str(plan["inputs"]),
-                "filterset": args.filterset,
-                "argv": plan["argv"],
-                "start": started,
-                "end": _now(),
-                "exit_status": status,
-                "junit": copied,
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    record.update({"end": _now(), "exit_status": status, "junit": copied})
+    (out / "run.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return status
 
 
@@ -599,7 +667,9 @@ def command_run(args):
 
 
 def merge_argv(profdata, list_file, output):
-    return [profdata, "merge", "-sparse", "-failure-mode=all", f"-input-files={list_file}", "-o", str(output)]
+    # The default failure mode: an invalid input (a profile file cut short by
+    # a killed process) fails the merge, which is recorded; it is not skipped.
+    return [profdata, "merge", "-sparse", f"-input-files={list_file}", "-o", str(output)]
 
 
 def export_argv(cov, profdata, objects, form, ignore):
@@ -713,6 +783,13 @@ def build_report(out, inputs, jobs, fresh, tools):
     for key in sorted(set(found) - {entry["key"] for entry in everything}):
         warnings.append(f"the directory of group `{key}` holds no test of the run")
 
+    unfiled = sorted((out / "unfiled").glob("*.profraw"))
+    if unfiled:
+        warnings.append(
+            f"{len(unfiled)} profile files are in {out / 'unfiled'}: runner.sh could not name "
+            "their group (a bad solo list?), so their coverage is in no group"
+        )
+
     analysis = product.analyse(REPOSITORY)
     product_files = set(analysis.product_files)
     root = str(REPOSITORY)
@@ -738,27 +815,37 @@ def build_report(out, inputs, jobs, fresh, tools):
             executable = executable or directory["executable"]
         unit[entry["key"]] = {"profiles": profiles, "executable": executable}
 
-    def merge_group(key):
-        output = merged / f"{group.directory_name(key)}.profdata"
-        if output.is_file() and not fresh:
+    def merge_to(name, listing, output):
+        """Merges into `output` through a partial file, so a merge that fails
+        or is killed leaves no profile, and `--fresh` never keeps an old one."""
+        if fresh:
+            output.unlink(missing_ok=True)
+        elif output.is_file():
             return output
-        listing = Path(f"{output}.list")
-        listing.write_text("\n".join(str(p) for p in unit[key]["profiles"]) + "\n", encoding="utf-8")
-        tools.run(
-            f"merge-{group.directory_name(key)}", "merge",
-            merge_argv(tools.profdata, listing, output),
-        )
+        partial = Path(f"{output}.partial")
+        partial.unlink(missing_ok=True)
+        try:
+            tools.run(name, "merge", merge_argv(tools.profdata, listing, partial))
+        except BaseException:
+            partial.unlink(missing_ok=True)
+            raise
+        partial.replace(output)
         return output
 
+    def merge_group(key):
+        output = merged / f"{group.directory_name(key)}.profdata"
+        listing = Path(f"{output}.list")
+        listing.write_text("\n".join(str(p) for p in unit[key]["profiles"]) + "\n", encoding="utf-8")
+        return merge_to(f"merge-{group.directory_name(key)}", listing, output)
+
     with_profile = [key for key in unit if unit[key]["profiles"]]
-    group_profiles = {}
-    for key, _, error in _run_all(jobs, with_profile, merge_group):
+    group_profiles, merge_errors = {}, {}
+    for key, result, error in _run_all(jobs, with_profile, merge_group):
         if error:
+            merge_errors[key] = error
             errors.append({"what": f"merge {key}", "message": error})
-    for key in with_profile:
-        path = merged / f"{group.directory_name(key)}.profdata"
-        if path.is_file():
-            group_profiles[key] = path
+        else:
+            group_profiles[key] = result
 
     # One merged profile per binary, from its groups'.
     binaries = {}
@@ -774,24 +861,19 @@ def build_report(out, inputs, jobs, fresh, tools):
 
     def merge_binary(binary):
         output = merged / f"{group.directory_name(group.binary_key(binary))}.profdata"
-        if output.is_file() and not fresh:
-            return output
         listing = Path(f"{output}.list")
         listing.write_text(
             "\n".join(str(group_profiles[key]) for key in binaries[binary]) + "\n", encoding="utf-8"
         )
-        tools.run(
-            f"merge-{group.directory_name(group.binary_key(binary))}", "merge",
-            merge_argv(tools.profdata, listing, output),
-        )
-        return output
+        return merge_to(f"merge-{group.directory_name(group.binary_key(binary))}", listing, output)
 
-    binary_profiles = {}
-    for binary, _, error in _run_all(jobs, sorted(binaries), merge_binary):
+    binary_profiles, unmeasured = {}, {}
+    for binary, result, error in _run_all(jobs, sorted(binaries), merge_binary):
         if error:
+            unmeasured[binary] = error
             errors.append({"what": f"merge binary {binary}", "message": error})
         else:
-            binary_profiles[binary] = merged / f"{group.directory_name(group.binary_key(binary))}.profdata"
+            binary_profiles[binary] = result
 
     def objects_of(executable):
         objects = [executable] + [path for path in cli_objects if path != executable]
@@ -892,7 +974,11 @@ def build_report(out, inputs, jobs, fresh, tools):
             tests,
             product_files,
         )
-        if key in export_errors:
+        # A group whose merge or export failed has no lines to give: say so,
+        # so that a selection never reads it as a group that covers nothing.
+        if key in merge_errors:
+            item["error"] = f"merge failed: {merge_errors[key]}"
+        elif key in export_errors:
             item["error"] = export_errors[key]
         groups_out.append(item)
 
@@ -917,7 +1003,9 @@ def build_report(out, inputs, jobs, fresh, tools):
             "candidates": sum(1 for entry in everything if entry["candidate"]),
             "small_binaries": sum(1 for entry in pooled if entry["kind"] == "small"),
             "no_profile": groups_without_profile(everything, found),
+            "unfiled_profiles": len(unfiled),
         },
+        "unmeasured_binaries": unmeasured,
         "suite": totals["suite"],
         "binaries": totals["binaries"],
         "errors": errors,
@@ -972,9 +1060,25 @@ def render_summary(summary):
     ] or ["None."]
     lines += [
         "",
-        "Not measured: doctests and branch coverage (F-4). A single lost profile inside a "
-        "pooled group cannot be seen (R-7).",
+        "## Known classes of loss",
+        "",
+        "- Not measurable on stable Rust: doctests and branch coverage (F-4).",
+        "- A profile is written by an `atexit` handler, so a process ended by a signal, "
+        "`_exit` or `abort` writes none (F-6): its coverage is missing from its group.",
+        "- The factory's sandbox starts its command with a cleared environment, so an "
+        "instrumented child there does not see `LLVM_PROFILE_FILE` and writes its profile "
+        "elsewhere or none (F-6).",
+        "- A relative profile path would be lost in the temporary homes the tests start "
+        "children in (F-6); the runner's path is absolute, so this does not apply here.",
+        "- A single lost profile inside a pooled group cannot be seen (R-7).",
+        "- A binary's tally counts its test binary and the instrumented manyhands-cli, so "
+        "it includes the CLI's lines; the suite's counts do not count a line twice.",
     ]
+    if groups["unfiled_profiles"]:
+        lines += ["", f"{groups['unfiled_profiles']} profile files are in `unfiled/` (no group)."]
+    if summary["unmeasured_binaries"]:
+        lines += ["", "## Binaries left out of the counts (their merge failed)", ""]
+        lines += [f"- {binary}: {message}" for binary, message in sorted(summary["unmeasured_binaries"].items())]
     if summary["errors"]:
         lines += ["", "## Errors", ""] + [f"- {e['what']}: {e['message']}" for e in summary["errors"]]
     if summary["warnings"]:
@@ -986,8 +1090,9 @@ def command_report(args):
     out = Path(args.out).resolve()
     if not out.is_dir():
         raise InputError(f"{out}: not a directory; `run` first")
+    inputs = check_run(out, args.inputs)
     tools = llvm_tools(out)
-    summary, groups = build_report(out, Path(args.inputs).resolve(), args.jobs, args.fresh, tools)
+    summary, groups = build_report(out, inputs, args.jobs, args.fresh, tools)
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     (out / "groups.json").write_text(json.dumps(groups, separators=(",", ":")) + "\n", encoding="utf-8")
     (out / "summary.md").write_text(render_summary(summary), encoding="utf-8")
@@ -1011,7 +1116,10 @@ def _add_run_arguments(parser):
 
 def _add_report_arguments(parser):
     parser.add_argument("--out", required=True, help="the directory of the run")
-    parser.add_argument("--inputs", default=str(DEFAULT_INPUTS), help="the inputs (default: target/coverage/inputs)")
+    parser.add_argument(
+        "--inputs", default=None,
+        help="the inputs; the run's own (from run.json) when omitted, and refused if they differ",
+    )
     parser.add_argument(
         "--jobs", type=int, default=DEFAULT_JOBS,
         help="LLVM tools run at once (default %(default)s)",

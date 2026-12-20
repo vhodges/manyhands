@@ -17,6 +17,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 COVERAGE = REPOSITORY / "scripts" / "coverage"
@@ -788,18 +789,28 @@ class ExportTests(unittest.TestCase):
             },
         )
         self.assertEqual(raw["test_lines"], {"src/a.rs": [[30, 35]]})
-        functions = {(entry[1], entry[2]): entry[3] for entry in raw["functions"]}
-        self.assertEqual(functions, {("src/a.rs", 10): 1, ("src/b.rs", 5): 0})
+        functions = {tuple(entry[:3]): entry[3] for entry in raw["functions"]}
+        self.assertEqual(functions, {("src/a.rs", 10, 1): 1, ("src/b.rs", 5, 1): 0})
 
-    def test_a_function_is_the_same_in_two_binaries(self):
-        one = measure.function_identity("_ZN9manyhands1a3run17h0123456789abcdefE")
-        two = measure.function_identity("_ZN9manyhands1a3run17hfedcba9876543210E")
-        self.assertEqual(one, two)
-        self.assertNotEqual(one, measure.function_identity("_ZN9manyhands1a4stop17h0123456789abcdefE"))
-        self.assertEqual(
-            measure.function_identity("_RNvNtCs8aB_9manyhands1a3run"),
-            measure.function_identity("_RNvNtCsZZ9_9manyhands1a3run"),
+    def test_instantiations_of_a_generic_function_are_one_function(self):
+        # F-5: keyed by file and first region, as llvm-cov groups them; the
+        # names differ by their generic arguments and backreferences.
+        regions = [[4, 1, 4, 34, 1, 0, 0, 0]]
+        raw = measure.parse_export(
+            self.export(
+                [
+                    function("_RINvCs1_9manyhands7genericNtB2_3FooEB2_", ["/repo/src/a.rs"], regions),
+                    function("_RINvCs2_9manyhands7genericNtB4_3BarEB4_", ["/repo/src/a.rs"], regions, count=0),
+                ]
+            ),
+            self.ROOT,
         )
+        self.assertEqual(len(raw["functions"]), 2)
+        self.assertEqual({tuple(entry[:3]) for entry in raw["functions"]}, {("src/a.rs", 4, 1)})
+        totals = measure.assemble(
+            {"one": {**raw, "lines": {}}, "two": {**raw, "lines": {}, "functions": [raw["functions"][1]]}}, {}
+        )
+        self.assertEqual(totals["suite"]["functions"], {"covered": 1, "instrumented": 1})
 
     def test_paths_are_relative_to_the_root(self):
         self.assertEqual(measure.relative_path("/repo/src/a.rs", "/repo"), "src/a.rs")
@@ -831,14 +842,14 @@ class AssembleTests(unittest.TestCase):
             {"src/a.rs": {1, 2, 3, 4}, "src/b.rs": {1, 2}},
             {"src/a.rs": {1, 2}},
             {"src/a.rs": [[1, 1, 2, 2, 1], [3, 1, 4, 2, 0]]},
-            [("f", "src/a.rs", 1, 1), ("g", "src/a.rs", 3, 0)],
+            [("src/a.rs", 1, 1, 1), ("src/a.rs", 3, 1, 0)],
         )
         two = self.raw(
             {"src/a.rs": {1, 2, 3, 4}, "src/b.rs": {1, 2, 9}},
             {"src/a.rs": {3}, "src/b.rs": {9}},
             # The same region as in `one`, covered here: counts once.
             {"src/a.rs": [[3, 1, 4, 2, 1]], "src/b.rs": [[9, 1, 9, 5, 1]]},
-            [("g", "src/a.rs", 3, 1), ("h", "src/b.rs", 9, 1)],
+            [("src/a.rs", 3, 1, 1), ("src/b.rs", 9, 1, 1)],
         )
         totals = measure.assemble({"one": one, "two": two}, {})
         self.assertEqual(
@@ -863,7 +874,7 @@ class AssembleTests(unittest.TestCase):
             {"src/a.rs": {1, 2, 3, 20, 21, 30}},
             {"src/a.rs": {1, 20, 30}},
             {"src/a.rs": [[1, 1, 2, 2, 1], [20, 1, 21, 2, 1], [30, 1, 30, 4, 1]]},
-            [("f", "src/a.rs", 1, 1), ("t", "src/a.rs", 20, 1)],
+            [("src/a.rs", 1, 1, 1), ("src/a.rs", 20, 1, 1)],
             test_lines={"src/a.rs": [[20, 21]]},
         )
         totals = measure.assemble({"one": one}, {"src/a.rs": [(30, 31)]})
@@ -1081,12 +1092,27 @@ class SummaryTests(unittest.TestCase):
                     "candidates": 1,
                     "small_binaries": 1,
                     "no_profile": [{"key": "m a", "binary": "m", "tests": 2, "directory": False}],
+                    "unfiled_profiles": 3,
                 },
+                "unmeasured_binaries": {"manyhands::cli": "merge failed"},
                 "errors": [],
                 "warnings": [],
             }
         )
         for part in ["50.0%", "manyhands a::b", "Stopped tests (0)", "m a (2 tests, no directory)"]:
+            self.assertIn(part, text)
+        # F-3: the classes of loss that the design knows (F-4 and F-6, R-7),
+        # F-4 (round 1): unfiled profiles, and a binary left out.
+        for part in [
+            "doctests and branch coverage",
+            "`_exit` or `abort`",
+            "cleared environment",
+            "relative profile path",
+            "R-7",
+            "includes the CLI's lines",
+            "3 profile files are in `unfiled/`",
+            "manyhands::cli: merge failed",
+        ]:
             self.assertIn(part, text)
 
     def test_percent(self):
@@ -1177,7 +1203,7 @@ class ArgumentTests(unittest.TestCase):
         merge = measure.merge_argv("/llvm/profdata", "/list.txt", "/out.profdata")
         self.assertEqual(
             merge,
-            ["/llvm/profdata", "merge", "-sparse", "-failure-mode=all",
+            ["/llvm/profdata", "merge", "-sparse",
              "-input-files=/list.txt", "-o", "/out.profdata"],
         )
         export = measure.export_argv(
@@ -1192,6 +1218,256 @@ class ArgumentTests(unittest.TestCase):
         text = measure.export_argv("/llvm/cov", "/p.profdata", ["/bin/one"], "text", [])
         self.assertIn("-format=text", text)
         self.assertNotIn("-skip-functions", text)
+
+
+class StubTools(TempDirTestCase):
+    """build_report with stand-ins for llvm-profdata and llvm-cov (F-1): the
+    profdata stand-in fails when a listed input is named `bad...`."""
+
+    def setUp(self):
+        super().setUp()
+        self.repository = self.dir / "repo"
+        tree(self.repository, {"src/lib.rs": "pub fn a() {}\n"})
+        self.out = self.dir / "out"
+        self.inputs = self.dir / "inputs"
+        self.executable = self.write("bin/m", "")
+        for artifact, cases in {
+            "junit-x86_64-pc-windows-msvc-1of1": [
+                ("m", "good::one", 40.0),
+                ("m", "bad::one", 40.0),
+                ("m", "ugly::one", 40.0),
+            ]
+        }.items():
+            self.write(f"inputs/reference/{artifact}/junit.xml", junit(cases))
+        self.write("inputs/solo.txt", "")
+        self.write(
+            "out/junit.xml",
+            junit([("m", "good::one", 1), ("m", "bad::one", 1), ("m", "ugly::one", 1)]),
+        )
+        for name in ("good", "bad", "ugly"):
+            key = f"m {name}"
+            directory = self.out / "groups" / group.directory_name(key)
+            directory.mkdir(parents=True)
+            (directory / "key").write_text(key + "\n")
+            (directory / "binary").write_text(f"{self.executable}\n")
+            (directory / f"{name}.profraw").write_text("x")
+        self.profdata = self.stub(
+            "profdata",
+            """
+import sys
+arguments = sys.argv[1:]
+listing = [a for a in arguments if a.startswith("-input-files=")][0].split("=", 1)[1]
+output = arguments[arguments.index("-o") + 1]
+names = open(listing).read().split()
+if any("bad" in name for name in names):
+    sys.stderr.write("error: bad profile\\n")
+    sys.exit(1)
+open(output, "w").write("profdata")
+""",
+        )
+        self.cov = self.stub(
+            "cov",
+            f"""
+import sys
+if "-format=text" in sys.argv:
+    print('{{"data": [{{"functions": []}}]}}')
+else:
+    print("SF:{self.repository}/src/lib.rs\\nDA:1,1\\nend_of_record")
+""",
+        )
+
+    def stub(self, name, body):
+        path = self.write(f"stubs/{name}", f"#!{sys.executable}\n{body}")
+        path.chmod(0o755)
+        return str(path)
+
+    def report(self, fresh=False):
+        tools = measure.Tools(self.cov, self.profdata, self.out / "logs")
+        with mock.patch.object(measure, "REPOSITORY", self.repository), mock.patch.dict(
+            os.environ, {"CARGO_TARGET_DIR": str(self.dir / "target")}
+        ):
+            return measure.build_report(self.out, self.inputs, 2, fresh, tools)
+
+    def entries(self, groups):
+        return {entry["key"]: entry for entry in groups["groups"]}
+
+    def test_a_failed_merge_is_recorded_on_the_group(self):
+        summary, groups = self.report()
+        entries = self.entries(groups)
+        self.assertEqual(entries["m good"]["lines"], {"src/lib.rs": [[1, 1]]})
+        self.assertNotIn("error", entries["m good"])
+        for key in ("m bad",):
+            self.assertIn("merge failed", entries[key]["error"])
+            self.assertEqual(entries[key]["lines"], {})
+        self.assertTrue(any(error["what"] == "merge m bad" for error in summary["errors"]))
+        # The other groups, and the binary without the failed one, are counted.
+        self.assertEqual(summary["suite"]["lines"], {"covered": 1, "instrumented": 1})
+        # No partial or half-made profile is left to be reused.
+        merged = sorted(path.name for path in (self.out / "merged").iterdir())
+        self.assertFalse([name for name in merged if name.endswith(".partial")])
+        self.assertFalse([name for name in merged if group.directory_name("m bad") in name and name.endswith(".profdata")])
+
+    def test_fresh_does_not_keep_an_old_profile_of_a_failed_merge(self):
+        stale = self.out / "merged" / f"{group.directory_name('m bad')}.profdata"
+        stale.parent.mkdir(parents=True)
+        stale.write_text("stale")
+        summary, groups = self.report(fresh=True)
+        self.assertFalse(stale.exists())
+        self.assertIn("merge failed", self.entries(groups)["m bad"]["error"])
+        self.assertEqual(self.entries(groups)["m bad"]["lines"], {})
+
+    def test_a_failed_binary_merge_is_listed_as_unmeasured(self):
+        # Every group of the binary merges, but the binary's merge fails.
+        (self.out / "groups" / group.directory_name("m bad") / "bad.profraw").rename(
+            self.out / "groups" / group.directory_name("m bad") / "fine.profraw"
+        )
+        self.profdata = self.stub(
+            "profdata2",
+            """
+import sys
+arguments = sys.argv[1:]
+output = arguments[arguments.index("-o") + 1]
+names = open([a for a in arguments if a.startswith("-input-files=")][0].split("=", 1)[1]).read().split()
+if any(name.endswith(".profdata") for name in names):
+    sys.exit(1)
+open(output, "w").write("p")
+""",
+        )
+        summary, _ = self.report()
+        self.assertIn("m", summary["unmeasured_binaries"])
+        self.assertEqual(summary["suite"]["lines"], {"covered": 0, "instrumented": 0})
+
+    def test_unfiled_profiles_are_a_warning(self):
+        summary, _ = self.report()
+        self.assertEqual(summary["groups"]["unfiled_profiles"], 0)
+        (self.out / "unfiled").mkdir()
+        (self.out / "unfiled" / "1.profraw").write_text("x")
+        summary, _ = self.report()
+        self.assertEqual(summary["groups"]["unfiled_profiles"], 1)
+        self.assertTrue(any("unfiled" in warning for warning in summary["warnings"]))
+
+
+def git(repository, *arguments):
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+         "-c", "commit.gpgsign=false", "-C", str(repository), *arguments],
+        check=True, capture_output=True,
+    )
+
+
+def head(repository):
+    return subprocess.run(
+        ["git", "-C", str(repository), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+class CheckRunTests(TempDirTestCase):
+    """report refuses sources and inputs other than the run's (F-2)."""
+
+    def setUp(self):
+        super().setUp()
+        self.repository = self.dir / "repo"
+        tree(self.repository, {"src/a.rs": "fn a() {}\n", "docs/x.md": "x\n"})
+        git(self.repository, "init", "-q")
+        git(self.repository, "add", "-A")
+        git(self.repository, "commit", "-q", "-m", "one")
+        self.out = self.dir / "out"
+        self.inputs = self.dir / "inputs"
+        self.write("inputs/solo.txt", "m a::b::c\n")
+        self.write_run()
+
+    def write_run(self, **changes):
+        record = {
+            "commit": head(self.repository),
+            "inputs": str(self.inputs),
+            "solo_sha256": measure.solo_checksum(self.inputs / "solo.txt"),
+        }
+        record.update(changes)
+        self.write("out/run.json", json.dumps(record))
+
+    def check(self, requested=None):
+        return measure.check_run(self.out, requested, self.repository)
+
+    def refused(self, requested=None):
+        with self.assertRaises(measure.InputError) as caught:
+            self.check(requested)
+        return str(caught.exception)
+
+    def test_the_same_sources_and_inputs_pass_and_give_the_run_inputs(self):
+        self.assertEqual(self.check(), self.inputs)
+        self.assertEqual(self.check(self.inputs), self.inputs)
+
+    def test_changes_outside_src_do_not_matter(self):
+        (self.repository / "docs" / "x.md").write_text("changed\n")
+        git(self.repository, "commit", "-q", "-am", "docs")
+        (self.repository / "docs" / "y.md").write_text("untracked\n")
+        self.assertEqual(self.check(), self.inputs)
+
+    def test_a_dirty_src_is_refused(self):
+        (self.repository / "src" / "a.rs").write_text("fn a() { 1; }\n")
+        self.assertIn("uncommitted", self.refused())
+
+    def test_an_untracked_file_in_src_is_refused(self):
+        (self.repository / "src" / "new.rs").write_text("")
+        self.assertIn("uncommitted", self.refused())
+
+    def test_a_commit_that_changes_src_is_refused(self):
+        (self.repository / "src" / "a.rs").write_text("fn a() { 1; }\n")
+        git(self.repository, "commit", "-q", "-am", "two")
+        self.assertIn("differs from the run's commit", self.refused())
+
+    def test_other_inputs_are_refused(self):
+        self.assertIn("not", self.refused(self.dir / "elsewhere"))
+
+    def test_a_changed_solo_list_is_refused(self):
+        (self.inputs / "solo.txt").write_text("m other::name\n")
+        self.assertIn("solo list", self.refused())
+
+    def test_no_run_json_or_an_unknown_commit_is_refused(self):
+        self.write_run(commit="0" * 40)
+        self.assertIn("not in", self.refused())
+        (self.out / "run.json").unlink()
+        self.assertIn("run.json", self.refused())
+
+
+class SoloCheckTests(TempDirTestCase):
+    """run validates solo.txt before cargo starts (F-4)."""
+
+    def test_check_solo(self):
+        good = self.write("good.txt", "m a::b\n")
+        self.assertEqual(measure.check_solo(good), {("m", "a::b")})
+        with self.assertRaises(measure.InputError):
+            measure.check_solo(self.write("bad.txt", "one-word\n"))
+        with self.assertRaises(measure.InputError):
+            measure.check_solo(self.dir / "missing.txt")
+
+    def test_run_stops_before_cargo_on_a_bad_solo_list_or_a_dirty_src(self):
+        inputs = self.dir / "inputs"
+        self.write("inputs/solo.txt", "one-word\n")
+        calls = []
+
+        def fake_run(argv, **keywords):
+            calls.append(argv[0])
+            if argv[0] == "rustc":
+                return subprocess.CompletedProcess(argv, 0, "host: x86_64-unknown-linux-gnu\n", "")
+            raise AssertionError(f"{argv[0]} must not run")
+
+        args = measure.build_parser().parse_args(
+            ["run", "--out", str(self.dir / "out"), "--inputs", str(inputs)]
+        )
+        with mock.patch.object(measure.subprocess, "run", fake_run):
+            with self.assertRaises(measure.InputError):
+                measure.command_run(args)
+        self.assertEqual(calls, ["rustc"])
+        # A good list, but uncommitted changes in src/.
+        self.write("inputs/solo.txt", "m a::b\n")
+        with mock.patch.object(measure.subprocess, "run", fake_run), mock.patch.object(
+            measure, "source_changes", lambda repository: ["src/a.rs"]
+        ):
+            with self.assertRaises(measure.InputError) as caught:
+                measure.command_run(args)
+        self.assertIn("uncommitted", str(caught.exception))
+        self.assertEqual(calls, ["rustc", "rustc"])
 
 
 if __name__ == "__main__":
