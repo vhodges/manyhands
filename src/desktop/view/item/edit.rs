@@ -69,7 +69,7 @@ mod save_view;
 mod saved;
 
 pub(crate) use self::leave::{CloseThisTab, Leaving};
-#[cfg(all(test, feature = "desktop-test-support"))]
+#[cfg(all(test, feature = "desktop-test-support", unix))]
 pub(super) use self::recovery_off::{CONTINUE, message as recovery_off_message};
 use self::restored::{Continuing, Then};
 pub(crate) use self::save_first::SaveFirst;
@@ -340,6 +340,34 @@ impl ItemPane {
     #[cfg(all(test, feature = "desktop-test-support"))]
     pub(crate) fn edit_phase(&self) -> Phase {
         self.edit.phase
+    }
+
+    /// The tab's save state, in words, for a failing assertion's message: the
+    /// answer the tab holds (its code and effects, or none), the save run
+    /// (its request, if sent), the phase and whether an edit session lives.
+    /// It holds no text of the item.
+    #[cfg(all(test, feature = "desktop-test-support"))]
+    pub(crate) fn save_diagnostic(&self) -> String {
+        let answer = self.edit.save.answer.as_ref().map(|answer| {
+            format!(
+                "request {:?}, code {:?}, effects {:?}, state {:?}",
+                answer.request,
+                answer.code,
+                answer.effects,
+                crate::desktop::model::edit::save_state::save_state(
+                    answer.code,
+                    &answer.effects,
+                    self.edit.save.remote
+                )
+            )
+        });
+        let run = self.edit.save.run.as_ref().map(|run| run.request);
+        format!(
+            "answer held: {answer:?}; save run: {run:?}; phase: {:?}; edit session live: {}; editing shown: {}",
+            self.edit.phase,
+            self.has_session(),
+            self.editing()
+        )
     }
 
     /// The review's body editor, once the body has a result.

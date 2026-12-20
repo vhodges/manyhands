@@ -87,10 +87,19 @@ pub(crate) const CASES: &[ssh_harness::Case] = &[
         "c4_conflict_read_writes_nothing",
         c4_conflict_read_writes_nothing,
     ),
+    // Left out on Windows (R-6: the harness has no ignored cases): Windows
+    // cannot name a file with a control byte, so no conflict holds one there,
+    // and a case that returned early would save no privacy probes.
+    #[cfg(not(windows))]
     (
         "c4_conflict_read_hostile_path",
         c4_conflict_read_hostile_path,
     ),
+    // Left out off Linux (R-6: the harness has no ignored cases): only Linux
+    // names a file with every one of the bytes it reads back. macOS refuses
+    // the byte that is no UTF-8, and Windows the control byte and the
+    // backslash, so the case would save no privacy probes there.
+    #[cfg(target_os = "linux")]
     (
         "c4_conflict_read_display_path",
         c4_conflict_read_display_path,
@@ -112,10 +121,13 @@ const REGULAR: u32 = 0o100644;
 const EXECUTABLE: u32 = 0o100755;
 /// A path holding a terminal escape sequence and a newline (Review Focus
 /// 2).
+#[cfg(not(windows))]
 const HOSTILE_PATH: &[u8] = b"hostile-\x1b[31mred\nline.txt";
 /// R-11's four kinds of byte: a control byte, a backslash, a non-ASCII
 /// UTF-8 character and a byte that is no UTF-8.
+#[cfg(target_os = "linux")]
 const DISPLAY_PATH: &[u8] = b"display-\x01-\\-\xc3\xa9-\xff.txt";
+#[cfg(target_os = "linux")]
 const DISPLAYED: &str = "display-\\x01-\\\\-\\xc3\\xa9-\\xff.txt";
 
 /// One file of a commit.
@@ -134,6 +146,7 @@ fn file<'a>(path: &'a str, bytes: &'a [u8]) -> File<'a> {
 }
 
 /// A regular file at a path given as its raw bytes.
+#[cfg(not(windows))]
 fn raw_file(path: &'static [u8], bytes: &'static [u8]) -> File<'static> {
     File {
         path,
@@ -490,6 +503,7 @@ fn install_repair(repo: &git2::Repository, repaired: git2::Oid, cleanup: bool) {
 }
 
 /// Whether `text` holds a byte that is a control character.
+#[cfg(not(windows))]
 fn raw_control(text: &str) -> bool {
     text.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
 }
@@ -1322,11 +1336,8 @@ fn c4_conflict_read_writes_nothing() -> Result<(), FixtureError> {
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn c4_conflict_read_hostile_path() -> Result<(), FixtureError> {
-    // Windows cannot name such a file, so no conflict can hold one there.
-    if cfg!(windows) {
-        return Ok(());
-    }
     let w = world()?;
     diverge(
         &w,
@@ -1370,6 +1381,7 @@ fn c4_conflict_read_hostile_path() -> Result<(), FixtureError> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn c4_conflict_read_display_path() -> Result<(), FixtureError> {
     // R-11, byte for byte.
     assert_eq!(repository::conflict_display_path(DISPLAY_PATH), DISPLAYED);
@@ -1378,12 +1390,7 @@ fn c4_conflict_read_display_path() -> Result<(), FixtureError> {
         " printable~ASCII/kept.md"
     );
     assert_eq!(repository::conflict_display_path(b"\x7f\x1f"), "\\x7f\\x1f");
-    // The same in a read. Only Linux names a file with every one of these
-    // bytes: macOS refuses the byte that is no UTF-8, and Windows the
-    // control byte and the backslash.
-    if !cfg!(target_os = "linux") {
-        return Ok(());
-    }
+    // The same in a read.
     let w = world()?;
     diverge(
         &w,
