@@ -3,7 +3,7 @@ slug: vh-ve2se
 id: 01MA4SHT9GWH3SFFQEKRE8FF61
 title: 'On GitHub''s Linux runner a desktop confirm test fails under nextest: focus is asserted while the close is in flight'
 type: defect
-status: open
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
