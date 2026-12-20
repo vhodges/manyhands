@@ -6,7 +6,7 @@ manyhands_kind: document
 ---
 # Wave 08 Cycle 05 Implementation Plan: Coverage, A Smaller Platform Test Set And A Time Watch
 
-> **For agentic workers:** a Claude Code session implements this plan, not the factory: it runs a whole-suite measurement on this machine and dispatches Build and Regression runs with the owner's approval. The execution method is chosen at approval (Cycle document, Open Questions). Steps use checkbox (`- [ ]`) syntax.
+> **For agentic workers:** a Claude Code session implements this plan, not the factory: it runs a whole-suite measurement on this machine and dispatches Build and Regression runs with the owner's approval. Subagent-driven (decision 9): a controller session runs the measurement runs, the dispatches and the ledger; implementers on Sonnet 5.5 high take one task each, and each task is reviewed independently. Steps use checkbox (`- [ ]`) syntax.
 
 **Goal:** A coverage tool in Devenv and a recorded baseline; a smaller Windows and macOS test set, chosen from a per-module measurement under the owner's rule, used by Build by default on those platforms; a time watch on the nightly run; the nightly's timeout set from the slow runners.
 
@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 05 design](2026-12-20-wave-08-cycle-05-coverage-and-platform-set-design.md), under the [Cycle document](../Cycles/wave-08-cycle-05-coverage-and-platform-set.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
 
-Status: **draft**, revision 3, 2026-12-20. Revision 1 had two independent reviews and revision 2 a scoped re-review; revision 3's edits have not been reviewed.
+Status: **approved**, 2026-12-20 (decision 9): revision 3 (`6fce6771`), with the approval's edits in revision 4. Revision 1 had two independent reviews and revision 2 a scoped re-review; revisions 3 and 4 have not been independently reviewed. Implementation: authorized, 2026-12-20.
 
 ## Global Constraints
 
@@ -34,9 +34,9 @@ Status: **draft**, revision 3, 2026-12-20. Revision 1 had two independent review
 
 **Tests between steps.** The unit tests a step wrote or changed (`python3 -B -m unittest discover -s scripts/tests`, or one module by name), and the nextest `list` and `show-config` commands a configuration step names. No Rust tests run between steps: the Cycle changes none.
 
-**Instrumented builds.** Any `cargo llvm-cov nextest` (a full instrumented build of every target, whatever `-E` selects) runs only in Tasks 4 and 5, after the owner has stopped the factory and says so; in its own systemd user unit with a memory limit (design Part B: `systemd-run --user … -p MemoryHigh=40G -p MemoryMax=48G`), its status from `systemctl --user show` and its log from `journalctl --user`; nothing else builds meanwhile; the session waits without ending its turn. AGENTS.md's 15-minute stop and its ban on whole targets between steps do not apply to these runs (Cycle document, departure 1). Output under `target/coverage/` (design R-16).
+**Instrumented builds.** Any `cargo llvm-cov nextest` (a full instrumented build of every target, whatever `-E` selects) runs only in Tasks 4 and 5, with the factory not running (the owner, 2026-12-20, decision 9; checked before each run with `ps -u deckhand -o pid,args`, a read); in its own systemd user unit with a memory limit (design Part B: `systemd-run --user … -p MemoryHigh=40G -p MemoryMax=48G`), its status from `systemctl --user show` and its log from `journalctl --user`; nothing else builds meanwhile; the session waits without ending its turn. AGENTS.md's 15-minute stop and its ban on whole targets between steps do not apply to these runs (Cycle document, departure 1). Output under `target/coverage/` (design R-16).
 
-**Dispatching.** Each Build or Regression dispatch needs the owner's approval: ask with its inputs, platforms and expected time, then wait. A filter clause is checked first with `devenv shell -- cargo nextest list --profile regression --all-features --locked -E '<clause>'`, and its count, not zero, goes in the ledger.
+**Dispatching.** The owner approved this plan's three dispatches in advance (decision 9): Task 2's Regression run, and Task 9's Build runs on all platforms and on Windows with a filter. Any other dispatch, or a rerun, needs its own approval: ask with its inputs, platforms and expected time, then wait. A filter clause is checked first with `devenv shell -- cargo nextest list --profile regression --all-features --locked -E '<clause>'`, and its count, not zero, goes in the ledger.
 
 **Python.** Standard library only; runs with Devenv's Python 3.14 and the runner's 3.12; `python3 -B` in workflows.
 
@@ -59,7 +59,7 @@ Status: **draft**, revision 3, 2026-12-20. Revision 1 had two independent review
 | `scripts/coverage/cycle-04-causes.json` (new) | 6 |
 | `measure.py` (`select`, `check`), `scripts/tests/test_coverage.py`; `target/coverage/<date>/restored.json` (not committed) | 7 |
 | `.config/nextest.toml` (the default-filter override), `.github/workflows/build.yml` | 8 |
-| the ledger (the evidence); the Cycle document (decision 8, a managed-document save) | 9 |
+| the ledger (the evidence); the Cycle document (decision 10, a managed-document save) | 9 |
 | `AGENTS.md` | 10 |
 | the execution ledger | every task |
 
@@ -85,7 +85,7 @@ Status: **draft**, revision 3, 2026-12-20. Revision 1 had two independent review
 - [ ] `regression.yml`: the "Test times" step; the job timeout 240 and its comment (design Part G).
 - [ ] Check: the unit tests; `report` of the reference Linux file (speed 1.00, no warning) and of the six Windows files together (information only), outputs in the ledger.
 - [ ] Commit; publish; comment.
-- [ ] **The warning's check** (K-10; design Part F): a commit setting `budget` to 0.5; publish; ask the owner to approve `gh workflow run regression.yml --ref manyhands/ticket/01MA4X8HMBPVQQSWEZYA0XSBMM` (about two hours, more on a slow runner); once `gh run list` shows the run, with a `headSha` whose `.config/test-times.json` holds `budget` 0.5, a commit setting `budget` back to 1.25; publish. After the run: its summary page and warnings in the ledger. Tasks 3 and on go ahead meanwhile.
+- [ ] **The warning's check** (K-10; design Part F): a commit setting `budget` to 0.5; publish; dispatch `gh workflow run regression.yml --ref manyhands/ticket/01MA4X8HMBPVQQSWEZYA0XSBMM` (approved, decision 9; about two hours, more on a slow runner); once `gh run list` shows the run, with a `headSha` whose `.config/test-times.json` holds `budget` 0.5, a commit setting `budget` back to 1.25; publish. After the run: its summary page and warnings in the ledger. Tasks 3 and on go ahead meanwhile.
 
 ### Task 3: The Filing Tools (design Part C; K-3)
 
@@ -95,7 +95,7 @@ Status: **draft**, revision 3, 2026-12-20. Revision 1 had two independent review
 
 ### Task 4: The Trial And The Design Checkpoint (design Part C; K-3)
 
-- [ ] After the owner has stopped the factory and said so: `measure.py run --out target/coverage/trial -E '<four groups>'` (design Part C's four groups; each clause's count checked with `nextest list` first), in its own unit; then `report --inputs target/coverage/inputs`.
+- [ ] With the factory not running (checked): `measure.py run --out target/coverage/trial -E '<four groups>'` (design Part C's four groups; each clause's count checked with `nextest list` first), in its own unit; then `report --inputs target/coverage/inputs`.
 - [ ] Record (design Part C): the files and their sizes; one merge and one export per class with time and peak memory; the CLI's source lines covered in the `cli` group; how function names appear (U-6); U-4 and U-5; the projected disk, report time and memory per export.
 - [ ] **The checkpoint:** over a limit (150 GB, 8 hours at the memory-safe `--jobs`, 20 GB for one export), stop and take coarser groups to the owner (design R-5). Otherwise a fresh reviewer reads the trial's numbers and `report`'s output against design Part C. A fix to the tools goes back through Task 3's checks.
 - [ ] Commit the ledger; publish; comment.
@@ -128,9 +128,9 @@ Status: **draft**, revision 3, 2026-12-20. Revision 1 had two independent review
 
 ### Task 9: The Evidence (K-5, K-6, K-10)
 
-- [ ] Ask the owner to approve Build `suite=regression`, `platforms=all`. Record each job's time and result, and nextest's skipped count on Windows and macOS. A failure is handled as AGENTS.md says for flakes; a known flake passing on retry and vh-tpds8's macOS test are not failures of this Cycle. A Linux x86_64 job cut off by its 165-minute timeout is rerun once with the owner's approval; if it is cut off again, it is recorded and left to Cycle 06 (L-5).
-- [ ] Ask the owner to approve Build `suite=regression`, `platforms=x86_64-pc-windows-msvc`, with a `filter` naming one excluded test (its count checked with `nextest list` first); it must run (K-6).
-- [ ] The trade for the owner: coverage kept (lines and regions, against 90% and 95%), the platform files' regions, the cause table, the excluded groups with their seconds, the restorations, and Windows' and macOS's times with the set against the reference run's. The owner's acceptance becomes the Cycle document's decision 8 (a `document save` of the Cycle document, then `item sync`) and goes in the ledger. If the owner asks for changes instead: back to Task 7 with them, then Task 8 and this task's Build run again, each dispatch with approval.
+- [ ] Dispatch Build `suite=regression`, `platforms=all` (approved, decision 9). Record each job's time and result, and nextest's skipped count on Windows and macOS. A failure is handled as AGENTS.md says for flakes; a known flake passing on retry and vh-tpds8's macOS test are not failures of this Cycle. A Linux x86_64 job cut off by its 165-minute timeout is rerun once with the owner's approval; if it is cut off again, it is recorded and left to Cycle 06 (L-5).
+- [ ] Dispatch Build `suite=regression`, `platforms=x86_64-pc-windows-msvc` (approved, decision 9), with a `filter` naming one excluded test (its count checked with `nextest list` first); it must run (K-6).
+- [ ] The trade for the owner: coverage kept (lines and regions, against 90% and 95%), the platform files' regions, the cause table, the excluded groups with their seconds, the restorations, and Windows' and macOS's times with the set against the reference run's. The owner's acceptance becomes the Cycle document's decision 10 (a `document save` of the Cycle document, then `item sync`) and goes in the ledger. If the owner asks for changes instead: back to Task 7 with them, then Task 8 and this task's Build run again, each dispatch with its own approval.
 - [ ] Commit the ledger; publish; comment.
 
 ### Task 10: AGENTS.md (design Part H; K-9)
@@ -141,9 +141,9 @@ Status: **draft**, revision 3, 2026-12-20. Revision 1 had two independent review
 
 - [ ] Fetch and merge `origin/main`; `git merge-tree --write-tree HEAD origin/main` clean; the static gates; the local CI tier; AGENTS.md's `.config/nextest.toml` row; the scripts' unit tests; `.config/test-times.json`'s `budget` is 1.25.
 - [ ] The latest CI run green.
-- [ ] Review-ready comment: each K-row's evidence (the baseline, the trade and decision 8, the runs' links and times, the warning's check); U-4 to U-6 as settled; status `review`.
+- [ ] Review-ready comment: each K-row's evidence (the baseline, the trade and decision 10, the runs' links and times, the warning's check); U-4 to U-6 as settled; status `review`.
 - [ ] Independent review of the whole branch; fixes; re-review of the fix diff. After a fix: its unit tests, and the nextest checks if `.config/nextest.toml` changed; a dispatch again only if a fix touched what it showed, with the owner's approval.
-- [ ] After approval: the comment on vh-smwk9 (Cycle document, Notes); the Cycle document (decision 8) promoted, and the Wave 08 document's decision and Cycle 05's boxes saved and promoted, each with the owner's go-ahead after its preview; status `done`; `ticket close` after the owner sees its preview.
+- [ ] After approval: the follow-up comment on vh-smwk9 with the set's measured times (Cycle document, Notes); the Cycle document (decision 10) promoted, and the Wave 08 document's decision and Cycle 05's boxes saved and promoted, each with the owner's go-ahead after its preview; status `done`; `ticket close` after the owner sees its preview.
 
 ## Plan Self-Review
 
@@ -160,7 +160,7 @@ Status: **draft**, revision 3, 2026-12-20. Revision 1 had two independent review
 | K-9 | 2, 10 |
 | K-10 | 2, 9 |
 | R-3 | none: a limit (L-1) |
-| R-20 | 7 (the selection), and the owner's answer at approval |
+| R-20, decision 8 | 7 |
 | Notes For Other Records | 11 |
 | U-4, U-5, U-6 | 4 |
 | Gates | 11 |
