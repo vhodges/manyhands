@@ -111,3 +111,67 @@ Plan: [Cycle 05 implementation plan](2026-12-20-wave-08-cycle-05-coverage-and-pl
 - Fix round 3 (the same implementer): `ef2dc310`, `be4369f3`. Two spellings of one file are unioned in the per-binary and per-group exports; `posixpath.normpath`; stray `default_*.profraw` files in the worktree root moved to `DIR/stray/` after cargo ends and counted; binaries whose instrumented code is all test code listed apart, and candidates with no covered product line flagged for the review by hand; a file declared both under `cfg(test)` and outside test code is product code (`windows_path.rs`: 647 product files, 65 platform files); `run` records each executable's path, mtime and size and `report` refuses a changed one; a "mismatch" in a tool's log fails that group visibly; group directories without a `key` file reported. 165 unit tests OK on Python 3.14.7 and 3.12.14; the new tests failed before the fixes.
 - Task 3: fix round 3/5 (7 addressed, 0 open; commits a935aa8d..be4369f3). Scoped re-review (Sonnet 5.5): all addressed, no new Critical or Important breakage. Deferred Minor: an empty executables record passes silently (theoretical); the "mismatch" check could fail a group on a name containing the word (visible, one group); `parse_lcov`'s docstring promises a larger count it does not keep (moot).
 - Task 3: complete (commits 358d2f88..be4369f3, review clean after 3 fix rounds, one of them from the trial).
+
+## Task 5: The Measurement And The Baseline
+
+- The factory was not running (checked with `ps -u deckhand`, 2026-12-20). The measurement ran at `c6b50e6a` (no change under `src/`, `tests/` or the Cargo files since the trial's `2f852fa3`, so the instrumented build was reused) in the systemd user unit `c5-measure`: `run` 17:35:45 to 17:56:10Z, the whole regression profile instrumented and filed by group, 1,223.9 s of nextest (20 min 25 s in all), 9,030 tests run, 9,029 passed (7 slow), 1 failed, 2 skipped; 6 h 26 min of CPU, 5.5 GB memory peak. 27 stray `default_*.profraw` files from cleared-environment children moved to `stray/`; 43 executables recorded. `report --jobs 2` in the unit `c5-measure-report`: 17:57:04 to 18:03:13Z (6 min 9 s, 9 GB peak), no errors.
+- The failure, `factory::check_tests::the_sandbox_hides_the_host`, comes from the instrumentation: its `variables` check reports "__LLVM_PROFILE_RT_INIT_ONCE has the dispatcher's value" (LLVM's profile runtime sets that variable, and the sandbox check rightly flags a variable carried in). Recorded, not fixed (design R-15); its group is protected. 1 of 9,030 is under the 1% stop.
+- The baseline (K-2), product code only (`target/coverage/2026-12-20/summary.md`, not committed):
+
+| | covered | instrumented | |
+| --- | ---: | ---: | ---: |
+| lines | 183379 | 194769 | 94.2% |
+| regions | 292915 | 322484 | 90.8% |
+| functions | 20369 | 23169 | 87.9% |
+
+9,030 tests in 2,343 groups: 681 candidates, and each of the 42 binaries' small groups kept together.
+
+Each binary (its tally includes the instrumented CLI's lines, so the denominators are the library's plus the CLI's; the suite's union counts each line once):
+
+| binary | lines | regions | functions |
+| --- | ---: | ---: | ---: |
+| manyhands | 105587/136617 (77.3%) | 164667/224628 (73.3%) | 10757/15708 (68.5%) |
+| manyhands::bin/manyhands | 108491/194667 (55.7%) | 171672/322247 (53.3%) | 12852/23161 (55.5%) |
+| manyhands::bin/manyhands-cli | 25096/136515 (18.4%) | 35788/224391 (15.9%) | 2707/15700 (17.2%) |
+| manyhands::canonical_foundation | 1031/136515 (0.8%) | 1765/224391 (0.8%) | 106/15700 (0.7%) |
+| manyhands::cli | 67819/136515 (49.7%) | 101717/224391 (45.3%) | 7274/15700 (46.3%) |
+| manyhands::cli_remote | 62183/136515 (45.6%) | 94463/224391 (42.1%) | 6468/15700 (41.2%) |
+| manyhands::comment_publication | 24607/136571 (18.0%) | 35771/224518 (15.9%) | 2363/15704 (15.0%) |
+| manyhands::discovery_rebuild | 12075/136515 (8.8%) | 16630/224391 (7.4%) | 1236/15700 (7.9%) |
+| manyhands::document_promotion | 31013/136515 (22.7%) | 45077/224391 (20.1%) | 2976/15700 (19.0%) |
+| manyhands::drafts | 21378/136515 (15.7%) | 30067/224391 (13.4%) | 2260/15700 (14.4%) |
+| manyhands::e2e | 42215/136515 (30.9%) | 62002/224391 (27.6%) | 4377/15700 (27.9%) |
+| manyhands::editor_feasibility | 0/136515 (0.0%) | 0/224391 (0.0%) | 0/15700 (0.0%) |
+| manyhands::journal_rejection | 12785/136515 (9.4%) | 17384/224391 (7.7%) | 1298/15700 (8.3%) |
+| manyhands::key_material | 5448/136515 (4.0%) | 7456/224391 (3.3%) | 588/15700 (3.7%) |
+| manyhands::key_storage | 17/136515 (0.0%) | 15/224391 (0.0%) | 2/15700 (0.0%) |
+| manyhands::local_authoring | 18564/136515 (13.6%) | 26171/224391 (11.7%) | 1873/15700 (11.9%) |
+| manyhands::mutation_bridges | 31504/136515 (23.1%) | 45352/224391 (20.2%) | 3365/15700 (21.4%) |
+| manyhands::mutation_confirmation | 37050/136515 (27.1%) | 53057/224391 (23.6%) | 3886/15700 (24.8%) |
+| manyhands::mutation_contract | 37950/136515 (27.8%) | 54817/224391 (24.4%) | 3980/15700 (25.4%) |
+| manyhands::mutation_relationships | 11764/136515 (8.6%) | 16482/224391 (7.3%) | 1239/15700 (7.9%) |
+| manyhands::mutation_remote | 64270/136571 (47.1%) | 95871/224518 (42.7%) | 6435/15704 (41.0%) |
+| manyhands::mutation_replay | 38420/136515 (28.1%) | 57549/224391 (25.6%) | 4083/15700 (26.0%) |
+| manyhands::read_boundary | 16031/136515 (11.7%) | 22844/224391 (10.2%) | 1757/15700 (11.2%) |
+| manyhands::read_comments | 13670/136515 (10.0%) | 19333/224391 (8.6%) | 1387/15700 (8.8%) |
+| manyhands::read_contract | 15161/136515 (11.1%) | 21560/224391 (9.6%) | 1720/15700 (11.0%) |
+| manyhands::read_credentials | 5299/136515 (3.9%) | 7020/224391 (3.1%) | 578/15700 (3.7%) |
+| manyhands::read_items | 22398/136515 (16.4%) | 33159/224391 (14.8%) | 2474/15700 (15.8%) |
+| manyhands::read_relationships | 11937/136515 (8.7%) | 16951/224391 (7.6%) | 1341/15700 (8.5%) |
+| manyhands::read_repository | 10401/136515 (7.6%) | 14085/224391 (6.3%) | 1155/15700 (7.4%) |
+| manyhands::read_status | 16454/136515 (12.1%) | 23328/224391 (10.4%) | 1757/15700 (11.2%) |
+| manyhands::recovery_foundation_gate | 16771/136515 (12.3%) | 23414/224391 (10.4%) | 1667/15700 (10.6%) |
+| manyhands::remote_merge_recovery | 23572/136571 (17.3%) | 34421/224518 (15.3%) | 2236/15704 (14.2%) |
+| manyhands::remote_observation | 13823/136515 (10.1%) | 18890/224391 (8.4%) | 1402/15700 (8.9%) |
+| manyhands::remote_polling | 39822/136515 (29.2%) | 58660/224391 (26.1%) | 4094/15700 (26.1%) |
+| manyhands::remote_reservation | 10006/136515 (7.3%) | 13309/224391 (5.9%) | 1101/15700 (7.0%) |
+| manyhands::remote_synchronization | 18745/136571 (13.7%) | 26474/224518 (11.8%) | 1861/15704 (11.9%) |
+| manyhands::repository_enablement | 22551/136515 (16.5%) | 31380/224391 (14.0%) | 2386/15700 (15.2%) |
+| manyhands::session_credentials | 161/136515 (0.1%) | 210/224391 (0.1%) | 22/15700 (0.1%) |
+| manyhands::shared_key_registry | 5138/136515 (3.8%) | 6868/224391 (3.1%) | 548/15700 (3.5%) |
+| manyhands::ssh_fixture | 3891/136571 (2.8%) | 5100/224518 (2.3%) | 424/15704 (2.7%) |
+| manyhands::ssh_transport | 18872/136571 (13.8%) | 26659/224518 (11.9%) | 1932/15704 (12.3%) |
+| manyhands::ticket_closure | 33302/136515 (24.4%) | 48745/224391 (21.7%) | 3198/15700 (20.4%) |
+
+- Losses: doctests and branches (F-4); processes ended by a signal, `_exit` or `abort`; cleared-environment children (the 27 stray profiles; the factory's sandbox); one lost profile inside a pooled group cannot be seen (R-7). No group left no profile; nothing unfiled; no directory without a key. One warning: `manyhands::editor_feasibility` covers no product line (its 9 tests drive the editor examples, not product code; its groups are all small, never candidates): expected, not a filtering defect.
+
