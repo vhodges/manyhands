@@ -50,6 +50,7 @@ impl MissingTool {
     }
 
     /// Where this tool is on `path`, as [`Tools::find`] finds it.
+    #[cfg(target_os = "linux")]
     pub fn find_on(self, path: &OsStr) -> Option<PathBuf> {
         first_executable(path, self.name())
     }
@@ -208,6 +209,13 @@ const MASKED_NAMES: [&str; 7] = [
 
 /// Which sandbox a command builds (design Part B).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(unix),
+    expect(
+        dead_code,
+        reason = "only the Linux host and the Unix tests make some variants"
+    )
+)]
 pub enum Shape {
     /// Makes the worker's clone and worktree: no network, the work folder
     /// writable.
@@ -413,6 +421,13 @@ pub struct SandboxSpec<'a> {
 
 /// A login as a sandbox mounts it, at `/run/manyhands/login`.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(unix),
+    expect(
+        dead_code,
+        reason = "only the Linux host and the Unix tests make some variants"
+    )
+)]
 pub enum LoginMount {
     /// `Prepare`: an imported login's kept file, read-only, at
     /// `/run/manyhands/login/<its file name>` (K-5).

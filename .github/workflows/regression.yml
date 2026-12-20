@@ -68,6 +68,7 @@ jobs:
           components: clippy
 
       - name: Check the toolchain
+        id: toolchain
         run: sh scripts/check-toolchain.sh
 
       # The version Devenv pins (AGENTS.md, .config/nextest.toml).
@@ -88,11 +89,11 @@ jobs:
 
       # nextest does not run doctests.
       - name: Doctests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo test --doc --all-features --locked
 
       - name: Upload the test report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: junit-x86_64-unknown-linux-gnu
@@ -103,5 +104,5 @@ jobs:
       # Not `--all-features`: test-support items that leak into release
       # code compile there and fail only here.
       - name: Lint the desktop release build
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo clippy --locked --features desktop --bin manyhands -- -D warnings
