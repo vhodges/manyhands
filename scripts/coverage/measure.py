@@ -22,7 +22,8 @@ DIR/groups and MANYHANDS_COVERAGE_SOLO=INPUTS/solo.txt, so each test's
 profile is filed in its group's directory under DIR/groups (runner.sh, group.py).
 It refuses uncommitted changes in src/ and a malformed solo list. It writes
 DIR/run.json before cargo starts and again after (commit, inputs, solo_sha256,
-start, end, exit status), and copies the JUnit file, if the run wrote one
+start, end, exit status, the stray default_*.profraw files it moved to
+DIR/stray, and each executable's mtime and size), and copies the JUnit file, if the run wrote one
 after its start, to DIR/junit.xml. `report` refuses a src/ or inputs other
 than run.json's. Its exit status is cargo's (nextest answers 100 when tests failed).
 It refuses a DIR whose groups directory already holds a run.
