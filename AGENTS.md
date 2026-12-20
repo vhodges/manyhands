@@ -92,27 +92,39 @@
     or a closed-output deadline, or one that fails only beside others (with
     its ticket and the owner's OK), is listed in the profile's run-alone
     override of its binary, with the line it protects.
-  - **Coverage:** `devenv shell -- python3 scripts/coverage/measure.py run --out target/coverage/<name>`
+  - **Coverage:** `scripts/coverage/measure.py run --out target/coverage/<name>`
     runs the regression profile instrumented, filing each test's profile by
     group (a module, an SSH case name's first words, or a slow test alone),
-    and `report --out target/coverage/<name>` counts the line, region and
-    function coverage of product code per group and per binary. It is a whole
-    suite run with a second full build (about 20 minutes, then 6 for the
-    report, on this machine): stop the factory, build nothing else, and run
-    each command in its own systemd user unit, outside the terminal's cgroup,
-    with a memory limit
-    (`systemd-run --user -p MemoryHigh=40G -p MemoryMax=48G …`). For one area,
+    and `report` counts the line, region and function coverage of product
+    code per group and per binary. It reads a reference run's JUnit files
+    (Build `suite=regression` artifacts, from `gh run download`) and
+    `solo.txt` from `target/coverage/inputs/` (`--inputs`; the Cycle 05
+    design's Part C and its execution ledger's Task 0 say how they are made),
+    and refuses uncommitted changes in `src/`. It is a whole suite run with a
+    second full build (about 20 minutes, then 6 for the report, on this
+    machine): stop the factory, build nothing else, and run each command in
+    its own systemd user unit, never in the terminal, since memory pressure
+    ends the whole terminal session:
+    ```sh
+    systemd-run --user --unit=<name> -p MemoryHigh=40G -p MemoryMax=48G --working-directory=<worktree> --setenv=PATH="$PATH" --setenv=HOME="$HOME" -- devenv shell -- python3 scripts/coverage/measure.py run --out target/coverage/<name>
+    ```
+    then the same with `report --out target/coverage/<name>` (and `--jobs 2`).
+    Read the result with `systemctl --user show -p ExecMainStatus <name>` and
+    `journalctl --user -u <name>`. For one area,
     `devenv shell -- cargo llvm-cov nextest --profile regression --all-features --locked -E '<filterset>' --html`
     reports its coverage, and also builds everything instrumented. Coverage is
     not part of review-ready.
   - **The smaller Windows and macOS set:** Windows and macOS run the
     regression profile's default filter, `.config/nextest.toml`'s last
-    override, which `scripts/coverage/measure.py select` and `check` make from
-    a measurement and the review of it by hand. It changes only from a new
-    measurement and with the owner's OK. A test that runs only on Windows or
-    macOS, or that tests platform-specific code, goes in a group the list
-    keeps; a test added to an excluded group is excluded there too. Linux, a
-    filtered Build run and a Build run with `whole=true` run every test there.
+    override. `measure.py select` and `check` make it from a finished `run`
+    and `report` and the review of them by hand (`restored.json`); `check`
+    runs in its own unit too (39 minutes, and up to 22 GB). It changes only
+    from a new measurement and with the owner's OK. A test that runs only on
+    Windows or macOS, or that tests platform-specific code, goes in a group
+    the list keeps. A test in an excluded group's module or case-name prefix
+    (the rule in `scripts/coverage/group.py`) is excluded there too; a test
+    in a new module runs everywhere. Linux, a filtered Build run and a Build
+    run with `whole=true` run every test there.
 
   A ticket whose acceptance still names the old fast tier or SSH tier runs
   this regime instead, and its review-ready comment says so.
