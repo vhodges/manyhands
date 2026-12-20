@@ -7,7 +7,9 @@ or run an LLVM tool. The parts of the tools that call llvm-cov and
 llvm-profdata, and cargo, are exercised by the design checkpoint's trial.
 """
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -26,6 +28,7 @@ sys.path.insert(0, str(COVERAGE))
 import group  # noqa: E402
 import measure  # noqa: E402
 import product  # noqa: E402
+import selection  # noqa: E402
 
 
 class TempDirTestCase(unittest.TestCase):
@@ -1764,6 +1767,842 @@ class SoloCheckTests(TempDirTestCase):
                 measure.command_run(args)
         self.assertIn("uncommitted", str(caught.exception))
         self.assertEqual(calls, ["rustc", "rustc"])
+
+
+# ---------------------------------------------------------------------------
+# The selection, the filterset and the check (design Part D, Part E)
+
+
+def spec(key_text, tests, windows=0.0, macos=0.0, lines=None, kind="module", binary="m", **extra):
+    """One group of a synthetic measurement; `lines` is `{file: [[a, b]]}`."""
+    return dict(
+        key_text=key_text, tests=tests, windows=windows, macos=macos, lines=lines or {},
+        kind=kind, binary=binary, **extra,
+    )
+
+
+LIB = "src/lib.rs"
+WIN = "src/win.rs"
+
+
+class SelectionBase(unittest.TestCase):
+    """Synthetic groups.json, summary.json, reference sets and cause table."""
+
+    def build(self, specs, table=None, platform_files=(), windows_only=(), failed=(), stopped=(),
+              aim=95, floor=90, solo=frozenset(), unlisted=()):
+        groups, seconds, tests = [], {}, set()
+        covered = set()
+        for item in specs:
+            binary = item["binary"]
+            key = (
+                f"{binary} solo {item['tests'][0]}" if item["kind"] == "solo"
+                else f"{binary} {item['key_text']}"
+            )
+            small = item["kind"] == "small"
+            entry = {
+                "key": key, "binary": binary, "kind": item["kind"],
+                "candidate": item.get("candidate", not small),
+                "tests": item["tests"], "cost": item["windows"] + item["macos"],
+                "has_profile": item.get("has_profile", True),
+                "lines": item["lines"],
+            }
+            if "error" in item:
+                entry["error"] = item["error"]
+            groups.append(entry)
+            for name in item["tests"]:
+                tests.add((binary, name))
+                seconds[(binary, name)] = {
+                    "windows": item["windows"] / len(item["tests"]),
+                    "macos": item["macos"] / len(item["tests"]),
+                }
+            for file, ranges in item["lines"].items():
+                for first, last in ranges:
+                    covered.update((file, line) for line in range(first, last + 1))
+        summary = {
+            "suite": {"lines": {"covered": len(covered), "instrumented": len(covered)}},
+            "tests": {
+                "total": len(tests), "source": "junit",
+                "failed": [{"binary": b, "name": n, "message": ""} for b, n in failed],
+                "stopped": [{"binary": b, "name": n, "message": ""} for b, n in stopped],
+            },
+            "groups": {"no_profile": [], "zero_lines_review": []},
+        }
+        extra = set(windows_only)
+        present = {"windows": tests | extra, "macos": set(tests)}
+        linux = set(tests) - set(unlisted)
+        present = {name: found - set(unlisted) for name, found in present.items()}
+        self.groups_doc = {"version": 1, "groups": sorted(groups, key=lambda e: e["key"])}
+        self.summary, self.seconds, self.linux, self.present = summary, seconds, linux, present
+        self.args = dict(
+            table=table or {"causes": []}, solo=solo, aim=aim, floor=floor,
+            platform_files=set(platform_files),
+        )
+        return self
+
+    def select(self, **overrides):
+        arguments = dict(self.args, **overrides)
+        return selection.select(
+            self.groups_doc, self.summary, self.seconds, self.linux, self.present,
+            arguments["platform_files"], arguments["table"], arguments["solo"],
+            arguments["aim"], arguments["floor"], commit="c0ffee",
+        )
+
+    def excluded(self, result, name):
+        return [entry["key"] for entry in result["lists"][name]["excluded"]]
+
+
+def cause(identifier, platform, tests, title="a cause"):
+    return {
+        "id": identifier, "platform": platform, "title": title, "evidence": "Cycle 04 F-1",
+        "tests": [dict(binary="m", name=name) if isinstance(name, str) else name for name in tests],
+    }
+
+
+class GreedySelectionTests(SelectionBase):
+    def core_and_three(self):
+        return [
+            spec("*small", ["core::t"], 5, 5, {LIB: [[1, 60]]}, kind="small", candidate=False),
+            spec("a", ["a::t1"], 300, 200, {LIB: [[1, 60]]}),
+            spec("b", ["b::t1"], 250, 150, {LIB: [[61, 70]]}),
+            spec("c", ["c::t1"], 200, 100, {LIB: [[71, 100]]}),
+        ]
+
+    def test_the_aim_and_the_floor_continue_from_one_another(self):
+        result = self.build(self.core_and_three()).select()
+        # Free groups go first; at the aim (95 of 100 lines) b and c cost too much.
+        self.assertEqual(self.excluded(result, "aim"), ["m a"])
+        # The floor continues from the aim's list and takes b (90 of 100 lines), not c.
+        self.assertEqual(self.excluded(result, "floor"), ["m a", "m b"])
+        aim, floor = result["lists"]["aim"], result["lists"]["floor"]
+        self.assertEqual((aim["kept_lines"], aim["kept_percent"]), (100, 100.0))
+        self.assertEqual((floor["kept_lines"], floor["kept_percent"]), (90, 90.0))
+        self.assertEqual(aim["saved_seconds"], {"windows": 300.0, "macos": 200.0, "total": 500.0})
+        self.assertEqual(floor["saved_seconds"], {"windows": 550.0, "macos": 350.0, "total": 900.0})
+        a, b = floor["excluded"]
+        self.assertEqual((a["only_lines"], a["platform_lines"], a["order"]), (0, 0, 1))
+        self.assertEqual((b["only_lines"], b["windows_seconds"], b["macos_seconds"]), (10, 250.0, 150.0))
+        self.assertEqual(aim["retained"], {"protected": 0, "platform-lines": 0, "target": 2, "cause": 0})
+        # A small group is never a candidate.
+        self.assertNotIn("m *small", self.excluded(result, "floor"))
+        self.assertEqual(result["commit"], "c0ffee")
+
+    def test_candidates_go_by_cost_and_ties_by_key(self):
+        specs = [
+            spec("*small", ["core::t"], 1, 1, {LIB: [[1, 100]]}, kind="small", candidate=False),
+            spec("zz", ["a_first::t"], 100, 100, {LIB: [[1, 3]]}),
+            spec("aa", ["z_last::t"], 100, 100, {LIB: [[1, 3]]}),
+            spec("mm", ["mm::t"], 150, 100, {LIB: [[1, 3]]}),
+        ]
+        result = self.build(specs).select()
+        # Dearest first, then the equally dear by key.
+        self.assertEqual(self.excluded(result, "aim"), ["m mm", "m aa", "m zz"])
+
+    def test_a_tie_at_the_target_is_taken_by_the_first_key(self):
+        # Each of the two covers 3 lines alone: only one may go at 95% of 100 lines.
+        specs = [
+            spec("*small", ["core::t"], 1, 1, {LIB: [[1, 94]]}, kind="small", candidate=False),
+            spec("bb", ["a_first::t"], 100, 100, {LIB: [[95, 97]]}),
+            spec("aa", ["z_last::t"], 100, 100, {LIB: [[98, 100]]}),
+        ]
+        result = self.build(specs).select()
+        self.assertEqual(self.excluded(result, "aim"), ["m aa"])
+
+    def test_the_union_of_the_groups_must_equal_the_suite(self):
+        self.build(self.core_and_three())
+        self.summary["suite"]["lines"]["covered"] = 101
+        with self.assertRaises(selection.SelectionError) as caught:
+            self.select()
+        self.assertIn("101", str(caught.exception))
+        self.assertIn("union", str(caught.exception))
+
+    def test_the_aim_and_the_floor_are_checked(self):
+        self.build(self.core_and_three())
+        for aim, floor in [(90, 95), (100.5, 90), (95, 0)]:
+            with self.subTest(aim=aim, floor=floor), self.assertRaises(selection.SelectionError):
+                self.select(aim=aim, floor=floor)
+
+    def test_the_output_is_json(self):
+        result = self.build(self.core_and_three()).select()
+        self.assertEqual(json.loads(json.dumps(result)), result)
+
+    def test_the_run_is_compared_with_the_reference_linux_names(self):
+        self.build(self.core_and_three(), unlisted=[("m", "c::t1")])
+        self.linux.add(("m", "old::gone"))
+        compared = self.select()["tests_compared"]
+        self.assertEqual(compared["only_in_run"], ["m c::t1"])
+        self.assertEqual(compared["only_in_reference"], ["m old::gone"])
+        self.assertEqual((compared["only_in_run_count"], compared["only_in_reference_count"]), (1, 1))
+
+
+class ProtectionTests(SelectionBase):
+    def free_groups(self, **overrides):
+        """Core covers everything; the candidates are free to exclude."""
+        specs = [
+            spec("*small", ["core::t"], 1, 1, {LIB: [[1, 10]]}, kind="small", candidate=False),
+            spec("target", ["target::t1", "target::t2"], 500, 500, {LIB: [[1, 10]]}, **overrides),
+            spec("other", ["other::t1"], 400, 400, {LIB: [[1, 10]]}),
+        ]
+        return specs
+
+    def test_nothing_is_protected_by_default(self):
+        result = self.build(self.free_groups()).select()
+        self.assertEqual(self.excluded(result, "aim"), ["m target", "m other"])
+        self.assertEqual(result["protected"], [])
+
+    def test_a_test_of_windows_or_macos_only_protects_its_group(self):
+        self.build(self.free_groups(), windows_only=[("m", "target::windows_only")])
+        result = self.select()
+        self.assertEqual(self.excluded(result, "floor"), ["m other"])
+        [entry] = result["protected"]
+        self.assertEqual(entry["key"], "m target")
+        [reason] = entry["reasons"]
+        self.assertEqual((reason["rule"], reason["kind"]), ("a", "windows-or-macos-only-test"))
+        self.assertEqual(reason["examples"], ["target::windows_only"])
+
+    def test_a_failed_or_stopped_test_protects_its_group(self):
+        for kind, arguments in [("failed", {"failed": [("m", "target::t2")]}),
+                                ("stopped", {"stopped": [("m", "target::t2")]})]:
+            with self.subTest(kind=kind):
+                result = self.build(self.free_groups(), **arguments).select()
+                self.assertEqual(self.excluded(result, "floor"), ["m other"])
+                [entry] = result["protected"]
+                self.assertEqual(entry["reasons"][0]["kind"], f"{kind}-under-coverage")
+                self.assertEqual(entry["reasons"][0]["rule"], "b")
+
+    def test_a_group_without_a_profile_or_with_an_error_is_protected_and_listed(self):
+        for name, overrides, kind in [
+            ("no profile", {"has_profile": False}, "no-profile"),
+            ("error", {"error": "merge failed: x"}, "error"),
+        ]:
+            with self.subTest(name):
+                result = self.build(self.free_groups(**overrides)).select()
+                self.assertEqual(self.excluded(result, "floor"), ["m other"])
+                [entry] = result["protected"]
+                self.assertEqual(entry["key"], "m target")
+                self.assertIn(kind, [reason["kind"] for reason in entry["reasons"]])
+
+    def test_the_summarys_list_of_groups_without_a_profile_counts_too(self):
+        self.build(self.free_groups())
+        self.summary["groups"]["no_profile"] = [{"key": "m other", "binary": "m", "tests": 1, "directory": False}]
+        result = self.select()
+        self.assertEqual(self.excluded(result, "floor"), ["m target"])
+        self.assertEqual([entry["key"] for entry in result["protected"]], ["m other"])
+
+    def test_a_test_that_runs_nowhere_but_the_run_is_not_protected_by_rule_a(self):
+        # In the run, not in the reference's Linux file: a new test (cost 0).
+        result = self.build(self.free_groups(), unlisted=[("m", "target::t2")]).select()
+        self.assertEqual(self.excluded(result, "floor"), ["m target", "m other"])
+
+    def test_zero_lines_candidates_are_listed_for_the_review_not_protected(self):
+        self.build(self.free_groups())
+        self.summary["groups"]["zero_lines_review"] = ["m other"]
+        result = self.select()
+        self.assertEqual(result["zero_lines_review"], ["m other"])
+        self.assertIn("m other", self.excluded(result, "aim"))
+
+    def test_a_run_without_junit_is_noted(self):
+        self.build(self.free_groups())
+        self.summary["tests"]["source"] = "reference-linux"
+        self.assertTrue(self.select()["notes"])
+
+
+class PlatformLineTests(SelectionBase):
+    def specs(self):
+        return [
+            spec("*small", ["core::t"], 1, 1, {LIB: [[1, 10]]}, kind="small", candidate=False),
+            spec("x", ["x::t"], 500, 500, {WIN: [[1, 5]], LIB: [[1, 10]]}),
+            spec("y", ["y::t"], 400, 400, {WIN: [[1, 5]], LIB: [[1, 10]]}),
+            spec("z", ["z::t"], 300, 300, {LIB: [[1, 10]]}),
+        ]
+
+    def test_a_group_alone_on_a_platform_file_line_is_kept(self):
+        # y goes first? No: x is dearer; x leaves y the only cover of WIN.
+        result = self.build(self.specs(), platform_files={WIN}, aim=50, floor=40).select()
+        self.assertEqual(self.excluded(result, "floor"), ["m x", "m z"])
+        x = result["lists"]["floor"]["excluded"][0]
+        self.assertEqual((x["platform_lines"], x["platform_lines_shared"]), (0, 5))
+        self.assertEqual(result["lists"]["floor"]["retained"]["platform-lines"], 1)
+
+    def test_without_platform_files_both_go(self):
+        result = self.build(self.specs(), platform_files=set(), aim=50, floor=40).select()
+        self.assertEqual(self.excluded(result, "floor"), ["m x", "m y", "m z"])
+
+    def test_lines_in_an_ordinary_file_do_not_count(self):
+        # LIB lines only one group covers are not platform lines.
+        specs = [
+            spec("*small", ["core::t"], 1, 1, {WIN: [[1, 5]]}, kind="small", candidate=False),
+            spec("only", ["only::t"], 500, 500, {LIB: [[1, 3]]}),
+        ]
+        result = self.build(specs, platform_files={WIN}, aim=1, floor=1).select()
+        self.assertEqual(self.excluded(result, "floor"), ["m only"])
+
+
+class CauseSelectionTests(SelectionBase):
+    def specs(self):
+        return [
+            spec("*small", ["core::t"], 1, 1, {LIB: [[1, 10]]}, kind="small", candidate=False),
+            spec("g1", ["g1::a"], 500, 500, {LIB: [[1, 10]]}),
+            spec("g2", ["g2::b"], 400, 400, {LIB: [[1, 10]]}),
+            spec("g3", ["g3::c"], 300, 300, {LIB: [[1, 10]]}),
+        ]
+
+    def test_every_cause_keeps_a_failing_test(self):
+        table = {"causes": [
+            cause("two", "windows", ["g1::a", "g2::b"]),
+            cause("one", "macos", ["g3::c"]),
+        ]}
+        result = self.build(self.specs(), table=table).select()
+        # g1 may go (g2 still holds `two`), g2 may not, g3 holds all of `one`.
+        self.assertEqual(self.excluded(result, "floor"), ["m g1"])
+        chosen = result["lists"]["floor"]
+        self.assertEqual(chosen["retained"]["cause"], 2)
+        by_id = {entry["id"]: entry for entry in chosen["causes"]}
+        self.assertEqual([t["name"] for t in by_id["two"]["kept_tests"]], ["g2::b"])
+        self.assertEqual([t["group"] for t in by_id["one"]["kept_tests"]], ["m g3"])
+        self.assertEqual(result["causes"]["count"], 2)
+        self.assertEqual(result["causes"]["single"], 1)
+
+    def test_a_cause_whose_tests_are_all_gated_off_is_listed_not_an_error(self):
+        # R-E5.
+        table = {"causes": [
+            cause("gone", "windows", [dict(binary="m", name="gated::case", absent="cfg(not(windows))")]),
+        ]}
+        result = self.build(self.specs(), table=table).select()
+        self.assertEqual(self.excluded(result, "floor"), ["m g1", "m g2", "m g3"])
+        self.assertEqual([c["id"] for c in result["causes"]["unrepresentable"]], ["gone"])
+        self.assertTrue(result["lists"]["floor"]["causes"][0]["unrepresentable"])
+        self.assertIn("gone", selection.render_selection(result))
+
+    def test_a_test_missing_for_another_reason_is_an_error(self):
+        table = {"causes": [cause("lost", "windows", ["g1::a", "nowhere::case"])]}
+        with self.assertRaises(selection.SelectionError) as caught:
+            self.build(self.specs(), table=table).select()
+        self.assertIn("nowhere::case", str(caught.exception))
+
+    def test_a_test_is_present_on_its_own_platform_only(self):
+        table = {"causes": [cause("mac", "macos", ["g1::a"])]}
+        self.build(self.specs(), table=table)
+        self.present["macos"].discard(("m", "g1::a"))
+        with self.assertRaises(selection.SelectionError):
+            self.select()
+
+    def test_a_cause_test_in_no_group_is_always_kept(self):
+        # `late::case` is in the reference run's Windows file and in no group.
+        table = {"causes": [cause("late", "windows", ["g1::a", "late::case"])]}
+        self.build(self.specs(), table=table, windows_only=[("m", "late::case")])
+        result = self.select()
+        self.assertIn("m g1", self.excluded(result, "floor"))
+        kept = result["lists"]["floor"]["causes"][0]["kept_tests"]
+        self.assertEqual([(t["name"], t["group"]) for t in kept], [("late::case", None)])
+
+    def test_causes_in_a_protected_group_keep_it_whole(self):
+        table = {"causes": [cause("c", "windows", ["g1::a"])]}
+        result = self.build(self.specs(), table=table, failed=[("m", "g1::a")]).select()
+        self.assertNotIn("m g1", self.excluded(result, "floor"))
+
+
+class RestoredTests(unittest.TestCase):
+    def test_a_valid_file(self):
+        data = {"restored": [
+            {"list": "aim", "key": "m a", "reason": "paths"},
+            {"list": "floor", "key": "m a", "reason": "paths"},
+        ]}
+        loaded = selection.load_restored(data)
+        self.assertEqual(loaded["aim"], [{"key": "m a", "reason": "paths"}])
+        self.assertEqual(loaded["floor"], [{"key": "m a", "reason": "paths"}])
+        self.assertEqual(selection.load_restored(None), {"aim": [], "floor": []})
+
+    def test_a_malformed_file_is_refused(self):
+        for data in [
+            [],
+            {"restored": {}},
+            {"restored": [{"list": "both", "key": "m a", "reason": "x"}]},
+            {"restored": [{"list": "aim", "key": "m a"}]},
+            {"restored": [{"list": "aim", "key": "m a", "reason": " "}]},
+            {"restored": [{"list": "aim", "key": "m a", "reason": "x"}] * 2},
+            {"restored": [], "extra": 1},
+        ]:
+            with self.subTest(data=data), self.assertRaises(selection.SelectionError):
+                selection.load_restored(data)
+
+    def test_a_restoration_leaves_the_order_and_an_unknown_key_is_an_error(self):
+        order = ["m a", "m b", "m c"]
+        self.assertEqual(selection.apply_restored(order, [{"key": "m b", "reason": "x"}]), ["m a", "m c"])
+        with self.assertRaises(selection.SelectionError) as caught:
+            selection.apply_restored(order, [{"key": "m z", "reason": "x"}])
+        self.assertIn("m z", str(caught.exception))
+
+
+class FiltersetTests(unittest.TestCase):
+    SSH = "manyhands::mutation_remote"
+    SOLO = frozenset({
+        ("m", "mod::tests::slow"),
+        (SSH, "c5_resume_complete_slow"),
+    })
+    NAMES = [
+        ("m", "mod::tests::a"), ("m", "mod::tests::b"), ("m", "mod::tests::slow"),
+        ("m", "mod::tests::sub::deep"), ("m", "mod::other::z"), ("m", "top::case"),
+        ("m", "alone"), ("m", "two_words"), ("m", "two_words_more"), ("m", "two_wordsx"),
+        (SSH, "c5_resume_complete"), (SSH, "c5_resume_complete_extra"),
+        (SSH, "c5_resume_complete_slow"), (SSH, "c5_resume_completeX"), (SSH, "c5_resume"),
+        (SSH, "c5"), (SSH, "c5_resume_complete_more_words"),
+        ("manyhands::bin/manyhands", "desktop::model::tests::x"),
+        ("manyhands::bin/manyhands", "desktop::model::tests::y"),
+    ]
+
+    def groups(self):
+        costs = {pair: 40.0 for pair in self.NAMES}
+        return measure.partition_groups(self.NAMES, self.SOLO, costs)
+
+    def clause_of(self, key):
+        by_key = {entry["key"]: entry for entry in self.groups()}
+        return selection.clause(by_key[key], selection.solo_tests_by_natural_key(self.SOLO))
+
+    def test_the_clause_of_each_kind(self):
+        table = [
+            ("m solo mod::tests::slow", "binary_id(=m) & test(=mod::tests::slow)"),
+            # A module's direct tests only, and not its solo test.
+            ("m mod::tests",
+             "binary_id(=m) & test(/^mod::tests::[^:]+$/) & not (test(=mod::tests::slow))"),
+            ("m mod::tests::sub", "binary_id(=m) & test(/^mod::tests::sub::[^:]+$/)"),
+            ("m mod::other", "binary_id(=m) & test(/^mod::other::[^:]+$/)"),
+            ("m top", "binary_id(=m) & test(/^top::[^:]+$/)"),
+            # A word key with its full number of words.
+            ("m two_words", "binary_id(=m) & test(/^two_words(_[^:]*)?$/)"),
+            (f"{self.SSH} c5_resume_complete",
+             f"binary_id(=manyhands::mutation_remote) & test(/^c5_resume_complete(_[^:]*)?$/)"
+             " & not (test(=c5_resume_complete_slow))"),
+            # A whole short name.
+            ("m alone", "binary_id(=m) & test(/^alone$/)"),
+            (f"{self.SSH} c5_resume", "binary_id(=manyhands::mutation_remote) & test(/^c5_resume$/)"),
+            ("manyhands::bin/manyhands desktop::model::tests",
+             "binary_id(=manyhands::bin/manyhands) & test(/^desktop::model::tests::[^:]+$/)"),
+        ]
+        for key, expected in table:
+            with self.subTest(key=key):
+                self.assertEqual(self.clause_of(key), expected)
+
+    def test_every_clause_matches_exactly_its_groups_tests(self):
+        clauses = selection.verify_clauses(self.groups(), set(self.NAMES), self.SOLO)
+        # One per group, none for a binary's small groups (there are none here).
+        self.assertEqual(len(clauses), len(self.groups()))
+
+    def test_a_new_test_of_a_group_is_matched_by_its_clause(self):
+        known = set(self.NAMES) | {("m", "mod::tests::added_later"), (self.SSH, "c5_resume_complete_late")}
+        selection.verify_clauses(self.groups(), known, self.SOLO)
+
+    def test_a_wrong_clause_is_found(self):
+        groups = self.groups()
+        for entry in groups:
+            if entry["key"] == "m two_words":
+                entry["kind"] = "short"  # the clause would be `^two_words$`
+        with self.assertRaises(selection.SelectionError) as caught:
+            selection.verify_clauses(groups, set(self.NAMES), self.SOLO)
+        self.assertIn("two_words_more", str(caught.exception))
+
+    def test_a_module_clause_does_not_reach_a_submodule_or_a_sibling(self):
+        parsed = selection.parse_clause(self.clause_of("m mod::tests"))
+        self.assertTrue(selection.clause_matches(parsed, "m", "mod::tests::a"))
+        self.assertFalse(selection.clause_matches(parsed, "m", "mod::tests::sub::deep"))
+        self.assertFalse(selection.clause_matches(parsed, "m", "mod::testsx::a"))
+        self.assertFalse(selection.clause_matches(parsed, "other", "mod::tests::a"))
+        self.assertFalse(selection.clause_matches(parsed, "m", "mod::tests::slow"))
+
+    def test_regex_characters_are_escaped(self):
+        self.assertEqual(selection.regex_escape("a.b+c(d)"), "a\\.b\\+c\\(d\\)")
+        entry = {"key": "m a.b", "binary": "m", "kind": "short", "tests": ["a.b"]}
+        self.assertEqual(selection.clause(entry, {}), "binary_id(=m) & test(/^a\\.b$/)")
+        parsed = selection.parse_clause(selection.clause(entry, {}))
+        self.assertTrue(selection.clause_matches(parsed, "m", "a.b"))
+        self.assertFalse(selection.clause_matches(parsed, "m", "axb"))
+
+    def test_a_name_that_a_clause_cannot_carry_is_refused(self):
+        entry = {"key": "m a)b", "binary": "m", "kind": "short", "tests": ["a)b"]}
+        with self.assertRaises(selection.SelectionError):
+            selection.clause(entry, {})
+        with self.assertRaises(selection.SelectionError):
+            selection.clause({"key": "m *small", "binary": "m", "kind": "small", "tests": []}, {})
+
+
+class TomlBlockTests(unittest.TestCase):
+    def test_the_block_parses_and_holds_the_filter(self):
+        excluded = [
+            {"key": "m a", "seconds": 1234.4},
+            {"key": "m solo b::c", "seconds": 400.0},
+        ]
+        clauses = [
+            "binary_id(=m) & test(/^a::[^:]+$/)",
+            "binary_id(=m) & test(=b::c)",
+        ]
+        text = selection.toml_block("2026-12-20", "a0f5b1fa", 93.46, excluded, clauses)
+        data = tomllib.loads(text)
+        [override] = data["profile"]["regression"]["overrides"]
+        self.assertEqual(override["platform"], 'cfg(any(windows, target_os = "macos"))')
+        self.assertEqual(override["default-filter"], selection.default_filter(clauses))
+        self.assertEqual(
+            override["default-filter"],
+            "not (\n  binary_id(=m) & test(/^a::[^:]+$/)\n  | binary_id(=m) & test(=b::c)\n)\n",
+        )
+        self.assertEqual(set(override), {"platform", "default-filter"})
+        comments = [line for line in text.splitlines() if line.startswith("#")]
+        self.assertIn("# measured 2026-12-20 at a0f5b1fa; kept product regions 93.5% of the whole", comments)
+        self.assertEqual(comments[-2:], ["#   m a  1234", "#   m solo b::c  400"])
+        self.assertIn(f"# {selection.REFERENCE_RUN}:", comments)
+
+    def test_a_filter_with_nothing_or_a_triple_quote_is_refused(self):
+        with self.assertRaises(selection.SelectionError):
+            selection.default_filter([])
+        with self.assertRaises(selection.SelectionError):
+            selection.toml_block("d", "c", 90.0, [{"key": "m a", "seconds": 1.0}], ["a ''' b"])
+
+
+class CheckLoopTests(unittest.TestCase):
+    """selection.run_check with regions given per group."""
+
+    def region(self, line, file=LIB):
+        return (file, line, 1, line, 5)
+
+    def setup(self, groups, order, suite, platform=(WIN,), floor=40, aim=95):
+        """`groups`: key -> (cost, lines, regions, only_lines)."""
+        entries = {
+            key: {"cost": cost, "lines": lines, "only_lines": only}
+            for key, (cost, lines, _, only) in groups.items()
+        }
+        regions = {key: set(found) for key, (_, _, found, _) in groups.items()}
+        calls = []
+
+        def measure(kept):
+            calls.append(sorted(kept))
+            found = set()
+            for key in kept:
+                found |= regions[key]
+            return found
+
+        result = selection.run_check(order, entries, suite, set(platform), measure, floor, aim)
+        return result, calls
+
+    def test_a_lost_platform_region_restores_the_cheapest_covering_group(self):
+        region = self.region(5, WIN)
+        groups = {
+            "m core": (1, {LIB: [[1, 1]]}, {self.region(1)}, 0),
+            "m g1": (10, {WIN: [[1, 10]]}, {region}, 0),
+            "m g2": (5, {WIN: [[1, 10]]}, {region}, 0),
+            "m g3": (1, {LIB: [[2, 2]]}, {self.region(2)}, 0),
+        }
+        suite = {region, self.region(1), self.region(2)}
+        result, calls = self.setup(groups, ["m g1", "m g2", "m g3"], suite)
+        self.assertEqual(result["excluded"], ["m g1", "m g3"])
+        [restoration] = result["restorations"]
+        self.assertEqual((restoration["key"], restoration["kind"], restoration["pass"]), ("m g2", "platform-region", 1))
+        self.assertIn("src/win.rs", restoration["reason"])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result["passes"][0]["lost_platform_regions"], 1)
+        self.assertEqual(result["passes"][1]["lost_platform_regions"], 0)
+        self.assertEqual((result["kept_regions"], result["suite_regions"]), (2, 3))
+        self.assertTrue(result["floor_reached"])
+        self.assertFalse(result["aim_reached"])
+
+    def test_equally_cheap_groups_are_taken_by_key(self):
+        region = self.region(5, WIN)
+        groups = {
+            "m core": (1, {LIB: [[1, 1]]}, {self.region(1)}, 0),
+            "m b": (5, {WIN: [[1, 10]]}, {region}, 0),
+            "m a": (5, {WIN: [[1, 10]]}, {region}, 0),
+        }
+        result, _ = self.setup(groups, ["m b", "m a"], {region, self.region(1)})
+        self.assertEqual([r["key"] for r in result["restorations"]], ["m a"])
+
+    def test_without_a_group_for_the_first_line_the_last_excluded_group_of_the_file_is_restored(self):
+        region = self.region(50, WIN)
+        groups = {
+            "m core": (1, {LIB: [[1, 1]]}, {self.region(1)}, 0),
+            "m g1": (10, {WIN: [[1, 10]]}, {region}, 0),
+            "m g2": (5, {WIN: [[1, 10]]}, {region}, 0),
+            "m g3": (1, {LIB: [[2, 2]]}, set(), 0),
+        }
+        result, _ = self.setup(groups, ["m g1", "m g2", "m g3"], {region, self.region(1)})
+        # Reverse order of exclusion: g2 before g1 (g3 covers nothing in the file).
+        self.assertEqual([r["key"] for r in result["restorations"]], ["m g2"])
+        self.assertIn("last excluded group", result["restorations"][0]["reason"])
+
+    def test_a_region_no_excluded_group_covers_stops_the_check(self):
+        region = self.region(5, "src/other_win.rs")
+        groups = {
+            "m core": (1, {LIB: [[1, 1]]}, {self.region(1)}, 0),
+            "m g1": (10, {WIN: [[1, 10]]}, set(), 0),
+        }
+        with self.assertRaises(selection.SelectionError) as caught:
+            self.setup(groups, ["m g1"], {region, self.region(1)}, platform={WIN, "src/other_win.rs"})
+        self.assertIn("src/other_win.rs", str(caught.exception))
+
+    def test_a_region_a_restored_group_covers_waits_for_the_next_pass(self):
+        first, second = self.region(5, WIN), self.region(6, WIN)
+        groups = {
+            "m g1": (10, {WIN: [[1, 10]]}, {first, second}, 0),
+            "m g2": (20, {WIN: [[1, 10]]}, {second}, 0),
+        }
+        result, calls = self.setup(groups, ["m g1", "m g2"], {first, second}, floor=1)
+        # g1 (cheaper) is restored for the first region and covers the second line too.
+        self.assertEqual([r["key"] for r in result["restorations"]], ["m g1"])
+        self.assertEqual(result["excluded"], ["m g2"])
+
+    def test_below_the_floor_groups_come_back_in_the_reverse_order_of_exclusion(self):
+        suite = {self.region(line) for line in range(1, 11)}
+        groups = {
+            f"m h{n}": (100 - n, {LIB: [[2 * n - 1, 2 * n]]}, {self.region(2 * n - 1), self.region(2 * n)}, 2)
+            for n in range(1, 6)
+        }
+        order = [f"m h{n}" for n in range(1, 6)]
+        result, calls = self.setup(groups, order, suite, floor=60)
+        self.assertEqual([r["key"] for r in result["restorations"]], ["m h5", "m h4", "m h3"])
+        self.assertEqual({r["kind"] for r in result["restorations"]}, {"floor"})
+        self.assertEqual(result["excluded"], ["m h1", "m h2"])
+        self.assertEqual((result["kept_regions"], result["percent"]), (6, 60.0))
+        self.assertEqual(len(calls), 2)
+
+    def test_the_floor_pass_goes_on_one_group_at_a_time_when_nothing_is_estimated(self):
+        suite = {self.region(line) for line in range(1, 11)}
+        groups = {
+            f"m h{n}": (100 - n, {LIB: [[2 * n - 1, 2 * n]]}, {self.region(2 * n - 1), self.region(2 * n)}, 0)
+            for n in range(1, 6)
+        }
+        result, calls = self.setup(groups, [f"m h{n}" for n in range(1, 6)], suite, floor=60)
+        self.assertEqual([r["key"] for r in result["restorations"]], ["m h5", "m h4", "m h3"])
+        self.assertEqual([r["pass"] for r in result["restorations"]], [1, 2, 3])
+        self.assertEqual(len(calls), 4)
+
+    def test_both_kinds_of_restoration_come_in_turn_and_never_undo_each_other(self):
+        region = self.region(5, WIN)
+        suite = {region} | {self.region(line) for line in range(1, 9)}
+        groups = {
+            "m g1": (10, {WIN: [[1, 10]]}, {region}, 0),
+            **{
+                f"m h{n}": (50 - n, {LIB: [[n, n]]}, {self.region(n)}, 1)
+                for n in range(1, 9)
+            },
+        }
+        order = ["m g1"] + [f"m h{n}" for n in range(1, 9)]
+        result, _ = self.setup(groups, order, suite, floor=50)
+        kinds = [r["kind"] for r in result["restorations"]]
+        self.assertEqual(kinds[0], "platform-region")
+        self.assertEqual(set(kinds[1:]), {"floor"})
+        self.assertIn("m g1", set(groups) - set(result["excluded"]))
+        self.assertTrue(result["floor_reached"])
+        self.assertGreaterEqual(result["kept_regions"] * 100, 50 * result["suite_regions"])
+
+    def test_the_aim_is_reported(self):
+        suite = {self.region(line) for line in range(1, 21)}
+        groups = {
+            "m core": (1, {LIB: [[1, 19]]}, {self.region(line) for line in range(1, 20)}, 0),
+            "m g": (10, {LIB: [[20, 20]]}, {self.region(20)}, 1),
+        }
+        result, _ = self.setup(groups, ["m g"], suite, floor=90, aim=95)
+        self.assertEqual(result["percent"], 95.0)
+        self.assertTrue(result["aim_reached"])
+        result, _ = self.setup(groups, ["m g"], suite, floor=90, aim=96)
+        self.assertFalse(result["aim_reached"])
+
+    def test_nothing_to_restore_is_one_pass(self):
+        suite = {self.region(1)}
+        groups = {"m core": (1, {LIB: [[1, 1]]}, {self.region(1)}, 0), "m g": (9, {LIB: [[1, 1]]}, set(), 0)}
+        result, calls = self.setup(groups, ["m g"], suite)
+        self.assertEqual(result["restorations"], [])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0], ["m core"])
+
+
+class SelectAndCheckCommandTests(TempDirTestCase):
+    """select and check end to end on a tiny repository, with stand-ins for
+    llvm-profdata and llvm-cov."""
+
+    def setUp(self):
+        super().setUp()
+        self.repository = self.dir / "repo"
+        tree(self.repository, {
+            "src/lib.rs": "pub fn a() {}\n",
+            "src/win.rs": "#[cfg(windows)]\nfn w() {}\n",
+        })
+        git(self.repository, "init", "-q")
+        git(self.repository, "add", "-A")
+        git(self.repository, "commit", "-q", "-m", "one")
+        self.out = self.dir / "out"
+        self.inputs = self.dir / "inputs"
+        reference = {
+            "junit-x86_64-unknown-linux-gnu": "linux",
+            "junit-x86_64-pc-windows-msvc-1of1": "windows",
+            "junit-aarch64-apple-darwin-1of1": "macos",
+        }
+        tests = [("m", "core::t", 1.0), ("m", "a::t", 300.0), ("m", "b::t", 200.0)]
+        for artifact, platform in reference.items():
+            self.write(f"inputs/reference/{artifact}/junit.xml", junit(
+                [(b, n, s if platform != "linux" else 1.0) for b, n, s in tests]
+            ))
+        self.write("inputs/solo.txt", "")
+        self.write("out/run.json", json.dumps({
+            "commit": head(self.repository), "inputs": str(self.inputs),
+            "solo_sha256": measure.solo_checksum(self.inputs / "solo.txt"),
+            "start": "2026-12-20T10:00:00+00:00",
+        }))
+        executable = self.write("bin/m", "")
+
+        def region(line, file="lib.rs"):
+            return [line, 1, line, 5, 1]
+
+        lines = {
+            "m *small": ({LIB: [[1, 2]], WIN: [[1, 1]]}, "core::t"),
+            "m a": ({LIB: [[1, 2]]}, "a::t"),
+            "m b": ({LIB: [[3, 4]], WIN: [[1, 1]]}, "b::t"),
+        }
+        groups = []
+        for key, (covered, name) in lines.items():
+            small = key.endswith("*small")
+            groups.append({
+                "key": key, "binary": "m", "kind": "small" if small else "module",
+                "candidate": not small, "tests": [name], "cost": 0, "has_profile": True,
+                "executable": str(executable), "lines": covered,
+            })
+            if small:
+                groups[-1]["members"] = ["m core"]
+        self.write("out/groups.json", json.dumps({"version": 1, "groups": groups}))
+        self.write("out/summary.json", json.dumps({
+            "version": 1,
+            "suite": {"lines": {"covered": 5, "instrumented": 5}, "regions": {"covered": 5, "instrumented": 5}},
+            "tests": {"total": 3, "source": "junit", "failed": [], "stopped": []},
+            "groups": {"no_profile": [], "zero_lines_review": []},
+            "binaries": {"m": {}},
+        }))
+        # The profiles `report` merged: the regions each group covers.
+        for key, regions in {"m *small": "r1 r2", "m a": "r1 r2", "m b": "r3 r4 W"}.items():
+            self.write(f"out/merged/{group.directory_name(key)}.profdata", regions)
+        raw = {
+            "lines": {}, "functions": [], "test_lines": {},
+            "regions": {LIB: [region(n) for n in (1, 2, 3, 4)], WIN: [region(1)]},
+        }
+        self.write(
+            f"out/export/{group.directory_name(group.binary_key('m'))}.raw.json", json.dumps(raw)
+        )
+        legacy = TestFunctionTests.legacy("manyhands", "a", "run")
+        self.profdata = self.stub("profdata", """
+import sys
+arguments = sys.argv[1:]
+listing = [a for a in arguments if a.startswith("-input-files=")][0].split("=", 1)[1]
+output = arguments[arguments.index("-o") + 1]
+tokens = set()
+for name in open(listing).read().split():
+    tokens.update(open(name).read().split())
+open(output, "w").write(" ".join(sorted(tokens)))
+""")
+        self.cov = self.stub("cov", f"""
+import json, sys
+profile = [a for a in sys.argv if a.startswith("-instr-profile=")][0].split("=", 1)[1]
+tokens = open(profile).read().split()
+places = {{"r1": ("lib.rs", 1), "r2": ("lib.rs", 2), "r3": ("lib.rs", 3), "r4": ("lib.rs", 4), "W": ("win.rs", 1)}}
+functions = []
+for token in tokens:
+    file, line = places[token]
+    functions.append({{"name": {legacy!r}, "count": 1,
+                       "filenames": ["{self.repository}/src/" + file],
+                       "regions": [[line, 1, line, 5, 1, 0, 0, 0]]}})
+print(json.dumps({{"data": [{{"functions": functions}}]}}))
+""")
+
+    def stub(self, name, body):
+        path = self.write(f"stubs/{name}", f"#!{sys.executable}\n{body}")
+        path.chmod(0o755)
+        return str(path)
+
+    def run_command(self, *argv):
+        args = measure.build_parser().parse_args(argv)
+        environment = {
+            "LLVM_COV": self.cov, "LLVM_PROFDATA": self.profdata,
+            "CARGO_TARGET_DIR": str(self.dir / "target"),
+        }
+        with mock.patch.object(measure, "REPOSITORY", self.repository), mock.patch.dict(
+            os.environ, environment
+        ):
+            with contextlib.redirect_stdout(io.StringIO()):
+                return measure.COMMANDS[args.command][2](args)
+
+    def table(self):
+        return self.write("causes.json", json.dumps({"causes": [
+            {"id": "c", "platform": "windows", "title": "t", "evidence": "e",
+             "tests": [{"binary": "m", "name": "a::t"}, {"binary": "m", "name": "b::t"}]},
+        ]}))
+
+    def select(self, aim="95", floor="40"):
+        return self.run_command(
+            "select", "--out", str(self.out), "--aim", aim, "--floor", floor,
+            "--causes", str(self.table()),
+        )
+
+    def test_select_writes_its_files(self):
+        self.assertEqual(self.select(), 0)
+        selected = json.loads((self.out / "selection.json").read_text())
+        self.assertEqual(selected["commit"], head(self.repository))
+        self.assertEqual([e["key"] for e in selected["lists"]["aim"]["excluded"]], ["m a"])
+        # b: its win.rs line is covered by the kept core, so the floor takes it too?
+        # No: the cause `c` keeps a failing test only while a or b stays.
+        self.assertEqual([e["key"] for e in selected["lists"]["floor"]["excluded"]], ["m a"])
+        text = (self.out / "selection.md").read_text()
+        self.assertIn("m a", text)
+        self.assertIn("The aim list", text)
+
+    def test_select_refuses_a_restoration_of_a_group_the_list_keeps(self):
+        self.write("out/restored.json", json.dumps({"restored": [{"list": "aim", "key": "m b", "reason": "x"}]}))
+        with self.assertRaises(measure.InputError) as caught:
+            self.select()
+        self.assertIn("m b", str(caught.exception))
+
+    def test_select_refuses_other_sources(self):
+        (self.repository / "src" / "lib.rs").write_text("pub fn a() { 1; }\n")
+        with self.assertRaises(measure.InputError):
+            self.select()
+
+    def test_check_keeps_every_platform_region_and_writes_the_filter(self):
+        # With no cause the floor takes b as well (core covers its win.rs line),
+        # but b's profile holds the only covered win.rs region: the check
+        # restores b, and writes the filter of a alone.
+        self.write("causes.json", json.dumps({"causes": [
+            {"id": "c", "platform": "windows", "title": "t", "evidence": "e",
+             "tests": [{"binary": "m", "name": "core::t"}]},
+        ]}))
+        self.run_command(
+            "select", "--out", str(self.out), "--aim", "95", "--floor", "40",
+            "--causes", str(self.dir / "causes.json"),
+        )
+        selected = json.loads((self.out / "selection.json").read_text())
+        self.assertEqual([e["key"] for e in selected["lists"]["floor"]["excluded"]], ["m a", "m b"])
+        status = self.run_command(
+            "check", "--out", str(self.out), "--list", "floor", "--causes", str(self.dir / "causes.json"),
+        )
+        self.assertEqual(status, 0)
+        result = json.loads((self.out / "check-floor.json").read_text())
+        self.assertEqual(result["excluded"], ["m a"])
+        self.assertEqual([r["key"] for r in result["restored_by_check"]], ["m b"])
+        self.assertEqual((result["kept_regions"], result["suite_regions"]), (5, 5))
+        self.assertTrue(result["aim_reached"])
+        data = tomllib.loads((self.out / "default-filter-floor.toml").read_text())
+        [override] = data["profile"]["regression"]["overrides"]
+        self.assertEqual(override["platform"], 'cfg(any(windows, target_os = "macos"))')
+        self.assertEqual(override["default-filter"], "not (\n  binary_id(=m) & test(/^a::[^:]+$/)\n)\n")
+        self.assertIn("m b", (self.out / "check-floor.md").read_text())
+        self.assertEqual(
+            (self.out / "default-filter-floor.toml").read_text().count("#   m a  "), 1
+        )
+
+    def test_check_applies_the_review_first_and_refuses_a_stale_selection(self):
+        self.select()
+        self.write("out/restored.json", json.dumps({"restored": [{"list": "aim", "key": "m a", "reason": "paths"}]}))
+        with self.assertRaises(measure.InputError):
+            # Nothing is left excluded: there is no filter to write.
+            self.run_command("check", "--out", str(self.out), "--list", "aim", "--causes", str(self.table()))
+        selected = json.loads((self.out / "selection.json").read_text())
+        selected["commit"] = "0" * 40
+        self.write("out/selection.json", json.dumps(selected))
+        (self.out / "restored.json").unlink()
+        with self.assertRaises(measure.InputError) as caught:
+            self.run_command("check", "--out", str(self.out), "--list", "aim", "--causes", str(self.table()))
+        self.assertIn("select again", str(caught.exception))
 
 
 if __name__ == "__main__":

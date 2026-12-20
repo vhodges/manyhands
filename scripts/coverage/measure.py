@@ -5,6 +5,8 @@ design Parts B and C).
 usage:
   measure.py run --out DIR [--inputs DIR] [-E FILTERSET]
   measure.py report --out DIR [--inputs DIR] [--jobs N] [--fresh]
+  measure.py select --out DIR [--inputs DIR] [--aim 95] [--floor 90] [--causes FILE]
+  measure.py check --out DIR [--inputs DIR] --list aim|floor [--jobs N] [--causes FILE]
 
 Run it inside Devenv (it does not call `devenv shell` itself); `LLVM_COV` and
 `LLVM_PROFDATA` name the LLVM tools. `DIR` lives under target/coverage/.
@@ -44,7 +46,59 @@ works under DIR/merged and DIR/export, which it reuses on a rerun unless
 exits 1, after writing its files, when a merge or an export failed (listed
 under `errors`).
 
-The JSON shapes (version 1; Task 7's `select` and `check` read the first two):
+`select` (design Part D; the pure parts are selection.py) reads `report`'s
+summary.json and groups.json, the reference run's JUnit files and the cause
+table (cycle-04-causes.json), refuses a src/ or inputs other than the run's
+(`check_run`, as `report` does), and writes DIR/selection.json and
+DIR/selection.md: an aim list and a floor list of the groups Windows and macOS
+skip. It fails when the groups' covered lines do not union to the suite's, when
+a cause has a test missing from the reference run for any reason but a gate
+(ruling R-E5: a cause all of whose tests are gated off is listed, not failed),
+or when a group's filterset clause does not match exactly its group's tests.
+`check` applies DIR/restored.json (the review by hand's restorations) to a
+list, merges the kept groups' profiles per binary (the ones `report` merged,
+under DIR/merged), exports them, restores groups until every covered region of
+a platform file is kept and the kept regions reach the floor, and writes
+DIR/check-<list>.md, DIR/check-<list>.json and DIR/default-filter-<list>.toml
+(design Part E's block). Both run in Devenv (`check` needs LLVM_COV and
+LLVM_PROFDATA) and read the binaries and exports of the run.
+
+DIR/selection.json
+  {"version": 1, "commit": "<the run's>", "aim": 95.0, "floor": 90.0,
+   "suite_lines": n, "groups": n, "candidates": n,
+   "causes": {"count": n, "single": n,   causes holding one failing test
+              "unrepresentable": [{"id", "platform", "title"}],
+              "stale_absent": [{"id", "tests"}]},
+   "protected": [{"key", "binary",
+                  "reasons": [{"kind", "rule": "a" | "b", "count",
+                               "examples": [...]}]}],
+   "zero_lines_review": ["<key>", ...],   for the review, not protected
+   "tests_compared": {"run", "reference_linux", "only_in_run_count",
+                      "only_in_reference_count", "only_in_run": [...],
+                      "only_in_reference": [...]},     lists cut at 200
+   "notes": ["..."],
+   "lists": {"aim": LIST, "floor": LIST}}
+  LIST = {"target_percent", "kept_lines", "kept_percent", "excluded_count",
+          "saved_seconds": {"windows", "macos", "total"},
+          "retained": {"protected", "platform-lines", "target", "cause"},
+                                        candidates kept, by the condition
+                                        that failed first
+          "excluded": [{"key", "binary", "kind", "tests": [...],
+                        "windows_seconds", "macos_seconds", "seconds",
+                        "only_lines",   lines only it covered when excluded
+                        "platform_lines",   of those, in platform files: 0
+                        "platform_lines_shared", "order"}],   in the order
+                                        of exclusion; the floor's list holds
+                                        the aim's first
+          "causes": [{"id", "platform", "title", "unrepresentable",
+                      "kept_tests": [{"binary", "name", "group"}]}]}
+
+DIR/restored.json (written by hand)
+  {"restored": [{"list": "aim" | "floor", "key": "<group key>",
+                 "reason": "<text>"}]}     a key the list does not exclude
+                                        is an error
+
+The JSON shapes of `report` (version 1; `select` and `check` read the first two):
 
 DIR/groups.json
   {"version": 1,
@@ -107,6 +161,7 @@ import argparse
 import concurrent.futures
 import datetime
 import hashlib
+import itertools
 import json
 import os
 import posixpath
@@ -121,13 +176,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import causes  # noqa: E402
 import group  # noqa: E402
 import product  # noqa: E402
+import selection  # noqa: E402
 
 COVERAGE_DIRECTORY = Path(__file__).resolve().parent
 REPOSITORY = COVERAGE_DIRECTORY.parent.parent
 DEFAULT_INPUTS = REPOSITORY / "target" / "coverage" / "inputs"
 RUNNER = COVERAGE_DIRECTORY / "runner.sh"
+CAUSES_FILE = COVERAGE_DIRECTORY / "cycle-04-causes.json"
 # A group costing at least this many seconds is a candidate (design Conventions).
 CANDIDATE_SECONDS = 30.0
 DEFAULT_JOBS = 2
@@ -1291,6 +1349,309 @@ def command_report(args):
 
 
 # ---------------------------------------------------------------------------
+# select and check (design Part D); the pure parts are in selection.py
+
+
+def read_json(path, what):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError as error:
+        raise InputError(f"{path}: {error}; {what}") from None
+    except ValueError as error:
+        raise InputError(f"{path}: {error}") from None
+
+
+def read_reference(reference):
+    """What the reference run's JUnit files say: `({(binary, name):
+    {"windows": s, "macos": s}}, {(binary, name)} of Linux, {"windows":
+    {...}, "macos": {...}})`. A platform's partitions are read together."""
+    seconds, linux = {}, set()
+    present = {"windows": set(), "macos": set()}
+    found = set()
+    for path in reference_files(reference):
+        artifact = path.parent.name
+        if "windows" in artifact:
+            platform = "windows"
+        elif "apple-darwin" in artifact:
+            platform = "macos"
+        elif "linux" in artifact:
+            platform = "linux"
+        else:
+            continue
+        found.add(platform)
+        for case in read_junit(path):
+            pair = (case["binary"], case["name"])
+            if platform == "linux":
+                linux.add(pair)
+                continue
+            present[platform].add(pair)
+            per_platform = seconds.setdefault(pair, {})
+            per_platform[platform] = per_platform.get(platform, 0.0) + case["seconds"]
+    missing = {"windows", "macos", "linux"} - found
+    if missing:
+        raise InputError(f"{reference}: no junit.xml for {', '.join(sorted(missing))}")
+    return seconds, linux, present
+
+
+def read_restored(out):
+    """The review's `restored.json` as `selection.load_restored` reads it."""
+    path = Path(out) / "restored.json"
+    data = read_json(path, "") if path.is_file() else None
+    try:
+        return selection.load_restored(data)
+    except selection.SelectionError as error:
+        raise InputError(f"{path}: {error}") from None
+
+
+def load_causes(path):
+    try:
+        return causes.load(path)
+    except (OSError, causes.CauseError) as error:
+        raise InputError(f"{path}: {error}") from None
+
+
+class Measurement:
+    """What `select` and `check` both read: the report's files, the reference
+    run, the platform files and the cause table."""
+
+    def __init__(self, out, requested_inputs, causes_path):
+        self.out = Path(out).resolve()
+        if not self.out.is_dir():
+            raise InputError(f"{self.out}: not a directory; `run` and `report` first")
+        self.notes = []
+        self.inputs = check_run(self.out, requested_inputs, warnings=self.notes)
+        self.run = read_run(self.out)
+        self.summary = read_json(self.out / "summary.json", "`report` writes it")
+        self.groups_doc = read_json(self.out / "groups.json", "`report` writes it")
+        for what, document in (("summary.json", self.summary), ("groups.json", self.groups_doc)):
+            if document.get("version") != VERSION:
+                raise InputError(f"{what} has version {document.get('version')}, not {VERSION}")
+        self.solo = _load_solo(self.inputs / "solo.txt")
+        self.seconds, self.linux, self.present = read_reference(self.inputs / "reference")
+        self.table = load_causes(causes_path)
+        self.analysis = product.analyse(REPOSITORY)
+        self.platform_files = set(self.analysis.platform_files)
+        self.groups = self.groups_doc["groups"]
+        self.by_key, self.owner = selection.index_groups(self.groups)
+        run_tests = {(entry["binary"], name) for entry in self.groups for name in entry["tests"]}
+        self.known = self.linux | run_tests | self.present["windows"] | self.present["macos"]
+
+    def clauses(self):
+        """Every group's clause, each checked against every known test."""
+        try:
+            return selection.verify_clauses(self.groups, self.known, self.solo)
+        except selection.SelectionError as error:
+            raise InputError(str(error)) from None
+
+
+def command_select(args):
+    measurement = Measurement(args.out, args.inputs, args.causes)
+    out = measurement.out
+    restored = read_restored(out)
+    total = causes.counts(measurement.table)
+    print(f"causes: {total['causes']}; holding a single failure: {total['single']}")
+    try:
+        result = selection.select(
+            measurement.groups_doc, measurement.summary, measurement.seconds, measurement.linux,
+            measurement.present, measurement.platform_files, measurement.table, measurement.solo,
+            args.aim, args.floor, commit=measurement.run.get("commit"),
+        )
+        for name in selection.LISTS:
+            selection.apply_restored([entry["key"] for entry in result["lists"][name]["excluded"]], restored[name])
+    except selection.SelectionError as error:
+        raise InputError(str(error)) from None
+    measurement.clauses()
+    result["notes"].extend(measurement.notes)
+    (out / "selection.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    (out / "selection.md").write_text(selection.render_selection(result, restored), encoding="utf-8")
+    for name in selection.LISTS:
+        chosen = result["lists"][name]
+        print(
+            f"{name}: excludes {chosen['excluded_count']} groups, keeps {chosen['kept_lines']} lines "
+            f"({chosen['kept_percent']}%), saves {chosen['saved_seconds']['total']:.0f} test-seconds"
+        )
+    print(f"wrote {out}/selection.json and selection.md")
+    return 0
+
+
+def load_suite_raws(out, summary):
+    """Each measured binary's export, which `report` cached."""
+    raws = {}
+    for binary in sorted(summary["binaries"]):
+        path = Path(out) / "export" / f"{group.directory_name(group.binary_key(binary))}.raw.json"
+        raws[binary] = read_json(path, "`report` writes it")
+    return raws
+
+
+def covered_regions(raws, tests):
+    """The set of covered regions `(file, line, column, end line, end column)`
+    of the raw exports, over product code."""
+    found = set()
+    for raw in raws.values():
+        found |= _tally_sets(raw, tests)[1]["regions"]
+    return found
+
+
+def kept_measurer(measurement, name, tools, jobs, tests):
+    """`measure(kept keys)` for `selection.run_check`: merges the kept groups'
+    profiles (those `report` merged, under DIR/merged) per binary, exports
+    each against its test binary and the instrumented CLI, and returns the
+    covered product regions."""
+    out = measurement.out
+    work = out / f"check-{name}"
+    root = str(REPOSITORY)
+    ignore = ignore_regexes(root)
+    product_files = set(measurement.analysis.product_files)
+    cli = _target_directory() / "llvm-cov-target" / "debug" / CLI_BINARY
+    counter = itertools.count(1)
+
+    def measure(kept):
+        number = next(counter)
+        by_binary = {}
+        for key in kept:
+            entry = measurement.by_key[key]
+            profile = out / "merged" / f"{group.directory_name(key)}.profdata"
+            if profile.is_file():
+                by_binary.setdefault(entry["binary"], []).append((key, profile, entry.get("executable")))
+
+        def one(binary):
+            tag = f"pass{number}-{group.directory_name(group.binary_key(binary))}"
+            members = sorted(by_binary[binary])
+            executable = next((path for _, _, path in members if path), None)
+            if not executable or not Path(executable).exists():
+                raise InputError(f"the test binary of {binary} is missing ({executable})")
+            (work / "merged").mkdir(parents=True, exist_ok=True)
+            (work / "export").mkdir(parents=True, exist_ok=True)
+            listing = work / "merged" / f"{tag}.list"
+            listing.write_text("\n".join(str(profile) for _, profile, _ in members) + "\n", encoding="utf-8")
+            merged = work / "merged" / f"{tag}.profdata"
+            partial = Path(f"{merged}.partial")
+            tools.run(f"check-{name}-merge-{tag}", "merge", merge_argv(tools.profdata, listing, partial))
+            partial.replace(merged)
+            objects = [executable] + ([str(cli)] if cli.is_file() and str(cli) != executable else [])
+            exported = tools.run(
+                f"check-{name}-export-{tag}", "export-text",
+                export_argv(tools.cov, merged, objects, "text", ignore),
+                stdout=work / "export" / f"{tag}.json",
+            )
+            with open(exported, encoding="utf-8", errors="replace") as handle:
+                raw = parse_export(json.load(handle), root, product_files.__contains__)
+            Path(exported).unlink()
+            raw["lines"] = {}
+            return _tally_sets(raw, tests)[1]["regions"]
+
+        found = set()
+        for binary, regions, error in _run_all(jobs, sorted(by_binary), one):
+            if error:
+                raise InputError(f"check {binary}: {error}")
+            found |= regions
+        return found
+
+    return measure
+
+
+def command_check(args):
+    measurement = Measurement(args.out, args.inputs, args.causes)
+    out = measurement.out
+    name = args.list
+    selected = read_json(out / "selection.json", "`select` writes it")
+    if selected.get("version") != VERSION:
+        raise InputError(f"selection.json has version {selected.get('version')}, not {VERSION}")
+    if selected.get("commit") != measurement.run.get("commit"):
+        raise InputError("selection.json is of another run than run.json: select again")
+    chosen = selected["lists"][name]
+    restored = read_restored(out)[name]
+    try:
+        order = selection.apply_restored([entry["key"] for entry in chosen["excluded"]], restored)
+    except selection.SelectionError as error:
+        raise InputError(f"restored.json: {error}") from None
+    tools = llvm_tools(out)
+    raws = load_suite_raws(out, measurement.summary)
+    tests = test_line_sets(raws, measurement.analysis.test_spans)
+    suite_regions = covered_regions(raws, tests)
+    notes = list(measurement.notes)
+    expected = measurement.summary["suite"]["regions"]["covered"]
+    if len(suite_regions) != expected:
+        notes.append(
+            f"the exports hold {len(suite_regions)} covered regions, summary.json counts {expected}"
+        )
+    shown = {entry["key"]: entry for entry in chosen["excluded"]}
+    entries = {}
+    for entry in measurement.groups:
+        windows, macos = selection.group_seconds(entry, measurement.seconds)
+        entries[entry["key"]] = {
+            "cost": windows + macos,
+            "windows_seconds": windows,
+            "macos_seconds": macos,
+            "seconds": windows + macos,
+            "lines": entry["lines"],
+            "only_lines": shown.get(entry["key"], {}).get("only_lines", 0),
+        }
+    measure = kept_measurer(measurement, name, tools, args.jobs, tests)
+    try:
+        result = selection.run_check(
+            order, entries, suite_regions, measurement.platform_files, measure,
+            selected["floor"], selected["aim"],
+        )
+        clauses = measurement.clauses()
+        rows = selection.analyse_causes(measurement.table, measurement.present, measurement.solo, measurement.owner)
+        gone = set(result["excluded"])
+        cause_list = selection.cause_tests(rows, gone, measurement.owner, measurement.solo)
+        for cause in cause_list:
+            if not cause["unrepresentable"] and not cause["kept_tests"]:
+                raise selection.SelectionError(f"cause {cause['id']} keeps no failing test")
+    except selection.SelectionError as error:
+        raise InputError(str(error)) from None
+    date = (measurement.run.get("start") or measurement.summary.get("generated") or "")[:10]
+    commit = (measurement.run.get("commit") or "")[:8]
+    excluded_entries = [dict(entries[key], key=key) for key in result["excluded"]]
+    document = selection.render_check(
+        name, chosen, result, restored, entries, clauses, selected["floor"], selected["aim"],
+        cause_list, commit, date,
+    )
+    if notes:
+        document += "\n## Notes\n\n" + "\n".join(f"- {note}" for note in notes) + "\n"
+    (out / f"check-{name}.md").write_text(document, encoding="utf-8")
+    (out / f"check-{name}.json").write_text(
+        json.dumps(
+            {
+                "version": VERSION,
+                "list": name,
+                "commit": measurement.run.get("commit"),
+                "excluded": result["excluded"],
+                "restored_by_hand": restored,
+                "restored_by_check": result["restorations"],
+                "passes": result["passes"],
+                "kept_regions": result["kept_regions"],
+                "suite_regions": result["suite_regions"],
+                "percent": result["percent"],
+                "aim_reached": result["aim_reached"],
+                "saved_seconds": {
+                    "windows": round(sum(e["windows_seconds"] for e in excluded_entries), 3),
+                    "macos": round(sum(e["macos_seconds"] for e in excluded_entries), 3),
+                },
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    try:
+        block = selection.toml_block(
+            date, commit, result["percent"], excluded_entries, [clauses[key] for key in result["excluded"]]
+        )
+    except selection.SelectionError as error:
+        raise InputError(str(error)) from None
+    (out / f"default-filter-{name}.toml").write_text(block, encoding="utf-8")
+    print(
+        f"{name}: {len(result['excluded'])} groups excluded, kept regions {result['percent']:.1f}% "
+        f"(aim {'reached' if result['aim_reached'] else 'not reached'}); "
+        f"wrote {out}/check-{name}.md, check-{name}.json and default-filter-{name}.toml"
+    )
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # The command line
 
 
@@ -1316,10 +1677,28 @@ def _add_report_arguments(parser):
     parser.add_argument("--fresh", action="store_true", help="redo the merges and exports that DIR already holds")
 
 
-# Subcommand -> (help, adds its arguments, handler). Task 7 adds `select` and `check`.
+def _add_select_arguments(parser):
+    parser.add_argument("--out", required=True, help="the directory of the run and its report")
+    parser.add_argument("--inputs", default=None, help="the inputs; the run's own when omitted")
+    parser.add_argument("--aim", type=float, default=95.0, help="percent of the suite's lines the aim list keeps (default %(default)s)")
+    parser.add_argument("--floor", type=float, default=90.0, help="percent of lines the floor list keeps (default %(default)s)")
+    parser.add_argument("--causes", default=str(CAUSES_FILE), help="the cause table (default: cycle-04-causes.json)")
+
+
+def _add_check_arguments(parser):
+    parser.add_argument("--out", required=True, help="the directory of the run and its selection")
+    parser.add_argument("--inputs", default=None, help="the inputs; the run's own when omitted")
+    parser.add_argument("--list", required=True, choices=selection.LISTS, help="the list to check")
+    parser.add_argument("--jobs", type=int, default=DEFAULT_JOBS, help="LLVM tools run at once (default %(default)s)")
+    parser.add_argument("--causes", default=str(CAUSES_FILE), help="the cause table (default: cycle-04-causes.json)")
+
+
+# Subcommand -> (help, adds its arguments, handler).
 COMMANDS = {
     "run": ("run the whole suite instrumented, filing each test's profile by group", _add_run_arguments, command_run),
     "report": ("merge and export each group's profiles and count the coverage", _add_report_arguments, command_report),
+    "select": ("choose the groups that Windows and macOS skip (aim and floor lists)", _add_select_arguments, command_select),
+    "check": ("check a list's kept regions and write its default filter", _add_check_arguments, command_check),
 }
 
 
