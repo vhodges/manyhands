@@ -179,7 +179,7 @@ fn under_joins_plain_components_and_refuses_every_other_tail() {
     let w = world();
     let base = dir(&w.root, "base");
     // (tail, expected: Some(joined suffix) or None for an InvalidInput error)
-    let mut rows: Vec<(PathBuf, Option<PathBuf>)> = vec![
+    let rows: Vec<(PathBuf, Option<PathBuf>)> = vec![
         (PathBuf::from("a"), Some(base.join("a"))),
         (
             Path::new("a").join("b").join("c"),
@@ -198,7 +198,11 @@ fn under_joins_plain_components_and_refuses_every_other_tail() {
         (w.root.clone(), None),
     ];
     #[cfg(unix)]
-    rows.push((PathBuf::from("/a"), None));
+    let rows = {
+        let mut rows = rows;
+        rows.push((PathBuf::from("/a"), None));
+        rows
+    };
     for (tail, expected) in rows {
         let got = under(&base, &tail);
         match expected {
