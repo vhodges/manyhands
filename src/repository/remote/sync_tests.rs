@@ -50,15 +50,24 @@ impl SessionCredentialProvider for NoPrompt {
         panic!("unexpected prompt")
     }
 }
+/// `path` without the verbatim prefix of a drive (`\\?\C:\x` is `C:\x`), so that
+/// a `..` joined onto it stays in the path; other paths as they are.
+fn without_verbatim_prefix(path: &Path) -> PathBuf {
+    crate::repository::path_identity::test_support::plain_drive(path.to_owned())
+}
+
 fn fixture_tempdir() -> tempfile::TempDir {
     fixture_tempdir_in(&std::env::temp_dir())
 }
 
 fn fixture_tempdir_in(parent: &Path) -> tempfile::TempDir {
-    // macOS temporary parents may be spelled /var rather than /private/var.
-    // Canonicalize only fixture setup, keeping roots and lexical hook keys aligned
-    // with libgit2 without relaxing production descriptor no-follow traversal.
-    #[cfg(unix)]
+    // macOS temporary parents may be spelled /var rather than /private/var,
+    // and Windows' as the 8.3 short form `C:\Users\RUNNER~1\...`. Canonicalize
+    // only fixture setup, keeping roots and lexical hook keys aligned with the
+    // library's canonical form (what the registry stores, and what internal
+    // functions compare a root with: on Windows the verbatim `\\?\C:\...`,
+    // as the other library fixtures' roots are) without relaxing production
+    // descriptor no-follow traversal.
     let parent = parent.canonicalize().unwrap();
     tempfile::tempdir_in(parent).unwrap()
 }
@@ -8388,7 +8397,9 @@ fn alias_registered_install_hook_panics_only_in_its_own_worktree() {
 fn represented_root_hooks_all_fire_at_real_resolution_boundaries() {
     type Register = fn(PathBuf, Box<dyn FnOnce() + Send>);
     let (root, _data, service, request) = protocol_resolution_fixture();
-    let marker = root.path().join("hook-spelling");
+    // Built on the base without the verbatim prefix: `join("..")` on a
+    // verbatim path resolves the `..`, and the spelling would be the root's.
+    let marker = without_verbatim_prefix(root.path()).join("hook-spelling");
     fs::create_dir(&marker).unwrap();
     let represented = marker.join("..");
     let registrations: [(&str, Register); 7] = [
@@ -8468,8 +8479,10 @@ fn own_authoring_registered_path_spelling_is_not_another_worktree() {
     // Exercise literal Unix backslashes through the real metadata parser too.
     #[cfg(unix)]
     let marker = root.path().join(r"registered\spelling");
+    // Without the verbatim prefix: `join("..")` on a verbatim path resolves the
+    // `..`, and the recorded spelling would differ only by the prefix.
     #[cfg(not(unix))]
-    let marker = root.path().join("registered-spelling");
+    let marker = without_verbatim_prefix(root.path()).join("registered-spelling");
     fs::create_dir(&marker).unwrap();
     // Existing, real directory components give libgit2 a noncanonical spelling
     // of the very same deterministic worktree (no symlink authorization).

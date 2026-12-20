@@ -150,7 +150,7 @@ pub(crate) fn metadata(
             !git.find_reference(&branch_ref)
                 .is_err_and(|e| e.code() == git2::ErrorCode::NotFound)
                 || !matches!(
-                    super::execution::absent_path(root, &git.commondir().join(&branch_ref)),
+                    super::execution::common_absent(&git, root, Path::new(&branch_ref)),
                     Ok(true)
                 )
         }
