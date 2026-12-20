@@ -994,6 +994,7 @@ pub(super) fn compare_local_proof(
     plain_registration_path(&path, false).map_err(|_| recovery_required())?;
     // As Git reads the file: a checkout through `core.autocrlf` leaves other
     // bytes than the blob's.
+    // A blob the repository lacks is `recovery_required`, not `Changed`.
     git.find_blob(oid).map_err(|_| recovery_required())?;
     let disk = std::fs::read(&path).map_err(|_| recovery_required())?;
     if !crate::repository::integration::filtered::disk_holds_blob(
