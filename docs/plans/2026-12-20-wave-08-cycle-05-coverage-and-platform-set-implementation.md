@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 05 design](2026-12-20-wave-08-cycle-05-coverage-and-platform-set-design.md), under the [Cycle document](../Cycles/wave-08-cycle-05-coverage-and-platform-set.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
 
-Status: **draft**, revision 1, 2026-12-20. Not reviewed yet.
+Status: **draft**, revision 2, 2026-12-20. Revision 1 had two independent reviews; revision 2's edits have not been reviewed yet.
 
 ## Global Constraints
 
@@ -34,13 +34,13 @@ Status: **draft**, revision 1, 2026-12-20. Not reviewed yet.
 
 **Tests between steps.** The unit tests a step wrote or changed (`python3 -B -m unittest discover -s scripts/tests`, or one module by name), and the nextest `list` and `show-config` commands a configuration step names. No Rust tests run between steps: the Cycle changes none.
 
-**The measurement.** The trial (Task 3) and the measurement run (Task 4) run only after the owner has stopped the factory and says so; in the background, with output to a log outside the tree and the exit status to a file; the session waits without ending its turn. Nothing else builds meanwhile. Output under `target/coverage/` (design R-16).
+**Instrumented builds.** Any `cargo llvm-cov nextest` (a full instrumented build of every target, whatever `-E` selects) runs only in Tasks 4 and 5, after the owner has stopped the factory and says so; detached from the session (`setsid`), with output to a log outside the tree and the exit status to a file; nothing else builds meanwhile; the session waits without ending its turn. AGENTS.md's 15-minute stop and its ban on whole targets between steps do not apply to these runs (Cycle document, departure 1). Output under `target/coverage/` (design R-16).
 
 **Dispatching.** Each Build or Regression dispatch needs the owner's approval: ask with its inputs, platforms and expected time, then wait. A filter clause is checked first with `devenv shell -- cargo nextest list --profile regression --all-features --locked -E '<clause>'`, and its count, not zero, goes in the ledger.
 
 **Python.** Standard library only; runs with Devenv's Python 3.14 and the runner's 3.12; `python3 -B` in workflows.
 
-**Ledger.** `docs/plans/2026-12-20-wave-08-cycle-05-coverage-and-platform-set-execution.md` on the ticket branch: each task's commits, the trial's and the measurement's numbers, U-1 to U-6 as they are settled, each dispatch with its result, corrections and rulings in execution.
+**Ledger.** `docs/plans/2026-12-20-wave-08-cycle-05-coverage-and-platform-set-execution.md` on the ticket branch: each task's commits, the trial's and the measurement's numbers, U-4 to U-6 as they are settled, each dispatch with its result, each restoration in the selection, corrections and rulings in execution.
 
 **Ticket.** Status `in_progress` at Task 0, `review` at review-ready, `done` before `ticket close`. A comment at the end of each task.
 
@@ -50,85 +50,98 @@ Status: **draft**, revision 1, 2026-12-20. Not reviewed yet.
 
 | File or area | Task |
 | --- | --- |
-| `devenv.nix`, `scripts/check-toolchain.sh`, `.config/nextest.toml` (the `coverage` profile) | 1 |
-| `scripts/test-times.py` (new), `.config/test-times.json` (new), `scripts/tests/test_test_times.py` (new), `scripts/slowest-tests.py` (removed), `.github/workflows/regression.yml`, AGENTS.md's "slowest tests" bullet | 2 |
-| `scripts/coverage/runner.sh`, `group.py`, `measure.py` (`run`, `report`) (new), `scripts/tests/test_coverage.py` (new) | 3 |
-| the execution ledger (the baseline) | 4 |
-| `scripts/coverage/cycle-04-causes.json` (new), `measure.py` (`select`, `check`), `scripts/tests/test_coverage.py` | 5 |
-| `.config/nextest.toml` (the default-filter override), `.github/workflows/build.yml` | 6 |
-| the execution ledger (the evidence) | 7 |
-| `AGENTS.md` | 8 |
+| the execution ledger (start); `target/coverage/inputs/` (not committed) | 0 |
+| `devenv.nix`, `scripts/check-toolchain.sh` | 1 |
+| `scripts/test-times.py` (new), `.config/test-times.json` (new), `scripts/tests/test_test_times.py` (new), `.github/workflows/regression.yml`, AGENTS.md's two time-watch bullets | 2 |
+| `scripts/coverage/group.py`, `runner.sh`, `measure.py` (`run`, `report`) (new), `scripts/tests/test_coverage.py` (new) | 3 |
+| the ledger (the trial) | 4 |
+| the ledger (the baseline) | 5 |
+| `scripts/coverage/cycle-04-causes.json` (new) | 6 |
+| `measure.py` (`select`, `check`), `scripts/tests/test_coverage.py` | 7 |
+| `.config/nextest.toml` (the default-filter override), `.github/workflows/build.yml` | 8 |
+| the ledger (the evidence); the Cycle document (decision 8) | 9 |
+| `AGENTS.md` | 10 |
 | the execution ledger | every task |
 
 ### Task 0: Baseline
 
 - [ ] Merge `origin/main`; re-check every path and line the design cites (corrections C-n in the ledger; none changes a decision or ruling without the owner).
-- [ ] Start the ledger: base SHA; the reference run (50615081947) and the inventory runs (50365398322, 50331970003).
-- [ ] Download into `target/coverage/inputs/` (`gh run download <id> -n <artifact> -D <dir>`): the reference run's Linux x86_64, Windows (6) and macOS (3) JUnit files, and the inventory runs' Windows (6) and macOS (3) files; record the test counts (design F-7, F-10).
-- [ ] Ticket status `in_progress`; comment.
+- [ ] Download into `target/coverage/inputs/` in the design's layout (`gh run download <id> -n <artifact> -D <dir>`): the reference run's Linux x86_64, Windows (6) and macOS (3) JUnit files under `reference/`, the inventory runs' Windows (6) and macOS (3) files under `inventory/`; record the counts (design F-7, F-10).
+- [ ] `solo.txt`: the reference run's tests whose Windows plus macOS seconds are at least 300 (16 expected), by a one-off command recorded in the ledger.
+- [ ] Start the ledger: base SHA, the runs, the counts. Ticket status `in_progress`. Commit the ledger; publish; comment.
 
-### Task 1: The Coverage Tool (design Parts A and B's profile; K-1)
+### Task 1: The Coverage Tool (design Part A; K-1)
 
-- [ ] `devenv.nix`: `cargo-llvm-cov` in `packages`; `env.LLVM_COV` and `env.LLVM_PROFDATA` from `pkgs.rustc.llvmPackages.llvm` (design Part A).
-- [ ] `scripts/check-toolchain.sh`: the LLVM major-version check when `LLVM_COV` is set.
-- [ ] `.config/nextest.toml`: `[profile.coverage]` with `inherits = "regression"` and the 30-minute stop, with a comment naming this Cycle and design R-4.
-- [ ] Check: `devenv shell -- cargo llvm-cov --version`; `devenv shell -- sh scripts/check-toolchain.sh` passes; it fails once with `LLVM_COV` pointed by hand at a tool of another LLVM major (for example `nix build --no-link --print-out-paths nixpkgs#llvmPackages_19.llvm`), recorded and not committed; `cargo nextest list` and `show-config test-groups` with `--profile regression` and with `--profile coverage` succeed, and whether the coverage profile shows the `ssh-interruption` group's members (U-1) goes in the ledger.
-- [ ] One instrumented test: `devenv shell -- cargo llvm-cov nextest --profile coverage --all-features --locked -E 'binary_id(manyhands) & test(=repository::path_identity::tests::is_at_compares_the_stored_side_as_stored)' --summary-only`; record its result, the JUnit file's location (U-3) and the target directory's size (U-5's first half).
+- [ ] `devenv.nix`: `cargo-llvm-cov` in `packages`; `env.LLVM_COV` and `env.LLVM_PROFDATA` from `pkgs.rustc.llvmPackages.llvm`.
+- [ ] `scripts/check-toolchain.sh`: the LLVM major-version check when `${LLVM_COV:-}` is not empty.
+- [ ] Check: `devenv shell -- cargo llvm-cov --version`; `devenv shell -- cargo llvm-cov show-env` (no build); `devenv shell -- sh scripts/check-toolchain.sh` passes; it fails once with another major, by hand and not committed: `devenv shell -- env LLVM_COV=$(nix build --no-link --print-out-paths github:cachix/devenv-nixpkgs/c2f38fe7f9e04d9aadd354d380f2bd40531d9737#llvmPackages_19.llvm)/bin/llvm-cov sh scripts/check-toolchain.sh`, its message in the ledger; and `sh scripts/check-toolchain.sh` with `LLVM_COV` unset (outside Devenv, with a matching `rustc` on `PATH`, or by reading) checks nothing more.
 - [ ] Commit; publish; comment.
 
 ### Task 2: The Time Watch And The Nightly's Timeout (design Parts F and G; K-7, K-8)
 
 - [ ] `scripts/tests/test_test_times.py` first (design Testing), then `scripts/test-times.py` (`report`, `baseline`) until it passes.
-- [ ] `.config/test-times.json`: `python3 scripts/test-times.py baseline target/coverage/inputs/<reference Linux JUnit> --run 50615081947 --commit a0f5b1fa --slowest-speed 1.80`; the sample's size in the ledger.
-- [ ] Remove `scripts/slowest-tests.py`; AGENTS.md's "The slowest tests" bullet becomes design Part H's "Test times" and "The baseline" bullets.
+- [ ] `.config/test-times.json`: `python3 scripts/test-times.py baseline target/coverage/inputs/reference/junit-x86_64-unknown-linux-gnu/junit.xml --run 50615081947 --job x86_64-unknown-linux-gnu --commit a0f5b1fa --date 2026-12-20 --slowest-speed 1.80`; the sample's size (241 expected) in the ledger.
+- [ ] AGENTS.md: the "Test times" and "The baseline" bullets after "The slowest tests" (design Part H).
 - [ ] `regression.yml`: the "Test times" step; the job timeout 240 and its comment (design Part G).
-- [ ] Check: the unit tests; `python3 scripts/test-times.py report` of the reference Linux JUnit (speed 1.00, no warning) and of the Windows files merged (information only), outputs in the ledger.
+- [ ] Check: the unit tests; `report` of the reference Linux file (speed 1.00, no warning) and of the six Windows files together (information only), outputs in the ledger.
 - [ ] Commit; publish; comment.
-- [ ] **The warning's check** (K-10): a commit setting `budget` to 0.5; publish; ask the owner to approve `gh workflow run regression.yml --ref manyhands/ticket/01MA4X8HMBPVQQSWEZYA0XSBMM` (about two hours, more on a slow runner); after it, the summary page and the warnings in the ledger, and a commit setting `budget` back to 1.25. Tasks 3 to 5 go on meanwhile.
+- [ ] **The warning's check** (K-10; design Part F): a commit setting `budget` to 0.5; publish; ask the owner to approve `gh workflow run regression.yml --ref manyhands/ticket/01MA4X8HMBPVQQSWEZYA0XSBMM` (about two hours, more on a slow runner); once `gh run list` shows the run with that commit as `headSha`, a commit setting `budget` back to 1.25; publish. After the run: its summary page and warnings in the ledger. Tasks 3 and on go ahead meanwhile.
 
-### Task 3: Filing By Group, With A Design Checkpoint (design Part C; K-3)
+### Task 3: The Filing Tools (design Part C; K-3)
 
-- [ ] `scripts/tests/test_coverage.py`'s `group_key` and product-code tables first, then `scripts/coverage/group.py`, `runner.sh` (executable) and `measure.py`'s `run` and `report`.
-- [ ] **The trial,** after the owner has stopped the factory: `measure.py run --out target/coverage/trial` with an `-E` that selects two groups, one library module and one `cli` group whose tests start the CLI, for example `binary_id(manyhands) & test(/^repository::path_identity::tests::[^:]+$/) | binary_id(manyhands::cli) & test(/^help::[^:]+$/)` (each clause's count checked with `nextest list` first; the run's `-E` passes through to nextest), then `report`. Record: the group directories and their files, sizes, the merge and export times, that the CLI's source lines are covered in the second group, how function names appear (U-6), U-3, U-4 and U-5.
-- [ ] **The checkpoint:** from the trial, project the full run's disk and report time; if over 150 GB or 8 hours, stop and take coarser groups to the owner (design R-5). Otherwise a fresh reviewer reads the trial's numbers and `report`'s output against design Part C before Task 4.
-- [ ] Commit; publish; comment.
-
-### Task 4: The Measurement And The Baseline (design Parts B and C; K-2, K-3)
-
-- [ ] With the factory still stopped (the owner's word recorded): `measure.py run --out target/coverage/<date>`, in the background, then `report`.
-- [ ] The baseline into the ledger: `summary.md` (whole and per binary), the tests that failed or were terminated under coverage, the known losses (design F-6, F-4); the factory can restart.
-- [ ] Comment with the baseline (K-2).
-
-### Task 5: The Causes And The Selection (design Part D; K-4, K-5)
-
-- [ ] `scripts/coverage/cycle-04-causes.json`: each of Cycle 04's Windows and macOS causes (its design F-3 to F-12, its ledger's single causes) with the inventory runs' failing tests it explains, and each unassigned failure as its own cause; the counts per cause in the ledger.
-- [ ] `test_coverage.py`'s selection and filterset tests first, then `measure.py select` and `check`.
-- [ ] `measure.py select --out target/coverage/<date> --aim 95 --floor 90`, then `check` of the 95% list and of the 90% list.
-- [ ] Ask the owner to choose a list, with both lists' kept lines and regions, the platform files' regions, the cause table's kept tests, the excluded groups with their seconds, and the projected Windows and macOS seconds saved; the choice in the ledger.
+- [ ] `scripts/tests/test_coverage.py`'s tables for `group_key`, the product-code rule and the platform-file scan first, then `scripts/coverage/group.py`, `runner.sh` (executable) and `measure.py`'s `run` and `report` (design Parts B and C), with `run`'s `-E` pass-through and an absolute `DIR`.
+- [ ] Check: the unit tests; `measure.py run --help` and `report --help`; `runner.sh` by hand with a stand-in command (`MANYHANDS_COVERAGE_GROUPS=<tmp> NEXTEST_BINARY_ID=… NEXTEST_TEST_NAME=… scripts/coverage/runner.sh env`), showing the `LLVM_PROFILE_FILE` it sets in both phases. No instrumented build here.
 - [ ] Commit; publish; comment.
 
-### Task 6: The Set In nextest And Build (design Part E; K-4, K-6)
+### Task 4: The Trial And The Design Checkpoint (design Part C; K-3)
 
-- [ ] `.config/nextest.toml`: the override with the chosen list, and its comment (design Part E).
-- [ ] Check on Linux (design Part E): the scratch configuration's counts (kept, `--ignore-default-filter`, `--partition count:1/6`: U-2), the real configuration's `-E` count of the excluded tests, and AGENTS.md's `.config/nextest.toml` row, each in the ledger.
-- [ ] `build.yml`: the `whole` input, the matrix script's refusal, `run-name`, the test step's `--ignore-default-filter` (design Part E).
+- [ ] After the owner has stopped the factory and said so: `measure.py run --out target/coverage/trial -E '<four groups>'` (design Part C's four classes; each clause's count checked with `nextest list` first), detached; then `report`.
+- [ ] Record (design Part C): the files and their sizes; one merge and one export per class with time and peak memory; the CLI's source lines covered in the `cli` group; how function names appear (U-6); U-4 and U-5; the projected disk, report time and memory per export.
+- [ ] **The checkpoint:** over a limit (150 GB, 8 hours at the memory-safe `--jobs`, 20 GB for one export), stop and take coarser groups to the owner (design R-5). Otherwise a fresh reviewer reads the trial's numbers and `report`'s output against design Part C. A fix to the tools goes back through Task 3's checks.
+- [ ] Commit the ledger; publish; comment.
+
+### Task 5: The Measurement And The Baseline (design Parts B and C; K-2, K-3)
+
+- [ ] With the factory still stopped: `measure.py run --out target/coverage/<date>`, detached, then `report --jobs <the trial's number>`.
+- [ ] The baseline into the ledger: `summary.md` (whole and per binary); the tests that failed or were stopped under coverage; the groups that left no profile; the known losses (design F-6, F-4). Over 1% failed or stopped: stop and take the list to the owner (design Part B). The owner may restart the factory.
+- [ ] Commit the ledger; publish; comment with the baseline (K-2).
+
+### Task 6: The Cause Table (design Part D; K-4, K-5)
+
+- [ ] `scripts/coverage/cycle-04-causes.json` from the inventory files and Cycle 04's design (F-3 to F-12) and ledger: each cause, its failing tests by binary and name, its evidence; each unassigned failure as its own cause; each cause's tests checked against the reference run's file for its platform, a successor named where a test was renamed or split.
+- [ ] Check: a unit test that the file parses and every test it names is in the reference run's file for its platform (`test_coverage.py`); the counts per cause, and how many causes hold a single failure, in the ledger.
 - [ ] Commit; publish; comment.
 
-### Task 7: The Evidence (K-5, K-10)
+### Task 7: The Selection And The Owner's Choice (design Part D; K-4, K-5)
 
-- [ ] Ask the owner to approve Build `suite=regression`, `platforms=all`. Record each job's time and result: Windows and macOS with the set, Linux whole. A failure is handled as AGENTS.md says for flakes; a known flake passing on retry and vh-tpds8's macOS test are not failures of this Cycle.
-- [ ] If the owner approves it: Build `suite=regression`, `platforms=x86_64-pc-windows-msvc`, `filter` naming one excluded test (checked with `nextest list` first), which must run (K-6).
-- [ ] The trade for the owner: coverage kept (lines and regions, against 90% and 95%), the platform files' regions, the cause table, the excluded groups with their seconds, and Windows' and macOS's times with the set against the reference run's; the owner's acceptance, or the changes asked, recorded as a decision.
+- [ ] `test_coverage.py`'s selection, check and filterset tests first, then `measure.py select` and `check`.
+- [ ] `measure.py select --out target/coverage/<date> --aim 95 --floor 90`; the review by hand of both lists (design Part D), each restoration in `selection.md`; then `check --list aim` and `check --list floor`.
+- [ ] Ask the owner to choose a list, with both lists' kept lines and regions, the platform files' regions, the cause table's kept tests, the excluded groups with their seconds, the restorations, and the projected Windows and macOS seconds saved; the choice in the ledger.
+- [ ] Commit; publish; comment.
 
-### Task 8: AGENTS.md (design Part H; K-9)
+### Task 8: The Set In nextest And Build (design Part E; K-4, K-6)
 
-- [ ] The coverage bullet, the smaller set's lines, the area-table rows, the CI paragraphs; commit; publish; comment.
+- [ ] `.config/nextest.toml`: the block `check` wrote for the chosen list, as written.
+- [ ] Check on Linux (design Part E): the real configuration's full count and `-E` count of the excluded tests; the scratch configuration's counts (kept, `--ignore-default-filter`, `--partition count:1/6`); AGENTS.md's `.config/nextest.toml` row; each in the ledger.
+- [ ] `build.yml`: the `whole` input, the matrix script's refusal, `run-name`, the test step's `--ignore-default-filter` and its printed arguments.
+- [ ] Commit; publish; comment.
 
-### Task 9: Review-Ready, Review And Close
+### Task 9: The Evidence (K-5, K-6, K-10)
 
-- [ ] Fetch and merge `origin/main`; `git merge-tree --write-tree HEAD origin/main` clean; the static gates; the local CI tier; AGENTS.md's `.config/nextest.toml` row with both profiles; the scripts' unit tests.
+- [ ] Ask the owner to approve Build `suite=regression`, `platforms=all`. Record each job's time and result, and nextest's skipped count on Windows and macOS. A failure is handled as AGENTS.md says for flakes; a known flake passing on retry and vh-tpds8's macOS test are not failures of this Cycle. A Linux x86_64 job cut off by its 165-minute timeout is rerun once with the owner's approval; if it is cut off again, it is recorded and left to Cycle 06 (L-5).
+- [ ] Ask the owner to approve Build `suite=regression`, `platforms=x86_64-pc-windows-msvc`, with a `filter` naming one excluded test (its count checked with `nextest list` first); it must run (K-6).
+- [ ] The trade for the owner: coverage kept (lines and regions, against 90% and 95%), the platform files' regions, the cause table, the excluded groups with their seconds, the restorations, and Windows' and macOS's times with the set against the reference run's. The owner's acceptance becomes the Cycle document's decision 8 and goes in the ledger. If the owner asks for changes instead: back to Task 7 with them, then Task 8 and this task's Build run again, each dispatch with approval.
+- [ ] Commit the ledger; publish; comment.
+
+### Task 10: AGENTS.md (design Part H; K-9)
+
+- [ ] The coverage bullet, the smaller set's lines, the area-table row, the CI paragraphs; commit; publish; comment.
+
+### Task 11: Review-Ready, Review And Close
+
+- [ ] Fetch and merge `origin/main`; `git merge-tree --write-tree HEAD origin/main` clean; the static gates; the local CI tier; AGENTS.md's `.config/nextest.toml` row; the scripts' unit tests; `.config/test-times.json`'s `budget` is 1.25.
 - [ ] The latest CI run green.
-- [ ] Review-ready comment: each K-row's evidence (the baseline, the trade and the owner's acceptance, the runs' links and times, the warning's check); U-1 to U-6 as settled; status `review`.
+- [ ] Review-ready comment: each K-row's evidence (the baseline, the trade and decision 8, the runs' links and times, the warning's check); U-4 to U-6 as settled; status `review`.
 - [ ] Independent review of the whole branch; fixes; re-review of the fix diff. After a fix: its unit tests, and the nextest checks if `.config/nextest.toml` changed; a dispatch again only if a fix touched what it showed, with the owner's approval.
 - [ ] After approval: the comment on vh-smwk9 (Cycle document, Notes); the Wave 08 document's decision and Cycle 05's boxes, saved and promoted with the owner's go-ahead; status `done`; `ticket close` after the owner sees its preview.
 
@@ -137,17 +150,15 @@ Status: **draft**, revision 1, 2026-12-20. Not reviewed yet.
 | Row or ruling | Task |
 | --- | --- |
 | K-1, R-1, R-2 | 1 |
-| K-2, R-4, R-15, R-16 | 1, 4 |
-| K-3, R-5, R-6, R-7, the checkpoint | 3, 4 |
-| K-4, R-8, R-9, R-10, R-17 | 5, 6 |
-| K-5 | 5, 7 |
-| K-6, R-18 | 6, 7 |
+| K-2, R-4, R-15, R-16 | 3, 5 |
+| K-3, R-5, R-6, R-7, the checkpoint | 0 (`solo.txt`), 3, 4, 5 |
+| K-4, R-8, R-9, R-10, R-17, R-19 | 6, 7, 8 |
+| K-5 | 7, 9 |
+| K-6, R-18 | 8, 9 |
 | K-7, R-11 to R-14 | 2 |
 | K-8 | 2 |
-| K-9 | 2, 8 |
-| K-10 | 2, 7 |
+| K-9 | 2, 10 |
+| K-10 | 2, 9 |
 | R-3 | none: a limit (L-1) |
-| U-1, U-3, U-5 | 1, 3 |
-| U-2 | 6 |
-| U-4, U-6 | 3 |
-| Gates | 9 |
+| U-4, U-5, U-6 | 4 |
+| Gates | 11 |
