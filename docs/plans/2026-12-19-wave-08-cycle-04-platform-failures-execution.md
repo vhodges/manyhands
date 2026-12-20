@@ -113,6 +113,10 @@ Done 2026-12-19, commits `6d48b906`, `a464e1c9`, `2f698f28`, `02f2c417`, `a77945
 
 Done 2026-12-19, commit `cf9efef6` (implementer on Sonnet; review on Sonnet: approved). "Where a new test goes" gains four lines: temporary roots under `canonical_temp_dir()` and comparisons with `fs::canonicalize` where a test checks what was stored; libgit2 paths compared only through `path_identity` (the scan enforces it); how a test whose subject a platform lacks is gated, with the owner's OK; and the two local reproductions with their commands. The area table gains rows for `src/repository/path_identity*` and `.gitattributes`. Nothing in the code reads AGENTS.md's text.
 
+### Task 7c: the last Windows items
+
+Done 2026-12-19, commit `66e6b154` (implementer on Sonnet; review on Sonnet: approved). From filtered run 50533086071 (Windows 1,049 of 1,064, at `78e01508`): owner decision 21 raised the entry-limit tests' Windows-only override to 60 minutes (four of the six passed 20; Cycle 06 revisits); the `cli` text golden `context_observe_local_text` differed only by separators (`text_golden_scrubbed` replaced the root but left its tail with `\`; it now uses `replace_path_prefix`, as `assert_cli_text_golden` does; the whole `cli` target passes, 557); `mutation_remote`'s `retirement_f2_exact_current_mapping_is_not_caller_or_cached_authority` was not hung but built 17 SSH worlds (16 s on Linux, by estimate about 97 s on Windows) against the harness's fixed 100 s watchdog, so it is split into two cases with every assertion kept (the new `retirement_f2_request_shape_and_owner_mismatch_is_not_caller_authority`): for the owner at review, as a new kind of test edit. The CLI key verbs wait for R-8's diagnostic, which the second run missed because its filter clause named the wrong module (`windows_home_tests`; the module is `repository::keys::storage::tests::windows_home`).
+
 (Each task: base and head commits, what ran by exact name and its result, causes found, test edits beyond E-1 to E-28 with their kind (decision 16), filtered runs with their filters, clause counts and results.)
 
 ## Gate list (K-15)
