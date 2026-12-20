@@ -51,3 +51,11 @@ Plan: [Cycle 05 implementation plan](2026-12-20-wave-08-cycle-05-coverage-and-pl
 - Ruling R-E1: `cycle-04-causes.json` is `{"causes": [{"id": "<short id>", "platform": "windows" | "macos", "title": "<one line>", "evidence": "<Cycle 04 design F-n or ledger entry>", "tests": [{"binary": "<nextest binary id>", "name": "<test name today>", "inventory_name": "<the name in the inventory run, when it differs>"}]}]}`; an unassigned failure is a cause whose `id` is `single-<n>` and whose `evidence` is "inventory run <id>" — because Tasks 6 and 7 are separate implementers and the design gives only the content — costs a small schema change in Task 7 if wrong.
 - Ruling R-E2: Task 3's implementer documents the JSON shapes `report` writes (`summary.json`, `groups.json`) in `measure.py`'s module docstring, and Task 7's brief points to it — because the design names the files and their content but not their fields — costs a reread in Task 7 if wrong.
 - Ruling R-E3: Task 0 is the controller's (bookkeeping and downloads, no code) — because it holds no implementation — costs nothing.
+
+## Task 1: The Coverage Tool
+
+- Commit `019e0c70` (implementer, Sonnet 5.5): `devenv.nix` gains `cargo-llvm-cov` and `LLVM_COV`/`LLVM_PROFDATA` from `pkgs.rustc.llvmPackages.llvm`; `scripts/check-toolchain.sh` compares the LLVM majors when `LLVM_COV` is set. `devenv.lock` unchanged; nothing built.
+- Checks (the implementer's report): `cargo llvm-cov --version` 0.9.0; `show-env` with no build; the toolchain check passes with `LLVM_COV` set (LLVM 21.1.8) and with `env -u LLVM_COV`; by hand with LLVM 19.1.7 it exits 1: "llvm-cov is LLVM 19 but rustc is built with LLVM 21 (LLVM_COV=/nix/store/44rxclkcxx3z5qmw617kmvgypshjxmnm-llvm-19.1.7/bin/llvm-cov)."
+- Correction C-1: the plan's negative-check command needs `#llvmPackages_19.llvm^out` (without `^out`, `nix build` fails with "meta.outputsToInstall is not a list of strings"). No decision or ruling changes.
+- Task review (Sonnet 5.5): spec compliant, approved; no Critical or Important findings. Parked for the final fix wave, two Minor findings: `devenv.nix`'s new comment says the variables are "below" `packages` when they are above; `check-toolchain.sh` passes silently if neither version parses (an empty `rust_llvm` is not refused).
+- Task 1: complete (commits f227d1b3..019e0c70, review clean; 2 Minor parked).
