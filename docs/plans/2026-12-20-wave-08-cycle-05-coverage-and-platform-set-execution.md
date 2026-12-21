@@ -255,3 +255,20 @@ Each binary (its tally includes the instrumented CLI's lines, so the denominator
 - The fix wave's scoped re-review (Sonnet 5.5): all eleven addressed, no new Critical or Important breakage; it confirmed `measured_changes(REPOSITORY, "c6b50e6a")` returns nothing on the real tree (the only change since in those paths is the appended block) and `reference_run_id` falls back to `reference/RUN` for the existing measurement. Parked: `.config/nextest.toml`'s comparison ignores everything from the block's header to the end of the file, so an override appended after the block would go unnoticed. Ruling: parked, not fixed — the block is the file's last content today and AGENTS.md calls it the last override; a later Cycle that appends after it tightens the cut to the block's closing `'''` — costs a later measurement accepted against an unnoticed appended override, which `check`'s clause verification does not cover, if wrong.
 - After the fix wave: `devenv shell -- sh scripts/check-toolchain.sh` passes (after the `devenv.nix` comment edit).
 - Task 0 addendum: `target/coverage/inputs/reference/RUN` (one line, 50615081947) written by the controller for finding 7, as AGENTS.md now documents.
+- CI on the fix wave's last commit CI does not ignore (`36a884f1`, which holds `a415259f` and `bb528ef8`): run 50684762110, success.
+
+### Task 9's results
+
+- Build 50681504717 (Windows, filtered to one excluded test): success, 21:20:56 to 21:45:58Z; the step printed `cargo nextest run --profile regression --all-features --locked --no-fail-fast --target x86_64-pc-windows-msvc --ignore-default-filter -E …` and ran 1/1, the excluded test (K-6).
+- Build 50681487190 (`suite=regression`, `platforms=all`, at `7c792120`): success on every job, no failure on any platform.
+
+| Platform | Jobs | Job wall (min) | nextest wall per job (min) | Tests | Test-seconds |
+| --- | --- | --- | --- | --- | --- |
+| Windows x86_64 | 6 | 35.1 to 62.9 (reference 64.8 to 90.7) | 19.2 to 32.4 (reference 48.0 to 70.7) | 5,907 (reference 8,541: 2,634 skipped) | 35,444 (reference 81,820: −57%) |
+| macOS aarch64 | 3 | 41.0 to 48.5 (reference 64.5 to 67.4) | 22.6 to 24.8 (reference 47.9 to 51.3) | 6,264 (reference 8,957: 2,693 skipped) | 12,569 (reference 26,282: −52%) |
+| Linux x86_64 | 1 | 141.5 (inside its 165) | 130.2 | 9,030 | 30,221 |
+| Linux aarch64 | 1 | 136.6 | 124.7 | 9,030 | 28,824 |
+
+- The skipped counts equal the final review's prediction from the committed filter (2,634 Windows, 2,693 macOS). vh-tpds8's macOS test, a known red at Cycle 04's close, did not fail (its group is excluded on macOS).
+- Decision 10 (the owner, 2026-12-20, in chat): the trade accepted — Windows and macOS skip 2,634 and 2,693 tests by default, cutting their test time by 57% and 52%, keeping 94.69% of covered regions and all of the platform files' covered regions. Saved into the Cycle document.
+- Task 9: complete.
