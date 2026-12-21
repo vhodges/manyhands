@@ -73,7 +73,7 @@
   - **The slowest tests:** each run writes
     `target/nextest/regression/junit.xml`, and the Regression and Build
     workflows upload it as the artifact `junit-<target>` (Build's split
-    Windows and macOS runs as `junit-<target>-<k>of<n>`, one per job).
+    runs, on every platform, as `junit-<target>-<k>of<n>`, one per job).
     `python3 scripts/slowest-tests.py target/nextest/regression/junit.xml 40`
     prints its 40 slowest tests.
   - **Test times:** `python3 scripts/test-times.py report <junit.xml>...`
@@ -347,22 +347,34 @@ Owner decisions, 2026-12-17 (Wave 08).
   `suite=ci` runs the CI tier and the desktop release lint; `suite=regression`
   runs the regression suite (every test target under nextest, then the
   doctests; the real sandbox required on Linux) and the desktop release lint.
-  Windows and macOS split the regression suite across several jobs
-  (nextest's `--partition`; the matrix entry's `partitions`), and run the
-  smaller set (see Development) by default; `--field whole=true` runs every
-  test there. To check a fix, add `--field filter='<filterset>'` to a
-  `suite=regression` dispatch, for example
-  `test(=repository::local_sync::record_tests::<name>)`: only the tests the
-  nextest filterset selects run, selected from every test, in one job per
-  platform, without the doctests and the desktop release lint.
+  Every platform splits the regression suite across several jobs (nextest's
+  `slice:` partitions; the matrix entry's `partitions`). Each job runs as many
+  test threads as its runner has cores (the matrix entry's `test_threads`: 4
+  on Linux and Windows, 3 on macOS); Wave 08 Cycle 06's measurements kept no
+  higher count. Windows and macOS run the smaller set (see Development) by
+  default; `--field whole=true` runs every test there. The test targets build
+  in a step of their own, before the tests run. Windows' `suite=regression`
+  jobs put `TMP` and `TEMP` on D:, through the 8.3 short spelling of a
+  directory there, so that the tests meet a short-name alias as they do under
+  `C:\Users\RUNNER~1`; 8.3 name generation is on for D: only while that
+  directory is made and off again after, so the tests that make 100,001
+  entries do not pay for it. `suite=ci` keeps the runner's own temporary
+  directory. Every Build job builds with debug information as line tables
+  (the matrix entry's `debug`): Build only, since local builds, the nightly
+  and CI keep full debug information. To check a fix, add
+  `--field filter='<filterset>'` to a `suite=regression` dispatch, for
+  example `test(=repository::local_sync::record_tests::<name>)`: only the
+  tests the nextest filterset selects run, selected from every test, in one
+  job per platform, without the doctests and the desktop release lint.
   It builds no release binaries; Release does.
 - Each dispatch of Build or Regression needs the owner's approval; approval
   for one run does not carry over to the next.
 - Before a release the owner dispatches Build twice on all platforms, with
   `suite=ci` and with `suite=regression`. The results are information, not a
   gate. Each platform's regression timeout is its matrix entry's
-  `regression_timeout`, about 1.5 times a measured run and never above 345
-  minutes. Windows' regression run does not fit that yet (vh-nnt39).
+  `regression_timeout`: twice the longest job measured on it in a set run
+  and a whole run, rounded up to 5 minutes, never above 345; a filtered
+  run's is 345.
 - When one platform fails, dispatch Build for that platform only, fix the
   failure, run the affected tests locally through Devenv, dispatch it again,
   and then once more with `platforms=all`, so that a fix for one platform
