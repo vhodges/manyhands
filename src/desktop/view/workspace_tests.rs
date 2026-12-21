@@ -241,14 +241,12 @@ mod saving_drafts {
     use manyhands::drafts::DraftId;
 
     use super::QuitPhase;
+    #[cfg(unix)]
+    use crate::desktop::{model::layout::PanelKind, view::quit::DraftsNotSaved};
     use crate::desktop::{
-        model::layout::PanelKind,
         services::ReadKind,
         test_support::{drafts::stored_body, fixtures::Fixture},
-        view::{
-            harness::Shell,
-            quit::{DraftsNotSaved, SAVING_DRAFTS},
-        },
+        view::{harness::Shell, quit::SAVING_DRAFTS},
     };
 
     fn phase(shell: &Shell, cx: &mut TestAppContext) -> QuitPhase {

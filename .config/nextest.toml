@@ -83,3 +83,925 @@ filter = """
   | test(=repository::closure::checkpoint::tests::confirmed_identity_overridden_by_include_writes_no_checkpoint)
 """
 retries = 2
+
+# Flakes found by Wave 08 Cycle 04's full Build run 50577753475 (owner
+# decision 23, 2026-12-20); each passed before and elsewhere. Retried only
+# with a ticket, which removes its entry once fixed (AGENTS.md).
+# The desktop save-banner tests: ticket vh-tpds8 (the save's answer is lost;
+# it also fails on Linux when the two share a process).
+# The factory's imported-login row on Linux aarch64: ticket vh-3sb0p.
+[[profile.regression.overrides]]
+filter = """
+  binary_id(manyhands::bin/manyhands) & (
+    test(=desktop::view::item::edit_tests::save::discovery_pending_offers_resume_in_a_banner)
+    | test(=desktop::view::lifecycle::lock_gates_tests::a_save_banners_resume_waits_while_locked))
+  | binary_id(manyhands) & test(=factory::host_tests::the_login_reaches_the_harness)
+"""
+retries = 2
+
+# Windows' free runners outrun these tests' deadlines under the profile's
+# load (the SSH harness's 100 s watchdog, the CLI's 30 s per call, the
+# promotion cases' 30 s waits), in the same run. Windows only; ticket
+# vh-qvz7e (Wave 08 Cycle 06); `quality2_f11_fences_older_refresh` from the final
+# run 50615081947 (owner decision 27).
+[[profile.regression.overrides]]
+platform = 'cfg(windows)'
+filter = """
+  binary_id(manyhands::mutation_remote) & test(=retirement_specfix_r2_lineage_corruption_stays_fail_closed)
+  | binary_id(manyhands::e2e) & test(=golden_path::the_golden_path)
+  | binary_id(manyhands::document_promotion) & (
+    test(=quality2_f11_does_not_adopt_reclaimed_owner)
+    | test(=quality2_f11_fences_older_refresh)
+    | test(=quality2_f11_preserves_active_child_handoff))
+"""
+retries = 2
+
+# The entry-limit tests on Windows (Wave 08 Cycle 04 design Part G, R-7): each
+# creates 100,001 entries against MAX_MANAGED_DIRECTORY_ENTRIES, and hit the
+# 600 s limit (120 s, five periods) in the Windows run where they take 17 to
+# 46 s on the other platforms; the sixth passed in 421 s. Four of them then
+# exceeded 20 minutes in Build run 50533086071 (owner decision 21,
+# 2026-12-19). They get 60 minutes (300 s, twelve periods) there and keep the
+# profile's limit elsewhere.
+[[profile.regression.overrides]]
+platform = 'cfg(windows)'
+filter = """
+  binary_id(manyhands) & (
+    test(=repository::discovery::tests::reports_worktree_base_entry_overflow_without_descending_into_candidates)
+    | test(=repository::discovery::tests::reports_ticket_directory_entry_limit_overflow)
+    | test(=repository::discovery::tests::reports_comment_directory_entry_limit_overflow))
+  | binary_id(manyhands::local_authoring) & (
+    test(=context_rejects_ticket_directories_exceeding_the_traversal_entry_limit_without_mutation)
+    | test(=context_rejects_comment_directories_exceeding_the_traversal_entry_limit_without_mutation))
+  | binary_id(manyhands::read_items) & test(=a_refresh_that_stops_at_its_entry_limit_leaves_the_lists_incomplete)
+"""
+slow-timeout = { period = "300s", terminate-after = 12 }
+
+# The smaller Windows and macOS set (Wave 08 Cycle 05, decisions 2 to 4):
+# measured 2026-12-20 at c6b50e6a; kept product regions 94.69% of the whole
+# suite's; each excluded group with its Windows + macOS seconds in run
+# 50615081947:
+#   manyhands repository::closure::run_tests  1852
+#   manyhands solo repository::discovery::tests::reports_worktree_base_entry_overflow_without_descending_into_candidates  1172
+#   manyhands repository::context_retirement::store_tests::migration_tests  1150
+#   manyhands solo repository::discovery::tests::reports_comment_directory_entry_limit_overflow  1137
+#   manyhands solo repository::discovery::tests::reports_ticket_directory_entry_limit_overflow  1019
+#   manyhands repository::closure::observe::tests  831
+#   manyhands repository::local_sync::spec_tests  745
+#   manyhands::local_authoring solo context_rejects_ticket_directories_exceeding_the_traversal_entry_limit_without_mutation  729
+#   manyhands::bin/manyhands solo desktop::view::item::edit_tests::a_large_body_opens_in_the_editor  688
+#   manyhands solo repository::local_sync::spec_tests::quality::quality_completion_revalidates_all_dispositions_after_index_boundaries  658
+#   manyhands::mutation_remote c5_lifecycle_child  655
+#   manyhands::bin/manyhands desktop::services::scheduler::loop_tests  595
+#   manyhands::bin/manyhands desktop::view::item::edit_tests::sheet_fields  585
+#   manyhands solo repository::promotion::run_tests::pull_request::reruns::re_run_outcomes  584
+#   manyhands::bin/manyhands desktop::view::item::edit_tests::review  565
+#   manyhands repository::remote::state::persistence_tests  562
+#   manyhands::cli local_sync  549
+#   manyhands::mutation_replay local_sync  518
+#   manyhands repository::local_sync::conflict_tests  514
+#   manyhands::bin/manyhands desktop::view::workspace::settings_sheet::tests  476
+#   manyhands::bin/manyhands desktop::view::lifecycle::stages_tests  472
+#   manyhands::mutation_remote c5_cancel_stage  470
+#   manyhands repository::promotion::run_tests::pull_request::reruns  466
+#   manyhands::cli lifecycle  449
+#   manyhands factory::guard_tests  446
+#   manyhands::cli authoring_exits  418
+#   manyhands solo repository::promotion::run_tests::context_cleanup_stops_and_crashes  400
+#   manyhands::mutation_replay bindings  381
+#   manyhands::bin/manyhands desktop::view::tabs::tests  381
+#   manyhands::mutation_replay solo conformance::every_command_of_this_target_keeps_the_rules_of_the_boundary  366
+#   manyhands::mutation_bridges context  360
+#   manyhands::bin/manyhands desktop::view::item::edit_tests::relations_edit  350
+#   manyhands solo repository::closure::run_tests::context_cleanup_stops_and_crashes  346
+#   manyhands::cli ticket_authoring  343
+#   manyhands solo repository::closure::tips_tests::a_close_with_tips  342
+#   manyhands::mutation_replay solo local_sync::inspection_spec::spec_non_resolution_foreign_file_or_index_requires_external_repair  339
+#   manyhands solo repository::local_sync::run_tests::local_sync_required_outcomes_fault_matrix  329
+#   manyhands::bin/manyhands desktop::view::keyboard_tests::editing  319
+#   manyhands solo repository::promotion::run_tests::ownership_first_attempt_matrix_both_children_has_no_permanent_strand  306
+#   manyhands::mutation_remote retirement_specfix_r2  305
+#   manyhands solo repository::context_retirement::execution_tests::mutation_tests::table_b_a_poll_retirement_pass_behind_each_pending_row  304
+#   manyhands::bin/manyhands desktop::services::scheduler::retire_tests  300
+#   manyhands::bin/manyhands desktop::view::create::tests  299
+#   manyhands::bin/manyhands desktop::view::item::edit_tests::save  290
+#   manyhands factory::restart_tests  287
+#   manyhands repository::mutation::bind::factory_close_tests  286
+#   manyhands::bin/manyhands desktop::view::item::page_tests  284
+#   manyhands::bin/manyhands desktop::view::workspace::resolve_sheet::tests  283
+#   manyhands::remote_polling poll_whole_review  280
+#   manyhands::bin/manyhands desktop::view::move_document::tests  275
+#   manyhands::cli documents  269
+#   manyhands repository::closure::checkpoint::tests  259
+#   manyhands::bin/manyhands desktop::view::item::edit_tests::restored  256
+#   manyhands::mutation_remote c5_lifecycle_tracking  249
+#   manyhands::bin/manyhands desktop::view::item::repair::tests  246
+#   manyhands::bin/manyhands desktop::services::scheduler::entity_tests  239
+#   manyhands::bin/manyhands desktop::view::lifecycle::outcome_canned_tests  234
+#   manyhands repository::local_sync::admission_tests  232
+#   manyhands::mutation_remote c4_resolution_after  231
+#   manyhands repository::local_sync::record_tests  228
+#   manyhands::mutation_remote c5_lifecycle_deletion  227
+#   manyhands::read_items the_folder  226
+#   manyhands::mutation_confirmation conformance  224
+#   manyhands::mutation_replay local_sync::inspection_spec  221
+#   manyhands::mutation_remote c5_cancel_stays  214
+#   manyhands::mutation_replay publication_wait  211
+#   manyhands repository::command_index_tests  211
+#   manyhands repository::local_sync::quality_tests  209
+#   manyhands::mutation_replay resume  208
+#   manyhands::mutation_remote c5_cancel_child  205
+#   manyhands::bin/manyhands desktop::services::drafts::create::tests  200
+#   manyhands::mutation_remote c5_lifecycle_cache  200
+#   manyhands::mutation_replay local_sync::spec  200
+#   manyhands repository::local_sync::spec_tests::quality  195
+#   manyhands::bin/manyhands desktop::view::repositories::tests  190
+#   manyhands factory::rails_tests  189
+#   manyhands::bin/manyhands desktop::view::frame::tests  188
+#   manyhands::cli_remote c5_lifecycle_stale  183
+#   manyhands::bin/manyhands desktop::view::item::sheet_tests  178
+#   manyhands::mutation_remote c5_cancel_token  178
+#   manyhands::bin/manyhands desktop::services::worker::tests  177
+#   manyhands::mutation_replay local_sync::live_prerequisites  176
+#   manyhands::cli_remote c5_lifecycle_deleted  176
+#   manyhands::mutation_remote c5_lifecycle_identity  172
+#   manyhands::bin/manyhands desktop::view::operations::republish::stop_tests  171
+#   manyhands::bin/manyhands desktop::view::lifecycle::outcome_tests  171
+#   manyhands::mutation_replay local_sync::quality  171
+#   manyhands::bin/manyhands desktop::view::keyboard_tests::lifecycle  168
+#   manyhands::bin/manyhands desktop::view::tickets::tests  167
+#   manyhands::mutation_remote c5_cancel_deletion  161
+#   manyhands::mutation_remote c4_resolution_resume  159
+#   manyhands::read_items a_refresh  156
+#   manyhands::document_promotion poll_busy_at  156
+#   manyhands::cli repair  153
+#   manyhands::mutation_remote c4_resolution_new  153
+#   manyhands::mutation_remote retirement_p2_chain  151
+#   manyhands::bin/manyhands desktop::view::item::header_tests  150
+#   manyhands::mutation_replay execute  148
+#   manyhands::mutation_remote c5_cancel_request  148
+#   manyhands::mutation_remote c5_lifecycle_conformance  147
+#   manyhands::bin/manyhands desktop::services::drafts::save::tests  147
+#   manyhands::mutation_remote c5_cancel_cleanup  147
+#   manyhands repository::promotion::run_tests::pull_request  146
+#   manyhands::mutation_remote c4_merging_cancelled  145
+#   manyhands::mutation_remote c5_cancel_publication  144
+#   manyhands::cli_remote c4_conflicts_republish  142
+#   manyhands::bin/manyhands desktop::view::item::posting::tests::extras  142
+#   manyhands::bin/manyhands desktop::view::item::posting::tests::recovery  142
+#   manyhands::mutation_bridges conformance  140
+#   manyhands::mutation_remote c4_resume_comment  139
+#   manyhands::mutation_remote c5_cancel_new  138
+#   manyhands::cli_remote c5_polling_a  137
+#   manyhands::bin/manyhands desktop::view::lifecycle::lock_tests  135
+#   manyhands::bin/manyhands desktop::view::item::discussion_tests  133
+#   manyhands::bin/manyhands desktop::view::add_repository::tests  130
+#   manyhands::mutation_remote c4_merging_identity  128
+#   manyhands::bin/manyhands desktop::view::keyboard_tests::settings  127
+#   manyhands::bin/manyhands desktop::view::conflict::repair_tests  126
+#   manyhands::bin/manyhands desktop::services::scheduler::real_tests  126
+#   manyhands::mutation_remote c5_resume_superseded  125
+#   manyhands::mutation_remote c4_resolution_another  124
+#   manyhands::mutation_remote c5_cancel_supersede  124
+#   manyhands::cli remotes  123
+#   manyhands::bin/manyhands desktop::view::item::posting::tests::reload  121
+#   manyhands::mutation_remote retirement_present_p2  121
+#   manyhands::mutation_remote c4_republish_conformance  120
+#   manyhands::mutation_remote c5_resume_no  119
+#   manyhands::bin/manyhands desktop::view::relationships::tests  118
+#   manyhands::mutation_remote c4_resolution_original  118
+#   manyhands::bin/manyhands desktop::view::drafts::tests  117
+#   manyhands repository::read::factory::tests  115
+#   manyhands::bin/manyhands desktop::view::item::share::tests  115
+#   manyhands::bin/manyhands desktop::services::scheduler::attention_answer_tests  114
+#   manyhands::mutation_remote c5_cancel_killed  114
+#   manyhands::bin/manyhands desktop::view::workspace::tests  114
+#   manyhands::mutation_remote c4_resolution_conformance  113
+#   manyhands::bin/manyhands desktop::view::operations::republish::follow_tests  113
+#   manyhands::cli_remote c4_interruption_request  112
+#   manyhands::comment_publication real_ssh_missing  111
+#   manyhands::bin/manyhands desktop::view::operations::attention_tests  109
+#   manyhands::mutation_confirmation repo_remove  108
+#   manyhands::bin/manyhands desktop::view::lifecycle::made_ready_tests  107
+#   manyhands::bin/manyhands desktop::view::find::tests  107
+#   manyhands::cli discussion  104
+#   manyhands::cli_remote c4_collaboration_comment  103
+#   manyhands::comment_publication real_ssh_local  102
+#   manyhands::cli human  102
+#   manyhands::bin/manyhands desktop::view::operations::resume::tests  101
+#   manyhands::mutation_remote c4_resume_listed  100
+#   manyhands::bin/manyhands desktop::view::item::posting::tests::changes  100
+#   manyhands repository::setup::poll::tests  100
+#   manyhands repository::mutation::bind::resolve_history::tests  99
+#   manyhands repository::setup::publish::tests  98
+#   manyhands::mutation_remote c5_lifecycle_prepare  97
+#   manyhands repository::mutation::bind::remote::tests  96
+#   manyhands::bin/manyhands desktop::view::item::tests  96
+#   manyhands::bin/manyhands desktop::view::item::posting::tests::recovery_later  95
+#   manyhands::bin/manyhands desktop::view::needs_attention::tests::requests  95
+#   manyhands::mutation_remote c4_comment_identity  94
+#   manyhands::bin/manyhands desktop::view::item::posting::tests::review  94
+#   manyhands::ticket_closure seam_closing_recorded  94
+#   manyhands::mutation_remote c4_resume_cancelled  93
+#   manyhands::mutation_remote the_output_privacy  92
+#   manyhands::bin/manyhands desktop::view::lifecycle::tests  92
+#   manyhands::mutation_remote c5_resume_ctrl  91
+#   manyhands::bin/manyhands desktop::view::operations::tests  91
+#   manyhands::ssh_fixture exec_acknowledgement_timeout  90
+#   manyhands::cli_remote c5_interruption_press  90
+#   manyhands::bin/manyhands desktop::view::keyboard_tests::frame  89
+#   manyhands::bin/manyhands desktop::view::activity::tests  89
+#   manyhands::remote_merge_recovery c5_identity_resolution  89
+#   manyhands repository::setup::complete::tests  88
+#   manyhands::cli polling  88
+#   manyhands::bin/manyhands desktop::view::conflict::entry_tests  87
+#   manyhands repository::local_sync::control_tests  87
+#   manyhands::ticket_closure seam_during_checkout  86
+#   manyhands::mutation_remote every_command_that  86
+#   manyhands::cli_remote c5_lifecycle_primary  85
+#   manyhands::cli_remote c5_interruption_request  85
+#   manyhands::bin/manyhands desktop::services::links::tests  85
+#   manyhands::bin/manyhands desktop::view::lifecycle::withdraw_tests  85
+#   manyhands::ssh_fixture progressing_transfer  85
+#   manyhands::cli_remote c5_polling_closed  84
+#   manyhands::mutation_remote c5_lifecycle_publication  84
+#   manyhands::bin/manyhands desktop::services::scheduler::consent_tests  83
+#   manyhands::ticket_closure seam_after_checkpoint  83
+#   manyhands::bin/manyhands desktop::view::lifecycle::after_tests  83
+#   manyhands::mutation_remote c4_republish_cancelled  83
+#   manyhands::bin/manyhands desktop::view::settings::polling_tests  83
+#   manyhands::cli_remote c5_polling_item  82
+#   manyhands::bin/manyhands desktop::view::operations::outcomes::give_up_tests  82
+#   manyhands repository::registration_removal::tests  81
+#   manyhands::mutation_remote c5_cancel_released  81
+#   manyhands::cli relationships  81
+#   manyhands::mutation_remote c4_comment_domain  81
+#   manyhands::mutation_remote c4_resolution_comment  81
+#   manyhands repository::local_sync::observe_tests  80
+#   manyhands::bin/manyhands desktop::view::lifecycle::save_first_tests  80
+#   manyhands::mutation_remote c5_cancel_retained  80
+#   manyhands::bin/manyhands desktop::view::passphrase::tests  79
+#   manyhands::cli collaboration  79
+#   manyhands::mutation_remote a_stalled_connection  79
+#   manyhands::mutation_remote a_pull_request  79
+#   manyhands::bin/manyhands desktop::view::activity::tests::list  77
+#   manyhands::mutation_replay cache_loss  77
+#   manyhands::bin/manyhands desktop::view::keyboard_tests::discussion  77
+#   manyhands::mutation_remote c4_merging_local  76
+#   manyhands::bin/manyhands desktop::view::operations::outcomes::tests  75
+#   manyhands::bin/manyhands desktop::view::keyboard_tests::actions  75
+#   manyhands::cli admin  75
+#   manyhands::bin/manyhands desktop::view::operations::republish::tests  75
+#   manyhands::cli_remote c4_collaboration_resume  74
+#   manyhands::e2e collaborator  74
+#   manyhands::mutation_remote a_token_cancelled  74
+#   manyhands::mutation_replay slug_assign  73
+#   manyhands::bin/manyhands desktop::services::scheduler::attention_tests  73
+#   manyhands::mutation_remote c5_lifecycle_unlock  72
+#   manyhands::bin/manyhands desktop::model::tickets::tests  72
+#   manyhands::e2e golden_path  71
+#   manyhands::mutation_remote c5_cancel_fenced  71
+#   manyhands::mutation_remote c4_comment_remote  71
+#   manyhands::bin/manyhands desktop::view::conflict::answer_tests  71
+#   manyhands::mutation_remote c4_merging_push  71
+#   manyhands::bin/manyhands desktop::view::lifecycle::interruption_tests  70
+#   manyhands::bin/manyhands desktop::view::item::posting::tests::outside  70
+#   manyhands::bin/manyhands desktop::model::relationships::tests  70
+#   manyhands::document_promotion quality2_f11_fences  70
+#   manyhands::bin/manyhands desktop::view::needs_attention::tests::closes  69
+#   manyhands::bin/manyhands desktop::view::needs_attention::tests::actions  69
+#   manyhands::mutation_remote c5_cancel_release  69
+#   manyhands::local_authoring local_actions  69
+#   manyhands::bin/manyhands desktop::view::item::draft::tests  68
+#   manyhands repository::remote_closure_comment_tests  68
+#   manyhands::mutation_remote c5_lifecycle_superseded  67
+#   manyhands::mutation_remote c4_resolution_cancelled  67
+#   manyhands::read_items presentation_across  67
+#   manyhands::bin/manyhands desktop::view::lifecycle::made_ready_review_tests  67
+#   manyhands::read_items local_sync  67
+#   manyhands::bin/manyhands desktop::view::footer::tests  66
+#   manyhands::bin/manyhands desktop::view::operations::outcomes::route_tests  66
+#   manyhands::mutation_remote c4_republish_confirmed  66
+#   manyhands::cli mutation  65
+#   manyhands repository::context_retirement::execution_tests::index_claim_tests::refresh_reservation_tests  65
+#   manyhands::mutation_remote c4_conformance_repo  65
+#   manyhands::read_comments presentation_across  64
+#   manyhands::remote_polling poll_cancel_during  64
+#   manyhands::bin/manyhands desktop::view::activity::tests::focus  64
+#   manyhands::e2e refusals  64
+#   manyhands::remote_merge_recovery confirmed_identity_completes  63
+#   manyhands::mutation_remote retirement_f2_advance  63
+#   manyhands::comment_publication unrelated_worktree_and  63
+#   manyhands::mutation_remote c5_cancel_complete  63
+#   manyhands::mutation_remote c5_resume_walk  62
+#   manyhands::mutation_remote c5_lifecycle_primary  61
+#   manyhands::mutation_confirmation a_retry  61
+#   manyhands::cli keys  61
+#   manyhands::mutation_remote c5_cancel_walk  61
+#   manyhands::cli_remote c5_polling_remote  61
+#   manyhands::remote_merge_recovery two_clone_comment  61
+#   manyhands::ssh_fixture advertisement_timeout  61
+#   manyhands repository::mutation::bind::host::tests  60
+#   manyhands::ssh_fixture authentication_timeout  60
+#   manyhands::ssh_fixture handshake_timeout  60
+#   manyhands::ssh_fixture transfer_timeout  60
+#   manyhands::cli_remote c5_lifecycle_resume  60
+#   manyhands::mutation_remote c4_merging_mixed  60
+#   manyhands::bin/manyhands desktop::view::keyboard_tests  60
+#   manyhands::bin/manyhands desktop::services::scheduler::extra_tests  60
+#   manyhands::bin/manyhands desktop::services::submissions::tests  60
+#   manyhands::cli content  60
+#   manyhands::bin/manyhands desktop::view::lifecycle::stale_tests  60
+#   manyhands::mutation_remote c4_comment_cancelled  60
+#   manyhands::remote_polling poll_cancel_before  59
+#   manyhands::bin/manyhands desktop::view::add_repository::tests::keyboard  59
+#   manyhands::bin/manyhands desktop::view::lifecycle::privacy_consent_tests  59
+#   manyhands::mutation_remote c5_lifecycle_push  58
+#   manyhands::ticket_closure privacy_closed_by  58
+#   manyhands::read_items a_list  58
+#   manyhands::mutation_remote c4_merging_worktree  57
+#   manyhands::bin/manyhands desktop::services::scheduler::quit_tests  57
+#   manyhands factory::until_tests  57
+#   manyhands::cli_remote c4_collaboration_replies  56
+#   manyhands::cli_remote c5_journey_close  56
+#   manyhands::mutation_remote retirement_f2_request  56
+#   manyhands::mutation_remote c4_merging_unsettled  55
+#   manyhands::mutation_remote retirement_f2_changed  55
+#   manyhands::mutation_remote c4_merging_canonical  55
+#   manyhands::remote_merge_recovery two_clone_context  55
+#   manyhands::mutation_remote c5_cancel_poll  55
+#   manyhands::bin/manyhands desktop::view::keyboard_tests::conflict  54
+#   manyhands::mutation_remote retirement_f2_exact  54
+#   manyhands::mutation_remote a_synchronization_retried  54
+#   manyhands::mutation_remote c4_conformance_comment  53
+#   manyhands::document_promotion retained_r1_unknown  53
+#   manyhands::ticket_closure true_race_distinct  53
+#   manyhands::mutation_remote c4_conformance_item  53
+#   manyhands::cli_remote c5_journey_document  52
+#   manyhands::mutation_remote c4_merging_index  52
+#   manyhands::local_authoring recovery_ticket  52
+#   manyhands::mutation_remote c5_cancel_answered  51
+#   manyhands::mutation_remote c5_cancel_flag  51
+#   manyhands::mutation_remote c5_lifecycle_poll  51
+#   manyhands::mutation_remote c4_resume_resolution  51
+#   manyhands::document_promotion real_context_conflict  51
+#   manyhands::cli_remote c5_journey_threaded  50
+#   manyhands::remote_merge_recovery two_clone_clean  50
+#   manyhands::remote_synchronization c5_identity_configured  49
+#   manyhands::ticket_closure changed_remote_context  48
+#   manyhands::remote_merge_recovery context_resolution_and  48
+#   manyhands::cli_remote c5_interruption_no  47
+#   manyhands::cli_remote c4_conflicts_outside  47
+#   manyhands::mutation_remote c5_lifecycle_cleanup  47
+#   manyhands::document_promotion contained_and_fresh  47
+#   manyhands::document_promotion quality2_late_classification  46
+#   manyhands::mutation_remote c4_republish_transport  46
+#   manyhands::mutation_remote c4_merging_noncanonical  46
+#   manyhands::mutation_remote c5_resume_cleanup  46
+#   manyhands::document_promotion preserve_locked_then  46
+#   manyhands::document_promotion f7_cache_loss  45
+#   manyhands::mutation_remote c5_resume_prepare  45
+#   manyhands::mutation_remote retirement_reentry_prior  45
+#   manyhands::mutation_remote c5_lifecycle_kept  45
+#   manyhands::ticket_closure context_conflict_resolve  45
+#   manyhands::local_authoring recovery_comment  44
+#   manyhands::document_promotion preserve_edited_context  44
+#   manyhands::bin/manyhands desktop::view::lifecycle::privacy_secret_tests  44
+#   manyhands::cli_remote c4_conflicts_resolve  44
+#   manyhands::mutation_remote c5_resume_stop  44
+#   manyhands::ssh_transport synchronization_service_divergence  44
+#   manyhands::cli_remote c5_polling_dirty  44
+#   manyhands::mutation_remote c5_lifecycle_complete  44
+#   manyhands::mutation_remote c4_republish_ancestor  43
+#   manyhands::mutation_remote c4_merging_clean  43
+#   manyhands::remote_synchronization synchronization_probe_union  43
+#   manyhands::mutation_remote c5_resume_pending  43
+#   manyhands::mutation_remote c5_lifecycle_never  43
+#   manyhands::mutation_remote c5_lifecycle_stopped  43
+#   manyhands::mutation_remote c5_lifecycle_unfinished  42
+#   manyhands::document_promotion cache_loss_fresh  42
+#   manyhands::mutation_remote c4_comment_retried  42
+#   manyhands::remote_synchronization ignored_context_symlink  42
+#   manyhands::cli_remote c5_polling_tracking  42
+#   manyhands::bin/manyhands desktop::view::drafts::discard_tests  41
+#   manyhands::remote_merge_recovery two_clone_document  41
+#   manyhands::document_promotion preserve_untracked_then  41
+#   manyhands::remote_merge_recovery resolved_merge_ambiguous  41
+#   manyhands::mutation_remote c5_lifecycle_published  41
+#   manyhands::mutation_remote c4_resolution_foreign  41
+#   manyhands::bin/manyhands desktop::services::scheduler::intent_tests  40
+#   manyhands::mutation_remote a_resume_that  40
+#   manyhands::mutation_remote c4_merging_same  40
+#   manyhands::document_promotion happy_comment_history  40
+#   manyhands::mutation_remote c4_republish_item  40
+#   manyhands::mutation_remote a_resume_of  40
+#   manyhands::document_promotion primary_only_advance  39
+#   manyhands::mutation_remote a_rejected_push  39
+#   manyhands::remote_merge_recovery binary_delete_and  39
+#   manyhands::mutation_remote c4_republish_recreated  39
+#   manyhands::ticket_closure deletion_rejection_retry  39
+#   manyhands::mutation_remote c5_cancel_between  39
+#   manyhands::cli_remote c4_collaboration_item  38
+#   manyhands::document_promotion privacy_metadata_checkpointed  38
+#   manyhands::ticket_closure preserve_dirty_context  38
+#   manyhands::ticket_closure primary_only_advance  38
+#   manyhands::ticket_closure preserve_untracked_context  38
+#   manyhands::ticket_closure primary_rejection_retry  37
+#   manyhands::mutation_remote c4_comment_another  37
+#   manyhands::mutation_remote c5_resume_refused  37
+#   manyhands::ticket_closure pending_comment_publication  37
+#   manyhands::mutation_remote c4_republish_second  37
+#   manyhands::document_promotion primary_rejection_retry  37
+#   manyhands::mutation_remote a_request_cancel  37
+#   manyhands::mutation_remote a_call_of  36
+#   manyhands::cli_remote c5_polling_divergent  36
+#   manyhands::cli_remote c5_lifecycle_dirty  36
+#   manyhands::remote_synchronization context_first_current  36
+#   manyhands::comment_publication conflict_cancel_resolution  36
+#   manyhands::remote_polling poll_unreachable_backoff  36
+#   manyhands::document_promotion delete_rejection_retry  36
+#   manyhands::cli_remote c5_lifecycle_exit  36
+#   manyhands::mutation_remote a_resume_cancelled  36
+#   manyhands::mutation_remote c4_republish_replayed  36
+#   manyhands::mutation_remote c4_merging_already  36
+#   manyhands::document_promotion completion_statement_rollback  36
+#   manyhands::mutation_remote c4_republish_primary  35
+#   manyhands::ticket_closure remote_context_race  35
+#   manyhands::ticket_closure preserve_moved_context  35
+#   manyhands::cli_remote c5_journey_offline  35
+#   manyhands::ticket_closure contained_closed_cleanup  35
+#   manyhands::read_items closure_state  35
+#   manyhands::mutation_bridges cache_loss  35
+#   manyhands::comment_publication public_retry_rejects  34
+#   manyhands::document_promotion completion_commit_rollback  34
+#   manyhands::mutation_remote c4_resolution_syntax  34
+#   manyhands::ticket_closure offline_after_integration  34
+#   manyhands::ticket_closure blocker_conflict_pending  34
+#   manyhands::mutation_remote c4_merging_advertisement  34
+#   manyhands::remote_polling poll_materialization_branch  34
+#   manyhands::ticket_closure blocker_already_closed  33
+#   manyhands::ticket_closure closed_ticket_discoverable  33
+#   manyhands::document_promotion r1_new_ambiguous  33
+#   manyhands::cli_remote c5_journey_background  33
+#   manyhands::document_promotion completion_unknown_commit  33
+#   manyhands::cli_remote c5_lifecycle_host  33
+#   manyhands::mutation_remote c4_resolution_configuration  32
+#   manyhands::mutation_contract a_remote  32
+#   manyhands::mutation_remote c4_republish_host  32
+#   manyhands::mutation_remote c4_comment_canonical  32
+#   manyhands::local_authoring context_create  32
+#   manyhands::document_promotion blocker_remote_deleted  32
+#   manyhands::document_promotion delete_context_race  32
+#   manyhands::mutation_remote c4_resolution_wrong  32
+#   manyhands::document_promotion later_publication_deletes  32
+#   manyhands::ticket_closure blocker_context_behind  32
+#   manyhands::document_promotion r1_verified_push  32
+#   manyhands::ticket_closure remote_status_edit  32
+#   manyhands::ticket_closure offline_before_integration  32
+#   manyhands::document_promotion blocker_context_behind  31
+#   manyhands::remote_synchronization merge_candidate_context  31
+#   manyhands::cli_remote c4_collaboration_repo  31
+#   manyhands::mutation_remote c5_resume_child  31
+#   manyhands::document_promotion offline_after_integration  31
+#   manyhands::document_promotion privacy_metadata_pinned  31
+#   manyhands::remote_merge_recovery symlink_and_mixed  31
+#   manyhands::mutation_remote c5_resume_complete  31
+#   manyhands::cli_remote c5_polling_fast  30
+#   manyhands::ticket_closure blocker_remote_context  30
+#   manyhands::mutation_remote c4_republish_unlock  30
+#   manyhands::comment_publication receiver_rejection_retries  30
+[[profile.regression.overrides]]
+platform = 'cfg(any(windows, target_os = "macos"))'
+default-filter = '''
+not (
+  binary_id(=manyhands) & test(/^repository::closure::run_tests::[^:]+$/) & not (test(=repository::closure::run_tests::context_cleanup_stops_and_crashes))
+  | binary_id(=manyhands) & test(=repository::discovery::tests::reports_worktree_base_entry_overflow_without_descending_into_candidates)
+  | binary_id(=manyhands) & test(/^repository::context_retirement::store_tests::migration_tests::[^:]+$/)
+  | binary_id(=manyhands) & test(=repository::discovery::tests::reports_comment_directory_entry_limit_overflow)
+  | binary_id(=manyhands) & test(=repository::discovery::tests::reports_ticket_directory_entry_limit_overflow)
+  | binary_id(=manyhands) & test(/^repository::closure::observe::tests::[^:]+$/)
+  | binary_id(=manyhands) & test(/^repository::local_sync::spec_tests::[^:]+$/)
+  | binary_id(=manyhands::local_authoring) & test(=context_rejects_ticket_directories_exceeding_the_traversal_entry_limit_without_mutation)
+  | binary_id(=manyhands::bin/manyhands) & test(=desktop::view::item::edit_tests::a_large_body_opens_in_the_editor)
+  | binary_id(=manyhands) & test(=repository::local_sync::spec_tests::quality::quality_completion_revalidates_all_dispositions_after_index_boundaries)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_child(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::services::scheduler::loop_tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::edit_tests::sheet_fields::[^:]+$/)
+  | binary_id(=manyhands) & test(=repository::promotion::run_tests::pull_request::reruns::re_run_outcomes)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::edit_tests::review::[^:]+$/)
+  | binary_id(=manyhands) & test(/^repository::remote::state::persistence_tests::[^:]+$/)
+  | binary_id(=manyhands::cli) & test(/^local_sync::[^:]+$/)
+  | binary_id(=manyhands::mutation_replay) & test(/^local_sync::[^:]+$/)
+  | binary_id(=manyhands) & test(/^repository::local_sync::conflict_tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::workspace::settings_sheet::tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::lifecycle::stages_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_stage(_[^:]*)?$/)
+  | binary_id(=manyhands) & test(/^repository::promotion::run_tests::pull_request::reruns::[^:]+$/) & not (test(=repository::promotion::run_tests::pull_request::reruns::re_run_outcomes))
+  | binary_id(=manyhands::cli) & test(/^lifecycle::[^:]+$/)
+  | binary_id(=manyhands) & test(/^factory::guard_tests::[^:]+$/)
+  | binary_id(=manyhands::cli) & test(/^authoring_exits::[^:]+$/)
+  | binary_id(=manyhands) & test(=repository::promotion::run_tests::context_cleanup_stops_and_crashes)
+  | binary_id(=manyhands::mutation_replay) & test(/^bindings::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::tabs::tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_replay) & test(=conformance::every_command_of_this_target_keeps_the_rules_of_the_boundary)
+  | binary_id(=manyhands::mutation_bridges) & test(/^context::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::edit_tests::relations_edit::[^:]+$/)
+  | binary_id(=manyhands) & test(=repository::closure::run_tests::context_cleanup_stops_and_crashes)
+  | binary_id(=manyhands::cli) & test(/^ticket_authoring::[^:]+$/)
+  | binary_id(=manyhands) & test(=repository::closure::tips_tests::a_close_with_tips)
+  | binary_id(=manyhands::mutation_replay) & test(=local_sync::inspection_spec::spec_non_resolution_foreign_file_or_index_requires_external_repair)
+  | binary_id(=manyhands) & test(=repository::local_sync::run_tests::local_sync_required_outcomes_fault_matrix)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::keyboard_tests::editing::[^:]+$/)
+  | binary_id(=manyhands) & test(=repository::promotion::run_tests::ownership_first_attempt_matrix_both_children_has_no_permanent_strand)
+  | binary_id(=manyhands::mutation_remote) & test(/^retirement_specfix_r2(_[^:]*)?$/)
+  | binary_id(=manyhands) & test(=repository::context_retirement::execution_tests::mutation_tests::table_b_a_poll_retirement_pass_behind_each_pending_row)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::services::scheduler::retire_tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::create::tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::edit_tests::save::[^:]+$/)
+  | binary_id(=manyhands) & test(/^factory::restart_tests::[^:]+$/)
+  | binary_id(=manyhands) & test(/^repository::mutation::bind::factory_close_tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::page_tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::workspace::resolve_sheet::tests::[^:]+$/)
+  | binary_id(=manyhands::remote_polling) & test(/^poll_whole_review(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::move_document::tests::[^:]+$/)
+  | binary_id(=manyhands::cli) & test(/^documents::[^:]+$/)
+  | binary_id(=manyhands) & test(/^repository::closure::checkpoint::tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::edit_tests::restored::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_tracking(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::repair::tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::services::scheduler::entity_tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::lifecycle::outcome_canned_tests::[^:]+$/)
+  | binary_id(=manyhands) & test(/^repository::local_sync::admission_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_resolution_after(_[^:]*)?$/)
+  | binary_id(=manyhands) & test(/^repository::local_sync::record_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_deletion(_[^:]*)?$/)
+  | binary_id(=manyhands::read_items) & test(/^the_folder(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_confirmation) & test(/^conformance::[^:]+$/)
+  | binary_id(=manyhands::mutation_replay) & test(/^local_sync::inspection_spec::[^:]+$/) & not (test(=local_sync::inspection_spec::spec_non_resolution_foreign_file_or_index_requires_external_repair))
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_stays(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_replay) & test(/^publication_wait::[^:]+$/)
+  | binary_id(=manyhands) & test(/^repository::command_index_tests::[^:]+$/)
+  | binary_id(=manyhands) & test(/^repository::local_sync::quality_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_replay) & test(/^resume::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_child(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::services::drafts::create::tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_cache(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_replay) & test(/^local_sync::spec::[^:]+$/)
+  | binary_id(=manyhands) & test(/^repository::local_sync::spec_tests::quality::[^:]+$/) & not (test(=repository::local_sync::spec_tests::quality::quality_completion_revalidates_all_dispositions_after_index_boundaries))
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::repositories::tests::[^:]+$/)
+  | binary_id(=manyhands) & test(/^factory::rails_tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::frame::tests::[^:]+$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_lifecycle_stale(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::sheet_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_token(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::services::worker::tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_replay) & test(/^local_sync::live_prerequisites::[^:]+$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_lifecycle_deleted(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_identity(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::operations::republish::stop_tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::lifecycle::outcome_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_replay) & test(/^local_sync::quality::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::keyboard_tests::lifecycle::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::tickets::tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_deletion(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_resolution_resume(_[^:]*)?$/)
+  | binary_id(=manyhands::read_items) & test(/^a_refresh(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^poll_busy_at(_[^:]*)?$/)
+  | binary_id(=manyhands::cli) & test(/^repair::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_resolution_new(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^retirement_p2_chain(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::header_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_replay) & test(/^execute::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_request(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_conformance(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::services::drafts::save::tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_cleanup(_[^:]*)?$/)
+  | binary_id(=manyhands) & test(/^repository::promotion::run_tests::pull_request::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_merging_cancelled(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_publication(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c4_conflicts_republish(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::posting::tests::extras::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::posting::tests::recovery::[^:]+$/)
+  | binary_id(=manyhands::mutation_bridges) & test(/^conformance::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_resume_comment(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_new(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_polling_a(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::lifecycle::lock_tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::discussion_tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::add_repository::tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_merging_identity(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::keyboard_tests::settings::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::conflict::repair_tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::services::scheduler::real_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_resume_superseded(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_resolution_another(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_supersede(_[^:]*)?$/)
+  | binary_id(=manyhands::cli) & test(/^remotes::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::posting::tests::reload::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^retirement_present_p2(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_republish_conformance(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_resume_no(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::relationships::tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_resolution_original(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::drafts::tests::[^:]+$/)
+  | binary_id(=manyhands) & test(/^repository::read::factory::tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::share::tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::services::scheduler::attention_answer_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_killed(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::workspace::tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_resolution_conformance(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::operations::republish::follow_tests::[^:]+$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c4_interruption_request(_[^:]*)?$/)
+  | binary_id(=manyhands::comment_publication) & test(/^real_ssh_missing(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::operations::attention_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_confirmation) & test(/^repo_remove(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::lifecycle::made_ready_tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::find::tests::[^:]+$/)
+  | binary_id(=manyhands::cli) & test(/^discussion::[^:]+$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c4_collaboration_comment(_[^:]*)?$/)
+  | binary_id(=manyhands::comment_publication) & test(/^real_ssh_local(_[^:]*)?$/)
+  | binary_id(=manyhands::cli) & test(/^human::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::operations::resume::tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_resume_listed(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::posting::tests::changes::[^:]+$/)
+  | binary_id(=manyhands) & test(/^repository::setup::poll::tests::[^:]+$/)
+  | binary_id(=manyhands) & test(/^repository::mutation::bind::resolve_history::tests::[^:]+$/)
+  | binary_id(=manyhands) & test(/^repository::setup::publish::tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_prepare(_[^:]*)?$/)
+  | binary_id(=manyhands) & test(/^repository::mutation::bind::remote::tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::posting::tests::recovery_later::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::needs_attention::tests::requests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_comment_identity(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::posting::tests::review::[^:]+$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^seam_closing_recorded(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_resume_cancelled(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^the_output_privacy(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::lifecycle::tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_resume_ctrl(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::operations::tests::[^:]+$/)
+  | binary_id(=manyhands::ssh_fixture) & test(/^exec_acknowledgement_timeout(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_interruption_press(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::keyboard_tests::frame::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::activity::tests::[^:]+$/)
+  | binary_id(=manyhands::remote_merge_recovery) & test(/^c5_identity_resolution(_[^:]*)?$/)
+  | binary_id(=manyhands) & test(/^repository::setup::complete::tests::[^:]+$/)
+  | binary_id(=manyhands::cli) & test(/^polling::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::conflict::entry_tests::[^:]+$/)
+  | binary_id(=manyhands) & test(/^repository::local_sync::control_tests::[^:]+$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^seam_during_checkout(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^every_command_that(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_lifecycle_primary(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_interruption_request(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::services::links::tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::lifecycle::withdraw_tests::[^:]+$/)
+  | binary_id(=manyhands::ssh_fixture) & test(/^progressing_transfer$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_polling_closed(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_publication(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::services::scheduler::consent_tests::[^:]+$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^seam_after_checkpoint(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::lifecycle::after_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_republish_cancelled(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::settings::polling_tests::[^:]+$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_polling_item(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::operations::outcomes::give_up_tests::[^:]+$/)
+  | binary_id(=manyhands) & test(/^repository::registration_removal::tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_released(_[^:]*)?$/)
+  | binary_id(=manyhands::cli) & test(/^relationships::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_comment_domain(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_resolution_comment(_[^:]*)?$/)
+  | binary_id(=manyhands) & test(/^repository::local_sync::observe_tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::lifecycle::save_first_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_retained(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::passphrase::tests::[^:]+$/)
+  | binary_id(=manyhands::cli) & test(/^collaboration::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^a_stalled_connection(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^a_pull_request(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::activity::tests::list::[^:]+$/)
+  | binary_id(=manyhands::mutation_replay) & test(/^cache_loss::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::keyboard_tests::discussion::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_merging_local(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::operations::outcomes::tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::keyboard_tests::actions::[^:]+$/)
+  | binary_id(=manyhands::cli) & test(/^admin::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::operations::republish::tests::[^:]+$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c4_collaboration_resume(_[^:]*)?$/)
+  | binary_id(=manyhands::e2e) & test(/^collaborator::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^a_token_cancelled(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_replay) & test(/^slug_assign::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::services::scheduler::attention_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_unlock(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::model::tickets::tests::[^:]+$/)
+  | binary_id(=manyhands::e2e) & test(/^golden_path::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_fenced(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_comment_remote(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::conflict::answer_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_merging_push(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::lifecycle::interruption_tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::posting::tests::outside::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::model::relationships::tests::[^:]+$/)
+  | binary_id(=manyhands::document_promotion) & test(/^quality2_f11_fences(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::needs_attention::tests::closes::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::needs_attention::tests::actions::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_release(_[^:]*)?$/)
+  | binary_id(=manyhands::local_authoring) & test(/^local_actions(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::item::draft::tests::[^:]+$/)
+  | binary_id(=manyhands) & test(/^repository::remote_closure_comment_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_superseded(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_resolution_cancelled(_[^:]*)?$/)
+  | binary_id(=manyhands::read_items) & test(/^presentation_across(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::lifecycle::made_ready_review_tests::[^:]+$/)
+  | binary_id(=manyhands::read_items) & test(/^local_sync::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::footer::tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::operations::outcomes::route_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_republish_confirmed(_[^:]*)?$/)
+  | binary_id(=manyhands::cli) & test(/^mutation::[^:]+$/)
+  | binary_id(=manyhands) & test(/^repository::context_retirement::execution_tests::index_claim_tests::refresh_reservation_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_conformance_repo(_[^:]*)?$/)
+  | binary_id(=manyhands::read_comments) & test(/^presentation_across(_[^:]*)?$/)
+  | binary_id(=manyhands::remote_polling) & test(/^poll_cancel_during(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::activity::tests::focus::[^:]+$/)
+  | binary_id(=manyhands::e2e) & test(/^refusals::[^:]+$/)
+  | binary_id(=manyhands::remote_merge_recovery) & test(/^confirmed_identity_completes(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^retirement_f2_advance(_[^:]*)?$/)
+  | binary_id(=manyhands::comment_publication) & test(/^unrelated_worktree_and(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_complete(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_resume_walk(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_primary(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_confirmation) & test(/^a_retry(_[^:]*)?$/)
+  | binary_id(=manyhands::cli) & test(/^keys::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_walk(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_polling_remote(_[^:]*)?$/)
+  | binary_id(=manyhands::remote_merge_recovery) & test(/^two_clone_comment(_[^:]*)?$/)
+  | binary_id(=manyhands::ssh_fixture) & test(/^advertisement_timeout$/)
+  | binary_id(=manyhands) & test(/^repository::mutation::bind::host::tests::[^:]+$/)
+  | binary_id(=manyhands::ssh_fixture) & test(/^authentication_timeout$/)
+  | binary_id(=manyhands::ssh_fixture) & test(/^handshake_timeout$/)
+  | binary_id(=manyhands::ssh_fixture) & test(/^transfer_timeout$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_lifecycle_resume(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_merging_mixed(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::keyboard_tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::services::scheduler::extra_tests::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::services::submissions::tests::[^:]+$/)
+  | binary_id(=manyhands::cli) & test(/^content::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::lifecycle::stale_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_comment_cancelled(_[^:]*)?$/)
+  | binary_id(=manyhands::remote_polling) & test(/^poll_cancel_before(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::add_repository::tests::keyboard::[^:]+$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::lifecycle::privacy_consent_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_push(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^privacy_closed_by(_[^:]*)?$/)
+  | binary_id(=manyhands::read_items) & test(/^a_list(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_merging_worktree(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::services::scheduler::quit_tests::[^:]+$/)
+  | binary_id(=manyhands) & test(/^factory::until_tests::[^:]+$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c4_collaboration_replies(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_journey_close(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^retirement_f2_request(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_merging_unsettled(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^retirement_f2_changed(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_merging_canonical(_[^:]*)?$/)
+  | binary_id(=manyhands::remote_merge_recovery) & test(/^two_clone_context(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_poll(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::keyboard_tests::conflict::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^retirement_f2_exact(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^a_synchronization_retried(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_conformance_comment(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^retained_r1_unknown(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^true_race_distinct(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_conformance_item(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_journey_document(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_merging_index(_[^:]*)?$/)
+  | binary_id(=manyhands::local_authoring) & test(/^recovery_ticket(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_answered(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_flag(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_poll(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_resume_resolution(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^real_context_conflict(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_journey_threaded(_[^:]*)?$/)
+  | binary_id(=manyhands::remote_merge_recovery) & test(/^two_clone_clean(_[^:]*)?$/)
+  | binary_id(=manyhands::remote_synchronization) & test(/^c5_identity_configured(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^changed_remote_context(_[^:]*)?$/)
+  | binary_id(=manyhands::remote_merge_recovery) & test(/^context_resolution_and(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_interruption_no(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c4_conflicts_outside(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_cleanup(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^contained_and_fresh(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^quality2_late_classification(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_republish_transport(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_merging_noncanonical(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_resume_cleanup(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^preserve_locked_then(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^f7_cache_loss(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_resume_prepare(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^retirement_reentry_prior(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_kept(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^context_conflict_resolve(_[^:]*)?$/)
+  | binary_id(=manyhands::local_authoring) & test(/^recovery_comment(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^preserve_edited_context(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::lifecycle::privacy_secret_tests::[^:]+$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c4_conflicts_resolve(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_resume_stop(_[^:]*)?$/)
+  | binary_id(=manyhands::ssh_transport) & test(/^synchronization_service_divergence(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_polling_dirty(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_complete(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_republish_ancestor(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_merging_clean(_[^:]*)?$/)
+  | binary_id(=manyhands::remote_synchronization) & test(/^synchronization_probe_union(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_resume_pending(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_never(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_stopped(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_unfinished(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^cache_loss_fresh(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_comment_retried(_[^:]*)?$/)
+  | binary_id(=manyhands::remote_synchronization) & test(/^ignored_context_symlink(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_polling_tracking(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::view::drafts::discard_tests::[^:]+$/)
+  | binary_id(=manyhands::remote_merge_recovery) & test(/^two_clone_document(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^preserve_untracked_then(_[^:]*)?$/)
+  | binary_id(=manyhands::remote_merge_recovery) & test(/^resolved_merge_ambiguous(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_lifecycle_published(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_resolution_foreign(_[^:]*)?$/)
+  | binary_id(=manyhands::bin/manyhands) & test(/^desktop::services::scheduler::intent_tests::[^:]+$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^a_resume_that(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_merging_same(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^happy_comment_history(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_republish_item(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^a_resume_of(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^primary_only_advance(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^a_rejected_push(_[^:]*)?$/)
+  | binary_id(=manyhands::remote_merge_recovery) & test(/^binary_delete_and(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_republish_recreated(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^deletion_rejection_retry(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_cancel_between(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c4_collaboration_item(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^privacy_metadata_checkpointed(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^preserve_dirty_context(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^primary_only_advance(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^preserve_untracked_context(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^primary_rejection_retry(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_comment_another(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_resume_refused(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^pending_comment_publication(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_republish_second(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^primary_rejection_retry(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^a_request_cancel(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^a_call_of(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_polling_divergent(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_lifecycle_dirty(_[^:]*)?$/)
+  | binary_id(=manyhands::remote_synchronization) & test(/^context_first_current(_[^:]*)?$/)
+  | binary_id(=manyhands::comment_publication) & test(/^conflict_cancel_resolution(_[^:]*)?$/)
+  | binary_id(=manyhands::remote_polling) & test(/^poll_unreachable_backoff(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^delete_rejection_retry(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_lifecycle_exit(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^a_resume_cancelled(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_republish_replayed(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_merging_already(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^completion_statement_rollback(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_republish_primary(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^remote_context_race(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^preserve_moved_context(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_journey_offline(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^contained_closed_cleanup(_[^:]*)?$/)
+  | binary_id(=manyhands::read_items) & test(/^closure_state(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_bridges) & test(/^cache_loss::[^:]+$/)
+  | binary_id(=manyhands::comment_publication) & test(/^public_retry_rejects(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^completion_commit_rollback(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_resolution_syntax(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^offline_after_integration(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^blocker_conflict_pending(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_merging_advertisement(_[^:]*)?$/)
+  | binary_id(=manyhands::remote_polling) & test(/^poll_materialization_branch(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^blocker_already_closed(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^closed_ticket_discoverable(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^r1_new_ambiguous(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_journey_background(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^completion_unknown_commit(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_lifecycle_host(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_resolution_configuration(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_contract) & test(/^a_remote(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_republish_host(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_comment_canonical(_[^:]*)?$/)
+  | binary_id(=manyhands::local_authoring) & test(/^context_create(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^blocker_remote_deleted(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^delete_context_race(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_resolution_wrong(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^later_publication_deletes(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^blocker_context_behind(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^r1_verified_push(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^remote_status_edit(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^offline_before_integration(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^blocker_context_behind(_[^:]*)?$/)
+  | binary_id(=manyhands::remote_synchronization) & test(/^merge_candidate_context(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c4_collaboration_repo(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_resume_child(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^offline_after_integration(_[^:]*)?$/)
+  | binary_id(=manyhands::document_promotion) & test(/^privacy_metadata_pinned(_[^:]*)?$/)
+  | binary_id(=manyhands::remote_merge_recovery) & test(/^symlink_and_mixed(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c5_resume_complete(_[^:]*)?$/)
+  | binary_id(=manyhands::cli_remote) & test(/^c5_polling_fast(_[^:]*)?$/)
+  | binary_id(=manyhands::ticket_closure) & test(/^blocker_remote_context(_[^:]*)?$/)
+  | binary_id(=manyhands::mutation_remote) & test(/^c4_republish_unlock(_[^:]*)?$/)
+  | binary_id(=manyhands::comment_publication) & test(/^receiver_rejection_retries(_[^:]*)?$/)
+)
+'''

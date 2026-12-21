@@ -22,8 +22,10 @@ jobs:
   regression:
     name: Regression suite (Linux x86_64)
     runs-on: ubuntu-24.04
-    # About 1.5 times a measured run (108.7 min, 2026-12-18).
-    timeout-minutes: 165
+    # About 1.25 times a run on the slowest runners measured: run
+    # 50615983719 (2026-12-20) was 1.8 times slower than 50615081947, which
+    # built for 8 minutes and tested for 99, so about 190 minutes in all.
+    timeout-minutes: 240
     env:
       MANYHANDS_REQUIRE_SANDBOX: "1"
     steps:
@@ -68,6 +70,7 @@ jobs:
           components: clippy
 
       - name: Check the toolchain
+        id: toolchain
         run: sh scripts/check-toolchain.sh
 
       # The version Devenv pins (AGENTS.md, .config/nextest.toml).
@@ -88,11 +91,11 @@ jobs:
 
       # nextest does not run doctests.
       - name: Doctests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo test --doc --all-features --locked
 
       - name: Upload the test report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: junit-x86_64-unknown-linux-gnu
@@ -100,8 +103,16 @@ jobs:
           # A rerun of the job uploads it again.
           overwrite: true
 
+      # Each binary's time against the baseline (.config/test-times.json):
+      # the summary page, and a warning over budget. Information only, so it
+      # never fails the job.
+      - name: Test times
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        continue-on-error: true
+        run: python3 -B scripts/test-times.py report target/nextest/regression/junit.xml
+
       # Not `--all-features`: test-support items that leak into release
       # code compile there and fail only here.
       - name: Lint the desktop release build
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo clippy --locked --features desktop --bin manyhands -- -D warnings
