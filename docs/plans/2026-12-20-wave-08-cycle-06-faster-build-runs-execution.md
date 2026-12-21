@@ -53,3 +53,9 @@ Plan: [Cycle 06 implementation plan](2026-12-20-wave-08-cycle-06-faster-build-ru
 - Ruling R-E1: Task 2 introduces the watchdog's bound as a named constant, still 100 s, which the `watchdog` line prints; Task 3 changes the constant to 300 s. — Both tasks touch the same line, and a constant keeps the printed value true. — Cost if wrong: none; a rename.
 - Ruling R-E2: one helper in `tests/support/ssh_harness.rs` encodes an exit status as design Part G says (1 and the code as a `u32`, or 0 and 0), used by Task 2's exit line and Task 3's `launch` observation. — The design gives one encoding for both. — Cost if wrong: Task 3 could not reach the helper from `document_promotion` and would repeat four lines.
 - Ruling R-E3: in the `cli_remote` hand check, the failing `assert!` goes anywhere in a case's body. — The "after `privacy()`" rule is for the privacy targets, where an earlier panic would fail as `ProbeInventory`. — Cost if wrong: none.
+
+## Task 1: The coverage tools and Linux's partitions (2026-12-21)
+
+- Commit `68f4f6d4` (implementer on Sonnet). `scripts/coverage/measure.py` gains `is_linux_artifact`, an exact match of `junit-x86_64-unknown-linux-gnu` with an optional `-<k>of<n>`; `read_reference_linux` reads every matching file together and raises `InputError` if there is none; `read_reference` counts only those as Linux, skipping aarch64 like any unknown artifact.
+- Tests: `LinuxReferenceTests` in `scripts/tests/test_coverage.py` (two x86_64 partitions with aarch64, Windows and macOS beside them; the unsplit form; aarch64 alone an `InputError`). `python3 -B -m unittest discover -s scripts/tests`: RED 3 failures (the old code read aarch64's file), GREEN 269 OK.
+- Review (Sonnet): spec compliant, approved; two Minor notes, neither changed (the aarch64 name's absence is implied by the equality; the error text for an aarch64-only reference does not mention aarch64).
