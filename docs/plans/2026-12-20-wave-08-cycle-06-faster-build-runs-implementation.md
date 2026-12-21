@@ -22,7 +22,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 06 design](2026-12-20-wave-08-cycle-06-faster-build-runs-design.md), under the [Cycle document](../Cycles/wave-08-cycle-06-faster-build-runs.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
 
-Status: **draft**, revision 3 (2026-12-21). Revision 1 had two independent reviews and revision 2 a scoped re-review; revision 3 has not been reviewed.
+Status: **draft**, revision 4 (2026-12-21). Revision 1 had two independent reviews, and revisions 2 and 3 a scoped re-review each; revision 4's edits have not been reviewed.
 
 ## Global Constraints
 
@@ -105,7 +105,7 @@ A real failure, AGENTS.md's one-platform procedure, a second rerun, and any disp
 
 ### Task 2: The Harness's Printing For A Failed Case (design Part G; K-7; decision 11)
 
-- [ ] First `raw_output_regression`'s table over `failure_lines` (design Part G's rows). Then the hook's two lines, `failure_lines`, its use in `capture_isolated` (for failed cases only; locations even when the scan fails; messages only with probes, after the scan), and the comment at about line 267 (E-4).
+- [ ] First `raw_output_regression`'s table over `failure_lines` (design Part G's rows). Then, as design Part G says: the hook's lines, written only in the case child (a message only up to 2,000 escaped bytes, else its length); `failure_lines`; its use in `capture_isolated` for failed cases only, with locations even when the scan fails or the probes cannot be loaded, messages only with probes and after the scan, the isolation directory's random part added to the probes, a withheld message never changing the case's failure kind; the exit code and watchdog lines (R-17); and the comment at about line 267 (E-4).
 - [ ] Check, by exact name:
   - `ssh_transport`'s `raw_output_regression` case;
   - the `document_promotion` and `ticket_closure` cases that call `raw_output_regression` (found with `grep -rn "raw_output_regression" tests/`);
@@ -181,7 +181,7 @@ A real failure, AGENTS.md's one-platform procedure, a second rerun, and any disp
 - [ ] Remove the trial: the input, its matrix branch, its step and its upload, and delete `scripts/speed-trial.ps1`. `grep -n trial .github/workflows/build.yml` comes back empty.
 - [ ] `.config/nextest.toml`: the priority, in the Windows entry-limit override above the default-filter block, unless Task 6 ruled it out (Part F).
 - [ ] Check:
-  - actionlint;
+  - actionlint, and the PowerShell parse check over every `shell: pwsh` block;
   - the matrix script for `suite=regression` and `suite=ci` with `platforms=all`, with one platform, with a filter and with `whole=true`, each job list in the ledger;
   - `devenv shell -- cargo nextest list --profile regression --all-features --locked --partition slice:1/<n>` for Linux's count, not zero;
   - AGENTS.md's two `.config/nextest.toml` commands, if it changed.
@@ -244,7 +244,7 @@ A real failure, AGENTS.md's one-platform procedure, a second rerun, and any disp
 | K-3, K-4 | 6, 8 |
 | K-5 | 6 (counts), 8 |
 | K-6, R-13, R-16, decision 7 | 6 (verdict), 8, 9 (evidence) |
-| K-7, R-9 to R-11, E-1 to E-8, decisions 11 to 13 | 2, 3, 5, 7, 9 (the whole run) |
+| K-7, R-9 to R-11, R-17, E-1 to E-8, decisions 11 to 13 | 2, 3, 5, 7, 9 (the whole run) |
 | K-8, R-7, R-8, decision 15 | 9 |
 | K-9, R-12 | 1 |
 | K-10 | 10 |
