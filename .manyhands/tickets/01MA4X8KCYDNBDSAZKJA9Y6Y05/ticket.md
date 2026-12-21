@@ -7,7 +7,7 @@ wave: '08'
 id: 01MA4X8KCYDNBDSAZKJA9Y6Y05
 title: 'Wave 08 Cycle 06: Faster regression runs on Windows and macOS'
 type: cycle
-status: review
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
