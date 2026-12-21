@@ -3,7 +3,7 @@ slug: vh-nnt39
 id: 01MA4SJ5AVCDBZFV1F0VX0H22P
 title: 'Windows'' regression run: 237 failures in its first 1,749 tests, and too slow for Build''s timeout'
 type: defect
-status: open
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
