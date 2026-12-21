@@ -206,12 +206,17 @@ fn refresh_f11_inner(compound: bool, takeover: bool) -> Result<(), FixtureError>
     }))?;
     let ordinary_id = OperationId::new();
     let foreign_id = OperationId::new();
+    // The waits below are hang bounds, not speed checks (vh-qvz7e). Each hook
+    // waits 300 s, where it waited 30 s, for its release: the watchdog's bound,
+    // since the watchdog bounds the case and a hook must not fail before it.
+    // The main thread waits 120 s, where it waited 30 s, for each refresh to
+    // reach its hook. Windows' free runners outran 30 s under load.
     let (observed, held) = mpsc::channel();
     let (release, resume) = release_channel();
     older.set_refresh_persist_hook_for_testing(move || {
         ssh_harness::observation(&[2110, 2]);
         observed.send(()).unwrap();
-        resume.recv_timeout(Duration::from_secs(30)).unwrap();
+        resume.recv_timeout(Duration::from_secs(300)).unwrap();
     });
     let (b_observed, b_held) = mpsc::channel();
     let (b_release, b_resume) = release_channel();
@@ -220,7 +225,7 @@ fn refresh_f11_inner(compound: bool, takeover: bool) -> Result<(), FixtureError>
         .set_refresh_persist_hook_for_testing(move || {
             ssh_harness::observation(&[2110, 3]);
             b_observed.send(()).unwrap();
-            b_resume.recv_timeout(Duration::from_secs(30)).unwrap();
+            b_resume.recv_timeout(Duration::from_secs(300)).unwrap();
         });
     let receipts = p.server.receive_updates();
     std::thread::scope(|scope| -> Result<(), FixtureError> {
@@ -245,9 +250,9 @@ fn refresh_f11_inner(compound: bool, takeover: bool) -> Result<(), FixtureError>
                 })
         });
         let captures = (|| -> Result<(OwnerRow, OwnerRow), FixtureError> {
-            fixed(held.recv_timeout(Duration::from_secs(30)))?;
+            fixed(held.recv_timeout(Duration::from_secs(120)))?;
             ssh_harness::observation(&[2110, 5]);
-            fixed(b_held.recv_timeout(Duration::from_secs(30)))?;
+            fixed(b_held.recv_timeout(Duration::from_secs(120)))?;
             ssh_harness::observation(&[2110, 6]);
             let owner = if compound {
                 exit_indexing_row(&p.a, foreign_id)?

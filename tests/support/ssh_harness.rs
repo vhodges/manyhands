@@ -9,8 +9,11 @@ use std::{
     time::{Duration, Instant},
 };
 /// The watchdog's bound for one case's child, in seconds (the parent prints it
-/// when the watchdog stops a case).
-const WATCHDOG_SECONDS: u64 = 100;
+/// when the watchdog stops a case). A hang bound, not a speed check: it was
+/// 100 s, which Windows' free runners outran under the regression profile's
+/// load (the slowest passing case there took 89.8 s; ticket vh-qvz7e). The
+/// profile stops a test at 600 s, so nextest still bounds it.
+const WATCHDOG_SECONDS: u64 = 300;
 /// A panic message longer than this, once escaped, is withheld, not printed.
 const MESSAGE_LIMIT: usize = 2_000;
 static SHORT_PATHS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

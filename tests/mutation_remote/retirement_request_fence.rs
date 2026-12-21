@@ -120,7 +120,8 @@ pub(super) fn identity() -> Result<(), FixtureError> {
 
 /// The request-shape half of `identity`, a case of its own: each of its
 /// worlds costs about six times as much on Windows as on Linux, and the two
-/// halves in one case ran past the harness's 100 s watchdog there.
+/// halves in one case ran past the harness's then 100 s watchdog there (it is
+/// 300 s now; vh-qvz7e).
 pub(super) fn identity_request() -> Result<(), FixtureError> {
     for case in [
         "foreign_owner",
