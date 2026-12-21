@@ -22,7 +22,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 06 design](2026-12-20-wave-08-cycle-06-faster-build-runs-design.md), under the [Cycle document](../Cycles/wave-08-cycle-06-faster-build-runs.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
 
-Status: **draft**, revision 2 (2026-12-21). Revision 1 had two independent reviews; revision 2 has not been reviewed yet.
+Status: **draft**, revision 3 (2026-12-21). Revision 1 had two independent reviews and revision 2 a scoped re-review; revision 3 has not been reviewed.
 
 ## Global Constraints
 
@@ -40,17 +40,17 @@ Status: **draft**, revision 2 (2026-12-21). Revision 1 had two independent revie
 
 **Tests between steps.** Only the tests a step changed or names, by exact name: `devenv shell -- cargo test --all-features --locked --test <target> <case> -- --exact` for an SSH case or an integration test, and the scripts' unit tests by module. After a change to `.config/nextest.toml`, AGENTS.md's two commands for it. The area's own tests and the local CI tier run once, at review-ready (Task 11), and AGENTS.md's 15-minute stop applies. The tests run at each checkpoint go in the task's comment.
 
-**Workflow checks.** After each change to `.github/workflows/build.yml`, run `nix run nixpkgs#actionlint -- .github/workflows/build.yml`. Also check its matrix script: the text between `python3 - <<'EOF'` and `EOF`, written to a scratch file and run with `PLATFORMS`, `SUITE`, `FILTER`, `WHOLE` (and `TRIAL` while it exists) and `GITHUB_OUTPUT` set. After each change to `scripts/speed-trial.ps1`, run the design's PowerShell parse check (design Testing).
+**Workflow checks.** After each change to `.github/workflows/build.yml`, run `nix run nixpkgs#actionlint -- .github/workflows/build.yml`, and the design's PowerShell parse check over every `shell: pwsh` step's `run:` block (design Testing). Also check its matrix script: the text between `python3 - <<'EOF'` and `EOF`, dedented with `textwrap.dedent`, written to a scratch file and run with `PLATFORMS`, `SUITE`, `FILTER`, `WHOLE` (and `TRIAL` while it exists) and `GITHUB_OUTPUT` set. After each change to `scripts/speed-trial.ps1`, run the same parse check on it.
 
 **New tests.** One unit test in `scripts/tests/test_coverage.py` (Task 1), and the table in `raw_output_regression` (Task 2). No new SSH case and no new test target.
 
 **Dispatching** (decisions 9 and 14, pre-authorized). The plan's dispatches:
-1. Task 5: Build `suite=regression`, `platforms=all`, `trial=true`; and a second trial for one inconclusive platform, `platforms=<target>`, `trial=true`.
+1. Task 5: Build `suite=regression`, `platforms=all`, `trial=true`; and a second trial for one inconclusive platform, `platforms=<target>`, `trial=true`. Two inconclusive platforms, or a second inconclusive result, ask the owner.
 2. Task 5: Build `suite=regression`, `platforms=x86_64-pc-windows-msvc`, with the filter naming vh-qvz7e's five tests; and Task 7's one more after a fix.
 3. Task 8: the smoke run, Build `suite=regression`, `platforms=all`, with Task 8's filter.
 4. Task 9: Build `suite=regression`, `platforms=all`; the same with `whole=true`; and Build `suite=ci`, `platforms=all`, all three at one commit.
 5. Task 9: the filtered run after the timeouts commit, Build `suite=regression`, `platforms=all`, with Task 8's filter.
-6. Once per run, `gh run rerun <id> --failed` of a job that failed only by a known flake (a retried test of the regression profile, or vh-tpds8's macOS test) or was cut off by its timeout.
+6. Once per run, `gh run rerun <id> --failed` of a job that failed only by a known flake (a retried test of the regression profile failing after its retries) or was cut off by its timeout. vh-tpds8's macOS test fails after its retries in every run (Wave decision 14) and is not a reason to rerun.
 
 A real failure, AGENTS.md's one-platform procedure, a second rerun, and any dispatch after review ask the owner first, with the inputs, platforms and expected time. Each filter is checked first with `devenv shell -- cargo nextest list --profile regression --all-features --locked -E '<filter>'`, and its count goes in the ledger. Each dispatch's link, commit and result also go in the ledger.
 
@@ -121,7 +121,7 @@ A real failure, AGENTS.md's one-platform procedure, a second rerun, and any disp
   - `interruption.rs`'s doc comment (E-1);
   - `quality.rs`'s four waits (E-3);
   - `wait_for_helper_audits`' bound to 60 s (E-7);
-  - `exits::launch`'s observations, under a prefix that `grep -rn "observation(&\[" tests/document_promotion/` shows is unused (E-8).
+  - `exits::launch`'s observations, under a prefix that no observation uses in `tests/document_promotion.rs` or `tests/document_promotion/` (checked with `grep -rn -A1 "observation(" tests/document_promotion.rs tests/document_promotion/`, which also shows prefixes on the next line, and by reading the computed ones), with the exit code encoded as design Part G says (E-8).
 - [ ] `.config/nextest.toml`: remove the vh-qvz7e retry entry, with its comment block.
 - [ ] Check, by exact name on Linux:
   - `--test document_promotion` `quality2_f11_does_not_adopt_reclaimed_owner`, `quality2_f11_fences_older_refresh` and `quality2_f11_preserves_active_child_handoff`;
@@ -168,13 +168,13 @@ A real failure, AGENTS.md's one-platform procedure, a second rerun, and any disp
 ### Task 7: The Diagnosis (design Part G; K-7; decisions 12 and 13)
 
 - [ ] For the filtered Windows run, record each test's result, seconds and attempts. For a failure, record its printed location, its message (where printed) and its observations.
-- [ ] A failure with a timing cause: a fix under decision 12 (E-9 and on, in the ledger), checked by exact name on Linux, then one more filtered dispatch (decision 14). Anything else goes to the owner. All five passing: "not reproduced alone" in the ledger.
+- [ ] A failure with a timing cause: a fix under decision 12 (E-9 and on, in the ledger), checked by exact name on Linux, then one more filtered dispatch (decision 14), which must be green before Task 9's final runs. Anything else goes to the owner. All five passing: "not reproduced alone" in the ledger.
 - [ ] Commit the ledger (and any fix); publish; comment.
 
 ### Task 8: The Kept Settings In Build And The Smoke Run (design Parts B to F; K-2 to K-6)
 
 - [ ] In `build.yml`, from Task 6's verdicts and counts:
-  - the "Build the test targets" step and the split test step (design Part B);
+  - the "Build the test targets" step (`id: build`) and the split test step, which waits for it and for the D: step (design Part B);
   - the D: step, or its long-path form under decision 3;
   - `test_threads`, `debug` and `linker` on each entry, `--test-threads` in the test steps, and "Use the measured compile settings" (Parts C and D);
   - `slice:` and the counts (Part E).
@@ -190,7 +190,7 @@ A real failure, AGENTS.md's one-platform procedure, a second rerun, and any disp
 - [ ] From the smoke run's logs, record:
   - the printed arguments with `--test-threads`;
   - the compile settings step's line;
-  - on Windows, the D: step's short path, and the path-identity test not skipped;
+  - on Windows, the D: step's short path, and the path-identity test's result;
   - no `Compiling` line in the test step (U-5);
   - each job's result.
 
@@ -199,14 +199,14 @@ A real failure, AGENTS.md's one-platform procedure, a second rerun, and any disp
 
 ### Task 9: The Final Runs And The Timeouts (design Part H; K-8, K-11; decision 15)
 
-- [ ] Dispatch at the smoke run's commit (decision 14): Build `suite=regression`, `platforms=all`; Build `suite=regression`, `platforms=all`, `whole=true`; and Build `suite=ci`, `platforms=all`. They share the 20-job limit, so some jobs queue; record when each job started.
+- [ ] Dispatch at one commit, the branch's head after Task 8 (decision 14): Build `suite=regression`, `platforms=all`; Build `suite=regression`, `platforms=all`, `whole=true`; and Build `suite=ci`, `platforms=all`. Publish nothing between the three dispatches. They share the 20-job limit, so some jobs queue; record when each job started.
 - [ ] For each job, record its minutes, compile, nextest wall, tests and result. Also record:
   - the D: step's printed path on Windows;
   - the entry-limit tests' start times, if the priority was kept (design Part F's check);
   - vh-qvz7e's five tests in the whole run, with their attempts.
 
-  A known flake passing on retry, and vh-tpds8's macOS test, are not failures of this Cycle. One rerun is allowed under decision 14. A real failure, or one of vh-qvz7e's five failing, goes to the owner (decision 13).
-- [ ] The before and after table, F-2 and F-3 against these runs, per platform: the longest job, compile, nextest wall and test-seconds. Add `git rev-parse HEAD` as the evidence's commit.
+  A known flake passing on retry, and vh-tpds8's macOS test, are not failures of this Cycle. One rerun is allowed under decision 14. A job cut off by its timeout may be rerun once and is reported to the owner. A real failure, or one of vh-qvz7e's five failing, goes to the owner (decision 13).
+- [ ] The before and after table, F-2 and F-3 against these runs, per platform: the longest job, compile, nextest wall and test-seconds. The evidence's commit is the runs' `headSha` (`gh run view <id> --json headSha`), the same for all three; record it.
 - [ ] In `build.yml`: each entry's `regression_timeout` by design Part H, its comment, and the job timeout's filtered branch. Check the arithmetic in the ledger against the table, and run actionlint. Commit; publish.
 - [ ] Dispatch the filtered run after the timeouts commit (decision 14), with Task 8's filter, and record its result.
 - [ ] Comment.
@@ -243,7 +243,7 @@ A real failure, AGENTS.md's one-platform procedure, a second rerun, and any disp
 | K-2, R-6, R-14, U-5, decision 3 | 6, 8 |
 | K-3, K-4 | 6, 8 |
 | K-5 | 6 (counts), 8 |
-| K-6, R-13, decision 7 | 6 (verdict), 8, 9 (evidence) |
+| K-6, R-13, R-16, decision 7 | 6 (verdict), 8, 9 (evidence) |
 | K-7, R-9 to R-11, E-1 to E-8, decisions 11 to 13 | 2, 3, 5, 7, 9 (the whole run) |
 | K-8, R-7, R-8, decision 15 | 9 |
 | K-9, R-12 | 1 |
