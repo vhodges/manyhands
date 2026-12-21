@@ -165,6 +165,24 @@ fn the_page_lists_registrations_and_shows_the_chosen_ones_identity(cx: &mut Test
     assert!(!shell.present("identity-initials", cx));
 }
 
+/// A repository under a long path (F-10: a path wider than the sheet's
+/// content) still has its Manage button on screen, and clicking it
+/// chooses the repository.
+#[gpui_kit::test]
+fn manage_is_reachable_for_a_repository_under_a_long_path(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = fixture.create_repository(&"long-directory-name-".repeat(6));
+    assert!(key(&root).len() > 120, "{}", key(&root));
+    let shell = settings(fixture, cx);
+    assert_eq!(shell.rows("managed-row", cx), [key(&root)]);
+
+    let on_screen = shell.frame(cx, |window, _| {
+        window.find(("managed-choose", 0usize)).visible()
+    });
+    assert!(on_screen, "Manage is on screen beside the long path");
+    manage(&shell, &root, cx);
+}
+
 /// Set identity with initials: the preview shows what will be written and
 /// writes nothing; Confirm writes the name, email and initials to the
 /// repository's own configuration, and the page shows the identity a

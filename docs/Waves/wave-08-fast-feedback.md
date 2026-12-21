@@ -18,7 +18,7 @@ Each ticket is one Cycle with its own branch and worktree, and carries `wave: "0
 
 ## Owner decisions
 
-Made in chat on 2026-12-17: decisions 1 to 8 while the Wave was planned, 9 and 10 while Cycle 01 was planned. Decisions 11 to 13 were made on 2026-12-18, after Cycle 03.
+Made in chat on 2026-12-17: decisions 1 to 8 while the Wave was planned, 9 and 10 while Cycle 01 was planned. Decisions 11 to 13 were made on 2026-12-18, after Cycle 03, decision 14 on 2026-12-20, when Cycle 04 closed, and decision 15 the same day, when Cycle 05 closed.
 
 1. **The CI tier** is the static gates (`cargo fmt --check`, `cargo clippy --all-targets --all-features -D warnings`, `cargo check --all-features`) and a new end-to-end target. Unit and integration tests run for the code a change touches at review-ready, and all together in the regression suite. It replaces AGENTS.md's fast tier, its SSH-tier path table and its 2026-11-02 stopgap.
 2. **The end-to-end journeys** drive the `manyhands-cli` binary with `--json` and cover: initialize a repository, add a key, approve the remote's host key, create a ticket, update a ticket, add a comment, create a document, update a document, close a ticket, promote a document, `repo inspect` and `ticket list`. Their edge cases: enabling an existing repository and a changed host key refused; a close and a promote made with no remote, published once the remote is approved; a collaborator's clone that sees the other's ticket and comments and retires a ticket the other closed; and refusals (a stale save, a protected key in a non-interactive run, `ticket list --ready` and `--blocked` with a dependency).
@@ -33,6 +33,8 @@ Made in chat on 2026-12-17: decisions 1 to 8 while the Wave was planned, 9 and 1
 11. **Cycles 04 to 06** (2026-12-18). The Wave takes on the other platforms' regression runs, in the owner's order: their failures (Cycle 04), coverage tooling and a smaller test set for GitHub's slow hosted Windows and macOS runners (Cycle 05), then those platforms' speed (Cycle 06). The local regression suite (22 min 50 s with its build) and the 11 SSH-harness targets (10 min 7 s) are where the owner wants them, and are watched so that they do not creep back up (decision 13).
 12. **A filter and partitions first** (2026-12-18). Before Cycle 04's plan, Build gains a nextest filter input and splits Windows' and macOS's regression runs across several jobs, so that one run lists every failure (only 1,749 of Windows' 8,525 tests had run) and a fix is checked in about the compile time (20 minutes on Windows, 30 on macOS). The repository is public, so the extra hosted jobs cost nothing.
 13. **The time watch warns** (2026-12-18). The nightly Regression run writes each test binary's total and the 40 slowest tests to its summary page, and raises a warning, not a failure, when the SSH-harness targets or the whole run go over a budget kept in the repository, about 1.25 times the measured times. GitHub's runners vary more than first assumed (one Linux x86_64 run was 1.83 times slower than another on the same image, 2026-12-18), so Cycle 05 sets the budget from several runs or from a measure less sensitive to the runner's speed (vh-srrac).
+14. **Cycle 04 closes with known flakes** (2026-12-20, Cycle 04's decisions 23 to 28). The timing failures its final runs left, none caused by the Cycle, become three tickets, and each test is retried in the regression profile with its ticket: vh-qvz7e (five Windows tests that outrun their deadlines under load; Cycle 06 takes it), vh-tpds8 (a desktop race that drops a save's discovery-pending answer) and vh-3sb0p (a factory login row on Linux aarch64). One of vh-tpds8's tests still fails on macOS after its retries: Cycle 04 closes with it as a stated departure from its end state.
+15. **Windows and macOS run a smaller regression set** (2026-12-20, Cycle 05's decisions 2 to 6 and 10). A coverage measurement filed by test module chose 429 groups (2,634 Windows and 2,693 macOS tests) that Windows and macOS skip by default, as the regression profile's per-platform default filter, keeping 94.69% of the whole suite's covered regions (measured on Linux), every covered region of the files with platform gates, and a failing test for every Cycle 04 cause that can still run there; their test time fell by 57% and 52% (Windows' jobs 35 to 63 minutes, macOS's 41 to 49). Build's `whole=true` runs every test there; Linux always does. The nightly's time watch divides by the runner's speed and warns over 1.25 times its baseline, and the nightly's timeout is 240 minutes, after a nightly was cut off at 165 on a runner 1.8 times slower. Some ticketed flake tests (vh-qvz7e's three, vh-tpds8's, vh-ewntb's, vh-tcnyx's) are among the skipped tests on Windows and macOS.
 
 ## Baseline
 
@@ -78,24 +80,24 @@ Filed and rewritten on 2026-12-17. Cycle 02 depends on Cycle 01, and Cycle 03 on
 
 ### Cycle 04, vh-bj81s: The regression suite passes on every platform
 
-- [ ] Build's filter input and the Windows and macOS partitions (decision 12)
-- [ ] Every failure on Windows, macOS and GitHub's Linux runners fixed at its cause, or gated to the platforms where it can run, with its reason and the owner's OK
-- [ ] Clippy and the desktop release lint clean on Windows and macOS
-- [ ] Build green with `suite=ci` and with `suite=regression` on all four platforms
-- [ ] Reviewed and closed, with the tickets it folds in (vh-8wpw1, vh-8ntfh, vh-g2tw6, vh-fq505, vh-ve2se, vh-pb7rv, vh-2cp89)
+- [x] Build's filter input and the Windows and macOS partitions (decision 12) (`f3944d5a`, `012670a4`)
+- [x] Every failure on Windows, macOS and GitHub's Linux runners fixed at its cause, or gated to the platforms where it can run, with its reason and the owner's OK (607 on Windows, 75 on macOS and 3 on GitHub's Linux runners; four tests gated, approved 2026-12-20; the timing failures left are retried with their tickets, decision 14)
+- [x] Clippy and the desktop release lint clean on Windows and macOS (Build `suite=ci` 50615079372)
+- [x] Build green with `suite=ci` and with `suite=regression` on all four platforms, apart from one macOS desktop test (vh-tpds8, decision 14): `suite=ci` 50615079372 green on all four; `suite=regression` 50615081947 green on both Linux runners (x86_64 109 min, aarch64 143 min) and on every Windows partition (65 to 91 min each, six partitions) and macOS partition (65 to 67 min, three) but one each, the Windows case since retried under vh-qvz7e
+- [x] Reviewed and closed, with the tickets it folds in (vh-8wpw1, vh-8ntfh, vh-g2tw6, vh-fq505, vh-ve2se, vh-pb7rv, vh-2cp89) (merged 2026-12-20 at `f82cbe57`)
 
 ### Cycle 05, vh-srrac: Coverage, a smaller platform test set and a time watch
 
-- [ ] A coverage tool in Devenv, a documented command, and a baseline recorded
-- [ ] A smaller Windows and macOS test set chosen from that measurement, with its coverage, its time and what it leaves out recorded, and the owner's acceptance
-- [ ] The nightly's summary page and budget warning (decision 13)
-- [ ] Reviewed and closed
+- [x] A coverage tool in Devenv, a documented command, and a baseline recorded: `cargo-llvm-cov` 0.9.0 with rustc's own LLVM 21 tools and a toolchain check; `scripts/coverage/measure.py` (AGENTS.md); the baseline on Linux, product code only, lines 94.2%, regions 90.8%, functions 87.9%, and each binary's (Cycle 05's execution ledger)
+- [x] A smaller Windows and macOS test set chosen from that measurement, with its coverage, its time and what it leaves out recorded, and the owner's acceptance: 429 groups named with their seconds in `.config/nextest.toml`; 94.69% of covered regions kept; Build 50681487190 Windows 35,444 test-seconds against 81,820, macOS 12,569 against 26,282; accepted (decision 15)
+- [x] The nightly's summary page and budget warning (decision 13): `scripts/test-times.py` and `.config/test-times.json`; Regression 50648558233 with the budget lowered raised its four warnings, on a runner the watch measured at 1.81; the nightly's timeout 240 minutes
+- [x] Reviewed and closed: merged 2026-12-20 at `085a07da`
 
 ### Cycle 06, vh-smwk9: Faster regression runs on Windows and macOS
 
 - [ ] Measured speed-ups kept (Microsoft Defender or a Dev Drive, test threads, a shared test archive, the number of partitions)
 - [ ] Every platform's regression run inside its timeout, set from a measured run
-- [ ] Reviewed and closed, with vh-nnt39
+- [ ] Reviewed and closed, with vh-nnt39 and vh-qvz7e (decision 14)
 
 ## Related tickets
 
@@ -103,6 +105,7 @@ Filed and rewritten on 2026-12-17. Cycle 02 depends on Cycle 01, and Cycle 03 on
 - **vh-fcpb6** (`01M73V523V9Y51FVSC7CRZH839`, a real context retirement in tests without SSH): superseded by Cycle 01's collaborator journey (decision 8).
 - **vh-h461k** (factory mode's long-command rule): the regime of decision 7 shortens what a factory worker runs at review-ready, but a regression run can still outlast a harness's foreground limit, so its skill text still applies.
 - **vh-km5zg** (publish a new repository's first main branch to an empty remote): found while Cycle 01 was planned, filed outside the Wave (decision 9). When it lands, Cycle 01's new-repository journey drops its Git push.
-- **Folded into Cycle 04** (decision 11): vh-nnt39's failures (its speed part is Cycle 06's, which closes it), vh-8wpw1 (macOS), vh-8ntfh (Windows `e2e`), vh-g2tw6 and vh-fq505 (clippy on Windows and macOS), vh-ve2se and vh-pb7rv (GitHub's Linux runners) and vh-2cp89 (Build's toolchain condition).
+- **Folded into Cycle 04** (decision 11): vh-nnt39's failures (its speed part is Cycle 06's, which closes it), vh-8wpw1 (macOS), vh-8ntfh (Windows `e2e`), vh-g2tw6 and vh-fq505 (clippy on Windows and macOS), vh-ve2se and vh-pb7rv (GitHub's Linux runners) and vh-2cp89 (Build's toolchain condition). All but vh-nnt39 closed with it on 2026-12-20.
 - **vh-ewntb, vh-tcnyx** (the load flakes the regression profile retries) and **vh-s3hqv** (a random sentinel clash): Cycle 03's follow-ons, outside the Wave.
-- **vh-w0nd1** (the factory under `core.autocrlf=true`) and **vh-fzd2g** (Windows answers showing verbatim paths): Cycle 04's follow-ons, outside the Wave.
+- **vh-w0nd1** (the factory under `core.autocrlf=true`; eight of its 24 tests pass since Cycle 04) and **vh-fzd2g** (Windows answers showing verbatim or mixed-separator paths): Cycle 04's follow-ons, outside the Wave.
+- **vh-qvz7e** (five Windows tests that outrun their deadlines under load), **vh-tpds8** (the desktop save race, priority 10) and **vh-3sb0p** (the factory's imported-login row on Linux aarch64): Cycle 04's flakes, each retried with its ticket (decision 14); vh-qvz7e is Cycle 06's, the other two are outside the Wave.

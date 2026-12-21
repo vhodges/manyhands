@@ -1079,8 +1079,17 @@ fn configuration_blob_oid(
     live_source: Option<&[u8]>,
 ) -> Option<git2::Oid> {
     let id = head_configuration_blob(repository)?;
-    let blob = repository.find_blob(id).ok()?;
-    (live_source == Some(blob.content())).then_some(id)
+    // The file as Git leaves it: a checkout through `core.autocrlf` holds
+    // other bytes than the blob's.
+    let head = repository.head().ok()?.peel_to_commit().ok()?.id();
+    super::integration::filtered::disk_holds_blob(
+        repository,
+        head,
+        id,
+        canonical::CONFIG_PATH,
+        live_source?,
+    )
+    .then_some(id)
 }
 
 /// The item context whose worktree is `worktree`, the directory named for
@@ -1132,30 +1141,29 @@ fn read_item_context(
             "the worktree is not registered by the repository root",
         );
     };
-    let Ok(registered_path) = registered_worktree.path().canonicalize() else {
+    let Ok(registered_at_expected) =
+        super::path_identity::same(registered_worktree.path(), &expected_path)
+    else {
         return invalid(
             unobserved(),
             "the registered worktree path cannot be canonicalized",
         );
     };
-    if registered_path != expected_path {
+    if !registered_at_expected {
         return invalid(
             unobserved(),
             "the registered worktree path does not match the deterministic path",
         );
     }
-    let Ok(repository) = Repository::open(&registered_path) else {
+    let Ok(repository) = Repository::open(&expected_path) else {
         return invalid(
             unobserved(),
             "the registered worktree repository cannot be opened",
         );
     };
-    if repository
-        .workdir()
-        .and_then(|workdir| workdir.canonicalize().ok())
-        .as_deref()
-        != Some(expected_path.as_path())
-    {
+    if !repository.workdir().is_some_and(|workdir| {
+        super::path_identity::is_at(workdir, &expected_path).unwrap_or(false)
+    }) {
         return invalid(
             unobserved(),
             "the registered worktree has an unexpected canonical workdir",
@@ -2333,7 +2341,7 @@ fn read_managed_directory(
     recording: &mut Recording,
 ) -> Vec<Entry> {
     let budget = MAX_MANAGED_DIRECTORY_ENTRIES.saturating_sub(*entries);
-    let mut directory = match recording.list(path, budget) {
+    let directory = match recording.list(path, budget) {
         Ok(Listing::Read(directory)) => directory,
         Ok(Listing::Carried {
             entries: carried,
@@ -2354,10 +2362,7 @@ fn read_managed_directory(
     let mut counted = 0;
     let mut ended = true;
     let mut empty = true;
-    loop {
-        let Some(entry) = directory.next() else {
-            break;
-        };
+    for entry in directory {
         empty = false;
         if *entries >= MAX_MANAGED_DIRECTORY_ENTRIES {
             problems.push(source_problem(
@@ -2439,7 +2444,7 @@ fn read_document_directory(
     recording: &mut Recording,
 ) -> DirectoryListing {
     let budget = MAX_DOCUMENT_DIRECTORY_ENTRIES.saturating_sub(*entries);
-    let mut directory = match recording.list(path, budget) {
+    let directory = match recording.list(path, budget) {
         Ok(Listing::Read(directory)) => directory,
         Ok(Listing::Carried {
             entries: carried,
@@ -2473,10 +2478,7 @@ fn read_document_directory(
     // An entry that could not be read, or that met the limit, is an
     // entry all the same.
     let mut empty = true;
-    loop {
-        let Some(entry) = directory.next() else {
-            break;
-        };
+    for entry in directory {
         empty = false;
         if *entries >= MAX_DOCUMENT_DIRECTORY_ENTRIES {
             problems.push(source_problem(
@@ -4609,9 +4611,25 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
 
     #[test]
     fn the_invalid_context_kind_round_trips_through_every_kind_reader() {
-        let root = Path::new("/repository");
+        // An absolute path of the platform: `/repository` has no drive on Windows.
+        let root_text = if cfg!(windows) {
+            r"C:\repository"
+        } else {
+            "/repository"
+        };
+        let root = Path::new(root_text);
         let item_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-        let worktree = format!("/repository/.manyhands/worktrees/{item_id}");
+        let worktree = root
+            .join(".manyhands/worktrees")
+            .join(item_id)
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let other_worktree = root
+            .join(".manyhands/worktrees/other")
+            .to_str()
+            .unwrap()
+            .to_owned();
         assert_eq!(
             crate::repository::context_kind_name(DiscoveryContextKind::Invalid),
             "invalid"
@@ -4638,13 +4656,14 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
         let mut connection = Connection::open_in_memory().unwrap();
         migrate_registry(&mut connection).unwrap();
         connection
-            .execute_batch(
+            .execute(
                 "INSERT INTO repositories (id, root_path, enabled_at, accessibility, refresh_required)
-                 VALUES (1, '/repository', 1, 'accessible', 0);",
+                 VALUES (1, ?1, 1, 'accessible', 0)",
+                [root_text],
             )
             .unwrap();
         let snapshot = |connection: &Connection| {
-            crate::repository::read_repository_snapshot(connection, root, "/repository")
+            crate::repository::read_repository_snapshot(connection, root, root_text)
         };
         for branch in [
             None,
@@ -4673,8 +4692,8 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
         }
         for (item, path) in [
             (None, worktree.as_str()),
-            (Some(item_id), "/repository"),
-            (Some(item_id), "/repository/.manyhands/worktrees/other"),
+            (Some(item_id), root_text),
+            (Some(item_id), other_worktree.as_str()),
         ] {
             connection.execute("DELETE FROM contexts", []).unwrap();
             connection

@@ -48,7 +48,9 @@ impl FakeAgent {
         identities: Vec<ssh_key::PrivateKey>,
         behavior: Behavior,
     ) -> std::io::Result<Self> {
-        let dir = tempfile::tempdir()?;
+        // A socket path must fit `sun_path` (104 bytes on macOS), which the
+        // harness's long temporary directory does not: use a short one.
+        let dir = tempfile::Builder::new().prefix("mha").tempdir_in("/tmp")?;
         let socket = dir.path().join("agent.sock");
         let listener = UnixListener::bind(&socket)?;
         let signed = Arc::new(Mutex::new(Vec::new()));
