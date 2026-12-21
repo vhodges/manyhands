@@ -571,9 +571,9 @@ fn a_publication_killed_after_push_prepared_resumes_to_published() -> Result<(),
     Ok(())
 }
 
-/// A JSON-mode run whose stdout is closed before it writes anything. As
-/// `collect_cli` does, it waits up to 30 s for the run, then up to one second
-/// for stderr to reach its end.
+/// A JSON-mode run whose stdout is closed before it writes anything. It waits
+/// up to 30 s (it runs alone; `collect_cli` waits longer) for the run, then up
+/// to one second for stderr to reach its end.
 fn with_stdout_closed(env: &CliEnv, args: &[&str], input: &[u8]) -> CliRun {
     let mut run = Started::spawn(env, args);
     let child = run.child();
