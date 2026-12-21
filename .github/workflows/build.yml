@@ -1,5 +1,5 @@
 name: Build
-run-name: Build (${{ inputs.suite }}, ${{ inputs.platforms }}${{ inputs.filter != '' && ', filtered' || '' }}${{ inputs.whole && ', whole' || '' }}${{ inputs.trial && ', trial' || '' }})
+run-name: Build (${{ inputs.suite }}, ${{ inputs.platforms }}${{ inputs.filter != '' && ', filtered' || '' }}${{ inputs.whole && ', whole' || '' }})
 
 # Runs only when dispatched (AGENTS.md, "CI"): the CI suite or the
 # regression suite, on every platform or one. It builds no release
@@ -36,11 +36,6 @@ on:
           smaller set
         type: boolean
         default: false
-      trial:
-        description: >-
-          Temporary (Wave 08 Cycle 06): measure the speed candidates
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -60,7 +55,6 @@ jobs:
           SUITE: ${{ inputs.suite }}
           FILTER: ${{ inputs.filter }}
           WHOLE: ${{ inputs.whole }}
-          TRIAL: ${{ inputs.trial }}
         run: |
           python3 - <<'EOF'
           import json, os
@@ -69,13 +63,19 @@ jobs:
               # suite, about 1.5 times a measured run (Linux x86_64: 108 min,
               # 2026-12-18), or 345 until a platform has one (AGENTS.md, "CI").
               # partitions: the jobs a platform's regression suite is split
-              # across, about two hours each from Wave 08 Cycle 03's runs
-              # (Windows ran 1,749 of 8,525 tests in 101 min; macOS was
-              # halfway after 91 min).
-              {"runner": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "os": "linux", "regression_timeout": 165, "partitions": 1},
-              {"runner": "ubuntu-24.04-arm", "target": "aarch64-unknown-linux-gnu", "os": "linux", "regression_timeout": 345, "partitions": 1},
-              {"runner": "windows-2022", "target": "x86_64-pc-windows-msvc", "os": "windows", "regression_timeout": 345, "partitions": 6},
-              {"runner": "macos-15", "target": "aarch64-apple-darwin", "os": "macos", "regression_timeout": 345, "partitions": 3},
+              # across with nextest's slice: (20 jobs in all, macOS at most
+              # 5). Windows 6, macOS 4 and each Linux 5 come from Wave 08
+              # Cycle 06's measured projection (its design, Part E).
+              # test_threads: the core count; the measurements kept no count
+              # above it. macOS's 3 awaits a second measurement.
+              # debug: CARGO_PROFILE_DEV_DEBUG; line tables keep a
+              # backtrace's file and line and cost less to compile, and the
+              # measurements kept them on every platform; rust-lld was kept
+              # nowhere.
+              {"runner": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "os": "linux", "regression_timeout": 165, "partitions": 5, "test_threads": 4, "debug": "line-tables-only"},
+              {"runner": "ubuntu-24.04-arm", "target": "aarch64-unknown-linux-gnu", "os": "linux", "regression_timeout": 345, "partitions": 5, "test_threads": 4, "debug": "line-tables-only"},
+              {"runner": "windows-2022", "target": "x86_64-pc-windows-msvc", "os": "windows", "regression_timeout": 345, "partitions": 6, "test_threads": 4, "debug": "line-tables-only"},
+              {"runner": "macos-15", "target": "aarch64-apple-darwin", "os": "macos", "regression_timeout": 345, "partitions": 4, "test_threads": 3, "debug": "line-tables-only"},
           ]
           chosen = os.environ["PLATFORMS"]
           suite = os.environ["SUITE"]
@@ -84,28 +84,9 @@ jobs:
               raise SystemExit("a filter needs suite=regression")
           if os.environ["WHOLE"] == "true" and suite != "regression":
               raise SystemExit("whole needs suite=regression")
-          trial = os.environ["TRIAL"] == "true"
-          if trial and suite != "regression":
-              raise SystemExit("trial needs suite=regression")
-          if trial and filtered:
-              raise SystemExit("trial takes no filter")
-          if trial and os.environ["WHOLE"] == "true":
-              raise SystemExit("trial takes no whole")
           include = []
           for entry in entries:
               if chosen not in ("all", entry["target"]):
-                  continue
-              # Temporary (Wave 08 Cycle 06): a trial job per platform, which
-              # runs scripts/speed-trial.ps1 in place of nextest.
-              if trial:
-                  entry.pop("partitions")
-                  job = dict(entry)
-                  job["regression_timeout"] = 345
-                  job["first"] = False
-                  job["name"] = f"{entry['target']} (trial)"
-                  job["partition"] = ""
-                  job["report"] = f"trial-{entry['target']}"
-                  include.append(job)
                   continue
               # A filtered run is one job per platform.
               count = entry.pop("partitions")
@@ -122,7 +103,7 @@ jobs:
                       job["report"] = entry["target"]
                   else:
                       job["name"] = f"{entry['target']} ({k}/{count})"
-                      job["partition"] = f"count:{k}/{count}"
+                      job["partition"] = f"slice:{k}/{count}"
                       job["report"] = f"{entry['target']}-{k}of{count}"
                   include.append(job)
           if not include:
@@ -231,6 +212,17 @@ jobs:
         shell: bash
         run: sh scripts/check-toolchain.sh
 
+      # Build only (Wave 08 Cycle 06, measured per platform): line tables keep
+      # a backtrace's file and line and compile faster than full debug
+      # information. An empty field leaves Cargo's default.
+      - name: Use the measured compile settings
+        shell: pwsh
+        env:
+          DEBUG_INFO: ${{ matrix.debug }}
+        run: |
+          if ($env:DEBUG_INFO) { "CARGO_PROFILE_DEV_DEBUG=$env:DEBUG_INFO" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+          Write-Output "debug: '$env:DEBUG_INFO'"
+
       # The version Devenv pins (AGENTS.md, .config/nextest.toml).
       - name: Install nextest
         if: ${{ !cancelled() && inputs.suite == 'regression' && steps.toolchain.outcome == 'success' }}
@@ -264,27 +256,84 @@ jobs:
       # or this job's partition of it, or only the tests the filter selects.
       # Windows and macOS run the regression profile's smaller set by default
       # (its default-filter) and Linux runs every test; `whole` runs every
-      # test on Windows and macOS too, and a filter selects its tests from
-      # every test there.
+      # test there too, and a filter selects its tests from every test there.
       # PowerShell on every platform: on Windows, Git's bash puts its MSYS
       # Perl first, which cannot configure the vendored OpenSSL build.
-      - name: Every test target
+      # The build is its own step, so that the temporary directory is chosen
+      # after it (Cargo does not track TMP) and so that the test step's log
+      # holds no compile output.
+      - name: Build the test targets
+        id: build
         if: ${{ !cancelled() && inputs.suite == 'regression' && steps.toolchain.outcome == 'success' }}
         shell: pwsh
         env:
           TARGET: ${{ matrix.target }}
           PARTITION: ${{ matrix.partition }}
+          TEST_THREADS: ${{ matrix.test_threads }}
           FILTER: ${{ inputs.filter }}
           WHOLE: ${{ inputs.whole }}
-          TRIAL: ${{ inputs.trial }}
         run: |
-          # Temporary (Wave 08 Cycle 06): the trial measures the speed
-          # candidates in place of the suite.
-          if ($env:TRIAL -eq 'true') {
-            pwsh -NoProfile -File scripts/speed-trial.ps1 -Target $env:TARGET
-            exit $LASTEXITCODE
+          $arguments = @('nextest', 'run', '--profile', 'regression', '--all-features', '--locked', '--no-fail-fast', '--target', $env:TARGET, '--test-threads', $env:TEST_THREADS, '--no-run')
+          if ($env:PARTITION) { $arguments += @('--partition', $env:PARTITION) }
+          if ($env:FILTER -or $env:WHOLE -eq 'true') { $arguments += '--ignore-default-filter' }
+          if ($env:FILTER) { $arguments += @('-E', $env:FILTER) }
+          Write-Output "cargo $($arguments -join ' ')"
+          & cargo @arguments
+          exit $LASTEXITCODE
+
+      # The tests make their repositories under the temporary directory, and
+      # D: is the runner's fast disk (Wave 08 Cycle 06, measured). TMP and
+      # TEMP get the 8.3 short spelling of a long name on D:, as C:\Users\RUNNER~1
+      # was, so the tests still meet a short-name alias (Cycle 04). The short
+      # name stays after 8.3 generation is turned off again, so the tests
+      # still meet the alias, while the tests that make 100,001 entries do
+      # not pay for 8.3 generation (measured: 17.7 s without it, 367.6 s
+      # with it; decision 19). It runs after the build, so that the build's
+      # own files on D: were made before 8.3 names were turned on.
+      - name: "Put the temporary directory on D:"
+        id: temporary
+        if: ${{ !cancelled() && matrix.os == 'windows' && inputs.suite == 'regression' && steps.toolchain.outcome == 'success' && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $system = fsutil 8dot3name query
+          Write-Output $system
+          if (-not ($system -match '\b[02]\b')) {
+            fsutil 8dot3name set 2
+            if ($LASTEXITCODE -ne 0) { throw "fsutil could not set 8.3 names per volume" }
           }
-          $arguments = @('nextest', 'run', '--profile', 'regression', '--all-features', '--locked', '--no-fail-fast', '--target', $env:TARGET)
+          fsutil 8dot3name set D: 0
+          if ($LASTEXITCODE -ne 0) { throw "fsutil could not enable 8.3 names on D:" }
+          $long = Join-Path $env:RUNNER_TEMP 'manyhands-temporary'
+          New-Item -ItemType Directory -Path $long | Out-Null
+          $com = New-Object -ComObject Scripting.FileSystemObject
+          $short = $com.GetFolder($long).ShortPath
+          if ($short -eq $long) { throw "D: gave $long no 8.3 short name" }
+          fsutil 8dot3name set D: 1
+          if ($LASTEXITCODE -ne 0) { throw "fsutil could not turn 8.3 names off on D:" }
+          # The short spelling must outlive the setting and name the same
+          # directory: a file made through the long path is there through it.
+          if (-not (Test-Path -LiteralPath $short)) { throw "$short no longer exists" }
+          $again = $com.GetFolder($long).ShortPath
+          if ($again -ne $short) { throw "$long's short spelling changed from $short to $again" }
+          $marker = Join-Path $long 'short-name-check'
+          New-Item -ItemType File -Path $marker | Out-Null
+          if (-not (Test-Path -LiteralPath (Join-Path $short 'short-name-check'))) { throw "$short is not $long" }
+          Remove-Item -LiteralPath $marker
+          Write-Output "TMP and TEMP: $short ($long)"
+          "TMP=$short" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TEMP=$short" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Every test target
+        if: ${{ !cancelled() && inputs.suite == 'regression' && steps.toolchain.outcome == 'success' && steps.build.outcome == 'success' && steps.temporary.outcome != 'failure' }}
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+          PARTITION: ${{ matrix.partition }}
+          TEST_THREADS: ${{ matrix.test_threads }}
+          FILTER: ${{ inputs.filter }}
+          WHOLE: ${{ inputs.whole }}
+        run: |
+          $arguments = @('nextest', 'run', '--profile', 'regression', '--all-features', '--locked', '--no-fail-fast', '--target', $env:TARGET, '--test-threads', $env:TEST_THREADS)
           if ($env:PARTITION) { $arguments += @('--partition', $env:PARTITION) }
           if ($env:FILTER -or $env:WHOLE -eq 'true') { $arguments += '--ignore-default-filter' }
           if ($env:FILTER) { $arguments += @('-E', $env:FILTER) }
@@ -294,11 +343,11 @@ jobs:
 
       # nextest does not run doctests.
       - name: Doctests
-        if: ${{ !cancelled() && inputs.suite == 'regression' && !inputs.trial && matrix.first && inputs.filter == '' && steps.toolchain.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.suite == 'regression' && matrix.first && inputs.filter == '' && steps.toolchain.outcome == 'success' }}
         run: cargo test --doc --all-features --locked --target ${{ matrix.target }}
 
       - name: Upload the test report
-        if: ${{ !cancelled() && !inputs.trial && inputs.suite == 'regression' && steps.toolchain.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.suite == 'regression' && steps.toolchain.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: junit-${{ matrix.report }}
@@ -306,21 +355,9 @@ jobs:
           # A rerun of the job uploads it again.
           overwrite: true
 
-      # Temporary (Wave 08 Cycle 06): the trial's measurements, whatever
-      # happened to the trial, a timeout included (`always()`, not
-      # `!cancelled()`).
-      - name: Upload the trial
-        if: ${{ always() && inputs.trial }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.report }}
-          path: trial-out/
-          if-no-files-found: warn
-          overwrite: true
-
       # Both suites, once per platform, and not in a filtered run. Not
       # `--all-features`: test-support items that leak into release code
       # compile there and fail only here.
       - name: Lint the desktop release build
-        if: ${{ !cancelled() && !inputs.trial && matrix.first && inputs.filter == '' && steps.toolchain.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.first && inputs.filter == '' && steps.toolchain.outcome == 'success' }}
         run: cargo clippy --locked --target ${{ matrix.target }} --features desktop --bin manyhands -- -D warnings
