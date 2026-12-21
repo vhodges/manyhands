@@ -1,0 +1,55 @@
+# Wave 08 Cycle 06 Execution Ledger: Faster Build Regression Runs
+
+Plan: [Cycle 06 implementation plan](2026-12-20-wave-08-cycle-06-faster-build-runs-implementation.md), approved 2026-12-21 (the Cycle document's decision 16; promoted at `b4bf18d5`). Spec: the [design](2026-12-20-wave-08-cycle-06-faster-build-runs-design.md), under the [Cycle document](../Cycles/wave-08-cycle-06-faster-build-runs.md). Execution: subagent-driven; implementers on Sonnet 5.5 high; this session is the controller for the dispatches, the trial's analysis and this ledger.
+
+## Task 0: Baseline (controller, 2026-12-21)
+
+- Ticket branch `manyhands/ticket/01MA4X8KCYDNBDSAZKJA9Y6Y05` at `3cd51ff3`, with main `b4bf18d5` merged in (a merge, never a rebase). Since the planning base `6e7bfed2`, main changed only `docs/` and `.manyhands/` (`git diff --stat 6e7bfed2 HEAD -- . ':!docs' ':!.manyhands'` is empty), so every path and line the design cites holds. Corrections: none.
+- The runs (design Conventions):
+  - the set run, Build 50681487190 (Cycle 05's smaller set on Windows and macOS);
+  - the whole run, Build 50615081947 (`a0f5b1fa`, every test);
+  - the filtered run, Build 50681504717 (Windows, one test).
+- The "before", from design F-2 and F-3 (minutes):
+
+| Platform | Set run: jobs, job minutes, compile, nextest wall | Whole run: jobs, job minutes, compile, nextest wall |
+| --- | --- | --- |
+| Windows | 6; 35.1 to 62.9; 15.4 to 27.0; 19.2 to 32.4 | 6; 64.8 to 90.7; 15.9 to 19.9; 48.0 to 70.7 |
+| macOS | 3; 41.0 to 48.5; 15.7 to 23.2; 22.6 to 24.8 | 3; 64.5 to 67.4; 14.2 to 16.1; 47.9 to 51.3 |
+| Linux x86_64 | 1; 141.5; 9.1; 130.2 | 1; 109.4; 7.8; 99.4 |
+| Linux aarch64 | 1; 136.6; 9.7; 124.7 | 1; 142.7; 11.0; 129.1 |
+
+- Test-seconds in the set run: Windows 35,444 (5,907 tests), macOS 12,569 (6,264), Linux x86_64 30,221 and aarch64 28,824 (9,030 each). In the whole run: Windows 81,820, macOS 26,282, Linux x86_64 22,891.
+- Sources for F-11, F-19 and decision 10:
+  - the Windows image's Defender script: https://raw.githubusercontent.com/actions/runner-images/main/images/windows/scripts/build/Configure-WindowsDefender.ps1 (`DisableRealtimeMonitoring = $true`, `ExclusionPath = @("D:\", "C:\")`), and its system script https://raw.githubusercontent.com/actions/runner-images/main/images/windows/scripts/build/Configure-System.ps1;
+  - GitHub's hosted runners and limits: https://docs.github.com/en/actions/reference/runners/github-hosted-runners, https://docs.github.com/en/actions/reference/limits;
+  - Dev Drive: https://learn.microsoft.com/en-us/windows/dev-drive/, https://github.com/samypr100/setup-dev-drive, uv's measurements in https://raw.githubusercontent.com/astral-sh/uv/main/.github/workflows/setup-dev-drive.ps1, and a pip figure for TEMP on D: at https://sichard.ca/blog/2025/03/faster-pip-ci-on-windows-d-drive;
+  - 8.3 names: Microsoft's `fsutil 8dot3name` reference, https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/fsutil-8dot3name;
+  - nextest: https://nexte.st/docs/ci-features/partitioning/ (`slice:` since 0.9.127), https://nexte.st/docs/ci-features/archiving/, https://nexte.st/docs/configuration/reference/;
+  - Cargo's profiles: https://doc.rust-lang.org/cargo/reference/profiles.html; `rust-lld`: https://blog.rust-lang.org/2025/09/01/rust-lld-on-1.90.0-stable.
+
+### Pre-flight scan
+
+| Tasks | Shared file or interface | Producer against consumer | Found |
+| --- | --- | --- | --- |
+| 2, 3 | `tests/support/ssh_harness.rs` | Task 2 adds the printing, its table and the exit and watchdog lines (R-17); Task 3 raises the watchdog | consistent, sequential: ruling R-E1 |
+| 2, 3 | the exit code's encoding | Task 2 prints a failed case's exit code; Task 3's `exits::launch` observation encodes the promotion child's | both follow design Part G's encoding: ruling R-E2 |
+| 2, 3, 7 | test files under decision 12 | Tasks 2 and 3 make E-1 to E-8; Task 7 may add E-9 and on | consistent: decision 12 bounds Task 7 |
+| 3, 8 | `.config/nextest.toml` | Task 3 removes the vh-qvz7e retry entry; Task 8 adds the priority, above the default-filter block | consistent |
+| 4, 8 | `.github/workflows/build.yml` | Task 4 adds the trial mode; Task 8 removes it and adds the kept settings | consistent: Task 8's `grep -n trial` check |
+| 4, 6 | `trial-out/trial.json` | Task 4's script writes design Part A step 7's fields; Task 6's one-off verdict script reads them | consistent: the design names the fields |
+| 3, 5 | the filtered Windows run | Task 5 dispatches it at Task 4's commit, which holds Task 3's bounds and the retry entry's removal | consistent |
+| 6, 8 | the verdicts and counts | Task 6 records them in this ledger; Task 8 writes them into `build.yml` | consistent |
+| 8, 9 | `.github/workflows/build.yml` | Task 8's settings and partitions; Task 9's timeouts, after the final runs | consistent |
+| 8, 9, 10 | AGENTS.md's CI lines | Task 10 names what Tasks 8 and 9 kept | consistent |
+| 1 | `scripts/coverage/measure.py`, `scripts/tests/test_coverage.py` | no other task | consistent |
+| 0 | this ledger | | consistent |
+| 1 | its own text | the test spec (two x86_64 partitions and aarch64) against the code (`read_reference_linux`, `read_reference`) | consistent |
+| 2 | its own text | the hand check puts a failing `assert!` "after the case's `privacy()` call" in a `cli_remote` case too, but `cli_remote` has no output privacy and no `privacy()` call | ruling R-E3 |
+| 3 | its own text | the `cli` test's full name is not given | the implementer takes it from `--list`: no conflict |
+| 4 | its own text | the subset counts are checked on Linux only; Windows' and macOS's default filter cannot be listed on Linux | consistent with Cycle 05's practice: the trial's own JUnit gives the counts |
+| 5 to 9 | their own text | each dispatch is in the plan's Dispatching list (decision 14) | consistent |
+| 10, 11 | their own text | consistent with design Part J and the Cycle document's Notes | consistent |
+
+- Ruling R-E1: Task 2 introduces the watchdog's bound as a named constant, still 100 s, which the `watchdog` line prints; Task 3 changes the constant to 300 s. — Both tasks touch the same line, and a constant keeps the printed value true. — Cost if wrong: none; a rename.
+- Ruling R-E2: one helper in `tests/support/ssh_harness.rs` encodes an exit status as design Part G says (1 and the code as a `u32`, or 0 and 0), used by Task 2's exit line and Task 3's `launch` observation. — The design gives one encoding for both. — Cost if wrong: Task 3 could not reach the helper from `document_promotion` and would repeat four lines.
+- Ruling R-E3: in the `cli_remote` hand check, the failing `assert!` goes anywhere in a case's body. — The "after `privacy()`" rule is for the privacy targets, where an earlier panic would fail as `ProbeInventory`. — Cost if wrong: none.
