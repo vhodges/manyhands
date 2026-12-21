@@ -6,7 +6,7 @@ manyhands_kind: document
 ---
 # Wave 08 Cycle 06 Implementation Plan: Faster Build Regression Runs
 
-> **For agentic workers:** a Claude Code session implements this plan, not the factory: it dispatches Build runs and reads their results. The execution method is chosen at approval. Subagent-driven is proposed, as in Cycle 05: a controller session runs the dispatches, the trial's analysis and the ledger; implementers on Sonnet 5.5 high take one task each; and each task is reviewed independently. Steps use checkbox (`- [ ]`) syntax.
+> **For agentic workers:** a Claude Code session implements this plan, not the factory: it dispatches Build runs and reads their results. Subagent-driven (decision 16): a controller session runs the dispatches, the trial's analysis and the ledger; implementers on Sonnet 5.5 high take one task each; and each task is reviewed independently. Steps use checkbox (`- [ ]`) syntax.
 
 **Goal:** Build's regression run shorter on every platform. Measured speed-ups are kept per platform, every platform is split into jobs of about the same length, vh-qvz7e's five tests fit Windows' runners without retries, and each platform's timeout comes from measured runs.
 
@@ -22,7 +22,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 06 design](2026-12-20-wave-08-cycle-06-faster-build-runs-design.md), under the [Cycle document](../Cycles/wave-08-cycle-06-faster-build-runs.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
 
-Status: **draft**, revision 4 (2026-12-21). Revision 1 had two independent reviews, and revisions 2 and 3 a scoped re-review each; revision 4's edits have not been reviewed.
+Status: **approved**, 2026-12-21 (Cycle document, decision 16): revision 4 (`c17351db`). Revision 1 had two independent reviews, and revisions 2 and 3 a scoped re-review each; revision 4's edits have not been reviewed. Implementation: authorized, 2026-12-21.
 
 ## Global Constraints
 
