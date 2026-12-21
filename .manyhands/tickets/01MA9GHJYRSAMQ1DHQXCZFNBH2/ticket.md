@@ -3,7 +3,7 @@ slug: vh-qvz7e
 id: 01MA9GHJYRSAMQ1DHQXCZFNBH2
 title: 'Windows: four regression tests outrun their deadlines under load'
 type: defect
-status: open
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
