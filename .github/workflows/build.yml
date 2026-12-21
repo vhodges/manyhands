@@ -60,22 +60,27 @@ jobs:
           import json, os
           entries = [
               # regression_timeout: minutes for each job of the regression
-              # suite, about 1.5 times a measured run (Linux x86_64: 108 min,
-              # 2026-12-18), or 345 until a platform has one (AGENTS.md, "CI").
+              # suite: twice the longest completed job on the platform in a
+              # set run (Build 50851764064) and a whole run (Build
+              # 50851769652), both at 31a16ebc and both attempts, rounded up
+              # to 5 minutes, never above 345; a filtered run's is 345. The
+              # slowest jobs: Windows 56.5 minutes, macOS 59.5, Linux x86_64
+              # 47.4, Linux aarch64 37.3 (AGENTS.md, "CI").
               # partitions: the jobs a platform's regression suite is split
               # across with nextest's slice: (20 jobs in all, macOS at most
               # 5). Windows 6, macOS 4 and each Linux 5 come from Wave 08
               # Cycle 06's measured projection (its design, Part E).
               # test_threads: the core count; the measurements kept no count
-              # above it. macOS's 3 awaits a second measurement.
+              # above it. macOS's 3 is settled: 6 threads were 1.8% faster
+              # and were not kept (Build 50833087910).
               # debug: CARGO_PROFILE_DEV_DEBUG; line tables keep a
               # backtrace's file and line and cost less to compile, and the
               # measurements kept them on every platform; rust-lld was kept
               # nowhere.
-              {"runner": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "os": "linux", "regression_timeout": 165, "partitions": 5, "test_threads": 4, "debug": "line-tables-only"},
-              {"runner": "ubuntu-24.04-arm", "target": "aarch64-unknown-linux-gnu", "os": "linux", "regression_timeout": 345, "partitions": 5, "test_threads": 4, "debug": "line-tables-only"},
-              {"runner": "windows-2022", "target": "x86_64-pc-windows-msvc", "os": "windows", "regression_timeout": 345, "partitions": 6, "test_threads": 4, "debug": "line-tables-only"},
-              {"runner": "macos-15", "target": "aarch64-apple-darwin", "os": "macos", "regression_timeout": 345, "partitions": 4, "test_threads": 3, "debug": "line-tables-only"},
+              {"runner": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "os": "linux", "regression_timeout": 95, "partitions": 5, "test_threads": 4, "debug": "line-tables-only"},
+              {"runner": "ubuntu-24.04-arm", "target": "aarch64-unknown-linux-gnu", "os": "linux", "regression_timeout": 75, "partitions": 5, "test_threads": 4, "debug": "line-tables-only"},
+              {"runner": "windows-2022", "target": "x86_64-pc-windows-msvc", "os": "windows", "regression_timeout": 115, "partitions": 6, "test_threads": 4, "debug": "line-tables-only"},
+              {"runner": "macos-15", "target": "aarch64-apple-darwin", "os": "macos", "regression_timeout": 120, "partitions": 4, "test_threads": 3, "debug": "line-tables-only"},
           ]
           chosen = os.environ["PLATFORMS"]
           suite = os.environ["SUITE"]
@@ -116,7 +121,7 @@ jobs:
     name: ${{ matrix.name }}
     needs: matrix
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ inputs.suite == 'regression' && matrix.regression_timeout || 120 }}
+    timeout-minutes: ${{ inputs.suite == 'regression' && (inputs.filter != '' && 345 || matrix.regression_timeout) || 120 }}
     strategy:
       fail-fast: false
       matrix:
