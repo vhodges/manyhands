@@ -150,6 +150,21 @@ fn promotion_category(result: &Result<DocumentPromotionResult, DocumentPromotion
     }
 }
 
+// A refresh's result as two numbers, for the diagnosis of vh-qvz7e (decision
+// 17): the outcome, then the error's kind. Outcome: 1 Refreshed, 2
+// IndexPending, 3 RetryRequired, 10 an error. Kind: 0 when there is no error;
+// for an error, 1 plus the `RepositoryErrorKind`'s position in its
+// declaration (`kind as u128`; the enum is `#[non_exhaustive]`, so a test
+// cannot name every variant, and a new variant takes the next number).
+fn refresh_category(result: &Result<RefreshOutcome, RepositoryError>) -> [u128; 2] {
+    match result {
+        Ok(RefreshOutcome::Refreshed { .. }) => [1, 0],
+        Ok(RefreshOutcome::IndexPending { .. }) => [2, 0],
+        Ok(RefreshOutcome::RetryRequired { .. }) => [3, 0],
+        Err(e) => [10, e.kind as u128 + 1],
+    }
+}
+
 fn refresh_f11_inner(compound: bool, takeover: bool) -> Result<(), FixtureError> {
     use std::sync::mpsc;
     use std::time::Duration;
@@ -228,26 +243,45 @@ fn refresh_f11_inner(compound: bool, takeover: bool) -> Result<(), FixtureError>
             b_resume.recv_timeout(Duration::from_secs(300)).unwrap();
         });
     let receipts = p.server.receive_updates();
+    // Steps 4, 12, 13 and 14 report each refresh's result for vh-qvz7e's
+    // diagnosis (decision 17): the older refresh (12, or 4 and 14 for the
+    // compound path's promotion) and the foreign refresh (13).
     std::thread::scope(|scope| -> Result<(), FixtureError> {
         let worker=scope.spawn(|| -> Result<bool,FixtureError> {
             if compound {
                 let result=p.execute(&older,request.clone());
                 ssh_harness::observation(&[2110, 4, promotion_category(&result)]);
+                // Step 14: the kind of a repository error of the promotion, 1
+                // plus `RepositoryErrorKind as u128`; 0 for any other result.
+                ssh_harness::observation(&[
+                    2110,
+                    14,
+                    match &result {
+                        Err(DocumentPromotionError::Repository(e)) => e.kind as u128 + 1,
+                        _ => 0,
+                    },
+                ]);
                 let r=fixed(result)?;
                 // Its exit's index step completed once it reclaimed the fenced
                 // claim; its cleanup stopped before completion.
                 Ok(matches!(r,DocumentPromotionResult::Complete(ref o) if o.cleanup()==PromotionCleanup::Pending{reason:PromotionCleanupPending::RecoveryRequired}))
             } else {
-                Ok(matches!(fixed(older.refresh_repository(RefreshRepositoryRequest{root:p.a.root.clone(),operation_id:ordinary_id}))?,RefreshOutcome::Refreshed{..}))
+                let result=older.refresh_repository(RefreshRepositoryRequest{root:p.a.root.clone(),operation_id:ordinary_id});
+                let [outcome,kind]=refresh_category(&result);
+                ssh_harness::observation(&[2110, 12, outcome, kind]);
+                Ok(matches!(fixed(result)?,RefreshOutcome::Refreshed{..}))
             }
         });
         let b_worker = scope.spawn(|| {
-            foreign
+            let result = foreign
                 .service
                 .refresh_repository(RefreshRepositoryRequest {
                     root: foreign.root.clone(),
                     operation_id: foreign_id,
-                })
+                });
+            let [outcome, kind] = refresh_category(&result);
+            ssh_harness::observation(&[2110, 13, outcome, kind]);
+            result
         });
         let captures = (|| -> Result<(OwnerRow, OwnerRow), FixtureError> {
             fixed(held.recv_timeout(Duration::from_secs(120)))?;
