@@ -82,3 +82,22 @@ Plan: [Cycle 06 implementation plan](2026-12-20-wave-08-cycle-06-faster-build-ru
 - For the verdicts: `entry_limit[].seconds` is a stopwatch around the whole cargo call (it includes cargo's checks and nextest's listing), so the verdict script takes E0's and E1's own time from the testcase `time` in `E0.xml` and `E1.xml`.
 - Not run on a real runner before the trial: the Defender cmdlets, `fsutil`'s real output and the COM short-path call. Failures there are recorded and the script continues.
 - The filtered Windows run's filter selects 5 tests on Linux (`nextest list --ignore-default-filter -E`), as the plan expects.
+
+## Task 5: The trial and the filtered Windows run (2026-12-21)
+
+- Dispatched at `a5a92018` (decision 14): the trial, Build 50799268185 (`suite=regression`, `platforms=all`, `trial=true`; four trial jobs), and the filtered Windows run, Build 50799273445 (`platforms=x86_64-pc-windows-msvc`, vh-qvz7e's five tests; the filter selects 5 on Linux).
+
+## Task 7: The diagnosis (2026-12-21)
+
+- Build 50799273445 (job 24.0 minutes, red), Windows, the five alone, no retries:
+
+| Test | Result | Seconds |
+| --- | --- | --- |
+| `document_promotion` `quality2_f11_fences_older_refresh` | passed | 52.2 |
+| `document_promotion` `quality2_f11_preserves_active_child_handoff` | passed | 52.4 |
+| `document_promotion` `quality2_f11_does_not_adopt_reclaimed_owner` | **failed** | 166.1 |
+| `e2e` `golden_path::the_golden_path` | passed | 57.9 |
+| `mutation_remote` `retirement_specfix_r2_lineage_corruption_stays_fail_closed` | passed | 41.8 |
+
+- The failure's printed lines (Task 2's printing): `exit: 1 1`; observations `2110 0 0`, `2110 1`, `2110 3`, `2110 7 0`, `2110 9 0`, `2110 10`, `2110 11`; no panic location (the case returned an error, as L-7 says). `2110 2`, the first (ordinary) refresh's persist hook, never came; `2110 3`, the foreign refresh's hook, did. The main thread then waited the whole 120 s at `held` (`2110 7 0`). The persist hook runs before the refresh takes the repository's lease (`src/repository.rs`, about line 2186), so a parked foreign refresh holds no lease; the likelier cause is that the ordinary refresh returned early with an error and its result is read only after the waits. Alone, unloaded and against 120 s, it is not a timing cause. In Cycle 04 the test failed the same way at 30 s (`2110 7 0`) and passed on its retry in Build 50615081947.
+- Owner decision 17 (2026-12-21, in chat): diagnose further. Under decision 12, numeric observations of each refresh's result and error kind are added, and the plan's one more filtered Windows run reads them; a timing cause is fixed in the test, and a product defect or any other test change goes to the owner. (For the Cycle document at the close.)
