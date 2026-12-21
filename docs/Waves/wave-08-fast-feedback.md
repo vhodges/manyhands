@@ -98,7 +98,7 @@ Filed and rewritten on 2026-12-17. Cycle 02 depends on Cycle 01, and Cycle 03 on
 
 - [x] Measured speed-ups kept (Microsoft Defender or a Dev Drive, test threads, a shared test archive, the number of partitions): Windows' temporary directory on D: (tests 56% shorter) and line tables on every platform (builds 16 to 31% faster), from the trial Builds 50811625423 and 50833087910; test threads and `rust-lld` measured and not kept; the archive (Cycle 06's decision 4), Defender and a Dev Drive (Defender already off on the image; decision 10) settled without a run; `slice:` partitions, Windows 6, macOS 4, each Linux 5
 - [x] Every platform's regression run inside its timeout, set from a measured run: Builds 50851764064 (the set) and 50851769652 (whole), longest jobs Windows 56.5 minutes, macOS 59.5, Linux x86_64 47.4, aarch64 37.3; timeouts 115, 120, 95 and 75 (twice the slowest, Cycle 06's decision 5)
-- [ ] Reviewed and closed, with vh-nnt39 and vh-qvz7e (decision 14)
+- [x] Reviewed and closed, with vh-nnt39 and vh-qvz7e (decision 14): merged 2026-12-21 at `74325cb5`; vh-nnt39 and vh-qvz7e closed the same day
 
 ## Related tickets
 
