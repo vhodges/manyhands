@@ -117,7 +117,7 @@ Plan: [Cycle 06 implementation plan](2026-12-20-wave-08-cycle-06-faster-build-ru
 
 ## Task 6: The trial checkpoint (2026-12-21)
 
-The trial, Build 50811625423 (at `9f99faca`, decision 18): jobs Windows 107.6 minutes, macOS 73.9, Linux x86_64 69.2, Linux aarch64 89.7; every job ran its builds and variants (the jobs read red only because the 8-thread variants failed a test). Artifacts in `target/speed-trial/50811625423/` of the main checkout's job tmp (not committed). The verdicts come from a one-off script, `python3 -I verdicts.py <dir>` (its source is kept with the downloads), reading `trial.json` and the JUnit files: a variant's measure is its JUnit root `time`; "added failure" a test failing after retries that passed in the baseline; ratios over tests both passed.
+The trial, Build 50811625423 (at `9f99faca`, decision 18): jobs Windows 107.6 minutes, macOS 73.9, Linux x86_64 69.2, Linux aarch64 89.7; every job ran its builds and variants (the jobs read red only because the 8-thread variants failed a test). Artifacts in this worktree's `target/speed-trial/50811625423/` (ignored, not committed). The verdicts come from a one-off script, `python3 -I target/speed-trial/verdicts.py target/speed-trial/50811625423` (kept beside the downloads), reading `trial.json` and the JUnit files: a variant's measure is its JUnit root `time`; "added failure" a test failing after retries that passed in the baseline; ratios over tests both passed.
 
 | Platform | Builds (seconds) | Variants (nextest wall, seconds; tests; failures) | Repeat |
 | --- | --- | --- | --- |
