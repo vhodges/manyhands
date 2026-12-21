@@ -132,7 +132,7 @@ if ($IsWindows) {
     $defender = [ordered]@{ realtime = $null; exclusions = $null; error = $null }
     try {
         $defender.realtime = (Get-MpComputerStatus).RealTimeProtectionEnabled
-        $defender.exclusions = @((Get-MpPreference).ExclusionPath)
+        $defender.exclusions = @((Get-MpPreference).ExclusionPath | Where-Object { $_ })
     } catch {
         $defender.error = "$_"
     }
@@ -205,18 +205,24 @@ foreach ($build in $builds) {
     $size = Get-DirectorySize (Join-Path $Workspace $build.Dir)
     $free = Get-FreeBytes
     $settings = ($build.Settings.Keys | ForEach-Object { "$_=$($build.Settings[$_])" }) -join ' '
-    $Trial.builds += [ordered]@{
-        name            = $build.Name
-        settings        = $settings
-        seconds         = $clock.Elapsed.TotalSeconds
-        exit_code       = $result.ExitCode
-        size_bytes      = $size
+    $entry = [ordered]@{
+        name             = $build.Name
+        settings         = $settings
+        seconds          = $clock.Elapsed.TotalSeconds
+        exit_code        = $result.ExitCode
+        size_bytes       = $size
         free_bytes_after = $free
+        deleted          = $null
     }
+    $Trial.builds += $entry
     $Trial.free_bytes.after_builds += [ordered]@{ name = $build.Name; free_bytes = $free }
     if ($result.ExitCode -ne 0) { Add-Failure "build $($build.Name)" }
     if ($build.Dir -eq 'target-trial') {
-        Remove-Item -LiteralPath (Join-Path $Workspace 'target-trial') -Recurse -Force -ErrorAction SilentlyContinue
+        # A surviving directory would let the next candidate reuse its rlibs.
+        $trialDir = Join-Path $Workspace 'target-trial'
+        Remove-Item -LiteralPath $trialDir -Recurse -Force -ErrorAction SilentlyContinue
+        $entry['deleted'] = -not (Test-Path -LiteralPath $trialDir)
+        if (-not $entry['deleted']) { Add-Failure "delete target-trial after $($build.Name)" }
     }
     Save-Trial
 }
@@ -329,12 +335,14 @@ foreach ($variant in $variants) {
     Write-Host "-- variant $($variant.Name)"
     $environment = @{}
     if ($variant.Temp) { $environment = @{ TMP = $variant.Temp; TEMP = $variant.Temp } }
-    $tempShown = if ($variant.Temp) { $variant.Temp } else { $env:TMP }
+    $tempVariable = if ($IsWindows) { 'TMP' } else { 'TMPDIR' }
+    $tempShown = if ($variant.Temp) { $variant.Temp } else { [Environment]::GetEnvironmentVariable($tempVariable) }
     $extra = @('--no-fail-fast', '--test-threads', [string]$variant.Threads, '--partition', $slice, '-E', $SubsetFilter)
     $run = Invoke-Nextest -Name $variant.Name -ExtraArguments $extra -Environment $environment
     $Trial.variants += [ordered]@{
         name           = $variant.Name
         temp           = $tempShown
+        temp_variable  = $tempVariable
         threads        = $variant.Threads
         arguments      = $run.Arguments
         exit_code      = $run.ExitCode

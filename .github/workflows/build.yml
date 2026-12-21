@@ -307,9 +307,10 @@ jobs:
           overwrite: true
 
       # Temporary (Wave 08 Cycle 06): the trial's measurements, whatever
-      # happened to the trial.
+      # happened to the trial, a timeout included (`always()`, not
+      # `!cancelled()`).
       - name: Upload the trial
-        if: ${{ !cancelled() && inputs.trial }}
+        if: ${{ always() && inputs.trial }}
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.report }}
