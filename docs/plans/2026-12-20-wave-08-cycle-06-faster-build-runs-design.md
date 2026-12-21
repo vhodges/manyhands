@@ -6,7 +6,7 @@ manyhands_kind: document
 ---
 # Wave 08 Cycle 06 Design: Faster Build Regression Runs
 
-Status: **draft**, revision 2 (2026-12-21). Revision 1 had two independent reviews (Cycle document, Review Record); revision 2 has not been reviewed yet. Under the [Cycle document](../Cycles/wave-08-cycle-06-faster-build-runs.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
+Status: **draft**, revision 3 (2026-12-21). Revision 1 had two independent reviews and revision 2 a scoped re-review (Cycle document, Review Record); revision 3 has not been reviewed. Under the [Cycle document](../Cycles/wave-08-cycle-06-faster-build-runs.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
 
 ## Intent And Approval Boundary
 
@@ -55,7 +55,7 @@ F-3. **The whole run**:
 - Linux x86_64: 109.4 (compile 7.8, wall 99.4).
 - Linux aarch64: 142.7 (compile 11.0, wall 129.1).
 
-Windows' longest jobs held the most test-seconds (`count:` gave them 11,197 to 16,872), and ended with desktop and CLI tests. The library's entry-limit tests started 7 to 8 minutes into their jobs' tests and finished well before the end.
+Windows' longest jobs held the most test-seconds (`count:` gave the six jobs 11,197 to 16,872, the two longest 16,734 and 16,872), and ended with desktop and CLI tests. The library's entry-limit tests started 7 to 8 minutes into their jobs' tests and finished well before the end.
 
 F-4. **The filtered run** took 25.0 minutes. Compiling took 24.2 of them (``Finished `test` profile [unoptimized + debuginfo] target(s) in 23m 16s``) and testing 1 s.
 
@@ -156,8 +156,8 @@ F-19. **8.3 names on Windows.** Microsoft's `fsutil 8dot3name` reference: "You m
 
 F-20. **Git's settings and the tests.**
 - The product starts no `git` process; it uses libgit2.
-- Test code starts `git` at 13 sites: `src/repository/cleanup_tests.rs:461`, `remote/poll_tests.rs:253` and `:347`, `transport/remote.rs:1505`, `promotion/run_tests.rs:6297`, `tests/cli/index.rs:72`, `authoring_reads.rs:23`, `local_sync.rs:204`, `lifecycle.rs:197`, `:678` and `:1361`, `tests/mutation_remote/context_retirement.rs:3278` and `tests/document_promotion/journeys.rs:473`.
-- The CLI helper and every SSH case's child run with `GIT_CONFIG_NOSYSTEM=1` and their own `GIT_CONFIG_GLOBAL` (`tests/support/cli.rs:153`, `ssh_harness.rs:258`), and so do `poll_tests.rs`' processes.
+- Test code starts `git` at 13 sites: `src/repository/cleanup_tests.rs:461`, `remote/poll_tests.rs:253` and `:347`, `transport/remote.rs:1505`, `promotion/run_tests.rs:6297`, `tests/cli/index.rs:72`, `authoring_reads.rs:23`, `local_sync.rs:204`, `lifecycle.rs:197`, `:678` and `:1361`, `tests/mutation_remote/context_retirement.rs:3278` and `tests/document_promotion/journeys.rs:473`. The in-process SSH server also starts Git's helpers for each fetch and push (`tests/support/ssh_server.rs`, about lines 31 and 235).
+- The CLI helper and every SSH case's child run with `GIT_CONFIG_NOSYSTEM=1` and their own `GIT_CONFIG_GLOBAL` (`tests/support/cli.rs:153`, `ssh_harness.rs:258`), and so do `poll_tests.rs`' processes. `cleanup_tests.rs:461`, `run_tests.rs:6297` and `e2e`'s in-process server (inside the test process, which sets neither) read the runner's system configuration.
 - Whether libgit2 reads `core.fscache` is not checked (U-6; decision 10 settles it).
 
 ## Part A: The Trial (K-1)
@@ -172,7 +172,7 @@ F-20. **Git's settings and the tests.**
 1. **The runner.** Record:
    - the free space of the workspace's drive;
    - `ImageOS` and `ImageVersion`;
-   - on Windows, `Get-MpComputerStatus`'s `RealTimeProtectionEnabled`, `(Get-MpPreference).ExclusionPath`, `fsutil 8dot3name query` (system-wide) and `fsutil 8dot3name query D:`.
+   - on Windows, `Get-MpComputerStatus`'s `RealTimeProtectionEnabled`, `(Get-MpPreference).ExclusionPath`, and `fsutil 8dot3name query` system-wide, for C: and for D:.
 2. **`cargo fetch --locked`**, so no build downloads.
 3. **The builds**, each `cargo nextest run --profile regression --all-features --locked --target <target> --no-run`. Record each build's seconds, exit code and directory size, and the free space after it. Each candidate goes into `target-trial` and is deleted after.
    - On Windows, in order: B, line tables and `rust-lld` (`CARGO_PROFILE_DEV_DEBUG=line-tables-only`, `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld`); B', line tables alone; then A, today's settings, into `target`.
@@ -184,7 +184,7 @@ F-20. **Git's settings and the tests.**
    - record its seconds.
 5. **Windows' 8.3 names:**
    - if the system-wide value is not 0 or 2, run `fsutil 8dot3name set 2`;
-   - run `fsutil 8dot3name set D: 0`, and record each command's output and exit code;
+   - run `fsutil 8dot3name set D: 0`, and record each command's output and exit code, and the three queries again;
    - make `$env:RUNNER_TEMP\manyhands-temporary`, and read its short spelling (`Scripting.FileSystemObject`'s `GetFolder(...).ShortPath`);
    - record whether the short spelling differs from the long path (U-1);
    - run E0's test again with `TMP` and `TEMP` set to the short spelling, or to the long path if there is none (E1).
@@ -199,7 +199,7 @@ F-20. **Git's settings and the tests.**
    - **Linux x86_64 and aarch64**, each `slice:1/5` of the whole suite (about 1,800 tests and 6,000 test-seconds): L0 with 4 threads; L1 with 8; L2 as L0.
 7. **`trial-out/trial.json`**, one object:
    - `target`, `image` and `free_bytes` (before, and after each build);
-   - on Windows, `defender` (`realtime`, `exclusions`) and `eight_dot_three`: the system and D: queries, each `set` command's output and exit code, `long`, `short` and `short_differs`;
+   - on Windows, `defender` (`realtime`, `exclusions`) and `eight_dot_three`: the system, C: and D: queries before and after, each `set` command's output and exit code, `long`, `short` and `short_differs`;
    - `builds`: a list of `name`, `settings`, `seconds`, `exit_code` and `size_bytes`;
    - `entry_limit` (Windows): a list of `name`, `temp`, `seconds` and `exit_code`;
    - `variants`: a list of `name`, `temp`, `threads`, `arguments`, `exit_code`, `wall_seconds` (the JUnit file's root `time`) and `junit` (the file's name).
@@ -207,21 +207,21 @@ F-20. **Git's settings and the tests.**
 The subset's `-E` leaves out the six entry-limit tests, so that one test of up to 19 minutes does not swamp a variant. The vh-qvz7e retry entry is already gone (plan Task 3 comes before the trial), and the other retry entries apply as in any run.
 
 **The verdicts**, in the ledger, from a one-off script that reads `trial-out/` (its command and source in the ledger). A variant's **measure** is its nextest wall. A variant **adds a failure** when a test fails after its retries there and passed in its baseline variant. Flaky results are recorded, not counted.
-- **The repeat check:** W4, M2 and each L2 must be within 10% of W0, M0 and L0 (wall). If one is not, that platform is inconclusive, and a second trial runs for it alone (decision 14).
+- **The repeat check:** W4, M2 and each L2 must be within 10% of W0, M0 and L0 (wall). If one is not, that platform is inconclusive, and a second trial runs for it alone (decision 14). More than one inconclusive platform, or a second inconclusive result, goes to the owner.
 - **D:** W1 against W0. It is kept when its wall is at least 10% shorter and it adds no failure. The ledger also gives, as information, the ratio of summed seconds over the tests both passed.
 - **Threads:** on Windows, W2 against W1 if D: is kept, else W3 against W0 (R-15); M1 against M0; each L1 against its L0. More threads are kept on a platform when the wall is at least 10% shorter and they add no failure. Each test's own seconds rise with more threads; the summed-seconds ratio is recorded as the load they add.
 - **Compile:** single-shot (R-2). Line tables are kept on a platform when they build at least 10% faster than A there: B' against A on Windows, B against A elsewhere. `rust-lld` is kept on Windows when B builds at least 10% faster than B'. A candidate that fails to build is not kept.
 - **8.3's cost:** E1 against E0. If E1 is more than 10% slower, the checkpoint takes it to the owner (the alias against the speed; decision 3).
-- **The priority** (decision 7; K-6): it is kept unless D: is kept and E1 took 300 s or less.
+- **The priority** (decision 7; K-6): it is kept unless D: is kept and E1 took 150 s or less. E1 runs alone; under load the same test took 1.75 times as long between two runs (F-7), so 150 s alone stands for about 260 s in a job (R-16).
 
-**The trial checkpoint** (plan Task 6). The verdicts go in the ledger, with the projection and the counts of Part E, and U-1 to U-5 as settled. The checkpoint stops for the owner when a verdict contradicts the rest of the data (for example, W1 faster on the subset but E1 slower than E0), when 8.3 costs time, or when a projection contradicts the measured times. The priority's verdict rests on one test by design and needs no stop.
+**The trial checkpoint** (plan Task 6). The verdicts go in the ledger, with the projection and the counts of Part E, and U-1 to U-4 as settled. The checkpoint stops for the owner when a verdict contradicts the rest of the data, when 8.3 costs time (above), when C:'s 8.3 state changed in a way that W0 to W4 do not reflect, or when a projection contradicts the measured times. The priority's verdict rests on one test by design and needs no stop.
 
 ## Part B: Windows' Temporary Directory (K-2; decision 3)
 
 Build's regression test step splits in two, on every platform, and on Windows gains a step between them:
-1. **"Build the test targets":** the same `cargo nextest run` arguments with `--no-run`, printed.
-2. **"Put the temporary directory on D:"** (Windows, `suite=regression`, if D: was kept).
-3. **"Every test target":** as today. It builds nothing more, since Cargo does not track `TMP` (U-5, checked in the smoke run's log: no `Compiling` line in this step).
+1. **"Build the test targets"** (`id: build`): the same `cargo nextest run` arguments with `--no-run`, printed.
+2. **"Put the temporary directory on D:"** (`id: temporary`; Windows, `suite=regression`, if D: was kept).
+3. **"Every test target":** as today, with `steps.build.outcome == 'success' && steps.temporary.outcome != 'failure'` added to its `if:`, so that a failed build or D: step does not run the tests on C: or compile again. It builds nothing more, since Cargo does not track `TMP` (U-5, checked in the smoke run's log: no `Compiling` line in this step).
 
 The D: step, so that the build's own files on D: are made before 8.3 names are turned on:
 
@@ -254,6 +254,7 @@ The D: step, so that the build's own files on D: are made before 8.3 names are t
 - The system query's exact output format is what the trial records. The step's test of it follows that record, and its behaviour is the contract: per-volume 8.3 names on D:, a short spelling required, both variables set.
 - If the trial showed that D: cannot make 8.3 names (U-1), the step points both variables at `$long` and prints that the alias is not tested, and the review-ready comment says so (decision 3).
 - `suite=ci` keeps the runner's own temporary directory, so its `e2e` journeys on Windows still run where the runner puts them (R-14).
+- The system-wide `set 2` can change C:'s behaviour for new names; the trial records C:'s state before and after it, and W0 to W4 run after it, as the final runs will.
 
 ## Part C: Test Threads (K-3)
 
@@ -283,7 +284,7 @@ An empty field leaves Cargo's default; nothing sets an empty variable. The smoke
 
 - The matrix script writes `partition` as `slice:k/n` (was `count:k/n`).
 - **The projection**, for each platform's set-run job, in minutes: 3 for setup; plus the platform's slowest compile in F-2, scaled by the kept compile verdict's ratio; plus the platform's set-run test-seconds, scaled by the kept variants' summed-seconds ratio and divided by its threads, its count and 60. The first job adds the doctests and the desktop release lint (about 3 minutes on Windows, 2 elsewhere). Linux's set run is its whole suite.
-- **The count rule:** start every platform at 1 job. Then add a job, one at a time, to the platform whose projected first job is longest, until there are 20 jobs, or adding one shortens the run's longest projected job by less than 5 minutes. macOS never exceeds 5.
+- **The count rule:** start every platform at today's count (Windows 6, macOS 3, each Linux 1). Then add a job, one at a time, to the platform whose projected first job is longest, until there are 20 jobs; macOS never exceeds 5, and a platform at its limit is skipped. On F-2's data, with no speed-up kept, this gives Windows 8, macOS 4 and each Linux 4, with the longest projected job about 52 minutes (the re-review's simulation).
 - The counts are sized for the set run, the default. A whole run is longer on Windows and macOS, and its timeout covers it (decision 6).
 - Names, reports, `first` and the filtered run's single job are unchanged. A filtered run has no partition.
 
@@ -296,23 +297,26 @@ Its evidence is the entry-limit tests' `timestamp`s in the final runs' Windows J
 ## Part G: vh-qvz7e (K-7; decisions 11 to 13)
 
 **The printing for a failed case** (decision 11).
-- In `run_mode`'s hook (F-16), the child also prints, to stdout:
+- In `run_mode`'s hook (F-16), the case child (`--ssh-case`) also prints, to stdout; the parent's own panics print nothing new:
   - `SSH_PANIC_AT <file>:<line>`, from `info.location()`;
   - `SSH_PANIC_MESSAGE <text>`, the payload's text (`&str` or `String`, else `<non-string payload>`), whole, with `\`, newlines and carriage returns escaped as `\\`, `\n` and `\r`.
-- In the parent, a pure function, `failure_lines(case, stdout, probes)`, chooses what `capture_isolated` prints after a case's child has failed. It is used only when the case failed.
-- **Locations, in every target:** each `SSH_PANIC_AT` line whose path is relative, starts with the component `tests` or `src`, is separated by `\` or `/`, holds no `..`, no drive and only `[A-Za-z0-9_.-]` in its components, and ends `:<decimal>`. It is printed as `<case> panic at: <path with />:<line>`. They are printed even when the scan fails, since they carry no runtime data (R-9).
-- **Messages, in the targets with output privacy** (`probes` given, after `clean` passed on both streams): each `SSH_PANIC_MESSAGE` line is unescaped, and printed as `<case> panic: <escaped text>` only if:
+- In the parent, a pure function, `failure_lines(case, stdout, probes) -> Result<Vec<String>, IsolationFailure>`, chooses what `capture_isolated` prints after a case's child has failed, and returns `Err(OutputPrivacy)` when a message holds a probe. It is used only when the case failed. The observations of every case print as today.
+- **Locations, in every target:** each `SSH_PANIC_AT` line whose path is relative, starts with the component `tests` or `src`, is separated by `\` or `/`, holds no drive and only `[A-Za-z0-9_.-]` in its components, holds no `..` except as exactly a leading `tests/../src` (the `#[path = "../src/lib.rs"]` mounts of six SSH targets, and `cli_remote`'s `../src/bin/…`), and ends `:<decimal>`. It is printed as `<case> panic at: <path with />:<line>`, a leading `tests/../src` as `src`. Locations are printed even when the scan fails or the probes cannot be loaded, since they carry no runtime data (R-9); the case then fails as `OutputPrivacy` or `ProbeInventory`, as today.
+- **Messages, only when the target has output privacy** (`probes` passed only when `output_privacy` is set, so `ssh_transport`'s `transport_privacy` case gets none; and only after `clean` passed on both streams): the parent adds to the case's probes the last component of the case's isolation directory, the random name that every path under it carries in any spelling (long, 8.3 short, verbatim `\\?\` or with `/`). Each `SSH_PANIC_MESSAGE` line is unescaped, and printed as `<case> panic: <escaped text>` only if:
   - its escaped text is at most 2,000 bytes;
-  - no probe appears in it, raw or in `escape_debug` or `escape_default` form, in either its escaped or its unescaped text.
-- A probe found makes the case fail as `OutputPrivacy`, as a probe anywhere else in the output does. A message over the limit is withheld, and `<case> panic: withheld (<n> bytes)` is printed. With no probes (the targets without output privacy), no message is printed.
+  - no probe appears in it, in either its escaped or its unescaped text, in any of these forms: raw; `escape_debug`; `escape_default`; a `str`'s `{:?}` without its quotes; and a byte slice's `{:?}` without its brackets (the decimal, comma-separated form).
+- A probe found makes the case fail as `OutputPrivacy`, as a probe anywhere else in the output does. A message over the limit is withheld, and `<case> panic: withheld (<n> bytes)` is printed. With no probes, no message is printed.
+- The hook now writes the message into the stream that `clean` scans, so a passing privacy-target case whose deliberate panic message held a raw probe would fail as `OutputPrivacy`. None is known: the deliberate panics found (`mutation_remote.rs`, about line 3524; `remote_synchronization.rs`, about line 2977) have static messages, and `context_retirement.rs` (about lines 494-505) uses `resume_unwind`, which skips the hook.
 - Nothing else of the child's output is printed. The comment at about line 267 changes to say what is now copied, and why.
 - A passing case that panics on purpose in a child it starts prints nothing, since only failed cases print. A failed case's last panic line is not necessarily its cause: the observations say where it stopped.
 - **The table test:** `raw_output_regression` gains a table over `failure_lines`. It runs on every platform in Build, inside `document_promotion` and `ticket_closure` cases and as `ssh_transport`'s own case (F-16). Rows:
-  - a Linux path, a Windows path with `\` and a mixed one;
-  - an absolute path, a drive, `..` and a path outside `tests` and `src`, each rejected;
-  - a message holding a raw probe, a probe in `escape_debug` form, and a multi-line private key probe, each refused;
+  - a Linux path, a Windows path with `\` and a mixed one, and `tests/../src/…` in both separators;
+  - an absolute path, a drive, any other `..` and a path outside `tests` and `src`, each rejected;
+  - a message holding a probe raw, in each escaped and `{:?}` form, and as a multi-line private key, each refused;
+  - a message holding the isolation directory's random name in a long, an 8.3 short, a verbatim and a `/` spelling, each refused;
+  - a Windows path whose escaped form holds `\\n` as two characters, unescaped left to right;
   - a message over the limit, withheld;
-  - no probes, giving no message;
+  - no probes, giving no message; probes that cannot be loaded, giving locations only;
   - an `SSH_OBSERVATION` line unaffected.
 
 **The hang bounds** (decision 12). Each gets a comment naming its reason, its old value and vh-qvz7e, and a test edit it implies is a named edit:
@@ -320,21 +324,21 @@ Its evidence is the entry-limit tests' `timestamp`s in the final runs' Windows J
 - `collect_cli`'s limit in `tests/support/cli.rs`: 120 s (was 30), with "CLI exceeded 120 seconds" (E-2).
 - `tests/cli/boundaries.rs`'s loop: 120 s (was 30), with its message to match, since nothing runs it alone (E-6).
 - `tests/cli_remote/interruption.rs`'s loop stays at 30 s, because it runs alone. Its doc comment changes (E-1).
-- `quality.rs`: the main thread's two waits at about lines 248 and 250 become 120 s, and the hooks' two waits at about lines 214 and 223 become 300 s, above the main thread's waits and `launch` together (E-3).
-- `wait_for_helper_audits` in `tests/support/ssh_remote.rs`: 60 s (was 10) (E-7).
+- `quality.rs`: the main thread's two waits at about lines 248 and 250 become 120 s. The hooks' two waits at about lines 214 and 223 become 300 s, the watchdog's bound: the watchdog bounds the case, and a hook must not fail before it (E-3).
+- `wait_for_helper_audits` in `tests/support/ssh_remote.rs`: 60 s (was 10). Its 31 callers, in 7 SSH targets, all propagate the error with `?`, and none expects the timeout, so no passing case slows; its comment says so (E-7).
 
-**The exit helper's observations** (decision 12). `exits::launch` reports `ssh_harness::observation(&[<prefix>, <step>])` after each of its steps: the privacy check, the child's output, with its exit status as a third number, the probe load, each stream's scan, the status assertion and the audit wait. `<prefix>` is a number that no other observation in `document_promotion` uses (E-8). A returned error then shows the step it came from.
+**The exit helper's observations** (decision 12). `exits::launch` reports `ssh_harness::observation(&[<prefix>, <step>])` after each of its steps: the privacy check, the child's output, the probe load, each stream's scan, the status assertion and the audit wait. After the child's output it adds two numbers: 1 and the exit code as a `u32` (two's complement, as Windows' negative codes need), or 0 and 0 when there is none (a signal). `<prefix>` is a number that no other observation uses in `tests/document_promotion.rs` or `tests/document_promotion/`, including prefixes on the line after `observation(&[` and computed ones (E-8). A returned error then shows the step it came from.
 
-**The diagnosis.** After these changes, plan Task 7's filtered Windows run runs the five tests by name.
+**The diagnosis.** After these changes, the filtered Windows run (dispatched in plan Task 5, read in Task 7) runs the five tests by name.
 - A failure's location (for a panic), its message (in `document_promotion` and `mutation_remote`) and its observations say what failed.
 - A timing cause is fixed in the test under decision 12. Any other test edit, or a product defect, goes to the owner.
-- If all five pass, "not reproduced alone" goes in the ledger, and the whole final run, under load, is the check (decision 13).
+- If all five pass, "not reproduced alone" goes in the ledger, and the whole final run, under load, is the check (decision 13). A fix's second filtered run must be green before the final runs.
 
 **The retry entry** (F-16) is removed in plan Task 3, with the hang bounds, so the trial runs without it.
 
 ## Part H: Timeouts (K-8; decisions 5 and 6)
 
-`slowest` is the longest completed attempt of a platform's jobs across the final set run and the final whole run. A rerun's attempt counts like any other. An attempt cut off by its timeout goes to the owner.
+`slowest` is the longest completed attempt of a platform's jobs across the final set run and the final whole run. A rerun's attempt counts like any other. An attempt cut off by its timeout may be rerun once (decision 14), and is reported to the owner, since it bounds nothing.
 
 Each entry's `regression_timeout` is `ceil(2 × slowest / 5) × 5`, at most 345. The comment above the entries (about lines 62-68) names the two runs, each platform's slowest job and the rule. The job's timeout becomes:
 
@@ -376,7 +380,7 @@ A filtered run selects any number of tests in one job, so it keeps 345 (R-7; L-3
   - the local CI tier.
 - **The scripts' unit tests** (`python3 -B -m unittest discover -s scripts/tests`), Part I's among them.
 - **nextest:** AGENTS.md's `.config/nextest.toml` row, after each change to it.
-- **Workflows:** `nix run nixpkgs#actionlint -- .github/workflows/build.yml` after each change to it. The trial script is parsed with `nix shell nixpkgs#powershell -c pwsh -NoProfile -Command '$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile("scripts/speed-trial.ps1",[ref]$null,[ref]$e); if ($e) { $e; exit 1 }'`. The matrix script is checked locally (plan Tasks 4 and 8).
+- **Workflows:** `nix run nixpkgs#actionlint -- .github/workflows/build.yml` after each change to it. The trial script, and every `shell: pwsh` step's `run:` block of `build.yml` (each extracted to a scratch `.ps1` by a one-off script, its command in the ledger), are parsed with `nix shell nixpkgs#powershell -c pwsh -NoProfile -Command '$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile("<file>",[ref]$null,[ref]$e); if ($e) { $e; exit 1 }'`. The matrix script is checked locally, its heredoc dedented with `textwrap.dedent` (plan Tasks 4 and 8).
 - **Dispatches** (decision 14): the trial, the filtered Windows run, the smoke run, the three final runs and the filtered run after the timeouts.
 - No new SSH case, and no new test target.
 
@@ -410,11 +414,12 @@ The Wave 08 document at the close (the Cycle document's Notes). AGENTS.md replac
 - R-8. **The evidence's commit** is decision 15's, and the filtered run after the timeouts commit checks only the expression. Cost if wrong: a typo in a platform's number shows in the next Build run on it, and the review reads the table against the diff.
 - R-9. **Locations print even when the scan fails.** They are a validated source path and a number, and carry no runtime data. Cost if wrong: none for privacy; a location may then appear for a case that also failed its scan.
 - R-10. **The table test lives in `raw_output_regression`**, which already runs inside cases on every platform, instead of a new SSH case. Cost if wrong: a change to `failure_lines` that only the parent's real capture shows is caught only by a failing case.
-- R-11. **Hang bounds of 300 and 120 seconds**, against slowest passes of 89.8 s for the SSH case, 50 s for the whole golden path and 38.9 s for the promotion case on Windows (F-16). That is 3.3 times or more, and more threads would narrow it. Cost if wrong: a real hang takes up to that long to fail.
+- R-11. **Hang bounds of 300 and 120 seconds**, against slowest passes of 89.8 s for the SSH case, 50 s for the whole golden path and 38.9 s for the promotion case on Windows (F-16): 3.1 times or more, which more threads would narrow. The broken-pipe test's 120 s matches `collect_cli`'s; the audit wait's 60 s is six times its old bound. Cost if wrong: a real hang takes up to that long to fail.
 - R-12. **The coverage tools read Linux x86_64 only** (Part I), as the reference run's Linux. Cost if wrong: none for the set's selection, which reads names, not times, from Linux.
 - R-13. **The entry-limit tests' 60-minute Windows limit stays** (Cycle 04's decision 21, which its ledger left for this Cycle to revisit). Cost if wrong: a hung entry-limit test takes up to 60 minutes to fail on Windows.
-- R-14. **`suite=ci` keeps the runner's temporary directory.** Cost if wrong: Windows' `e2e` journeys gain nothing from D:, but their run is short (F-4: the CI suite is mostly compile).
+- R-14. **`suite=ci` keeps the runner's temporary directory.** Cost if wrong: Windows' `e2e` journeys gain nothing from D:; their tests take about 50 s there (F-16).
 - R-15. **Windows' thread verdict is read on the directory that is kept**: W2 against W1 if D: is kept, W3 against W0 if not. Cost if wrong: one more variant (about 15 minutes) in the Windows trial job.
+- R-16. **The priority's threshold is 150 s alone** (decision 7's "does not bring them down"). Cost if wrong: none for speed, since starting a long test first costs nothing; a test of 150 to 260 s that ends a job is not moved.
 
 ## Unverified
 
@@ -444,4 +449,5 @@ The Wave 08 document at the close (the Cycle document's Notes). AGENTS.md replac
 - **`rust-lld` may link differently**, for example with another default stack size. The final runs test every binary it links; a failure there goes to the owner.
 - **The D: step depends on the image** keeping 8.3 names possible (R-6).
 - **The projection may be optimistic** (L-1). The count rule fills to 20 jobs, and the timeouts come from the final runs, not from the projection.
+- **Two final runs share the 20-job limit**, so the whole run's jobs queue behind the set run's. Job minutes exclude the queue.
 - **The smoke run checks the new steps on a few tests.** `slice:` and the counts are checked locally from the matrix script, and first run whole in the final runs.
