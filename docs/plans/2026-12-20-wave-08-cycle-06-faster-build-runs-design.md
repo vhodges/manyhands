@@ -6,7 +6,7 @@ manyhands_kind: document
 ---
 # Wave 08 Cycle 06 Design: Faster Build Regression Runs
 
-Status: **draft**, revision 4 (2026-12-21). Revision 1 had two independent reviews, and revisions 2 and 3 a scoped re-review each (Cycle document, Review Record); revision 4's edits have not been reviewed. Under the [Cycle document](../Cycles/wave-08-cycle-06-faster-build-runs.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
+Status: **approved**, 2026-12-21 (Cycle document, decision 16): revision 4 (`3bee6f79`). Revision 1 had two independent reviews, and revisions 2 and 3 a scoped re-review each (Cycle document, Review Record); revision 4's edits have not been reviewed. Under the [Cycle document](../Cycles/wave-08-cycle-06-faster-build-runs.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
 
 ## Intent And Approval Boundary
 
