@@ -1,5 +1,5 @@
 name: Build
-run-name: Build (${{ inputs.suite }}, ${{ inputs.platforms }}${{ inputs.filter != '' && ', filtered' || '' }}${{ inputs.whole && ', whole' || '' }})
+run-name: Build (${{ inputs.suite }}, ${{ inputs.platforms }}${{ inputs.filter != '' && ', filtered' || '' }}${{ inputs.whole && ', whole' || '' }}${{ inputs.trial && ', trial' || '' }})
 
 # Runs only when dispatched (AGENTS.md, "CI"): the CI suite or the
 # regression suite, on every platform or one. It builds no release
@@ -36,6 +36,11 @@ on:
           smaller set
         type: boolean
         default: false
+      trial:
+        description: >-
+          Temporary (Wave 08 Cycle 06): measure the speed candidates
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -55,6 +60,7 @@ jobs:
           SUITE: ${{ inputs.suite }}
           FILTER: ${{ inputs.filter }}
           WHOLE: ${{ inputs.whole }}
+          TRIAL: ${{ inputs.trial }}
         run: |
           python3 - <<'EOF'
           import json, os
@@ -78,9 +84,28 @@ jobs:
               raise SystemExit("a filter needs suite=regression")
           if os.environ["WHOLE"] == "true" and suite != "regression":
               raise SystemExit("whole needs suite=regression")
+          trial = os.environ["TRIAL"] == "true"
+          if trial and suite != "regression":
+              raise SystemExit("trial needs suite=regression")
+          if trial and filtered:
+              raise SystemExit("trial takes no filter")
+          if trial and os.environ["WHOLE"] == "true":
+              raise SystemExit("trial takes no whole")
           include = []
           for entry in entries:
               if chosen not in ("all", entry["target"]):
+                  continue
+              # Temporary (Wave 08 Cycle 06): a trial job per platform, which
+              # runs scripts/speed-trial.ps1 in place of nextest.
+              if trial:
+                  entry.pop("partitions")
+                  job = dict(entry)
+                  job["regression_timeout"] = 345
+                  job["first"] = False
+                  job["name"] = f"{entry['target']} (trial)"
+                  job["partition"] = ""
+                  job["report"] = f"trial-{entry['target']}"
+                  include.append(job)
                   continue
               # A filtered run is one job per platform.
               count = entry.pop("partitions")
@@ -251,7 +276,14 @@ jobs:
           PARTITION: ${{ matrix.partition }}
           FILTER: ${{ inputs.filter }}
           WHOLE: ${{ inputs.whole }}
+          TRIAL: ${{ inputs.trial }}
         run: |
+          # Temporary (Wave 08 Cycle 06): the trial measures the speed
+          # candidates in place of the suite.
+          if ($env:TRIAL -eq 'true') {
+            pwsh -NoProfile -File scripts/speed-trial.ps1 -Target $env:TARGET
+            exit $LASTEXITCODE
+          }
           $arguments = @('nextest', 'run', '--profile', 'regression', '--all-features', '--locked', '--no-fail-fast', '--target', $env:TARGET)
           if ($env:PARTITION) { $arguments += @('--partition', $env:PARTITION) }
           if ($env:FILTER -or $env:WHOLE -eq 'true') { $arguments += '--ignore-default-filter' }
@@ -262,11 +294,11 @@ jobs:
 
       # nextest does not run doctests.
       - name: Doctests
-        if: ${{ !cancelled() && inputs.suite == 'regression' && matrix.first && inputs.filter == '' && steps.toolchain.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.suite == 'regression' && !inputs.trial && matrix.first && inputs.filter == '' && steps.toolchain.outcome == 'success' }}
         run: cargo test --doc --all-features --locked --target ${{ matrix.target }}
 
       - name: Upload the test report
-        if: ${{ !cancelled() && inputs.suite == 'regression' && steps.toolchain.outcome == 'success' }}
+        if: ${{ !cancelled() && !inputs.trial && inputs.suite == 'regression' && steps.toolchain.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: junit-${{ matrix.report }}
@@ -274,9 +306,20 @@ jobs:
           # A rerun of the job uploads it again.
           overwrite: true
 
+      # Temporary (Wave 08 Cycle 06): the trial's measurements, whatever
+      # happened to the trial.
+      - name: Upload the trial
+        if: ${{ !cancelled() && inputs.trial }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.report }}
+          path: trial-out/
+          if-no-files-found: warn
+          overwrite: true
+
       # Both suites, once per platform, and not in a filtered run. Not
       # `--all-features`: test-support items that leak into release code
       # compile there and fail only here.
       - name: Lint the desktop release build
-        if: ${{ !cancelled() && matrix.first && inputs.filter == '' && steps.toolchain.outcome == 'success' }}
+        if: ${{ !cancelled() && !inputs.trial && matrix.first && inputs.filter == '' && steps.toolchain.outcome == 'success' }}
         run: cargo clippy --locked --target ${{ matrix.target }} --features desktop --bin manyhands -- -D warnings
