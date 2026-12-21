@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-smwk9 (`01MA4X8KCYDNBDSAZKJA9Y6Y05`), branch `manyhands/ticket/01MA4X8KCYDNBDSAZKJA9Y6Y05`. Wave: [Wave 08](../Waves/wave-08-fast-feedback.md). Design: [Cycle 06 design](../plans/2026-12-20-wave-08-cycle-06-faster-build-runs-design.md). Plan: [Cycle 06 implementation plan](../plans/2026-12-20-wave-08-cycle-06-faster-build-runs-implementation.md). Predecessor: Cycle 05, vh-srrac (closed 2026-12-20, merged at `085a07da`). It takes vh-nnt39's speed part and vh-qvz7e, and closes both (Wave decision 14).
 
-Status: **draft**, revision 4 (2026-12-21). Revision 1 had two independent reviews, and revisions 2 and 3 a scoped re-review each (Review Record); revision 4's edits have not been reviewed. Nothing of the Cycle has been run.
+Status: **approved**, 2026-12-21 (decision 16): revision 4 (Cycle document `8e162be8`, design `3bee6f79`, plan `c17351db`). Revision 1 had two independent reviews, and revisions 2 and 3 a scoped re-review each (Review Record); revision 4's edits have not been reviewed. Execution: subagent-driven (decision 16). Implementation: authorized, 2026-12-21. Nothing of the Cycle has been run.
 
 ## Purpose And Authority
 
@@ -146,6 +146,7 @@ After that commit the branch changes only the `regression_timeout` numbers, the 
 13. **vh-qvz7e closes** (2026-12-21) when all five tests pass first time in the whole final run, with "cause not reproduced" recorded for any test whose original failure is never seen again. A failure there goes to the owner with its printed location and observations. Rejected: keeping vh-qvz7e open until every cause is found.
 14. **The dispatches decision 9 covers** (2026-12-21): the trial, and a second trial of an inconclusive platform; the filtered Windows run of vh-qvz7e's five tests, and one more after a fix; a short filtered smoke run on all platforms before the final runs; the three final runs; one filtered run after the timeouts commit; and one rerun per run of a job that failed only by a known flake or was cut off. A real failure, AGENTS.md's one-platform procedure and any dispatch after review ask the owner. Rejected: anything the Cycle needs; no reruns.
 15. **The evidence's commit** (2026-12-21): the final runs' commit, with the later changes limited as K-11 says and the timeouts commit checked by one filtered run. Rejected: dispatching the three final runs again at the branch's last commit.
+16. **Approved** (2026-12-21): the three documents at revision 4; the named test edits E-1 to E-8; execution subagent-driven, implementers on Sonnet 5.5 high, this session as controller for the dispatches, the trial's analysis and the ledger; implementation authorized; the documents promoted to main at approval. Rejected: inline execution.
 
 ## Known Limits
 
@@ -160,7 +161,7 @@ After that commit the branch changes only the `regression_timeout` numbers, the 
 
 ## Open Questions
 
-- The execution method, chosen at approval: subagent-driven, as in Cycle 05, is proposed.
+None. The execution method was settled at approval (decision 16).
 
 ## Notes For Other Records
 
@@ -183,6 +184,7 @@ After that commit the branch changes only the `regression_timeout` numbers, the 
 | Review round 1, contract and consistency, at revision 1 | 2 Blocking, 16 Important, 21 Minor | settled; its questions became decisions 10 to 15 | Summarized after the table | Departures 3 to 7, K-6, K-7, K-8, K-11, Notes, the plan's Tasks 0 to 11 |
 | Owner, 2026-12-21 | Six questions from round 1 | decision | Decisions 10 to 15 | the owner's answers in chat |
 | Review round 2, scoped re-review, at revision 2 | 1 Blocking, 3 Important, 17 Minor | settled | Summarized after the table | design Parts A, B, E, G, H, Testing, Risks, R-11, R-14, R-16, F-3, F-20; Cycle Authorities, Scope 1, Departure 3, K-5, K-6, K-7, K-11, L-8, Notes; the plan's Global Constraints and Tasks 3, 7, 8, 9 |
+| Approval, 2026-12-21 | The documents, the named edits, the execution method | decision | Decision 16 | the owner's answer in chat |
 | Review round 3, scoped re-review, at revision 3 | 0 Blocking, 1 Important, 14 Minor | settled; not re-reviewed | Summarized after the table | design Parts A, B, G, R-11, R-14, R-16, R-17; Cycle Departure 3, K-7, L-8; the plan's Tasks 2 and 8 |
 
 Round 1's resolutions, source and feasibility:
