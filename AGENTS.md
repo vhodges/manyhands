@@ -348,21 +348,24 @@ Owner decisions, 2026-12-17 (Wave 08).
   runs the regression suite (every test target under nextest, then the
   doctests; the real sandbox required on Linux) and the desktop release lint.
   Every platform splits the regression suite across several jobs (nextest's
-  `slice:` partitions; the matrix entry's `partitions`, and its `test_threads`
-  for the threads each job runs, the core count). Windows and macOS run the
-  smaller set (see Development) by default; `--field whole=true` runs every
-  test there. The test targets build in a step of their own, before the
-  tests run. Windows' `suite=regression` jobs put `TMP` and `TEMP` on D:,
-  through the 8.3 short spelling of a directory there, so that the tests meet
-  a short-name alias as they do under `C:\Users\RUNNER~1`; `suite=ci` keeps
-  the runner's own temporary directory. Every Build job builds with debug
-  information as line tables (the matrix entry's `debug`): Build only, since
-  local builds, the nightly and CI keep full debug information. To check a
-  fix, add `--field filter='<filterset>'` to a `suite=regression` dispatch,
-  for example `test(=repository::local_sync::record_tests::<name>)`: only the
-  tests the
-  nextest filterset selects run, selected from every test, in one job per
-  platform, without the doctests and the desktop release lint.
+  `slice:` partitions; the matrix entry's `partitions`). Each job runs as many
+  test threads as its runner has cores (the matrix entry's `test_threads`: 4
+  on Linux and Windows, 3 on macOS); the trial kept no higher count. Windows
+  and macOS run the smaller set (see Development) by default;
+  `--field whole=true` runs every test there. The test targets build in a
+  step of their own, before the tests run. Windows' `suite=regression` jobs
+  put `TMP` and `TEMP` on D:, through the 8.3 short spelling of a directory
+  there, so that the tests meet a short-name alias as they do under
+  `C:\Users\RUNNER~1`; 8.3 name generation is on for D: only while that
+  directory is made and off again after, so the tests that make 100,001
+  entries do not pay for it. `suite=ci` keeps the runner's own temporary
+  directory. Every Build job builds with debug information as line tables
+  (the matrix entry's `debug`): Build only, since local builds, the nightly
+  and CI keep full debug information. To check a fix, add
+  `--field filter='<filterset>'` to a `suite=regression` dispatch, for
+  example `test(=repository::local_sync::record_tests::<name>)`: only the
+  tests the nextest filterset selects run, selected from every test, in one
+  job per platform, without the doctests and the desktop release lint.
   It builds no release binaries; Release does.
 - Each dispatch of Build or Regression needs the owner's approval; approval
   for one run does not carry over to the next.
