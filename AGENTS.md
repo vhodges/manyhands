@@ -350,12 +350,12 @@ Owner decisions, 2026-12-17 (Wave 08).
   Every platform splits the regression suite across several jobs (nextest's
   `slice:` partitions; the matrix entry's `partitions`). Each job runs as many
   test threads as its runner has cores (the matrix entry's `test_threads`: 4
-  on Linux and Windows, 3 on macOS); the trial kept no higher count. Windows
-  and macOS run the smaller set (see Development) by default;
-  `--field whole=true` runs every test there. The test targets build in a
-  step of their own, before the tests run. Windows' `suite=regression` jobs
-  put `TMP` and `TEMP` on D:, through the 8.3 short spelling of a directory
-  there, so that the tests meet a short-name alias as they do under
+  on Linux and Windows, 3 on macOS); Wave 08 Cycle 06's measurements kept no
+  higher count. Windows and macOS run the smaller set (see Development) by
+  default; `--field whole=true` runs every test there. The test targets build
+  in a step of their own, before the tests run. Windows' `suite=regression`
+  jobs put `TMP` and `TEMP` on D:, through the 8.3 short spelling of a
+  directory there, so that the tests meet a short-name alias as they do under
   `C:\Users\RUNNER~1`; 8.3 name generation is on for D: only while that
   directory is made and off again after, so the tests that make 100,001
   entries do not pay for it. `suite=ci` keeps the runner's own temporary
