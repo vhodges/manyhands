@@ -114,3 +114,28 @@ Plan: [Cycle 06 implementation plan](2026-12-20-wave-08-cycle-06-faster-build-ru
 - Owner decision 18 (2026-12-21, in chat): the whole trial runs again on all four platforms once the script's fix is reviewed (outside decision 14's list).
 - Correction C-1's fix, commit `fae62a6a` (Task 4's implementer, fix round 2): `[Environment]::SetEnvironmentVariable($name, $null)` sets the variable to an empty string in PowerShell; a `Set-EnvironmentValue` helper now removes it with `Remove-Item Env:`. A strict fake `cargo` that rejects a present but empty variable reproduces the old failure and passes with the fix on the Linux and forced-Windows branches.
 - The diagnosis run, Build 50811305559 (at `9f99faca`, Windows, the five alone; the plan's one more filtered run, decision 17): all five passed, `quality2_f11_does_not_adopt_reclaimed_owner` in 36.3 s, `quality2_f11_preserves_active_child_handoff` 36.6, `quality2_f11_fences_older_refresh` 36.7, `golden_path::the_golden_path` 39.8, `retirement_specfix_r2_lineage_corruption_stays_fail_closed` 33.0 (nextest wall 69.3 s). The reclaimed-owner case's failure is intermittent and was not reproduced this time ("not reproduced alone"). Its observations of each refresh's result stay in place, so a failure in the whole final run will show how the first refresh returned (decision 13).
+
+## Task 6: The trial checkpoint (2026-12-21)
+
+The trial, Build 50811625423 (at `9f99faca`, decision 18): jobs Windows 107.6 minutes, macOS 73.9, Linux x86_64 69.2, Linux aarch64 89.7; every job ran its builds and variants (the jobs read red only because the 8-thread variants failed a test). Artifacts in `target/speed-trial/50811625423/` of the main checkout's job tmp (not committed). The verdicts come from a one-off script, `python3 -I verdicts.py <dir>` (its source is kept with the downloads), reading `trial.json` and the JUnit files: a variant's measure is its JUnit root `time`; "added failure" a test failing after retries that passed in the baseline; ratios over tests both passed.
+
+| Platform | Builds (seconds) | Variants (nextest wall, seconds; tests; failures) | Repeat |
+| --- | --- | --- | --- |
+| Windows | B (line tables, `rust-lld`) 980; B' (line tables) 977; A 1,166 | W0 C: 4 threads 734 (591; 0); W1 D: `MANYHA~1` 4 threads 320 (591; 0); W2 D: 8 threads 323 (591; 0); W3 C: 8 threads 707 (591; 1); W4 C: 4 threads 725 (591; 0) | W4 −1.3%: conclusive |
+| macOS | B (line tables) 687; A 991 | M0 3 threads 869 (1,253; 0); M1 6 threads 836 (1,253; 0); M2 3 threads 990 (1,253; 0) | M2 +14.0%: inconclusive |
+| Linux x86_64 | B 373; A 487 | L0 4 threads 1,113 (1,805; 0); L1 8 threads 1,005 (1,805; 1); L2 1,114 (1,805; 0) | +0.1%: conclusive |
+| Linux aarch64 | B 463; A 634 | L0 1,473 (1,805; 0); L1 8 threads 1,318 (1,805; 1); L2 1,431 (1,805; 0, 1 flaky) | −2.9%: conclusive |
+
+- Windows' entry-limit test (`local_authoring`'s comment-directory test), alone: E0, D: without 8.3 names, 17.7 s; E1, D: with them, 367.6 s.
+- Every candidate directory deleted (`deleted` true); free space held.
+
+The verdicts (design Part A's rules):
+- **D: on Windows: kept.** W1 against W0: wall 56.4% shorter, summed-seconds ratio 0.436 over 591 tests, no added failure.
+- **Threads: not kept anywhere measured conclusively.** Windows W2 against W1: 0.9% slower (summed ratio 2.01, so the tests compute: U-3). W3 (C:, 8) failed a test. Linux x86_64 L1 against L0: 9.7% shorter, and aarch64 10.6%, but both added a failure, `manyhands` `factory::host_tests::nothing_outlives_a_run`, so neither is kept. macOS M1 against M0: 3.8%, but the repeat drifted 14%: inconclusive, so a second trial runs for macOS alone (decision 14; Build 50833087910).
+- **Line tables: kept on every platform.** Windows B' against A 16.2% faster; macOS 30.6%; Linux x86_64 23.4%; aarch64 27.0%.
+- **`rust-lld` on Windows: not kept.** B against B' 0.3% slower. (U-2: it links every test binary.)
+- **8.3's cost:** E1 is 20.7 times E0, which design Part A sends to the owner. Owner decision 19 (2026-12-21, in chat): the D: step turns 8.3 names on, makes the short-named directory, and turns them off again; the short name stays, so `TMP` and `TEMP` are a short alias as `RUNNER~1` was, and the 100,001-entry tests run without 8.3 generation. `path_identity`'s own 8.3 case, which makes a new short name, will skip on Windows. Rejected: 8.3 on throughout; the long path.
+- Ruling R-E6: the priority's verdict reads E0 (17.7 s), the test's time with 8.3 generation off, which decision 19 makes the final runs' condition: under 150 s, so the priority is not kept. — Decision 19 changed the condition E1 measured. — Cost if wrong: an entry-limit test that runs long under the final form ends a job; the final runs' JUnit shows its time.
+- U-1 settled (the first trial); U-2 settled (it links); U-3 settled (the tests compute: twice the threads doubles each test's time); U-4 settled (two Windows builds of about 11 and 21 GB fit, each candidate deleted).
+
+The projection and the counts (design Part E, with D: and line tables kept, no threads; macOS's thread verdict pending its second trial): Windows 6 jobs, first job about 39.4 minutes; macOS 4, 38.6; Linux x86_64 5, 37.2; Linux aarch64 5, 36.1; 20 jobs.
