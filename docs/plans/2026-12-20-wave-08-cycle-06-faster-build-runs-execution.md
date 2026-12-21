@@ -153,3 +153,35 @@ The projection and the counts (design Part E, with D: and line tables kept, no t
 ## Task 10: AGENTS.md (2026-12-21)
 
 - Commits `081ad12c` and `6ca766a3` (implementer on Sonnet; AGENTS.md only): the slowest-tests bullet names `junit-<target>-<k>of<n>` for split runs on every platform; the Build bullet says every platform splits its regression suite with `slice:` partitions (the matrix entry's `partitions` and `test_threads`, the runner's core count: 4 on Linux and Windows, 3 on macOS), the test targets build in their own step, Windows' regression jobs put `TMP` and `TEMP` on D: through an 8.3 short spelling with 8.3 generation on only while that directory is made (decision 19), and every Build job builds with line tables (Build only); the release bullet gives the timeout rule (twice the longest job measured on the platform in a set run and a whole run, rounded up to 5, at most 345; a filtered run's 345), and the vh-nnt39 sentence is gone. Review (Sonnet): one Important, decision 19's clause missing, fixed in round 1 with two Minor reflows; re-review (Haiku): all addressed.
+
+## Task 9: The final runs (2026-12-21)
+
+- Dispatched together at `31a16ebc` (decision 14), the evidence's commit: the set run, Build 50851764064; the whole run, Build 50851769652; `suite=ci`, Build 50851776237. The 44 jobs shared the 20-job limit, so the whole run queued behind the set run.
+- Attempt 1, the longest completed job per platform (minutes), against F-2 and F-3:
+
+| Platform | Set run | Whole run |
+| --- | --- | --- |
+| Windows (6 jobs) | 38.4 (was 62.9) | 54.2 (was 90.7) |
+| macOS (4 jobs) | 40.7, one job never started (was 48.5) | 59.5, one job never started (was 67.4) |
+| Linux x86_64 (5 jobs) | 47.2 (was 141.5, one job) | 47.4 (was 109.4) |
+| Linux aarch64 (5 jobs) | 35.9 (was 136.6, one job) | 37.3 (was 142.7) |
+
+- `suite=ci`: Windows 19.1 minutes, Linux x86_64 8.9, aarch64 4.3, green; its macOS job never started. Three macOS jobs in all (set 4/4, whole 2/4, ci) were cancelled after about an hour without a runner (no steps ran): GitHub's macOS runners were short that day (the owner's observation).
+- vh-qvz7e: all five passed on their first attempt on Windows in the whole run, without retries: `quality2_f11_does_not_adopt_reclaimed_owner` 15.9 s, `quality2_f11_fences_older_refresh` 16.2, `quality2_f11_preserves_active_child_handoff` 17.7, `retirement_specfix_r2_lineage_corruption_stays_fail_closed` 36.2, `golden_path::the_golden_path` 27.9 (decision 13).
+- Failures, each intermittent: every one passed in the other final run and in both of Cycle 05's runs (50615081947, 50681487190), on every platform.
+
+| Run | Platform, job | Test | Printed failure |
+| --- | --- | --- | --- |
+| set | Windows 4/6 | `document_promotion` `quality2_r1_distinct_settlement_verified` | `panic at: tests/document_promotion/quality.rs:609`, receive updates 2 against 1 expected |
+| set | Windows 4/6 | `remote_synchronization` `merge_candidate_publication_stop_at_window_append` | `panic at: tests/remote_synchronization.rs:1736`, 2 against 3 |
+| set | Windows 6/6 | `bin/manyhands` `desktop::services::preempt::tests::preemption_table` | `ObserveHost: an Ok did not end it` (a cancel seen twice) |
+| set | Linux x86_64 1/5 | `manyhands` `factory::host_tests::nothing_outlives_a_run` | `K-8 … the run ended Failed(PrepareFailed) before pasta-started appeared` |
+| set | Linux x86_64 4/5 | `manyhands` `factory::host_tests::a_run_and_its_stages` | `K-7 … pasta starts but cannot set itself up: … Failed(PrepareFailed), not Failed(HarnessFailed)` |
+| whole | Windows 1/6 | `remote_synchronization` `receiver_expected_old_divergent_race` | `panic at: tests/remote_synchronization.rs:2436`, 1 against 2 |
+| whole | Windows 3/6 | `remote_synchronization` `merge_candidate_publication_stop_at_returned` | `panic at: tests/remote_synchronization.rs:1736`, 2 against 3 |
+| whole | Linux x86_64 4/5 | `manyhands` `factory::host_tests::a_run_and_its_stages` | `K-7 info and marker files of an earlier run are removed before each spawn: pack did not run` |
+| whole | Linux x86_64 4/5 | `manyhands` `repository::transport::operation::registry_tests::a_call_keeps_its_lock_on_the_registry_across_reads_and_opens` | panicked at `operation_registry_tests.rs:465` |
+| whole | Linux x86_64 5/5 | `manyhands` `factory::host_tests::the_design_checkpoint` | panicked at `host_tests.rs:4646` |
+
+- Linux aarch64 and macOS had no failure. Task 2's printing showed each Windows SSH failure's location and message in the log.
+- Owner decision 20 (2026-12-21, in chat): rerun the failed and never-started jobs once (`gh run rerun --failed` on all three runs), then classify: a test that fails again is investigated as caused or exposed by this Cycle; one that passes is a flake, for a ticket and retry entries with the owner's OK. The first attempts' JUnit files are kept in this worktree's `target/speed-trial/final-attempt1/`.
