@@ -6,7 +6,7 @@ manyhands_kind: document
 ---
 # Wave 08 Cycle 06 Design: Faster Build Regression Runs
 
-Status: **draft**, revision 3 (2026-12-21). Revision 1 had two independent reviews and revision 2 a scoped re-review (Cycle document, Review Record); revision 3 has not been reviewed. Under the [Cycle document](../Cycles/wave-08-cycle-06-faster-build-runs.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
+Status: **draft**, revision 4 (2026-12-21). Revision 1 had two independent reviews, and revisions 2 and 3 a scoped re-review each (Cycle document, Review Record); revision 4's edits have not been reviewed. Under the [Cycle document](../Cycles/wave-08-cycle-06-faster-build-runs.md) and the [Wave 08 document](../Waves/wave-08-fast-feedback.md).
 
 ## Intent And Approval Boundary
 
@@ -212,16 +212,16 @@ The subset's `-E` leaves out the six entry-limit tests, so that one test of up t
 - **Threads:** on Windows, W2 against W1 if D: is kept, else W3 against W0 (R-15); M1 against M0; each L1 against its L0. More threads are kept on a platform when the wall is at least 10% shorter and they add no failure. Each test's own seconds rise with more threads; the summed-seconds ratio is recorded as the load they add.
 - **Compile:** single-shot (R-2). Line tables are kept on a platform when they build at least 10% faster than A there: B' against A on Windows, B against A elsewhere. `rust-lld` is kept on Windows when B builds at least 10% faster than B'. A candidate that fails to build is not kept.
 - **8.3's cost:** E1 against E0. If E1 is more than 10% slower, the checkpoint takes it to the owner (the alias against the speed; decision 3).
-- **The priority** (decision 7; K-6): it is kept unless D: is kept and E1 took 150 s or less. E1 runs alone; under load the same test took 1.75 times as long between two runs (F-7), so 150 s alone stands for about 260 s in a job (R-16).
+- **The priority** (decision 7; K-6): it is kept unless D: is kept and E1 took 150 s or less (R-16). E0, the same test alone on D: without a short name, is recorded beside F-7's 651.2 and 1,138.5 s under load, as the measured gap between alone and loaded.
 
-**The trial checkpoint** (plan Task 6). The verdicts go in the ledger, with the projection and the counts of Part E, and U-1 to U-4 as settled. The checkpoint stops for the owner when a verdict contradicts the rest of the data, when 8.3 costs time (above), when C:'s 8.3 state changed in a way that W0 to W4 do not reflect, or when a projection contradicts the measured times. The priority's verdict rests on one test by design and needs no stop.
+**The trial checkpoint** (plan Task 6). The verdicts go in the ledger, with the projection and the counts of Part E, and U-1 to U-4 as settled. The checkpoint stops for the owner when a verdict contradicts the rest of the data, when 8.3 costs time (above), when C:'s 8.3 state changed and D: is not kept (the final runs would then lack the `set 2` that W0 to W4 ran after), or when a projection contradicts the measured times. The priority's verdict rests on one test by design and needs no stop.
 
 ## Part B: Windows' Temporary Directory (K-2; decision 3)
 
 Build's regression test step splits in two, on every platform, and on Windows gains a step between them:
 1. **"Build the test targets"** (`id: build`): the same `cargo nextest run` arguments with `--no-run`, printed.
 2. **"Put the temporary directory on D:"** (`id: temporary`; Windows, `suite=regression`, if D: was kept).
-3. **"Every test target":** as today, with `steps.build.outcome == 'success' && steps.temporary.outcome != 'failure'` added to its `if:`, so that a failed build or D: step does not run the tests on C: or compile again. It builds nothing more, since Cargo does not track `TMP` (U-5, checked in the smoke run's log: no `Compiling` line in this step).
+3. **"Every test target":** as today, with `steps.build.outcome == 'success'` added to its `if:`, and `&& steps.temporary.outcome != 'failure'` too when the D: step exists, so that a failed build or D: step does not run the tests on C: or compile again. It builds nothing more, since Cargo does not track `TMP` (U-5, checked in the smoke run's log: no `Compiling` line in this step).
 
 The D: step, so that the build's own files on D: are made before 8.3 names are turned on:
 
@@ -299,23 +299,23 @@ Its evidence is the entry-limit tests' `timestamp`s in the final runs' Windows J
 **The printing for a failed case** (decision 11).
 - In `run_mode`'s hook (F-16), the case child (`--ssh-case`) also prints, to stdout; the parent's own panics print nothing new:
   - `SSH_PANIC_AT <file>:<line>`, from `info.location()`;
-  - `SSH_PANIC_MESSAGE <text>`, the payload's text (`&str` or `String`, else `<non-string payload>`), whole, with `\`, newlines and carriage returns escaped as `\\`, `\n` and `\r`.
-- In the parent, a pure function, `failure_lines(case, stdout, probes) -> Result<Vec<String>, IsolationFailure>`, chooses what `capture_isolated` prints after a case's child has failed, and returns `Err(OutputPrivacy)` when a message holds a probe. It is used only when the case failed. The observations of every case print as today.
+  - `SSH_PANIC_MESSAGE <text>`, the payload's text (`&str` or `String`, else `<non-string payload>`), with `\`, newlines and carriage returns escaped as `\\`, `\n` and `\r`, when the escaped text is at most 2,000 bytes; otherwise `SSH_PANIC_WITHHELD <n>`, its length, so that a huge message cannot overflow the capture (`CAPTURE_LIMIT`, 8 MiB) and lose the case's other lines.
+- The parent also prints, for a failed case, `<case> exit: <has code> <code>` (encoded as `exits::launch`'s observation below) and `<case> watchdog: <seconds>` when the watchdog stopped it: numbers only, under decision 12 (R-17).
+- In the parent, a pure function, `failure_lines(case, stdout, probes) -> Vec<String>`, chooses what `capture_isolated` prints after a case's child has failed. It is used only when the case failed, and never changes the kind of the case's failure. The observations of every case print as today.
 - **Locations, in every target:** each `SSH_PANIC_AT` line whose path is relative, starts with the component `tests` or `src`, is separated by `\` or `/`, holds no drive and only `[A-Za-z0-9_.-]` in its components, holds no `..` except as exactly a leading `tests/../src` (the `#[path = "../src/lib.rs"]` mounts of six SSH targets, and `cli_remote`'s `../src/bin/…`), and ends `:<decimal>`. It is printed as `<case> panic at: <path with />:<line>`, a leading `tests/../src` as `src`. Locations are printed even when the scan fails or the probes cannot be loaded, since they carry no runtime data (R-9); the case then fails as `OutputPrivacy` or `ProbeInventory`, as today.
-- **Messages, only when the target has output privacy** (`probes` passed only when `output_privacy` is set, so `ssh_transport`'s `transport_privacy` case gets none; and only after `clean` passed on both streams): the parent adds to the case's probes the last component of the case's isolation directory, the random name that every path under it carries in any spelling (long, 8.3 short, verbatim `\\?\` or with `/`). Each `SSH_PANIC_MESSAGE` line is unescaped, and printed as `<case> panic: <escaped text>` only if:
-  - its escaped text is at most 2,000 bytes;
-  - no probe appears in it, in either its escaped or its unescaped text, in any of these forms: raw; `escape_debug`; `escape_default`; a `str`'s `{:?}` without its quotes; and a byte slice's `{:?}` without its brackets (the decimal, comma-separated form).
-- A probe found makes the case fail as `OutputPrivacy`, as a probe anywhere else in the output does. A message over the limit is withheld, and `<case> panic: withheld (<n> bytes)` is printed. With no probes, no message is printed.
+- **Messages, only when the target has output privacy** (`probes` passed only when `output_privacy` is set, so `ssh_transport`'s `transport_privacy` case gets none; and only after `clean` passed on both streams): the parent adds to the case's probes the random part of the case's isolation directory's name (the 6 characters `tempfile` adds after the prefix `i` or `manyhands isolated SSH `). Every absolute path the SSH targets produce under that directory carries it, whatever the spelling of its ancestors (long, 8.3 short, verbatim `\\?\` or with `/`); only a fully short spelling of the directory itself, which no SSH target produces, would not (L-8). Each `SSH_PANIC_MESSAGE` line is unescaped left to right (`\\`, `\n` and `\r`; any other `\` escape withholds the message), and printed as `<case> panic: <escaped text>` only if no probe appears in it, in either its escaped or its unescaped text, in any of these forms: raw; `escape_debug`; `escape_default`; a `str`'s `{:?}` without its quotes; and a byte slice's `{:?}` without its brackets (the decimal, comma-separated form).
+- A probe found withholds the message, and `<case> panic: withheld (probe)` is printed beside its location; the case's failure keeps its kind. An `SSH_PANIC_WITHHELD <n>` line prints `<case> panic: withheld (<n> bytes)`. With no probes, no message is printed. A raw probe anywhere in the child's output, a message included, still fails the case as `OutputPrivacy` through `clean`, as today.
 - The hook now writes the message into the stream that `clean` scans, so a passing privacy-target case whose deliberate panic message held a raw probe would fail as `OutputPrivacy`. None is known: the deliberate panics found (`mutation_remote.rs`, about line 3524; `remote_synchronization.rs`, about line 2977) have static messages, and `context_retirement.rs` (about lines 494-505) uses `resume_unwind`, which skips the hook.
 - Nothing else of the child's output is printed. The comment at about line 267 changes to say what is now copied, and why.
 - A passing case that panics on purpose in a child it starts prints nothing, since only failed cases print. A failed case's last panic line is not necessarily its cause: the observations say where it stopped.
 - **The table test:** `raw_output_regression` gains a table over `failure_lines`. It runs on every platform in Build, inside `document_promotion` and `ticket_closure` cases and as `ssh_transport`'s own case (F-16). Rows:
-  - a Linux path, a Windows path with `\` and a mixed one, and `tests/../src/…` in both separators;
+  - a Linux path, a Windows path with `\` and a mixed one, and `tests/../src/…` in `/`, in `\` and as Windows writes it, `tests\../src\repository\x.rs:1`, each printed as `src/…`;
   - an absolute path, a drive, any other `..` and a path outside `tests` and `src`, each rejected;
-  - a message holding a probe raw, in each escaped and `{:?}` form, and as a multi-line private key, each refused;
-  - a message holding the isolation directory's random name in a long, an 8.3 short, a verbatim and a `/` spelling, each refused;
+  - a message holding a probe in each escaped and `{:?}` form, and as a multi-line private key, each withheld as `(probe)`, with its location still printed;
+  - a message holding a path under the isolation directory with its ancestors in a long, an 8.3 short, a verbatim and a `/` spelling, each withheld;
+  - an invalid escape, withheld;
   - a Windows path whose escaped form holds `\\n` as two characters, unescaped left to right;
-  - a message over the limit, withheld;
+  - an `SSH_PANIC_WITHHELD` line, printed as `withheld (<n> bytes)`;
   - no probes, giving no message; probes that cannot be loaded, giving locations only;
   - an `SSH_OBSERVATION` line unaffected.
 
@@ -414,12 +414,13 @@ The Wave 08 document at the close (the Cycle document's Notes). AGENTS.md replac
 - R-8. **The evidence's commit** is decision 15's, and the filtered run after the timeouts commit checks only the expression. Cost if wrong: a typo in a platform's number shows in the next Build run on it, and the review reads the table against the diff.
 - R-9. **Locations print even when the scan fails.** They are a validated source path and a number, and carry no runtime data. Cost if wrong: none for privacy; a location may then appear for a case that also failed its scan.
 - R-10. **The table test lives in `raw_output_regression`**, which already runs inside cases on every platform, instead of a new SSH case. Cost if wrong: a change to `failure_lines` that only the parent's real capture shows is caught only by a failing case.
-- R-11. **Hang bounds of 300 and 120 seconds**, against slowest passes of 89.8 s for the SSH case, 50 s for the whole golden path and 38.9 s for the promotion case on Windows (F-16): 3.1 times or more, which more threads would narrow. The broken-pipe test's 120 s matches `collect_cli`'s; the audit wait's 60 s is six times its old bound. Cost if wrong: a real hang takes up to that long to fail.
+- R-11. **Hang bounds of 300 and 120 seconds**, against slowest passes on Windows of 89.8 s for the SSH case (3.3 times), 38.9 s for the promotion case (3.1 times) and 50 s for the whole golden path (2.4 times; more per CLI call, each of which the bound covers) (F-16). More threads would narrow these. The broken-pipe test's 120 s matches `collect_cli`'s; the audit wait's 60 s is six times its old bound. Cost if wrong: a real hang takes up to that long to fail.
 - R-12. **The coverage tools read Linux x86_64 only** (Part I), as the reference run's Linux. Cost if wrong: none for the set's selection, which reads names, not times, from Linux.
 - R-13. **The entry-limit tests' 60-minute Windows limit stays** (Cycle 04's decision 21, which its ledger left for this Cycle to revisit). Cost if wrong: a hung entry-limit test takes up to 60 minutes to fail on Windows.
-- R-14. **`suite=ci` keeps the runner's temporary directory.** Cost if wrong: Windows' `e2e` journeys gain nothing from D:; their tests take about 50 s there (F-16).
+- R-14. **`suite=ci` keeps the runner's temporary directory.** Cost if wrong: Windows' `e2e` journeys gain nothing from D:; their golden path takes about 50 s there (F-16).
 - R-15. **Windows' thread verdict is read on the directory that is kept**: W2 against W1 if D: is kept, W3 against W0 if not. Cost if wrong: one more variant (about 15 minutes) in the Windows trial job.
-- R-16. **The priority's threshold is 150 s alone** (decision 7's "does not bring them down"). Cost if wrong: none for speed, since starting a long test first costs nothing; a test of 150 to 260 s that ends a job is not moved.
+- R-16. **The priority's threshold is 150 s, measured alone** (decision 7's "does not bring them down"): half the 300 s of revision 1, since a test alone runs faster than in a loaded job and F-7 has no time alone to scale by. Cost if wrong: none for speed, since starting a long test first costs nothing; a test that runs under 150 s alone but long in a job is not moved.
+- R-17. **The parent prints a failed case's exit code and the watchdog's stop**, numbers only, as decision 12's numeric observations. Cost if wrong: two more lines for a failed case; none for privacy.
 
 ## Unverified
 
