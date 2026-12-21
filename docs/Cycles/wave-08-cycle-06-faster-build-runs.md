@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-smwk9 (`01MA4X8KCYDNBDSAZKJA9Y6Y05`), branch `manyhands/ticket/01MA4X8KCYDNBDSAZKJA9Y6Y05`. Wave: [Wave 08](../Waves/wave-08-fast-feedback.md). Design: [Cycle 06 design](../plans/2026-12-20-wave-08-cycle-06-faster-build-runs-design.md). Plan: [Cycle 06 implementation plan](../plans/2026-12-20-wave-08-cycle-06-faster-build-runs-implementation.md). Predecessor: Cycle 05, vh-srrac (closed 2026-12-20, merged at `085a07da`). It takes vh-nnt39's speed part and vh-qvz7e, and closes both (Wave decision 14).
 
-Status: **draft**, revision 2 (2026-12-21). Revision 1 had two independent reviews (Review Record); revision 2 has not been reviewed yet. Nothing of the Cycle has been run.
+Status: **draft**, revision 3 (2026-12-21). Revision 1 had two independent reviews and revision 2 a scoped re-review (Review Record); revision 3 has not been reviewed. Nothing of the Cycle has been run.
 
 ## Purpose And Authority
 
@@ -20,7 +20,7 @@ Cycle 05's smaller set brought Windows' and macOS's Build regression jobs to 35 
 This Cycle measures candidate speed-ups on GitHub's runners and keeps those that help, splits every platform's run into jobs of about the same length, makes vh-qvz7e's tests detect hangs instead of measuring speed, and sets each platform's timeout from measured runs.
 
 There is no PRD or RFC for this Wave. The authorities, in order:
-1. the owner's decisions in the [Wave 08 document](../Waves/wave-08-fast-feedback.md): decision 10 (Build-time Cargo settings belong to the CI Cycles, against measured timings), 11 (Cycles 04 to 06), 12 (Build's filter and partitions), 13 (the time watch), 14 (vh-qvz7e is this Cycle's) and 15 (the smaller set);
+1. the owner's decisions in the [Wave 08 document](../Waves/wave-08-fast-feedback.md): decision 10 (Cargo profile changes were Cycle 02's, against CI's measured timings; this Cycle's are Build-only), 11 (Cycles 04 to 06), 12 (Build's filter and partitions), 13 (the time watch), 14 (vh-qvz7e is this Cycle's) and 15 (the smaller set);
 2. this document's Product-Owner Decisions;
 3. AGENTS.md on main;
 4. the ticket, and the two it closes: vh-nnt39 (`01MA4SJ5AVCDBZFV1F0VX0H22P`) and vh-qvz7e (`01MA9GHJYRSAMQ1DHQXCZFNBH2`).
@@ -34,7 +34,7 @@ There is no PRD or RFC for this Wave. The authorities, in order:
 
 ## Scope
 
-1. **A trial on GitHub's runners**, measuring each candidate against today's setting on one runner at a time (K-1): Windows' temporary directory on D:, test threads above the core count, and two compile settings, on all four platforms.
+1. **A trial on GitHub's runners**, measuring each candidate against today's setting on one runner at a time, on all four platforms (K-1): Windows' temporary directory on D:, test threads above the core count, debug information as line tables, and on Windows the `rust-lld` linker.
 2. **The kept speed-ups** in Build (K-2 to K-4).
 3. **Partitions** of even size on every platform, Linux included (decision 2; K-5).
 4. **The entry-limit tests start first** on Windows unless D: brings them down (decision 7; K-6).
@@ -58,7 +58,7 @@ There is no PRD or RFC for this Wave. The authorities, in order:
 
 1. **Linux is partitioned too** (decision 2). The ticket named Windows and macOS; Linux is now the longest part of a Build run.
 2. **Timeouts are twice the slowest measured job** (decision 5), in place of AGENTS.md's "about 1.5 times a measured run" (Cycle 03's R-10).
-3. **Four of the ticket's candidates are settled without a run**, against its "each measured before it is kept" and the Wave's first Cycle 06 box. Defender's real-time scan is already off on the runner image, with C:\ and D:\ excluded, so a Defender change or a Dev Drive has nothing to remove; the trial prints Defender's live state as evidence (design F-11). Git's settings for the runner, such as `core.fscache`, do not reach the product, which uses libgit2, nor the tests' Git processes, which ignore the system configuration (design F-20). These three are decision 10. A shared archive cannot shorten a job, since every test job still waits for one compile (design F-13; decision 4).
+3. **Four of the ticket's candidates are settled without a run**, against its "each measured before it is kept" and the Wave's first Cycle 06 box. Defender's real-time scan is already off on the runner image, with C:\ and D:\ excluded, so a Defender change or a Dev Drive has nothing to remove; the trial prints Defender's live state as evidence (design F-11). Git's settings for the runner, such as `core.fscache`, concern the `git` program: the product starts none and uses libgit2, and most of the tests' `git` processes ignore the system configuration; those that read it are few (design F-20). These three are decision 10. A shared archive cannot shorten a job, since every test job still waits for one compile (design F-13; decision 4).
 4. **A temporary `trial` input** in Build exists only on the ticket branch, for the trial's dispatches, and is removed before review-ready (design Part A). Main's tree never holds it; its commits reach main's history through `ticket close`. It adds jobs and narrows nothing, so AGENTS.md's "The workflow's matrix is never narrowed in a commit" is kept.
 5. **The plan's dispatches are approved in advance** (decisions 9 and 14), against AGENTS.md's "Each dispatch of Build or Regression needs the owner's approval; approval for one run does not carry over to the next". The plan's Global Constraints list them; anything else asks.
 6. **vh-qvz7e's check and expectation:**
@@ -86,14 +86,14 @@ K-4. **Compile settings** (decision 4; design Part D). Each matrix entry names t
 
 K-5. **Partitions** (decision 2; design Part E):
 - every platform's regression suite is split with nextest's `slice:k/n`, Linux x86_64 and aarch64 included;
-- the counts are set at the trial checkpoint by design Part E's rule: sized for the set run, at most 20 jobs in a run and at most 5 on macOS;
+- the counts are set at the trial checkpoint by design Part E's rule: no platform below today's count, sized for the set run, filled to 20 jobs in a run with at most 5 on macOS;
 - each platform's first job still runs the doctests and the desktop release lint;
 - each job's JUnit artifact is `junit-<target>-<k>of<n>`, or `junit-<target>` for an unsplit or filtered run.
 
-K-6. **The entry-limit tests start first** on Windows (decision 7; design Part F), through a nextest priority, unless D: is kept and the trial's entry-limit test with its short name took 300 seconds or less.
+K-6. **The entry-limit tests start first** on Windows (decision 7; design Part F), through a nextest priority, unless D: is kept and the trial's entry-limit test with its short name took 150 seconds or less, alone.
 
 K-7. **vh-qvz7e** (design Part G):
-- for a failed SSH case, the harness prints the panic's source location in every SSH target, and its message in the targets with output privacy, once the message has been checked for the case's probes in their raw and escaped forms; a message over the length limit is withheld (decision 11). A committed table test checks the selection on every platform;
+- for a failed SSH case, the harness prints the panic's source location in every SSH target, and its message in the targets with output privacy, once the message has been checked for the case's probes, and its isolation directory's random name, in their raw, escaped and Debug forms; a message over the length limit is withheld (decision 11). A committed table test checks the selection on every platform;
 - the bounds on the five tests' waits become bounds on a hang, not on speed, each with its reason in code, and `exits::launch` reports each step it passes by numeric observations; further edits of these two kinds follow decision 12;
 - the five tests' Windows-only retry entry is removed;
 - the five pass first time on Windows in the whole final run; a test whose original failure is never seen again is recorded as "cause not reproduced" (decision 13).
@@ -104,13 +104,13 @@ K-9. **The coverage tools** (design Part I). `scripts/coverage/measure.py` reads
 
 K-10. **AGENTS.md** (design Part J): the timeout rule; the partitions on every platform and their artifact names; Windows' temporary directory; the compile settings; "Windows' regression run does not fit that yet (vh-nnt39)" removed.
 
-K-11. **The end state** (decision 15), at the commit of the final runs, each dispatched under decision 14:
+K-11. **The end state** (decision 15), at the final runs' commit (the three runs' `headSha`, equal), each dispatched under decision 14:
 - Build `suite=regression`, `platforms=all`, with the set: every job green, apart from vh-tpds8's macOS test and the known flakes passing on retry, and inside the timeouts in force when it ran;
 - Build `suite=regression`, `platforms=all`, `whole=true`: the same, with vh-qvz7e's five tests passing first time on Windows;
 - Build `suite=ci`, `platforms=all`: green;
 - every platform's before and after times recorded.
 
-After that commit the branch changes only the `regression_timeout` numbers, the job timeout's filtered branch and their comments (checked by one filtered run), AGENTS.md, the ledger, and merges of main that touch no code, test, configuration or workflow. Anything else gets new runs, with the owner's approval. vh-nnt39 and vh-qvz7e close with the Cycle.
+After that commit the branch changes only the `regression_timeout` numbers, the job timeout's filtered branch and their comments (checked by one filtered run), AGENTS.md, the ledger, the ticket's own records and comments under `.manyhands/`, and merges of main that touch no code, test, configuration or workflow. Anything else gets new runs, with the owner's approval. vh-nnt39 and vh-qvz7e close with the Cycle.
 
 ## Acceptance And Exit Evidence
 
@@ -156,7 +156,7 @@ After that commit the branch changes only the `regression_timeout` numbers, the 
 - L-5. The kept compile settings apply to Build only: the nightly and local runs keep full debug information. With line tables, a Build failure's backtrace keeps file and line but loses variable information.
 - L-6. vh-qvz7e's evidence is one whole run under load; a flake rarer than that is not seen.
 - L-7. In the SSH targets without output privacy (`cli_remote`, `remote_observation`, `ssh_fixture`, `ssh_transport`), a failed case's message stays withheld; only its location is printed (decision 11). A case that fails by returning an error, not by a panic, prints no location; only its observations show where it stopped.
-- L-8. The probe check of a panic message (decision 11) finds a probe in its raw, `escape_debug` and `escape_default` forms only, not one split across lines or transformed otherwise.
+- L-8. The probe check of a panic message (decision 11) finds a probe whole, in its raw, escaped and Debug forms, and any path under the case's isolation directory by its random name. It does not find a part of a probe, a probe split across lines, a path outside the isolation directory in a spelling other than the probe's, or a probe in another encoding (base64, hexadecimal). Messages print only in a public repository's logs on failure, and only in the 7 privacy targets.
 
 ## Open Questions
 
@@ -166,7 +166,7 @@ After that commit the branch changes only the `regression_timeout` numbers, the 
 
 - **At approval:** promote the three documents to main, each with its own preview.
 - **Review-ready:** a comment on vh-nnt39 and on vh-qvz7e with this Cycle's evidence.
-- **At the close, in order:** the Wave 08 document gains a decision recording this Cycle's choices (decisions 2 to 7 and 10 to 13), with Cycle 06's first two boxes ticked (the first with decision 10's reason), saved after the owner sees it; this ticket's `ticket close`; vh-nnt39's and vh-qvz7e's closes, each after the owner sees its preview; then the last box ticked with the merge's SHA and the Wave document promoted. Cycle 06 is the Wave's last: whether the Wave closes then is the owner's.
+- **At the close, in order:** the Wave 08 document gains a decision recording this Cycle's choices (decisions 2 to 7 and 10 to 13), with Cycle 06's first two boxes ticked (the first with decisions 4 and 10's reasons for the archive, Defender and the Dev Drive), saved after the owner sees it; this ticket's `ticket close`; vh-nnt39's and vh-qvz7e's closes, each after the owner sees its preview; then the last box ticked with the merge's SHA and the Wave document promoted. Cycle 06 is the Wave's last: whether the Wave closes then is the owner's.
 
 ## Review Record
 
@@ -182,6 +182,7 @@ After that commit the branch changes only the `regression_timeout` numbers, the 
 | Review round 1, source and feasibility, at revision 1 | 1 Blocking, 13 Important, 16 Minor | settled; two became decisions 11 and 13 | Summarized after the table | design F-3, F-6, F-7, F-16, F-17, F-19, Parts A, B, D, E, G |
 | Review round 1, contract and consistency, at revision 1 | 2 Blocking, 16 Important, 21 Minor | settled; its questions became decisions 10 to 15 | Summarized after the table | Departures 3 to 7, K-6, K-7, K-8, K-11, Notes, the plan's Tasks 0 to 11 |
 | Owner, 2026-12-21 | Six questions from round 1 | decision | Decisions 10 to 15 | the owner's answers in chat |
+| Review round 2, scoped re-review, at revision 2 | 1 Blocking, 3 Important, 17 Minor | settled | Summarized after the table | design Parts A, B, E, G, H, R-11, R-14, R-16, F-3, F-20; Cycle K-5, K-6, K-7, K-11, L-8; the plan's Tasks 3, 8, 9 |
 
 Round 1's resolutions, source and feasibility:
 - Blocking: the Cycle 04 failure of `quality2_f11_preserves_active_child_handoff` was an error returned inside `exits::launch`, not a panic (observations `2110 7 1`, `2110 9 0`, no `2110 8`; Build 50577753475). `launch` now reports each step, its 10 s audit wait becomes a hang bound, and the test closes under decision 13.
@@ -195,3 +196,8 @@ Round 1's resolutions, contract and consistency:
 - Blocking: `core.fscache` settled without a run (decision 10); the evidence's commit defined (decision 15, K-11).
 - The trial runs after the hang bounds land, with the retry rule stated; compile builds single-shot (R-2); the priority's trigger follows decision 7 (K-6); R-9 became decision 11; decision 9's reach became decision 14, with real failures going to the owner; further test edits became decision 12, and vh-qvz7e's close decision 13; the close order follows the Wave; Defender and Dev Drive are decision 10; actionlint and a PowerShell parse check after each workflow change, and a smoke run before the final runs; K-8's "slowest job" defined.
 - Minor findings fixed in place: the task cross-references, the authorities, Departures 4 and 5, the execution method as an open question, `trial.json`'s fields, the matrix checks, Cycle 04's decision 21, the Purpose's Linux timeout, the local CI tier's features, the ledger's order, tasks in turn, the tests recorded per checkpoint, the SSH targets' run in a systemd unit.
+
+Round 2's resolutions:
+- Blocking: the count rule stalled at 10 jobs and gave Windows and macOS fewer jobs than today. It now starts at today's counts and fills to 20 (Windows 8, macOS 4, each Linux 4 on F-2's data).
+- The location filter accepts a leading `tests/../src`, which six SSH targets' library mounts produce; the message check adds `{:?}` forms and the case's isolation directory's random name, which covers every spelling of its paths, and L-8 names what it still misses; the evidence's commit is the final runs' `headSha`, and the ticket's own records join K-11's list.
+- Minor findings fixed in place: the test step waits for the build and D: steps; the smoke run's unreadable skip check dropped; `transport_privacy` gets no probes; locations when probes cannot be loaded; the hook only in the case child; `failure_lines`' result type; the table's rows; deliberate panics under the new scan; the observation prefix search and the exit code's encoding; R-11's arithmetic and E-7's callers; F-20 and Departure 3's Git processes; Wave decision 10's wording and box 1's reasons; U-1 to U-4 at the checkpoint; Scope 1's `rust-lld`; F-3's numbers; R-14's evidence; the priority's threshold at 150 s alone (R-16); C:'s 8.3 state recorded; every `pwsh` block parsed and the heredoc dedented; vh-tpds8's test not a rerun trigger; a cut-off attempt reported; a second inconclusive trial to the owner; a fix's filtered run green before the final runs.
