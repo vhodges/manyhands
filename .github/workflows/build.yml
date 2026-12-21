@@ -1,5 +1,5 @@
 name: Build
-run-name: Build (${{ inputs.suite }}, ${{ inputs.platforms }}${{ inputs.filter != '' && ', filtered' || '' }})
+run-name: Build (${{ inputs.suite }}, ${{ inputs.platforms }}${{ inputs.filter != '' && ', filtered' || '' }}${{ inputs.whole && ', whole' || '' }})
 
 # Runs only when dispatched (AGENTS.md, "CI"): the CI suite or the
 # regression suite, on every platform or one. It builds no release
@@ -30,6 +30,12 @@ on:
           test(=module::name); only the tests it selects run
         type: string
         default: ""
+      whole:
+        description: >-
+          Regression only: run every test on Windows and macOS, not the
+          smaller set
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -48,6 +54,7 @@ jobs:
           PLATFORMS: ${{ inputs.platforms }}
           SUITE: ${{ inputs.suite }}
           FILTER: ${{ inputs.filter }}
+          WHOLE: ${{ inputs.whole }}
         run: |
           python3 - <<'EOF'
           import json, os
@@ -69,6 +76,8 @@ jobs:
           filtered = os.environ["FILTER"] != ""
           if filtered and suite != "regression":
               raise SystemExit("a filter needs suite=regression")
+          if os.environ["WHOLE"] == "true" and suite != "regression":
+              raise SystemExit("whole needs suite=regression")
           include = []
           for entry in entries:
               if chosen not in ("all", entry["target"]):
@@ -228,6 +237,10 @@ jobs:
 
       # The regression suite: every target, the desktop's tests included,
       # or this job's partition of it, or only the tests the filter selects.
+      # Windows and macOS run the regression profile's smaller set by default
+      # (its default-filter) and Linux runs every test; `whole` runs every
+      # test on Windows and macOS too, and a filter selects its tests from
+      # every test there.
       # PowerShell on every platform: on Windows, Git's bash puts its MSYS
       # Perl first, which cannot configure the vendored OpenSSL build.
       - name: Every test target
@@ -237,10 +250,13 @@ jobs:
           TARGET: ${{ matrix.target }}
           PARTITION: ${{ matrix.partition }}
           FILTER: ${{ inputs.filter }}
+          WHOLE: ${{ inputs.whole }}
         run: |
           $arguments = @('nextest', 'run', '--profile', 'regression', '--all-features', '--locked', '--no-fail-fast', '--target', $env:TARGET)
           if ($env:PARTITION) { $arguments += @('--partition', $env:PARTITION) }
+          if ($env:FILTER -or $env:WHOLE -eq 'true') { $arguments += '--ignore-default-filter' }
           if ($env:FILTER) { $arguments += @('-E', $env:FILTER) }
+          Write-Output "cargo $($arguments -join ' ')"
           & cargo @arguments
           exit $LASTEXITCODE
 
