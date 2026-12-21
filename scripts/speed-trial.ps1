@@ -74,6 +74,18 @@ function Get-DirectorySize([string]$Path) {
     return [int64]$sum
 }
 
+# Sets an environment variable, or removes it when $Value is $null.
+# [Environment]::SetEnvironmentVariable($name, $null) would set it to an empty
+# string in PowerShell (a $null argument becomes ""), and a child that sees an
+# empty CARGO_TARGET_DIR or CARGO_PROFILE_DEV_DEBUG fails at start.
+function Set-EnvironmentValue([string]$Name, $Value) {
+    if ($null -eq $Value) {
+        Remove-Item -LiteralPath "Env:$Name" -ErrorAction SilentlyContinue
+    } else {
+        [Environment]::SetEnvironmentVariable($Name, [string]$Value)
+    }
+}
+
 # Runs a program with extra environment variables (restored afterwards),
 # printing its arguments and exit code. -Capture returns its output too.
 function Invoke-Logged {
@@ -84,15 +96,21 @@ function Invoke-Logged {
         [switch]$Capture
     )
     $saved = @{}
-    foreach ($name in $Environment.Keys) {
-        $saved[$name] = [Environment]::GetEnvironmentVariable($name)
-        [Environment]::SetEnvironmentVariable($name, [string]$Environment[$name])
-    }
     $assignments = ($Environment.Keys | ForEach-Object { "$_=$($Environment[$_])" }) -join ' '
     Write-Host "+ $assignments $Exe $($ArgumentList -join ' ')"
     $output = ''
     $code = -1
     try {
+        # Remember each variable as it was (absent, or its exact value), then
+        # set it for this child alone.
+        foreach ($name in @($Environment.Keys)) {
+            $present = Test-Path -LiteralPath "Env:$name"
+            $saved[$name] = [pscustomobject]@{
+                Present = $present
+                Value   = if ($present) { [Environment]::GetEnvironmentVariable($name) } else { $null }
+            }
+            Set-EnvironmentValue $name $Environment[$name]
+        }
         $global:LASTEXITCODE = 0
         if ($Capture) {
             $output = (& $Exe @ArgumentList 2>&1 | Out-String)
@@ -105,8 +123,8 @@ function Invoke-Logged {
         $output = "$output$_"
         Write-Host "error running ${Exe}: $_"
     } finally {
-        foreach ($name in $saved.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $saved[$name])
+        foreach ($name in @($saved.Keys)) {
+            Set-EnvironmentValue $name $(if ($saved[$name].Present) { $saved[$name].Value } else { $null })
         }
     }
     Write-Host "exit code: $code"
