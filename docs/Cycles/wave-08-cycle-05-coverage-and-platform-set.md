@@ -91,7 +91,7 @@ K-5. **The trade, recorded** (decision 3):
 - a table of Cycle 04's causes names, for each cause, a failing test that the set keeps and that runs on that cause's platform today;
 - the excluded groups are named with their seconds;
 - Windows' and macOS's run times with the set come from a Build run;
-- the owner accepts the trade (decision 10, when given).
+- the owner accepts the trade (decision 10).
 
 K-6. **Build** (decision 4; design Part E):
 - Windows' and macOS's `suite=regression` jobs run the set by default;
@@ -154,8 +154,7 @@ K-10. **The end state:**
 7. **The planning documents are managed documents** (standing owner preference, 2026-11-25), and the owner said to write them on 2026-12-20.
 8. **Platform files are those whose product code is gated** (2026-12-20, at approval): a file whose platform gates are only in its inline tests is not one (design R-20, F-17). Rejected: counting gates in test code too, which would keep the entry-limit tests in `discovery.rs`.
 9. **Approved** (2026-12-20): the three documents at revision 3; execution subagent-driven, implementers on Sonnet 5.5 high, this session as controller for the measurement runs, the dispatches and the ledger; implementation authorized; the plan's three dispatches approved in advance (Task 2's Regression run, Task 9's Build runs on all platforms and on Windows with a filter), any other dispatch or rerun needing its own approval; the factory not running (the owner, for Tasks 4 and 5). Rejected: inline execution.
-
-Decision 10 will record the owner's acceptance of the trade, or the changes asked (plan Task 9), in a save of this document.
+10. **The trade accepted** (2026-12-20, after Build 50681487190): Windows and macOS skip 2,634 and 2,693 tests by default (the aim list's 429 groups), cutting their test-seconds by 57% and 52% (Windows' jobs 35 to 63 minutes against 65 to 91, macOS's 41 to 49 against 65 to 67), keeping 94.69% of the whole suite's covered regions, all 58,045 covered regions of the platform files, and a failing test for every Cycle 04 cause that can still run on its platform. Rejected: the floor list (502 groups, 93.35%); changes to the list.
 
 ## Known Limits
 
