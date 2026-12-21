@@ -273,7 +273,7 @@ jobs:
           FILTER: ${{ inputs.filter }}
           WHOLE: ${{ inputs.whole }}
         run: |
-          $arguments = @('nextest', 'run', '--profile', 'regression', '--all-features', '--locked', '--no-fail-fast', '--target', $env:TARGET, '--test-threads', $env:TEST_THREADS, '--no-run')
+          $arguments = @('nextest', 'run', '--profile', 'regression', '--all-features', '--locked', '--target', $env:TARGET, '--test-threads', $env:TEST_THREADS, '--no-run')
           if ($env:PARTITION) { $arguments += @('--partition', $env:PARTITION) }
           if ($env:FILTER -or $env:WHOLE -eq 'true') { $arguments += '--ignore-default-filter' }
           if ($env:FILTER) { $arguments += @('-E', $env:FILTER) }
@@ -297,7 +297,9 @@ jobs:
         run: |
           $system = fsutil 8dot3name query
           Write-Output $system
-          if (-not ($system -match '\b[02]\b')) {
+          # Per-volume settings (2) only: with 0, 8.3 names stay on for every
+          # volume and `set D: 1` below would have no effect.
+          if (-not ($system -match 'registry state is:\s*2\b')) {
             fsutil 8dot3name set 2
             if ($LASTEXITCODE -ne 0) { throw "fsutil could not set 8.3 names per volume" }
           }
@@ -310,6 +312,12 @@ jobs:
           if ($short -eq $long) { throw "D: gave $long no 8.3 short name" }
           fsutil 8dot3name set D: 1
           if ($LASTEXITCODE -ne 0) { throw "fsutil could not turn 8.3 names off on D:" }
+          # 8.3 generation is off on D: now: a new long name gets no short one.
+          $probe = Join-Path $env:RUNNER_TEMP 'manyhands-no-short-names'
+          New-Item -ItemType Directory -Path $probe | Out-Null
+          $probeShort = $com.GetFolder($probe).ShortPath
+          if ($probeShort -ne $probe) { throw "D: still makes 8.3 names ($probe is $probeShort)" }
+          Remove-Item -LiteralPath $probe
           # The short spelling must outlive the setting and name the same
           # directory: a file made through the long path is there through it.
           if (-not (Test-Path -LiteralPath $short)) { throw "$short no longer exists" }
