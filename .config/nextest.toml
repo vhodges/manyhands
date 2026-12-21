@@ -99,23 +99,6 @@ filter = """
 """
 retries = 2
 
-# Windows' free runners outrun these tests' deadlines under the profile's
-# load (the SSH harness's 100 s watchdog, the CLI's 30 s per call, the
-# promotion cases' 30 s waits), in the same run. Windows only; ticket
-# vh-qvz7e (Wave 08 Cycle 06); `quality2_f11_fences_older_refresh` from the final
-# run 50615081947 (owner decision 27).
-[[profile.regression.overrides]]
-platform = 'cfg(windows)'
-filter = """
-  binary_id(manyhands::mutation_remote) & test(=retirement_specfix_r2_lineage_corruption_stays_fail_closed)
-  | binary_id(manyhands::e2e) & test(=golden_path::the_golden_path)
-  | binary_id(manyhands::document_promotion) & (
-    test(=quality2_f11_does_not_adopt_reclaimed_owner)
-    | test(=quality2_f11_fences_older_refresh)
-    | test(=quality2_f11_preserves_active_child_handoff))
-"""
-retries = 2
-
 # The entry-limit tests on Windows (Wave 08 Cycle 04 design Part G, R-7): each
 # creates 100,001 entries against MAX_MANAGED_DIRECTORY_ENTRIES, and hit the
 # 600 s limit (120 s, five periods) in the Windows run where they take 17 to
