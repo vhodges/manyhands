@@ -2473,6 +2473,63 @@ fn document_move_recovery_accepts_matching_source_and_destination_pair() {
 }
 
 #[test]
+fn document_move_repeated_after_its_checkpoint_is_not_an_external_change() {
+    let fixture = support::born_repository();
+    commit_source(&fixture, "docs/source.md", &support::document_source());
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+    let context = context_from(
+        enabled
+            .service
+            .prepare_context(target(
+                &fixture.root,
+                AuthoringKind::Document,
+                support::document_id(),
+                ContextIntent::Edit,
+            ))
+            .unwrap(),
+    );
+    let operation_id = support::new_operation_id();
+    let request = || {
+        document_request_with_operation_id(
+            &fixture.root,
+            ContextIntent::Edit,
+            Some("docs/source.md"),
+            "docs/destination.md",
+            "Moved",
+            "Body\n",
+            operation_id,
+        )
+    };
+    // Both requests carry the source's observation from before the move.
+    let (first, repeat) = (request(), request());
+
+    let failing = support::FailOnce::at(FailurePoint::BeforeIndexTransactionCommit)
+        .open_service(enabled.data_directory.path());
+    let SaveOutcome::IndexPending {
+        checkpoint: LocalCheckpoint::Checkpointed { commit_oid },
+        ..
+    } = failing.save_document(first).unwrap()
+    else {
+        panic!("the move is committed and its hand-off is owed");
+    };
+    assert!(!context.worktree.join("docs/source.md").exists());
+
+    let SaveOutcome::Saved { checkpoint, .. } = enabled.service.save_document(repeat).unwrap()
+    else {
+        panic!("the repeat finishes the move");
+    };
+    assert!(matches!(
+        checkpoint,
+        LocalCheckpoint::NoChange | LocalCheckpoint::Checkpointed { .. }
+    ));
+    assert_eq!(
+        support::head_commit(&Repository::open(&context.worktree).unwrap()),
+        Some(commit_oid)
+    );
+}
+
+#[test]
 fn document_move_recovery_completes_source_only_and_destination_only_states() {
     for destination_only in [false, true] {
         let fixture = support::born_repository();

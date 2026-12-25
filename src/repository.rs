@@ -3229,7 +3229,7 @@ impl RepositoryService {
                 }
                 (ContextIntent::Edit, Some(source)) => {
                     let expected_source =
-                        if record.completed_step == Some(LocalStep::DocumentMoveObserved) {
+                        if source_removed_by(record.completed_step) {
                             Some(ExpectedPathObservation::Missing)
                         } else {
                             request.expected_source.clone()
@@ -3393,7 +3393,7 @@ impl RepositoryService {
                 let source = source.as_ref().expect("move has a source");
                 if source_present {
                     let expected_source =
-                        if record.completed_step == Some(LocalStep::DocumentMoveObserved) {
+                        if source_removed_by(record.completed_step) {
                             Some(ExpectedPathObservation::Missing)
                         } else {
                             request.expected_source.clone()
@@ -10941,6 +10941,20 @@ fn ensure_expected_owned_observation(
         ));
     }
     Ok(())
+}
+
+/// Whether a document save that recorded `step` had removed its move's
+/// source by then, so that a repeat expects the source missing whatever it
+/// observed at first.
+fn source_removed_by(step: Option<LocalStep>) -> bool {
+    matches!(
+        step,
+        Some(
+            LocalStep::DocumentMoveObserved
+                | LocalStep::AuthoringCheckpointObserved
+                | LocalStep::AuthoritativeObserved
+        )
+    )
 }
 
 fn ensure_replayed_owned_destination(
