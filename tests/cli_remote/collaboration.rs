@@ -29,6 +29,10 @@ pub const CASES: &[ssh_harness::Case] = &[
         c4_collaboration_replies_from_both_clones,
     ),
     ("c4_collaboration_item_sync", c4_collaboration_item_sync),
+    (
+        "c4_collaboration_item_sync_refused_first_publication",
+        c4_collaboration_item_sync_refused_first_publication,
+    ),
     ("c4_collaboration_repo_sync", c4_collaboration_repo_sync),
     (
         "c4_collaboration_resume_publishes_a_stopped_comment",
@@ -498,6 +502,34 @@ fn c4_collaboration_comment_refused_then_saved_once() -> Result<(), FixtureError
     assert_eq!(p.served(CONTEXT)?, Some(checkpoint));
     assert_eq!(remote_world::accepted(&p.server), pushes + 1);
     assert_eq!(request_show(a, R2)["state"], "finished");
+    Ok(())
+}
+
+/// A context's first publication, refused by the server, and the same
+/// `item sync` request sent again once the server takes the branch: the
+/// request publishes it.
+fn c4_collaboration_item_sync_refused_first_publication() -> Result<(), FixtureError> {
+    let p = CliPair::new()?;
+    let a = &p.a;
+    save(a, R1, "Saved in clone A.\n");
+    let tip = a.tip(CONTEXT)?.ok_or(FixtureError)?;
+    assert_eq!(p.served(CONTEXT)?, None);
+    // The server holds the branch as its unborn, checked-out one.
+    fixed(p.bare()?.set_head(CONTEXT))?;
+    p.server.reject_primary_updates(true)?;
+    let refused = item_sync(a, ITEM, R2, "push_rejected", 3);
+    assert_eq!(refused["outcome"], "blocked");
+    assert_eq!(p.served(CONTEXT)?, None);
+
+    p.server.reject_primary_updates(false)?;
+    fixed(p.bare()?.set_head(PRIMARY))?;
+    let pushes = remote_world::accepted(&p.server);
+    let published = item_sync(a, ITEM, R2, "ok", 0);
+    assert_eq!(published["outcome"], "success");
+    assert_eq!(published["operation_id"], refused["operation_id"]);
+    assert_eq!(oid(&published["effects"]["commit_oid"]), tip);
+    assert_eq!(p.served(CONTEXT)?, Some(tip));
+    assert_eq!(remote_world::accepted(&p.server), pushes + 1);
     Ok(())
 }
 
