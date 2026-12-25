@@ -9101,7 +9101,6 @@ enum AfterThePush {
     Unverified,
 }
 
-
 /// A fetch that failed on a held repository lease is answered `busy`, to be
 /// repeated; any other failure keeps its own answer.
 fn held_lease_is_busy(error: SynchronizationError, lease_busy: bool) -> SynchronizationError {
