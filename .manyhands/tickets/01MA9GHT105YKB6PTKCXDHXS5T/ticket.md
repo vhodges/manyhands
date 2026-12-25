@@ -7,7 +7,7 @@ worker_since: 2026-12-25T20:58:31Z
 id: 01MA9GHT105YKB6PTKCXDHXS5T
 title: 'Desktop: a save''s discovery-pending answer is sometimes dropped, so its banner and Resume do not show'
 type: defect
-status: review_ready
+status: review_passed
 project: manyhands
 team: core
 manyhands_managed: true
