@@ -7,7 +7,7 @@ worker_since: 2026-12-25T19:18:38Z
 id: 01MA4DG3GW4JPSGC40PJWAME0Q
 title: 'Closure checkpoint test fails under load: confirmed_record returns the unsaved record'
 type: defect
-status: review_ready
+status: changes_requested
 project: manyhands
 team: core
 manyhands_managed: true
