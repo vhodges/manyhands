@@ -1,5 +1,7 @@
 ---
 slug: vh-km5zg
+queue: implementation
+priority: 30
 id: 01MA29EDX0RMGA1SNRSV9QQVM9
 title: Publish a new repository's first main branch to an empty remote
 type: task
