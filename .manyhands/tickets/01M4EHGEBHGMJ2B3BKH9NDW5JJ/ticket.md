@@ -1,6 +1,8 @@
 ---
 wave: '03'
 slug: vh-9gry9
+queue: implementation
+priority: 20
 id: 01M4EHGEBHGMJ2B3BKH9NDW5JJ
 title: The indexer reads repository configuration without a guard
 type: defect
