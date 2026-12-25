@@ -7,7 +7,7 @@ worker_since: 2026-12-25T20:21:50Z
 id: 01MA3A0RRKZYFXHGP1ZRGN20EV
 title: 'Skills: two clarity points the e2e journeys showed'
 type: task
-status: merge_approved
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
