@@ -5,7 +5,7 @@ priority: 10
 id: 01MA3A0RRKZYFXHGP1ZRGN20EV
 title: 'Skills: two clarity points the e2e journeys showed'
 type: task
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
