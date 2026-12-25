@@ -190,7 +190,7 @@ pub struct Local {
 impl Local {
     /// Enabled, with an identity in its own configuration, holding nothing.
     pub fn empty() -> Result<Self, FixtureError> {
-        let directory = fixed(tempfile::tempdir())?;
+        let directory = crate::remote_world::canonical_tempdir();
         let root = directory.path().join("local");
         let repo = initialized(&root)?;
         let service = fixed(RepositoryService::open_at(&directory.path().join("data")))?;
@@ -384,6 +384,7 @@ pub fn golden_at(
         ("/data/checkpoint_oid", "<checkpoint>"),
         ("/data/integration_oid", "<integration>"),
         ("/data/publication_oid", "<publication>"),
+        ("/data/closure/closed_at", "<closed-at>"),
         ("/effects/commit_oid", "<integration>"),
     ] {
         if let Some(found) = value.pointer(pointer).and_then(|found| found.as_str()) {

@@ -18,12 +18,14 @@ use super::{
     DraftsPage, row_id,
     tests::{ONE, TWO, registry, with_ticket},
 };
+#[cfg(unix)]
+use crate::desktop::view::item::NOT_DISCARDED;
 use crate::desktop::{
     test_support::{
         drafts::{Actor, second_actor, store_draft},
         fixtures::Fixture,
     },
-    view::{harness::Shell, item::NOT_DISCARDED},
+    view::harness::Shell,
 };
 
 const THREE: &str = "01ARZ3NDEKTSV4RRFFQ69G5FD2";

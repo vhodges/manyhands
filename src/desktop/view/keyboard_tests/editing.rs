@@ -15,7 +15,9 @@
 //! used end to end, by keyboard alone. Each waits on the worker, so each
 //! allows parking.
 
-use gpui_kit::{ElementId, Entity, Focusable, TestAppContext, test::TestWindowExt};
+#[cfg(unix)]
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{ElementId, Entity, Focusable, TestAppContext};
 use manyhands::results::ResultCode;
 
 use super::{
@@ -725,7 +727,8 @@ async fn create_by_keyboard_alone(cx: &mut TestAppContext) {
         assert_eq!(focused_handle(&walk, cx), list, "{kind}: back to the list");
         walk.region(region, cx);
 
-        // Its button, by Tab and Enter; Escape gives focus back to it.
+        // Its button, in the panel's header, by Shift-Tab and Enter (E-7);
+        // Escape gives focus back to it.
         walk.tab_to("shift-tab", button, cx);
         walk.on(button, region, cx);
         walk.enter(cx);
@@ -890,6 +893,9 @@ const ADOPTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FX8";
 const READABLE: &str = "01ARZ3NDEKTSV4RRFFQ69G5FX9";
 const MARKER: &str = "docs/marker.md";
 const NOTES: &str = "docs/notes.md";
+/// What the tree labels the two files by (E-9): their file names.
+const MARKER_FILE: &str = "marker.md";
+const NOTES_FILE: &str = "notes.md";
 
 /// A window over `a`: a marker-only document, which needs fixing; a file
 /// under `docs/` with no front matter, unmanaged; and a conforming
@@ -943,7 +949,7 @@ async fn repair_and_adopt_by_keyboard_alone(cx: &mut TestAppContext) {
     walk.select_a_repository(cx);
 
     // Repair…, from "Needs fixing".
-    walk.open_document(MARKER, cx);
+    walk.open_document(MARKER_FILE, cx);
     walk.keys("secondary-3", cx);
     walk.tab_to("tab", "item-repair-button", cx);
     walk.on("item-repair-button", Region::Content, cx);
@@ -987,7 +993,7 @@ async fn repair_and_adopt_by_keyboard_alone(cx: &mut TestAppContext) {
     walk.region(Region::Content, cx);
 
     // Adopt…, and the close prompt.
-    walk.open_document(NOTES, cx);
+    walk.open_document(NOTES_FILE, cx);
     walk.keys("secondary-3", cx);
     let shown = walk.shown_tab(cx);
     walk.tab_to("tab", "item-repair-button", cx);
@@ -1024,9 +1030,18 @@ async fn repair_and_adopt_by_keyboard_alone(cx: &mut TestAppContext) {
     walk.enter(cx);
     assert!(!walk.shell.present("repair-discard-dialog", cx));
     assert!(!walk.shell.present("repair-source", cx), "the view closed");
-    assert!(walk.shell.present("item-source", cx), "the file is shown");
+    assert!(walk.shell.present("item-read", cx), "the file is shown");
+    // The read view's editor is not a Kit control, so its own focus is read.
+    let read = walk
+        .pane(cx)
+        .read_with(cx, |pane, _| pane.read_view())
+        .expect("the read view");
+    let editor = read.read_with(cx, |read, _| read.editor().clone());
+    let handle = editor.read_with(cx, |editor, cx| {
+        gpui_kit::Focusable::focus_handle(editor, cx)
+    });
     assert!(
-        walk.focus_inside("item-source", cx),
+        walk.shell.frame(cx, |window, _| handle.is_focused(window)),
         "focus in the file shown"
     );
     walk.region(Region::Content, cx);
