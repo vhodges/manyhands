@@ -2,8 +2,6 @@
 slug: vh-3m4xe
 queue: implementation
 priority: 10
-worker: Dijkstra <noreply@manyhands.invalid>
-worker_since: 2026-12-25T21:53:07Z
 id: 01M6K071HJAMBZ5NZ7T14Y3ZAA
 title: A synchronization meeting a held lease answers internal_error, not busy
 type: defect
