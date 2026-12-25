@@ -1,5 +1,7 @@
 ---
 slug: vh-a22w3
+queue: implementation
+priority: 20
 id: 01M6K05MY53T594TP05CPB5ZQF
 title: Make a canonical add/add of a ticket file resolvable through resolve-local
 type: gap
