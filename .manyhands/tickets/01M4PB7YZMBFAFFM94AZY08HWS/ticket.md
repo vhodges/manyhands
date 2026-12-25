@@ -5,7 +5,7 @@ priority: 20
 id: 01M4PB7YZMBFAFFM94AZY08HWS
 title: An interrupted save is closed as rejected although it wrote its file
 type: defect
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
