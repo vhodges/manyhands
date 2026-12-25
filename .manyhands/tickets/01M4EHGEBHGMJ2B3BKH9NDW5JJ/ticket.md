@@ -3,10 +3,12 @@ wave: '03'
 slug: vh-9gry9
 queue: implementation
 priority: 20
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2026-12-25T15:08:08Z
 id: 01M4EHGEBHGMJ2B3BKH9NDW5JJ
 title: The indexer reads repository configuration without a guard
 type: defect
-status: open
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
