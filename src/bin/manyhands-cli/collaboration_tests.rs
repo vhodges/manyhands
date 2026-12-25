@@ -269,8 +269,8 @@ fn only_a_resume_s_original_request_and_a_resolve_s_stale_or_deleted_result_read
 
 #[test]
 fn only_a_resolve_that_failed_after_writing_a_path_is_marked_stopped_after_write() {
-    use manyhands::results::WriteEffect;
     use ResultCode::*;
+    use manyhands::results::WriteEffect;
     for (command, code, written, stopped) in [
         ("conflict resolve", InternalError, true, true),
         // Nothing durable: no path was written, so there is nothing to retry.
@@ -283,7 +283,11 @@ fn only_a_resolve_that_failed_after_writing_a_path_is_marked_stopped_after_write
         if written {
             envelope.effects.write = WriteEffect::Written;
         }
-        assert_eq!(stopped_after_write(&envelope), stopped, "{command} {code:?}");
+        assert_eq!(
+            stopped_after_write(&envelope),
+            stopped,
+            "{command} {code:?}"
+        );
     }
 }
 

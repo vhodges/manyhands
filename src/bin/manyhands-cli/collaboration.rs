@@ -10,9 +10,9 @@ use clap::ArgMatches;
 use manyhands::{
     canonical::ItemId,
     repository::{
-        AuthoringKind, ConflictResolutionMutationDto, ItemDtoKind, ItemRepublishInput, ItemSyncInput, Mutation, MutationDataDto,
-        OperationAbandonInput, OperationId, OperationResumeInput, RepoSyncInput, RepositoryService,
-        RequestId,
+        AuthoringKind, ConflictResolutionMutationDto, ItemDtoKind, ItemRepublishInput,
+        ItemSyncInput, Mutation, MutationDataDto, OperationAbandonInput, OperationId,
+        OperationResumeInput, RepoSyncInput, RepositoryService, RequestId,
     },
     results::{Envelope, ResultCode},
 };
