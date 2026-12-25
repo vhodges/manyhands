@@ -473,8 +473,12 @@ impl SshRemoteFixture {
     }
     /// Settle all started helper relays, including their receive audit, before
     /// comparing counters. No new operation may start while this barrier runs.
+    /// A hang bound, not a speed check: 60 s, where it was 10 s, which
+    /// Windows' free runners outran under load (vh-qvz7e). Its callers all
+    /// propagate the error with `?` and none expects the timeout, so no
+    /// passing case slows.
     pub fn wait_for_helper_audits(&self) -> Result<(), FixtureError> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let mut audits = fixed(self.shared.helper_audits.lock())?;
         while audits.0 != audits.1 {
             let remaining = deadline

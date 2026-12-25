@@ -78,8 +78,6 @@ mod linux {
     use std::sync::{Arc, OnceLock};
     use std::time::Duration;
 
-    use tempfile::TempDir;
-
     use super::SandboxKit;
     use crate::factory::{
         NixSetting, SandboxSettings,
@@ -115,7 +113,12 @@ mod linux {
     static VERDICT: OnceLock<Result<(), String>> = OnceLock::new();
 
     pub(super) fn kit(tools: Tools) -> Result<SandboxKit, String> {
-        let scratch = TempDir::new().map_err(|_| "no scratch folder".to_owned())?;
+        // Under the canonical temporary directory: the checks compare the
+        // scratch paths they are given with the resolved ones.
+        let scratch = tempfile::tempdir_in(
+            crate::repository::path_identity::test_support::canonical_temp_dir(),
+        )
+        .map_err(|_| "no scratch folder".to_owned())?;
         let own = std::fs::metadata("/proc/self").map_err(|_| "no /proc/self".to_owned())?;
         let program = test_program()?;
         let settings = SandboxSettings {

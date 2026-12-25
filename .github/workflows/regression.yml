@@ -1,9 +1,10 @@
 name: Regression
 
 # The regression suite: every test target, nightly on main. A red night
-# becomes a follow-on ticket (AGENTS.md, "CI"). GitHub dispatches this
-# workflow only from the default branch; Build's `regression` suite runs the
-# same commands on any branch and platform.
+# becomes a follow-on ticket (AGENTS.md, "CI"). It can be dispatched on any
+# branch (`gh workflow run regression.yml --ref <branch>`), since this file
+# is on the default branch; Build's `regression` suite runs the same
+# commands on every platform.
 on:
   schedule:
     # Off the hour: GitHub delays scheduled runs most at the top of the hour.
@@ -21,7 +22,10 @@ jobs:
   regression:
     name: Regression suite (Linux x86_64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 345
+    # About 1.25 times a run on the slowest runners measured: run
+    # 50615983719 (2026-12-20) was 1.8 times slower than 50615081947, which
+    # built for 8 minutes and tested for 99, so about 190 minutes in all.
+    timeout-minutes: 240
     env:
       MANYHANDS_REQUIRE_SANDBOX: "1"
     steps:
@@ -66,7 +70,14 @@ jobs:
           components: clippy
 
       - name: Check the toolchain
+        id: toolchain
         run: sh scripts/check-toolchain.sh
+
+      # The version Devenv pins (AGENTS.md, .config/nextest.toml).
+      - name: Install nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.143
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
@@ -76,10 +87,32 @@ jobs:
           cache-on-failure: true
 
       - name: Every test target
-        run: cargo test --all-features --locked --no-fail-fast
+        run: cargo nextest run --profile regression --all-features --locked --no-fail-fast
+
+      # nextest does not run doctests.
+      - name: Doctests
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: cargo test --doc --all-features --locked
+
+      - name: Upload the test report
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-x86_64-unknown-linux-gnu
+          path: target/nextest/regression/junit.xml
+          # A rerun of the job uploads it again.
+          overwrite: true
+
+      # Each binary's time against the baseline (.config/test-times.json):
+      # the summary page, and a warning over budget. Information only, so it
+      # never fails the job.
+      - name: Test times
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        continue-on-error: true
+        run: python3 -B scripts/test-times.py report target/nextest/regression/junit.xml
 
       # Not `--all-features`: test-support items that leak into release
       # code compile there and fail only here.
       - name: Lint the desktop release build
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo clippy --locked --features desktop --bin manyhands -- -D warnings
