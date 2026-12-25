@@ -78,9 +78,6 @@ mod way_out;
 /// The synchronization a comment's operation publishes it by, for the
 /// conflict read (R-5).
 pub(super) use bind::comment::comment_synchronization;
-/// Whether a resume takes up a comment's synchronization, for the
-/// operation list's offer of Resume.
-pub(super) use bind::resume::resumes_a_comment_publication;
 /// The attempt ID `conflict resolve` derives (R-14), for the
 /// source-included test target that plants a row under it.
 #[cfg(test)]
@@ -88,6 +85,9 @@ pub(crate) use bind::conflict::attempt_for as conflict_resolve_attempt;
 pub(crate) use bind::poll::category_code;
 pub(in super::super) use bind::poll::merged_of as poll_merged;
 pub(in super::super) use bind::poll::poll_data as poll_report_data;
+/// Whether a resume takes up a comment's synchronization, for the
+/// operation list's offer of Resume.
+pub(super) use bind::resume::resumes_a_comment_publication;
 use bind::{
     Binding, Confirmed,
     abandon::OperationAbandonBinding,
