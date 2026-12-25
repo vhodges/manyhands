@@ -6493,7 +6493,8 @@ impl RepositoryService {
             )
         })?;
         let path = root.join(canonical::CONFIG_PATH);
-        let before = std::fs::read(&path)
+        let before = read_configuration_bytes(&root)
+            .and_then(|bytes| bytes.ok_or_else(|| std::io::ErrorKind::NotFound.into()))
             .map_err(|error| RepositoryError::io(operation, Some(root.clone()), error))?;
         effects.begin();
         replace_bytes_atomically(&path, source.as_bytes(), &root)
@@ -7271,7 +7272,9 @@ impl RepositoryService {
         };
 
         let config_path = root.join(canonical::CONFIG_PATH);
-        let config_before = read_bytes_if_exists(&config_path, RepositoryOperation::Enable, &root)?;
+        let config_before = read_configuration_bytes(&root).map_err(|error| {
+            RepositoryError::io(RepositoryOperation::Enable, Some(root.clone()), error)
+        })?;
         let exclude_path = repository.commondir().join("info/exclude");
         let exclude_before =
             read_bytes_if_exists(&exclude_path, RepositoryOperation::Enable, &root)?;
@@ -11452,7 +11455,8 @@ fn refresh_missing_configuration_index(
     };
     let path = root.join(canonical::CONFIG_PATH);
     if regular_nonexecutable_file(&std::fs::symlink_metadata(&path)?)
-        && std::fs::read(path)? == repository.find_blob(blob)?.content()
+        && read_configuration_bytes(root).ok().flatten().as_deref()
+            == Some(repository.find_blob(blob)?.content())
     {
         refresh_configuration_index(repository, head.id(), IndexRefreshPolicy::AddMissing)?;
     }
@@ -12734,7 +12738,7 @@ fn committed_configuration_matches_worktree(
         .tree()
         .and_then(|tree| tree.get_path(Path::new(canonical::CONFIG_PATH)))
         .map_err(|_| ())?;
-    let source = std::fs::read(root.join(canonical::CONFIG_PATH)).map_err(|_| ())?;
+    let source = read_configuration_bytes(root).ok().flatten().ok_or(())?;
     // As Git reads it: a checkout through `core.autocrlf` leaves other bytes
     // than the blob's.
     Ok(integration::filtered::disk_holds_blob(
@@ -12754,12 +12758,15 @@ fn read_configuration_for(
     root: &Path,
     operation: RepositoryOperation,
 ) -> Result<ConfigurationInspection, RepositoryError> {
-    let path = root.join(canonical::CONFIG_PATH);
-    let source = match std::fs::read_to_string(&path) {
-        Ok(source) => source,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(ConfigurationInspection::Missing);
-        }
+    let source = match read_configuration_bytes(root) {
+        Ok(Some(bytes)) => String::from_utf8(bytes).map_err(|error| {
+            RepositoryError::io(
+                operation,
+                Some(root.to_owned()),
+                std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+            )
+        })?,
+        Ok(None) => return Ok(ConfigurationInspection::Missing),
         Err(error) => {
             return Err(RepositoryError::io(operation, Some(root.to_owned()), error));
         }
@@ -12823,6 +12830,21 @@ fn read_configuration_guarded(
         Ok(config) => ConfigurationInspection::Valid(config),
         Err(problem) => ConfigurationInspection::Invalid(problem),
     })
+}
+
+/// The configuration's bytes through the guarded reader, for the paths that
+/// change a repository: `None` when nothing is at the path, and an error for
+/// what the guarded reader will not take (a link, a pipe, a device, a file
+/// over `MAX_READ_CONFIGURATION_BYTES`).
+fn read_configuration_bytes(root: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match guarded_configuration_file(root)? {
+        Some(GuardedFile::Found { bytes, .. }) => Ok(Some(bytes)),
+        Some(GuardedFile::Missing) => Ok(None),
+        Some(GuardedFile::NotAFile) | None => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the repository configuration is not a readable regular file of at most 64 KiB",
+        )),
+    }
 }
 
 #[cfg(unix)]
@@ -13680,7 +13702,7 @@ fn ensure_configuration_path_clean(
         std::fs::symlink_metadata(root.join(canonical::CONFIG_PATH))
             .ok()
             .filter(regular_nonexecutable_file)
-            .and_then(|_| std::fs::read(root.join(canonical::CONFIG_PATH)).ok())
+            .and_then(|_| read_configuration_bytes(root).ok().flatten())
             .is_some_and(|bytes| {
                 // As Git reads it: a checkout through `core.autocrlf` leaves
                 // other bytes than the blob's.
