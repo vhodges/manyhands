@@ -2,8 +2,6 @@
 slug: vh-eq3b1
 queue: implementation
 priority: 10
-worker: Dijkstra <noreply@manyhands.invalid>
-worker_since: 2026-12-25T13:25:17Z
 id: 01M67BN4DMYV41ME9FHEBCZ2RA
 title: Point a conflict resolve that failed after writing at conflict show
 type: task
