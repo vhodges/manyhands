@@ -456,6 +456,34 @@ fn an_original_request_is_named_and_a_written_resolution_may_be_superseded() {
 }
 
 #[test]
+fn a_resolve_that_failed_after_writing_points_at_conflict_show() {
+    let mut envelope = Envelope::<MutationDataDto>::failure(
+        RESOLVE,
+        Scope {
+            repository: Some("/r o".into()),
+            ..Scope::default()
+        },
+        ResultCode::InternalError,
+        Vec::new(),
+    );
+    envelope.request_id = Some("01ARZ3NDEKTSV4RRFFQ69G5FX1".into());
+    let operation = "01ARZ3NDEKTSV4RRFFQ69G5FX2";
+    let seen = Seen {
+        stopped_after_write: Some(operation.into()),
+        ..Seen::default()
+    };
+    assert_eq!(
+        stderr(&output(&envelope, false, &seen)),
+        format!(
+            "{}next: manyhands-cli conflict show --repo '/r o' --operation-id {operation}\n",
+            stderr(&output(&envelope, false, &Seen::default()))
+        )
+    );
+    // Without the operation nothing is added.
+    assert!(!stderr(&output(&envelope, false, &Seen::default())).contains("next:"));
+}
+
+#[test]
 fn roots_in_next_lines_are_quoted_and_escaped_and_no_control_byte_is_printed() {
     assert_eq!(quoted("/plain root"), "'/plain root'");
     assert_eq!(quoted("/it's"), r"'/it'\''s'");
