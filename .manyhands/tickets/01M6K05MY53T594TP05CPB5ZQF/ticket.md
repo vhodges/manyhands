@@ -2,10 +2,12 @@
 slug: vh-a22w3
 queue: implementation
 priority: 20
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-25T16:37:57Z
 id: 01M6K05MY53T594TP05CPB5ZQF
 title: Make a canonical add/add of a ticket file resolvable through resolve-local
 type: gap
-status: open
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
