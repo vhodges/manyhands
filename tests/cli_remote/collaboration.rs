@@ -756,9 +756,8 @@ fn c4_collaboration_item_sync() -> Result<(), FixtureError> {
 /// A synchronization whose download meets the repository's lease, taken by
 /// another process while the transfer is held, answers `busy` (exit 5) with
 /// `request.retry`, as a poll's does (C5 decision 24), not `internal_error`.
-/// Each of `item sync` and `repo sync` has its row; the same request then
-/// runs once the lease is let go. A lifecycle's context child answers through
-/// the same call.
+/// Each of `item sync`, `repo sync` and a lifecycle's context child (`ticket
+/// close`) has its row; the same request then runs once the lease is let go.
 fn c4_collaboration_sync_meets_a_held_lease() -> Result<(), FixtureError> {
     use fs4::fs_std::FileExt;
     let p = CliPair::new()?;
@@ -830,6 +829,44 @@ fn c4_collaboration_sync_meets_a_held_lease() -> Result<(), FixtureError> {
         &[],
     );
     assert_eq!(again.status, 0, "{}", text(&again.stderr));
+    // A lifecycle's context child: `ticket close` confirmed while its
+    // synchronization's download meets the lease answers `busy` too, and the
+    // same request closes once the lease is let go.
+    remote_world::advance(&a.repo()?, PRIMARY, "clone-a-file-4")?;
+    repo_sync(a, "01ARZ3NDEKTSV4RRFFQ69G5FR9", "ok", 0);
+    let preview = b.json(
+        &[
+            "ticket",
+            "close",
+            "--repo",
+            b.root(),
+            "--id",
+            ITEM,
+            "--prepare",
+        ],
+        &[],
+        "ok",
+        0,
+    );
+    let confirmation = preview["data"]["confirmation_id"]
+        .as_str()
+        .ok_or(FixtureError)?
+        .to_owned();
+    let close = [
+        "ticket",
+        "close",
+        "--repo",
+        b.root(),
+        "--id",
+        ITEM,
+        "--request-id",
+        "01ARZ3NDEKTSV4RRFFQ69G5FRA",
+        "--confirm",
+        confirmation.as_str(),
+    ];
+    busy(&close)?;
+    let closed = run(&b.env, &[&close[..], &["--json"][..]].concat(), &[]);
+    assert_eq!(closed.status, 0, "{}", text(&closed.stderr));
     // The control: a download the server cuts short, with the lease free, is
     // a transport failure and keeps its own answer, not `busy` (the
     // library's `a_fetch_failing_on_a_held_lease_is_busy_and_a_protocol_failure_is_not`
