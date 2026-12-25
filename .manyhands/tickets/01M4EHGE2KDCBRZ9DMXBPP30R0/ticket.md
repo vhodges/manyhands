@@ -1,13 +1,14 @@
 ---
+wave: '03'
+slug: vh-ftvn7
+id: 01M4EHGE2KDCBRZ9DMXBPP30R0
+title: Registered repository accessibility is never updated
+type: defect
+status: open
+project: manyhands
+team: core
 manyhands_managed: true
 manyhands_kind: ticket
-id: "01M4EHGE2KDCBRZ9DMXBPP30R0"
-title: "Registered repository accessibility is never updated"
-type: "defect"
-status: "open"
-project: "manyhands"
-team: "core"
-wave: "03"
 ---
 
 Nothing writes a repository accessibility other than `accessible`. A
