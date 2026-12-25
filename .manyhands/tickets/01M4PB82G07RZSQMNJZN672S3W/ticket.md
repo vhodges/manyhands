@@ -1,12 +1,13 @@
 ---
+slug: vh-k0gy6
+id: 01M4PB82G07RZSQMNJZN672S3W
+title: A partly damaged application database is not recognized as corrupt and cannot be rebuilt
+type: defect
+status: open
+project: manyhands
+team: core
 manyhands_managed: true
 manyhands_kind: ticket
-id: "01M4PB82G07RZSQMNJZN672S3W"
-title: "A partly damaged application database is not recognized as corrupt and cannot be rebuilt"
-type: "defect"
-status: "open"
-project: "manyhands"
-team: "core"
 ---
 
 The library replaces the application database only when opening and migrating
