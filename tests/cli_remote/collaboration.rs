@@ -721,10 +721,6 @@ fn c4_collaboration_item_sync() -> Result<(), FixtureError> {
     Ok(())
 }
 
-/// `repo sync`: local ahead in human mode, then the other clone's clean
-/// divergence, its golden, a replay and `request_mismatch`; then the
-/// fast-forward and already current. Each clone's commit on primary is
-/// history Git builds, as a person's own commit would be.
 /// A synchronization whose download meets the repository's lease, taken by
 /// another process while the transfer is held, answers `busy` (exit 5) with
 /// `request.retry`, as a poll's does (C5 decision 24), not `internal_error`.
@@ -804,7 +800,8 @@ fn c4_collaboration_sync_meets_a_held_lease() -> Result<(), FixtureError> {
     assert_eq!(again.status, 0, "{}", text(&again.stderr));
     // The control: a download the server cuts short, with the lease free, is
     // a transport failure and keeps its own answer, not `busy` (the
-    // library's table pins `ProtocolFailure`'s `internal_error`).
+    // library's `a_fetch_failing_on_a_held_lease_is_busy_and_a_protocol_failure_is_not`
+    // pins `ProtocolFailure`'s `internal_error`).
     remote_world::advance(&a.repo()?, PRIMARY, "clone-a-file-3")?;
     repo_sync(a, "01ARZ3NDEKTSV4RRFFQ69G5FR7", "ok", 0);
     p.server.disconnect_after_transfer_bytes(1);
@@ -814,6 +811,10 @@ fn c4_collaboration_sync_meets_a_held_lease() -> Result<(), FixtureError> {
     Ok(())
 }
 
+/// `repo sync`: local ahead in human mode, then the other clone's clean
+/// divergence, its golden, a replay and `request_mismatch`; then the
+/// fast-forward and already current. Each clone's commit on primary is
+/// history Git builds, as a person's own commit would be.
 fn c4_collaboration_repo_sync() -> Result<(), FixtureError> {
     let p = CliPair::new()?;
     let (a, b) = (&p.a, &p.b);

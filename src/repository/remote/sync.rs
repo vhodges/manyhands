@@ -9101,6 +9101,17 @@ enum AfterThePush {
     Unverified,
 }
 
+
+/// A fetch that failed on a held repository lease is answered `busy`, to be
+/// repeated; any other failure keeps its own answer.
+fn held_lease_is_busy(error: SynchronizationError, lease_busy: bool) -> SynchronizationError {
+    if lease_busy {
+        SynchronizationError::Busy
+    } else {
+        error
+    }
+}
+
 impl RepositoryService {
     /// The opening a synchronization's call and a republish's share. The
     /// request's root is made canonical, and the operation of its ID is
@@ -9235,13 +9246,7 @@ impl RepositoryService {
                     fetched
                 },
             )
-            .map_err(|error| {
-                if lease_busy.get() {
-                    SynchronizationError::Busy
-                } else {
-                    error
-                }
-            })?;
+            .map_err(|error| held_lease_is_busy(error, lease_busy.get()))?;
         self.synchronization_boundary(root, owner)?;
         let after = self.with_synchronization_remote(
             transport_request(SshDirection::Fetch),

@@ -286,7 +286,8 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
     }
 
     /// `lease_busy` tells a held lease from a protocol failure, which the
-    /// error's kind doesn't: only a poll answers it differently.
+    /// error's kind doesn't: a poll and a synchronization both answer it
+    /// `busy`.
     pub(crate) fn fetch_poll_set_noting_lease(
         &mut self,
         plan: &RemoteRefPlan,
