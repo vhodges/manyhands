@@ -397,6 +397,297 @@ fn unknown_and_empty_slugs_are_successful_empty_lists_in_both_modes() {
     }
 }
 
+/// A ticket's fields, filters and readiness, without the F1 fixture: A and D
+/// are ready, B and C are blocked behind them.
+fn field_repository() -> (
+    crate::support::TestRepository,
+    crate::support::EnabledRepository,
+) {
+    let fixture = crate::support::born_repository();
+    let enabled = crate::support::enabled_repository(&fixture);
+    for (id, title, ticket_type, status, extra) in [
+        (
+            items::RELATED_A,
+            "A",
+            "task",
+            "open",
+            "team: core\nqueue: fast\npriority: 1\nassignee: \"Ada <ada@example.invalid>\"\n"
+                .to_owned(),
+        ),
+        (
+            items::RELATED_B,
+            "B",
+            "feature",
+            "active",
+            format!(
+                "team: web\nqueue: slow\npriority: 7\nassignee: \"Bob <bob@example.invalid>\"\ndeps: [{}]\n",
+                items::RELATED_A
+            ),
+        ),
+        (
+            items::RELATED_C,
+            "C",
+            "task",
+            "open",
+            format!("team: core\nqueue: \"\"\ndeps: [{}]\n", items::RELATED_B),
+        ),
+        (
+            items::RELATED_D,
+            "D",
+            "feature",
+            "active",
+            "team: web\nqueue: fast\npriority: 7\n".to_owned(),
+        ),
+    ] {
+        items::write(
+            &fixture.root,
+            &items::ticket_path(id),
+            &items::ticket_source_with(id, title, ticket_type, status, &extra),
+        );
+    }
+    items::refresh_completely(&enabled.service, &fixture.root);
+    (fixture, enabled)
+}
+
+#[test]
+fn repeated_field_flags_and_their_usage_errors() {
+    use items::{RELATED_A as A, RELATED_B as B, RELATED_C as C, RELATED_D as D};
+    use manyhands::repository::PresenceFilter;
+
+    let (fixture, enabled) = field_repository();
+    let repo = enabled.service.resolve_repository(&fixture.root).unwrap();
+    let env = CliEnv::new(enabled.data_directory.path().to_owned());
+    let strings =
+        |values: &[&str]| -> Vec<String> { values.iter().map(|text| (*text).to_owned()).collect() };
+    let any_of = |values: &[&str]| PresenceFilter::AnyOf(strings(values));
+    // The flags, the library filter they stand for, and the tickets of `list`.
+    let cases: Vec<(Vec<&str>, TicketFilter, Vec<&str>)> = vec![
+        (vec![], TicketFilter::default(), vec![A, B, C, D]),
+        (
+            vec!["--status", "open"],
+            TicketFilter {
+                status: strings(&["open"]),
+                ..Default::default()
+            },
+            vec![A, C],
+        ),
+        (
+            vec!["--status", "open", "--status", "active"],
+            TicketFilter {
+                status: strings(&["open", "active"]),
+                ..Default::default()
+            },
+            vec![A, B, C, D],
+        ),
+        (
+            vec!["--type", "task", "--type", "bug"],
+            TicketFilter {
+                ticket_type: strings(&["task", "bug"]),
+                ..Default::default()
+            },
+            vec![A, C],
+        ),
+        (
+            vec!["--team", "web"],
+            TicketFilter {
+                team: strings(&["web"]),
+                ..Default::default()
+            },
+            vec![B, D],
+        ),
+        (
+            vec!["--team", "web", "--team", "core"],
+            TicketFilter {
+                team: strings(&["web", "core"]),
+                ..Default::default()
+            },
+            vec![A, B, C, D],
+        ),
+        (
+            vec!["--queue", "fast"],
+            TicketFilter {
+                queue: any_of(&["fast"]),
+                ..Default::default()
+            },
+            vec![A, D],
+        ),
+        (
+            vec!["--queue", "fast", "--queue", "slow"],
+            TicketFilter {
+                queue: any_of(&["fast", "slow"]),
+                ..Default::default()
+            },
+            vec![A, B, D],
+        ),
+        // No valid queue is empty, and the file's empty one reads as none.
+        (
+            vec!["--queue", ""],
+            TicketFilter {
+                queue: any_of(&[""]),
+                ..Default::default()
+            },
+            vec![],
+        ),
+        (
+            vec!["--no-queue"],
+            TicketFilter {
+                queue: PresenceFilter::Absent,
+                ..Default::default()
+            },
+            vec![C],
+        ),
+        (
+            vec![
+                "--assignee",
+                "Ada <ada@example.invalid>",
+                "--assignee",
+                "Bob <bob@example.invalid>",
+            ],
+            TicketFilter {
+                assignee: any_of(&["Ada <ada@example.invalid>", "Bob <bob@example.invalid>"]),
+                ..Default::default()
+            },
+            vec![A, B],
+        ),
+        (
+            vec!["--no-assignee"],
+            TicketFilter {
+                assignee: PresenceFilter::Absent,
+                ..Default::default()
+            },
+            vec![C, D],
+        ),
+        (
+            vec!["--priority", "7"],
+            TicketFilter {
+                priority: vec![7],
+                ..Default::default()
+            },
+            vec![B, D],
+        ),
+        (
+            vec![
+                "--priority",
+                "1",
+                "--priority",
+                "7",
+                "--priority",
+                "0000000007",
+            ],
+            TicketFilter {
+                priority: vec![1, 7, 7],
+                ..Default::default()
+            },
+            vec![A, B, D],
+        ),
+        (
+            vec!["--priority", "2147483647"],
+            TicketFilter {
+                priority: vec![2_147_483_647],
+                ..Default::default()
+            },
+            vec![],
+        ),
+        (
+            vec!["--team", "web", "--queue", "fast", "--no-assignee"],
+            TicketFilter {
+                team: strings(&["web"]),
+                queue: any_of(&["fast"]),
+                assignee: PresenceFilter::Absent,
+                ..Default::default()
+            },
+            vec![D],
+        ),
+    ];
+    for verb in ["list", "ready", "blocked", "plan"] {
+        for (flags, filter, expected) in &cases {
+            let mut filter = filter.clone();
+            filter.readiness = match verb {
+                "ready" => Some(ReadinessFilter::Ready),
+                "blocked" => Some(ReadinessFilter::Blocked),
+                _ => None,
+            };
+            let mut args = vec!["ticket", verb];
+            args.extend(flags);
+            let (data_schema, library) = match verb {
+                "list" => (
+                    "item_list.schema.json",
+                    serde_json::to_value(enabled.service.list_tickets(&repo, &filter).unwrap()),
+                ),
+                "plan" => (
+                    "plan.schema.json",
+                    serde_json::to_value(enabled.service.ticket_plan(&repo, &filter).unwrap()),
+                ),
+                _ => (
+                    "item_list.schema.json",
+                    serde_json::to_value(enabled.service.ticket_readiness(&repo, &filter).unwrap()),
+                ),
+            };
+            let value = checked(
+                &env,
+                &fixture.root,
+                &args,
+                "ok",
+                0,
+                Some(data_schema),
+                repo.scope(),
+            );
+            assert_eq!(value["data"], library.unwrap(), "{args:?}");
+            let ids: Vec<&str> = match verb {
+                "plan" => continue,
+                _ => value["data"]["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|item| item["id"].as_str().unwrap())
+                    .collect(),
+            };
+            let mut wanted: Vec<&str> = expected
+                .iter()
+                .copied()
+                .filter(|id| match verb {
+                    "ready" => [A, D].contains(id),
+                    "blocked" => [B, C].contains(id),
+                    _ => true,
+                })
+                .collect();
+            let mut ids = ids;
+            ids.sort_unstable();
+            wanted.sort_unstable();
+            assert_eq!(ids, wanted, "{args:?}");
+        }
+    }
+
+    // The usage errors are the same for each verb that takes the filters.
+    for verb in ["list", "ready", "blocked", "plan"] {
+        for flags in [
+            vec!["--queue", "x", "--no-queue"],
+            vec!["--assignee", "x", "--no-assignee"],
+            vec!["--priority", "1x"],
+            vec!["--priority", "+1"],
+            vec!["--priority", "0x1"],
+            vec!["--priority", "1.0"],
+            vec!["--priority", "-1"],
+            vec!["--priority", "2147483648"],
+            vec!["--priority", "00000000001"],
+            vec!["--priority", "4294967296"],
+            vec!["--priority", "1", "--priority", "x"],
+        ] {
+            let mut args = vec!["ticket", verb];
+            args.extend(&flags);
+            checked(
+                &env,
+                &fixture.root,
+                &args,
+                "usage_error",
+                2,
+                None,
+                Scope::default(),
+            );
+        }
+    }
+}
+
 #[test]
 fn readiness_and_plan_filters_match_f1_and_human_only_shows_selected_tickets() {
     let (fixture, enabled) = items::relationship_repository();
@@ -430,9 +721,9 @@ fn readiness_and_plan_filters_match_f1_and_human_only_shows_selected_tickets() {
         ] {
             let mut filter = TicketFilter::default();
             match flag {
-                "--status" => filter.status = Some(text.into()),
-                "--type" => filter.ticket_type = Some(text.into()),
-                "--project" => filter.project = Some(text.into()),
+                "--status" => filter.status = vec![text.into()],
+                "--type" => filter.ticket_type = vec![text.into()],
+                "--project" => filter.project = vec![text.into()],
                 _ => unreachable!(),
             }
             filter.readiness = match verb {

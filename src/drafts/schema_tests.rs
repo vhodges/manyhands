@@ -26,6 +26,9 @@ fn ticket_fields(title: &str, deps: Vec<String>) -> DraftFields {
         status: "open".to_owned(),
         project: None,
         team: Some("core".to_owned()),
+        queue: None,
+        priority: None,
+        assignee: None,
         deps,
         parent: None,
         body: "Line one\nLine \"two\"\n".to_owned(),
@@ -127,6 +130,47 @@ fn ticket_document_and_comment_drafts_round_trip() {
 }
 
 #[test]
+fn a_ticket_draft_keeps_its_queue_priority_and_assignee() {
+    let mut draft = ticket_draft();
+    // A priority is kept as typed, a leading zero included.
+    draft.current = match ticket_fields("New", vec![]) {
+        DraftFields::Ticket {
+            title,
+            ticket_type,
+            status,
+            project,
+            team,
+            deps,
+            parent,
+            body,
+            ..
+        } => DraftFields::Ticket {
+            title,
+            ticket_type,
+            status,
+            project,
+            team,
+            queue: Some("implementation".to_owned()),
+            priority: Some("01".to_owned()),
+            assignee: Some("Ada Lovelace <ada@example.com>".to_owned()),
+            deps,
+            parent,
+            body,
+        },
+        _ => unreachable!("ticket_fields builds a ticket"),
+    };
+    round_trip(&draft);
+    let value: serde_json::Value = serde_json::from_slice(&encode(&draft)).unwrap();
+    assert_eq!(value["current"]["queue"], "implementation");
+    assert_eq!(value["current"]["priority"], "01");
+    assert_eq!(
+        value["current"]["assignee"],
+        "Ada Lovelace <ada@example.com>"
+    );
+    assert!(value["base"]["fields"]["queue"].is_null());
+}
+
+#[test]
 fn keys_are_written_sorted_at_every_level() {
     let bytes = encode(&ticket_draft());
     let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -177,4 +221,12 @@ fn an_unknown_kind_or_bad_id_is_damaged() {
             Some(UnreadableReason::Damaged)
         );
     }
+}
+
+#[test]
+fn version_zero_is_damaged() {
+    let mut value: serde_json::Value = serde_json::from_slice(&encode(&ticket_draft())).unwrap();
+    value["version"] = serde_json::json!(0);
+    let bytes = serde_json::to_vec(&value).unwrap();
+    assert_eq!(decode(&bytes).err(), Some(UnreadableReason::Damaged));
 }

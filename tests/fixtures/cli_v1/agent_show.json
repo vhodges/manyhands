@@ -1,0 +1,80 @@
+{
+  "code": "ok",
+  "command": "agent show",
+  "data": {
+    "body": "Review {ticket}.\nSecond line.\n",
+    "digest": "43b8c74c5511f71a885c93a965357f130f26dfa1e0e556ffa5350913686865a8",
+    "harness": "claude",
+    "may_set": [
+      "open"
+    ],
+    "model": "opus",
+    "name": "reviewer",
+    "observation": "43b8c74c5511f71a885c93a965357f130f26dfa1e0e556ffa5350913686865a8",
+    "problems": [],
+    "published": null,
+    "take": [
+      {
+        "assignee": null,
+        "changed_since": null,
+        "metadata": [
+          {
+            "key": "wave",
+            "value": "07"
+          }
+        ],
+        "no_assignee": null,
+        "person_commented_since": null,
+        "priority": [
+          1,
+          2
+        ],
+        "project": null,
+        "queue": [
+          "build"
+        ],
+        "status": null,
+        "team": null,
+        "type": null
+      },
+      {
+        "assignee": null,
+        "changed_since": "reviewer",
+        "metadata": null,
+        "no_assignee": true,
+        "person_commented_since": true,
+        "priority": null,
+        "project": null,
+        "queue": null,
+        "status": [
+          "open"
+        ],
+        "team": null,
+        "type": null
+      }
+    ],
+    "valid": true
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "not_requested",
+    "commit_oid": null,
+    "discovery": "not_requested",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "not_requested"
+  },
+  "message": "The request completed.",
+  "operation_id": null,
+  "outcome": "success",
+  "recovery": [],
+  "request_id": null,
+  "schema_version": 1,
+  "scope": {
+    "branch": null,
+    "item_id": null,
+    "remote": null,
+    "repository": "<repository>",
+    "worktree": null
+  }
+}
