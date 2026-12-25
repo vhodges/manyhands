@@ -1,13 +1,13 @@
 ---
+wave: '03'
+id: 01M4EHGE4BXGPMCWWA1S1QR0JW
+title: Make an index refresh atomic
+type: defect
+status: done
+project: manyhands
+team: core
 manyhands_managed: true
 manyhands_kind: ticket
-id: "01M4EHGE4BXGPMCWWA1S1QR0JW"
-title: "Make an index refresh atomic"
-type: "defect"
-status: "open"
-project: "manyhands"
-team: "core"
-wave: "03"
 ---
 
 A refresh persists the primary context, each active item worktree and the
