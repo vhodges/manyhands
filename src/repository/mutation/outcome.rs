@@ -1380,6 +1380,14 @@ impl RepositoryService {
         if own {
             return envelope;
         }
+        // A result whose data names the holder, as a blocker does, already
+        // offers its show and says what to do about it.
+        if envelope.recovery.iter().any(|action| {
+            action.action == RecoveryActionKind::OperationShow
+                && action.operation_id.as_deref() == Some(operation_id.as_str())
+        }) {
+            return envelope;
+        }
         envelope.recovery.push(RecoveryAction::for_operation(
             RecoveryActionKind::OperationShow,
             operation_id,
