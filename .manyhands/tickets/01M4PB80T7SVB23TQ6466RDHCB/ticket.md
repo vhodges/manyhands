@@ -7,7 +7,7 @@ worker_since: 2026-12-25T19:45:50Z
 id: 01M4PB80T7SVB23TQ6466RDHCB
 title: Repeating a document move that already committed is refused
 type: defect
-status: merge_approved
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
