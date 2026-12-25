@@ -1,12 +1,13 @@
 ---
+slug: vh-6k4q6
+id: 01M5E6DYJ6GN7DMW4424TH3V78
+title: A wrong passphrase for a protected key is reported as transport_unavailable
+type: defect
+status: open
+project: manyhands
+team: core
 manyhands_managed: true
 manyhands_kind: ticket
-id: "01M5E6DYJ6GN7DMW4424TH3V78"
-title: "A wrong passphrase for a protected key is reported as transport_unavailable"
-type: "defect"
-status: "open"
-project: "manyhands"
-team: "core"
 ---
 
 When the selected shared key is protected and the user supplies the wrong
