@@ -8,7 +8,7 @@ worker_since: 2026-12-25T13:11:01Z
 id: 01M4EHGE2KDCBRZ9DMXBPP30R0
 title: Registered repository accessibility is never updated
 type: defect
-status: implementing
+status: review_ready
 project: manyhands
 team: core
 manyhands_managed: true
