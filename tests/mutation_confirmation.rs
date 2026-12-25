@@ -27,6 +27,14 @@ use manyhands::{
 
 mod support;
 
+#[path = "mutation_confirmation/enablement_index.rs"]
+mod enablement_index;
+
+#[path = "mutation_confirmation/retirement.rs"]
+mod retirement;
+#[path = "mutation_confirmation/unusable_identity.rs"]
+mod unusable_identity;
+
 use support::mutation::Previewed as _;
 use support::{
     confirmation::*,
@@ -1325,22 +1333,6 @@ fn a_save_and_a_refresh_succeed_on_a_repository_whose_preview_is_outstanding() {
     desk.service
         .enable(support::enable_request(&plain.root))
         .unwrap();
-    // Enabling commits the configuration without refreshing Git's own
-    // index, and a context is not prepared while that path looks changed.
-    let mut index = plain.fixture.repository.index().unwrap();
-    index
-        .read_tree(
-            &plain
-                .fixture
-                .repository
-                .find_commit(plain.head())
-                .unwrap()
-                .tree()
-                .unwrap(),
-        )
-        .unwrap();
-    index.write().unwrap();
-
     let saved = execute_with(
         &desk.service,
         REQUEST_1,
@@ -1351,6 +1343,8 @@ fn a_save_and_a_refresh_succeed_on_a_repository_whose_preview_is_outstanding() {
             deps: Vec::new(),
             parent: None,
             initials: Some("ab".to_owned()),
+            metadata: Default::default(),
+            fields: Default::default(),
         }),
     );
     assert_eq!(saved.outcome, Outcome::Success, "{}", saved.message);
@@ -2431,6 +2425,10 @@ fn killed_enable(root: &Path) -> Mutation {
         primary_branch: "main".to_owned(),
         identity: None,
         slug_prefix: None,
+        publication_remote: None,
+        integration: None,
+        forge: None,
+        local_only: false,
     })
 }
 
@@ -2588,6 +2586,10 @@ fn of_two_requests_racing_for_one_confirmation_one_is_confirmation_used() {
                 primary_branch: "main".to_owned(),
                 identity: None,
                 slug_prefix: None,
+                publication_remote: None,
+                integration: None,
+                forge: None,
+                local_only: false,
             }),
         );
         assert_eq!(enabled.code, ResultCode::Ok, "{}", enabled.message);

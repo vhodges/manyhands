@@ -56,7 +56,12 @@ pub enum Home {
 /// Where the row of every bound command is. `run` fails when this is
 /// not exactly the bound commands, so a command that is built and has
 /// no home here fails all four targets.
-pub const HOMES: [(&str, Home); 30] = [
+pub const HOMES: [(&str, Home); 54] = [
+    ("context sync-local", Home::Replay),
+    ("context resolve-local", Home::Replay),
+    ("comment add", Home::Remote),
+    ("conflict resolve", Home::Remote),
+    ("item republish", Home::Remote),
     ("document create", Home::Replay),
     ("document save", Home::Replay),
     ("document move", Home::Replay),
@@ -87,6 +92,25 @@ pub const HOMES: [(&str, Home); 30] = [
     ("folder create", Home::Bridges),
     ("document repair", Home::Bridges),
     ("ticket repair", Home::Bridges),
+    ("context prepare", Home::Bridges),
+    ("context materialize", Home::Bridges),
+    ("context release", Home::Bridges),
+    ("context retire", Home::Bridges),
+    ("document promote", Home::Remote),
+    ("ticket close", Home::Remote),
+    ("ticket withdraw-closure", Home::Confirmation),
+    ("context cleanup", Home::Confirmation),
+    ("poll configure", Home::Replay),
+    ("poll pause", Home::Replay),
+    ("poll resume", Home::Replay),
+    ("poll once", Home::Remote),
+    ("item resolve-history", Home::Confirmation),
+    ("remote resolve-history", Home::Confirmation),
+    ("repo setup-cancel", Home::Confirmation),
+    ("agent add", Home::Replay),
+    ("agent save", Home::Replay),
+    ("queue add", Home::Replay),
+    ("queue save", Home::Replay),
 ];
 
 /// The request IDs the rules use. No fixture uses them.

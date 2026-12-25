@@ -1,105 +1,103 @@
-//! The Keys settings page (design, Settings / Shared SSH keys): the
-//! shared SSH keys `list_keys` lists, with Generate, Import, Copy public
-//! key, Select, Clear selection, Unregister and, for a key Manyhands
-//! generated, Delete.
+//! Sharing & keys, its keys (Wave 04 Cycle 04 design C2): page state,
+//! construction and its stable interface. Trusted servers, the Hosts page,
+//! is drawn under it (C2.4).
 //!
-//! Each key shows its label, its fingerprint, whether Manyhands generated
-//! it or it was imported, and whether it is the selected key, each in
-//! words. Nothing on the page shows or copies private material: Copy
-//! public key puts on the clipboard exactly the public key text
-//! `public_key_text` gives, and nothing else is copied.
+//! Reads live in `reads`, commands and secret handling in `commands`, the
+//! key list in `rows`, the two forms and the buttons that show them in
+//! `forms`, and the rest in `render`. Each input, subscription and request
+//! keeps the same owner across those implementation modules.
 //!
-//! **Generate** takes a label and, optionally, a passphrase with its
-//! confirmation, both in masked inputs with no mask toggle. A confirmation
-//! that differs from the passphrase, or a passphrase `SecretPassphrase`
-//! refuses, is refused before any job. On every submit, refused or sent,
-//! both masked inputs are emptied. A sent passphrase is read once from
-//! the input's own text into the one `SecretPassphrase`, which goes to
-//! that attempt only; `Intent::KeyGenerate` holds only that the key is
-//! protected, and the page keeps no passphrase.
+//! - **The key list** (C2.1; decision 2): a row per key, with a radio that
+//!   puts it in use, its label, origin tag, an In use tag and fingerprint,
+//!   Copy public key, the trash (Remove from Manyhands, today's Unregister)
+//!   and, on generated keys, Delete key file…, through today's
+//!   confirmation. Stop using this key sits under the list while a key is
+//!   in use. After a key is removed or its file deleted, focus on its row
+//!   goes to the next key's radio by key ID, else the previous one's, else
+//!   Make a new key, only while Settings is open (Part G item 4; R-47).
+//! - **A key-list route** (Part D; R-22) lands on the radio of the key in
+//!   use, else the first key's, else Make a new key; while the keys are
+//!   still read, on the page's entry. When the read lands, focus moves
+//!   once to what it gives, if it is still where the route put it.
+//! - **The forms** (C2.2; R-18): Make a new key and Use a key I already
+//!   have… each show today's form, one at a time, neither at first. Hiding
+//!   the Generate form empties its passphrase fields (R-13). The Generate
+//!   form shows whenever the page retries a protected generation (R-54),
+//!   and Use a key I already have… is then unavailable (R-57).
+//! - **Browse…** (ticket vh-bwrpp): beside each of the Import form's key
+//!   file fields, the platform's chooser for one file, in `browse`.
 //!
-//! **Retry** of a protected generation therefore asks for the passphrase
-//! again: the page shows its passphrase fields for that request, and
-//! their submit retries the same request, under its own request ID. The
-//! page asks so when its own protected generation ended in a way a retry
-//! can mend (`busy`, which an attempt that carried a passphrase reports at
-//! once, or a result offering `request.retry`), when the operation area's
-//! Retry is pressed on one, and when a retry that came without the
-//! passphrase was not sent for want of it (`NotSent(SecretRequired)`).
-//!
-//! **Import** registers a private key file, and optionally its public key
-//! file, where they are. **Unregister** (`KeyRemove`) removes a
-//! registration and leaves its files. **Delete** (`KeyDelete`, confirmed)
-//! is offered for a generated key only and deletes its files.
-//!
-//! A row acts only while the list last read still gives its key: a row
-//! left from an earlier read asks nothing. The keys are read again when a
-//! key request finishes, whoever started it, and when the page is shown
-//! again. Every handler does nothing while a dialog is open. Text is fixed
-//! strings, the library's non-secret values, and the envelope's message
-//! with its code.
+//! The page shows only non-secret key information. Generate uses masked inputs,
+//! clears both on every submit, and sends one SecretPassphrase to one attempt.
+//! Protected retries ask again under the same request ID; the page retains no
+//! passphrase. Import/unregister retain external files; generated-key deletion
+//! is confirmed. Every handler does nothing while a dialog is open.
 
-use std::{
-    collections::{HashMap, HashSet},
-    path::PathBuf,
-};
+mod browse;
+mod commands;
+mod forms;
+mod reads;
+mod render;
+mod rows;
+
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{
-    AppContext, ClickEvent, ClipboardItem, Context, Entity, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task,
-    TestSupportExt, Window,
-    component::{
-        ActiveTheme, WindowExt,
-        button::{Button, ButtonVariants},
-        h_flex,
-        input::{Input, InputEvent, InputState},
-        v_flex,
-    },
-    div, px,
+    AnyWindowHandle, AppContext, Context, Entity, FocusHandle, Subscription, Task, Window,
+    component::input::{InputEvent, InputState},
 };
-use manyhands::{
-    repository::{
-        KeyDto, KeyOwnership, KeyPrivateSourceState, SharedKeyId, keys::SecretPassphrase,
-    },
-    results::{Outcome, RecoveryActionKind, ResultCode},
-};
+use manyhands::{repository::KeyDto, results::ResultCode};
 
-use super::{Read, Wrapped, wrapped};
 use crate::desktop::{
     model::{
-        list_state::LABEL_BUSY,
+        read_state::Read,
         stamp::{Generations, SettingsPage, ViewScope},
     },
     services::{
-        KEY_STORE_UNAVAILABLE, ReadKind, ReadResult, Services,
-        requests::{DesktopRequestId, Intent, Lane, NotSent, RequestState},
+        Services,
+        requests::{DesktopRequestId, RequestState},
     },
-    view::{
-        confirm::confirm,
-        operations::{outcome_label, state_label},
-        scroll::ContentScroll,
-    },
+    view::{scroll::ContentScroll, settings::OpenFlag},
 };
+use forms::KeyForm;
 
-pub(crate) const KEYS_HEADING: &str = "Shared SSH keys";
+pub(crate) const KEYS_HEADING: &str = "Key used for sharing";
+/// `05`'s intro to the key list.
+pub(crate) const KEYS_INTRO: &str = "Manyhands uses one key for every repository it shares \
+     through. Your private key stays on this computer.";
 pub(crate) const GENERATE_HEADING: &str = "Generate a key";
 pub(crate) const IMPORT_HEADING: &str = "Import a key";
 pub(crate) const READING_KEYS: &str = "Reading the keys";
-pub(crate) const NO_KEYS: &str = "No SSH key is registered yet.";
-pub(crate) const KIND_GENERATED: &str = "Generated by Manyhands";
+pub(crate) const NO_KEYS: &str = "No key is set up for sharing yet.";
+pub(crate) const KIND_GENERATED: &str = "Made by Manyhands";
 pub(crate) const KIND_IMPORTED: &str = "Imported";
 pub(crate) const NO_FINGERPRINT: &str = "No fingerprint recorded";
 pub(crate) const SOURCE_MISSING: &str = "The private key file was missing when last checked.";
 pub(crate) const SOURCE_UNAVAILABLE: &str =
     "The private key file could not be read when last checked.";
-pub(crate) const SELECTED: &str = "Selected";
+/// The tag on the key in use.
+pub(crate) const SELECTED: &str = "In use";
 pub(crate) const SELECTION_NONE: &str = "No key is selected.";
 pub(crate) const COPY: &str = "Copy public key";
 pub(crate) const COPIED: &str = "Public key copied.";
-pub(crate) const SELECT: &str = "Select";
-pub(crate) const CLEAR: &str = "Clear selection";
-pub(crate) const UNREGISTER: &str = "Unregister";
-pub(crate) const DELETE: &str = "Delete key";
+/// Under the list while a key is in use: `KeyClear`.
+pub(crate) const CLEAR: &str = "Stop using this key";
+/// The trash's name: `KeyRemove`, which keeps the key's files.
+pub(crate) const UNREGISTER: &str = "Remove from Manyhands";
+/// The trash's tooltip (decision 11).
+pub(crate) const REMOVE_TOOLTIP: &str = "Remove from Manyhands. Keeps the key file.";
+/// On generated keys: today's `KeyDelete` confirmation.
+pub(crate) const DELETE: &str = "Delete key file…";
+/// Shows the Generate form (`05`, verbatim).
+pub(crate) const MAKE_KEY: &str = "Make a new key";
+/// Shows the Import form (`05`, verbatim).
+pub(crate) const USE_EXISTING: &str = "Use a key I already have…";
+/// Why Use a key I already have… is unavailable while the page retries a
+/// protected generation (R-57).
+pub(crate) const RETRY_FIRST: &str = "Finish or cancel the retry first.";
+/// The info box (C2.3; R-19).
+pub(crate) const KEYS_NOTE: &str = "If your key has a passphrase, Manyhands asks for it once \
+     each time you open the app and never stores it.";
 pub(crate) const LABEL: &str = "Label";
 pub(crate) const PASSPHRASE: &str = "Passphrase (optional)";
 pub(crate) const CONFIRMATION: &str = "Confirm passphrase";
@@ -116,9 +114,22 @@ pub(crate) const RETRY_OFFER: &str = "Retry with the passphrase";
 pub(crate) const PRIVATE_PATH: &str = "Private key file";
 pub(crate) const PUBLIC_PATH: &str = "Public key file (optional)";
 pub(crate) const IMPORT: &str = "Import key";
-pub(crate) const IMPORT_NOTE: &str =
-    "Importing registers the files where they are. Unregistering a key leaves its files.";
+pub(crate) const IMPORT_NOTE: &str = "Importing uses the files where they are. Removing a key \
+     from Manyhands leaves its files.";
 pub(crate) const NEED_PRIVATE: &str = "Enter the private key file's path.";
+/// Beside each key file field, its note and the help line (ticket
+/// vh-bwrpp).
+pub(crate) const BROWSE: &str = "Browse\u{2026}";
+pub(crate) const BROWSE_PRIVATE: &str = "Browse for the private key file";
+pub(crate) const BROWSE_PUBLIC: &str = "Browse for the public key file";
+pub(crate) const BROWSE_PROMPT: &str = "Choose";
+pub(crate) const CHOOSING: &str = "Choosing a file\u{2026}";
+pub(crate) const BROWSE_UNAVAILABLE: &str =
+    "The file chooser could not be opened. Type the file's path instead.";
+pub(crate) const BROWSE_NOT_TEXT: &str =
+    "The chosen file's path cannot be used as text. Type the file's path instead.";
+pub(crate) const KEYS_LOCATION: &str = "Keys are usually in the .ssh folder in your home \
+     folder. If the chooser hides it, show hidden files or type the folder's path.";
 
 const LABEL_FIELD: &str = "key-generate-label";
 const PASSPHRASE_FIELD: &str = "key-generate-passphrase";
@@ -128,68 +139,42 @@ const RETRY_CANCEL_ID: &str = "key-generate-retry-cancel";
 const IMPORT_LABEL_FIELD: &str = "key-import-label";
 const PRIVATE_FIELD: &str = "key-import-private";
 const PUBLIC_FIELD: &str = "key-import-public";
+const PRIVATE_BROWSE: &str = "key-import-private-browse";
+const PUBLIC_BROWSE: &str = "key-import-public-browse";
 const IMPORT_SUBMIT: &str = "key-import-submit";
-const CLEAR_ID: &str = "keys-clear";
+const CLEAR_ID: &str = "keys-stop";
 const RETRY_OFFER_ID: &str = "keys-retry";
+const MAKE_ID: &str = "keys-make";
+const USE_EXISTING_ID: &str = "keys-use-existing";
 
-/// The line that names the selected key.
+/// A key's radio, by its accessible name (`USE_KEY`, design Part E).
+pub(crate) fn use_key(label: &str) -> String {
+    format!("Use {label} for sharing")
+}
+
 pub(crate) fn selection_line(label: &str) -> String {
     format!("Selected key: {label}")
 }
-
-/// What the Generate form says while it asks for a passphrase again.
 pub(crate) fn retrying_line(label: &str) -> String {
     format!("Enter the passphrase for {label} again to retry its generation.")
 }
 
-/// The requests whose finishing can change the keys listed.
-fn key_command(intent: &Intent) -> bool {
-    matches!(
-        intent,
-        Intent::KeyGenerate { .. }
-            | Intent::KeyImport { .. }
-            | Intent::KeySelect { .. }
-            | Intent::KeyClear
-            | Intent::KeyRemove { .. }
-            | Intent::KeyDelete { .. }
-    )
-}
-
-/// The label of a protected key generation; `None` for any other intent.
-fn protected_generation(intent: &Intent) -> Option<&str> {
-    match intent {
-        Intent::KeyGenerate {
-            label,
-            protected: true,
-        } => Some(label),
-        _ => None,
-    }
-}
-
-/// A protected generation whose passphrase the page asks for again.
 struct Retrying {
     id: DesktopRequestId,
     label: String,
 }
-
-/// What became of the last Copy public key.
 enum Copied {
     Done,
     Busy,
     Failed(ResultCode),
 }
-
 const SCOPE: ViewScope = ViewScope::Settings(SettingsPage::Keys);
-
-/// What Enter in a field submits.
 type Submit = fn(&mut KeysPage, &mut Window, &mut Context<KeysPage>);
 
 pub(crate) struct KeysPage {
     services: Services,
     scroll: ContentScroll,
-    /// Whether the key store could be found when the page was last shown.
     store_available: bool,
-    /// The keys `list_keys` last gave.
     keys: Read<Vec<KeyDto>>,
     generations: Generations,
     read: Option<Task<()>>,
@@ -197,18 +182,36 @@ pub(crate) struct KeysPage {
     copy_read: Option<Task<()>>,
     copied: Option<Copied>,
     inputs: HashMap<&'static str, Entity<InputState>>,
-    /// The focus each control's wrapper tracks, by its ID; a row's are
-    /// made when it is first drawn.
+    /// Control wrappers keyed by element ID; a row's are keyed by its key's
+    /// ID, never its row (`rows`), and are made when first drawn.
     focus: HashMap<String, FocusHandle>,
-    /// What the Generate form said when it asked nothing.
+    /// The form a button shows, if any: neither at first (R-18).
+    form: Option<KeyForm>,
     generate_message: Option<&'static str>,
-    /// What the Import form said when it asked nothing.
     import_message: Option<&'static str>,
-    /// The page's latest request, answered under the forms.
+    /// Browse… is waiting for the platform's chooser.
+    browsing: Option<Task<()>>,
+    /// The platform's chooser failed: Browse… is unavailable.
+    browse_unavailable: bool,
+    /// The last Browse… chose a path that is not text.
+    browse_not_text: bool,
+    /// Whether the chosen private key's `.pub` exists, looked up off the
+    /// UI thread.
+    public_check: Option<Task<()>>,
+    /// The public path the page filled itself, which the next private
+    /// choice may replace.
+    public_filled: Option<String>,
     submitted: Option<DesktopRequestId>,
     retrying: Option<Retrying>,
-    /// The ended requests already answered, by attempt.
+    /// Ended requests already answered, by attempt.
     seen: HashSet<(DesktopRequestId, u32)>,
+    /// Whether Settings is open: the focus by key ID after a removal (C2.1)
+    /// and R-22's retarget move focus only while it is (design A4).
+    open: OpenFlag,
+    /// What a key-list route focused, until the keys' read lands (R-22).
+    retarget: Option<FocusHandle>,
+    /// The window the page is in, for the retarget once a read lands.
+    window: AnyWindowHandle,
     _inputs: Vec<Subscription>,
     _operations: Subscription,
 }
@@ -217,6 +220,7 @@ impl KeysPage {
     pub(crate) fn new(
         services: Services,
         scroll: ContentScroll,
+        open: OpenFlag,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -231,16 +235,16 @@ impl KeysPage {
             (PUBLIC_FIELD, false, Self::submit_import),
         ];
         for (id, masked, submit) in fields {
-            // A masked input refuses copy and hides its value from
-            // accessibility; no mask toggle is offered.
+            // Masked inputs refuse copy and hide their value from accessibility.
             let input = cx.new(|cx| InputState::new(window, cx).masked(masked));
             subscriptions.push(cx.subscribe_in(
                 &input,
                 window,
-                move |this, _, event: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        submit(this, window, cx)
-                    }
+                move |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => submit(this, window, cx),
+                    // Only typing: a value set by the page emits no change.
+                    InputEvent::Change if id == PRIVATE_FIELD => this.private_typed(window, cx),
+                    _ => {}
                 },
             ));
             inputs.insert(id, input);
@@ -253,10 +257,14 @@ impl KeysPage {
             RETRY_CANCEL_ID,
             IMPORT_LABEL_FIELD,
             PRIVATE_FIELD,
+            PRIVATE_BROWSE,
             PUBLIC_FIELD,
+            PUBLIC_BROWSE,
             IMPORT_SUBMIT,
             CLEAR_ID,
             RETRY_OFFER_ID,
+            MAKE_ID,
+            USE_EXISTING_ID,
         ]
         .into_iter()
         .map(|id| (id.to_owned(), cx.focus_handle()))
@@ -264,9 +272,8 @@ impl KeysPage {
         let operations = cx.observe_in(services.operations(), window, |this, _, window, cx| {
             this.operations_changed(window, cx)
         });
-        // What finished before the page was made is already in what it
-        // reads now. A generation waiting for its passphrase is not: the
-        // page asks for it.
+        // Finished requests are already in the read; a generation awaiting its
+        // passphrase still needs the page to ask for it.
         let seen = services
             .operations()
             .read(cx)
@@ -287,11 +294,20 @@ impl KeysPage {
             copied: None,
             inputs,
             focus,
+            form: None,
             generate_message: None,
             import_message: None,
+            browsing: None,
+            browse_unavailable: false,
+            browse_not_text: false,
+            public_check: None,
+            public_filled: None,
             submitted: None,
             retrying: None,
             seen,
+            open,
+            retarget: None,
+            window: window.window_handle(),
             _inputs: subscriptions,
             _operations: operations,
         };
@@ -300,27 +316,22 @@ impl KeysPage {
         page
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "desktop-test-support"))]
     pub(crate) fn input(&self, id: &str) -> Entity<InputState> {
         self.inputs[id].clone()
     }
-
-    #[cfg(test)]
+    #[cfg(all(test, feature = "desktop-test-support"))]
     pub(crate) fn control_focus(&self, id: &str) -> FocusHandle {
         self.focus[id].clone()
     }
-
-    /// The labels of the keys shown.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "desktop-test-support"))]
     pub(crate) fn key_labels(&self) -> Vec<String> {
         match &self.keys {
             Read::Ready(keys) => keys.iter().map(|key| key.label.clone()).collect(),
             _ => Vec::new(),
         }
     }
-
-    /// The label of the key shown selected.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "desktop-test-support"))]
     pub(crate) fn selected_label(&self) -> Option<&str> {
         match &self.keys {
             Read::Ready(keys) => keys
@@ -330,16 +341,13 @@ impl KeysPage {
             _ => None,
         }
     }
-
-    /// The protected generation whose passphrase the page asks for again.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "desktop-test-support"))]
     pub(crate) fn retrying(&self) -> Option<DesktopRequestId> {
         self.retrying.as_ref().map(|retrying| retrying.id)
     }
 
-    /// Every piece of text the page holds, the inputs' values included:
-    /// what a test searches for a secret, since nothing here is `Debug`.
-    #[cfg(test)]
+    /// Every held piece of text, including inputs, for the secret-retention test.
+    #[cfg(all(test, feature = "desktop-test-support"))]
     pub(crate) fn held_text(&self, cx: &gpui_kit::App) -> Vec<String> {
         let mut held: Vec<String> = Vec::new();
         if let Read::Ready(keys) = &self.keys {
@@ -368,15 +376,16 @@ impl KeysPage {
         held
     }
 
-    /// The page is shown again: it looks for the key store and reads the
-    /// keys again.
+    /// The page is shown: it reads its keys again (R-32). A key-list
+    /// route's retarget from an earlier showing is no longer wanted.
     pub(crate) fn opened(&mut self, cx: &mut Context<Self>) {
         self.store_available = self.services.key_store().is_ok();
+        self.retarget = None;
         self.load(cx);
     }
 
-    /// The page is no longer shown: empties both masked inputs, and with
-    /// them their undo history, if they hold anything.
+    /// Sharing & keys hidden, or the Generate form, empties both masked
+    /// inputs and their undo history (B3).
     pub(crate) fn forget_passphrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let held = [PASSPHRASE_FIELD, CONFIRMATION_FIELD]
             .iter()
@@ -393,7 +402,7 @@ impl KeysPage {
             .clone()
     }
 
-    /// A field's text, trimmed. Never used for a masked field.
+    /// Trimmed non-secret field text. Never used for a masked field.
     fn text(&self, id: &str, cx: &Context<Self>) -> String {
         self.inputs[id].read(cx).value().trim().to_owned()
     }
@@ -402,687 +411,6 @@ impl KeysPage {
         for id in ids {
             self.inputs[id].update(cx, |input, cx| input.set_value("", window, cx));
         }
-    }
-
-    /// Reads the keys.
-    #[allow(clippy::result_large_err)] // `ReadError` carries its scope by value.
-    fn load(&mut self, cx: &mut Context<Self>) {
-        let stamp = self.generations.next(SCOPE);
-        if !matches!(self.keys, Read::Ready(_)) {
-            self.keys = Read::Loading;
-        }
-        self.read = Some(self.services.read(
-            ReadKind::Keys,
-            stamp,
-            |service| service.list_keys(),
-            cx,
-            |this: &mut Self, stamp, result, cx| {
-                if !this.generations.is_current(&stamp) {
-                    return;
-                }
-                this.keys = Read::from_result(result, |list| list.items);
-                cx.notify();
-            },
-        ));
-        cx.notify();
-    }
-
-    /// The key `id` as the list last read gives it: a row whose key it no
-    /// longer gives acts on nothing.
-    fn listed(&self, id: SharedKeyId) -> Option<&KeyDto> {
-        let Read::Ready(keys) = &self.keys else {
-            return None;
-        };
-        let id = id.to_string();
-        keys.iter().find(|key| key.id == id)
-    }
-
-    /// Generate, or the retry of a protected generation: refuses a
-    /// mismatched or unacceptable passphrase before any job, and empties
-    /// both masked inputs whatever it does.
-    pub(crate) fn submit_generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) {
-            return;
-        }
-        let label = match &self.retrying {
-            Some(retrying) => retrying.label.clone(),
-            None => self.text(LABEL_FIELD, cx),
-        };
-        let secret = self.take_secret(window, cx);
-        let why = match (&self.retrying, &secret) {
-            (_, Err(why)) => Some(*why),
-            (Some(_), Ok(None)) => Some(NEED_PASSPHRASE),
-            (None, _) if label.is_empty() => Some(NEED_LABEL),
-            _ => None,
-        };
-        if let Some(why) = why {
-            self.generate_message = Some(why);
-            cx.notify();
-            return;
-        }
-        let Ok(secret) = secret else { return };
-        self.generate_message = None;
-        let worker = self.services.worker();
-        self.submitted = Some(match self.retrying.take() {
-            Some(retrying) => {
-                worker.retry(retrying.id, secret);
-                retrying.id
-            }
-            None => {
-                self.clear(&[LABEL_FIELD], window, cx);
-                let intent = Intent::KeyGenerate {
-                    label,
-                    protected: secret.is_some(),
-                };
-                debug_assert!(!intent.confirmed());
-                worker.submit(intent, Lane::User, None, secret)
-            }
-        });
-        cx.notify();
-    }
-
-    /// The passphrase typed, as the one `SecretPassphrase`, or `None` when
-    /// none was typed; `Err` with what to say when the confirmation
-    /// differs or `SecretPassphrase` refuses it. Both masked inputs are
-    /// emptied, whatever the answer.
-    fn take_secret(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<Option<SecretPassphrase>, &'static str> {
-        let (passphrase, confirmation) = (
-            self.inputs[PASSPHRASE_FIELD].read(cx).text(),
-            self.inputs[CONFIRMATION_FIELD].read(cx).text(),
-        );
-        // Compared where they are, with no copy of either.
-        let answer = if passphrase != confirmation {
-            Err(MISMATCH)
-        } else if passphrase.len() == 0 {
-            Ok(None)
-        } else {
-            // The input's own text, straight into the one zeroizing holder.
-            SecretPassphrase::new(passphrase.to_string())
-                .map(Some)
-                .map_err(|_| REFUSED)
-        };
-        self.clear(&[PASSPHRASE_FIELD, CONFIRMATION_FIELD], window, cx);
-        answer
-    }
-
-    /// Asks for the passphrase of the protected generation `id` again, in
-    /// the Generate form, with focus in its field.
-    pub(crate) fn ask_again(
-        &mut self,
-        id: DesktopRequestId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if window.has_active_dialog(cx) {
-            return;
-        }
-        let label = {
-            let operations = self.services.operations().read(cx);
-            let Some(label) = operations
-                .request(id)
-                .and_then(|request| protected_generation(&request.intent))
-            else {
-                return;
-            };
-            label.to_owned()
-        };
-        self.retrying = Some(Retrying { id, label });
-        self.submitted = Some(id);
-        self.generate_message = None;
-        self.clear(&[PASSPHRASE_FIELD, CONFIRMATION_FIELD], window, cx);
-        self.inputs[PASSPHRASE_FIELD].update(cx, |input, cx| input.focus(window, cx));
-        cx.notify();
-    }
-
-    /// Cancel on the retry: the form is the Generate form again.
-    fn cancel_retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) {
-            return;
-        }
-        self.retrying = None;
-        self.generate_message = None;
-        self.clear(&[PASSPHRASE_FIELD, CONFIRMATION_FIELD], window, cx);
-        cx.notify();
-    }
-
-    /// Import: registers the files named, as a user job. The form then
-    /// lets them go.
-    pub(crate) fn submit_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) {
-            return;
-        }
-        let label = self.text(IMPORT_LABEL_FIELD, cx);
-        let private = self.text(PRIVATE_FIELD, cx);
-        let public = self.text(PUBLIC_FIELD, cx);
-        let why = if label.is_empty() {
-            Some(NEED_LABEL)
-        } else if private.is_empty() {
-            Some(NEED_PRIVATE)
-        } else {
-            None
-        };
-        if let Some(why) = why {
-            self.import_message = Some(why);
-            cx.notify();
-            return;
-        }
-        self.import_message = None;
-        self.clear(
-            &[IMPORT_LABEL_FIELD, PRIVATE_FIELD, PUBLIC_FIELD],
-            window,
-            cx,
-        );
-        let intent = Intent::KeyImport {
-            label,
-            private_key_path: PathBuf::from(private),
-            public_key_path: (!public.is_empty()).then(|| PathBuf::from(public)),
-        };
-        self.submit(intent, cx);
-    }
-
-    fn submit(&mut self, intent: Intent, cx: &mut Context<Self>) {
-        debug_assert!(!intent.confirmed());
-        self.submitted = Some(
-            self.services
-                .worker()
-                .submit(intent, Lane::User, None, None),
-        );
-        cx.notify();
-    }
-
-    /// Select the key `id`, of the row it was read for.
-    pub(crate) fn submit_select(
-        &mut self,
-        id: SharedKeyId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if window.has_active_dialog(cx) || self.listed(id).is_none() {
-            return;
-        }
-        self.submit(Intent::KeySelect { id }, cx);
-    }
-
-    /// Clear selection.
-    pub(crate) fn submit_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) || !matches!(self.keys, Read::Ready(_)) {
-            return;
-        }
-        self.submit(Intent::KeyClear, cx);
-    }
-
-    /// Unregister the key `id`: its registration goes, its files stay.
-    pub(crate) fn submit_unregister(
-        &mut self,
-        id: SharedKeyId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if window.has_active_dialog(cx) || self.listed(id).is_none() {
-            return;
-        }
-        self.submit(Intent::KeyRemove { id }, cx);
-    }
-
-    /// Delete the generated key `id`, of row `ix`, in the confirmation
-    /// dialog. Focus goes back to what held it when the dialog closes.
-    pub(crate) fn submit_delete(
-        &mut self,
-        id: SharedKeyId,
-        ix: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let generated = self
-            .listed(id)
-            .is_some_and(|key| key.ownership == KeyOwnership::Generated);
-        if window.has_active_dialog(cx) || !generated {
-            return;
-        }
-        let intent = Intent::KeyDelete { id };
-        debug_assert!(intent.confirmed());
-        let origin = match window.focused(cx) {
-            Some(focused) => focused,
-            None => self.focus(format!("key-delete-{ix}"), cx),
-        };
-        confirm(intent, origin, &self.services, window, cx);
-    }
-
-    /// Copy public key: the public key text `public_key_text` gives, and
-    /// nothing else, onto the clipboard.
-    #[allow(clippy::result_large_err)] // `ReadError` carries its scope by value.
-    pub(crate) fn copy(&mut self, id: SharedKeyId, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) || self.listed(id).is_none() {
-            return;
-        }
-        let stamp = self.copy_generations.next(SCOPE);
-        self.copied = None;
-        self.copy_read = Some(self.services.read(
-            ReadKind::Keys,
-            stamp,
-            move |service| service.public_key_text(id),
-            cx,
-            |this: &mut Self, stamp, result, cx| {
-                if !this.copy_generations.is_current(&stamp) {
-                    return;
-                }
-                this.copied = Some(match result {
-                    ReadResult::Ok(public) => {
-                        cx.write_to_clipboard(ClipboardItem::new_string(public.public_key));
-                        Copied::Done
-                    }
-                    ReadResult::Busy => Copied::Busy,
-                    ReadResult::Failed(failure) => Copied::Failed(failure.code),
-                });
-                cx.notify();
-            },
-        ));
-        cx.notify();
-    }
-
-    /// A request ended: a key request reads the keys again; a protected
-    /// generation not sent for want of its passphrase has the page ask
-    /// for it again.
-    fn operations_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut reload = false;
-        let mut ask = None;
-        let operations = self.services.operations().clone();
-        // Newest first: the first generation found waiting is the one
-        // asked for.
-        for request in operations.read(cx).requests() {
-            if !key_command(&request.intent) {
-                continue;
-            }
-            match &request.state {
-                RequestState::Finished(..) => {
-                    reload |= self.seen.insert((request.id, request.attempt));
-                }
-                RequestState::NotSent(NotSent::SecretRequired) => {
-                    let Some(label) = protected_generation(&request.intent) else {
-                        continue;
-                    };
-                    if self.seen.insert((request.id, request.attempt)) && ask.is_none() {
-                        ask = Some(Retrying {
-                            id: request.id,
-                            label: label.to_owned(),
-                        });
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(ask) = ask {
-            // Ruling R-T15b: what was typed for a new key is never sent
-            // as the passphrase of the request asked for again.
-            self.clear(&[PASSPHRASE_FIELD, CONFIRMATION_FIELD], window, cx);
-            self.submitted = Some(ask.id);
-            self.generate_message = None;
-            self.retrying = Some(ask);
-        }
-        if reload {
-            self.load(cx);
-        }
-        // The page's own request may have moved on.
-        cx.notify();
-    }
-
-    /// Whether the page's latest request is a protected generation that a
-    /// retry can mend, and whose passphrase is not already asked for.
-    fn retry_offered(&self, cx: &Context<Self>) -> bool {
-        let Some(id) = self.submitted else {
-            return false;
-        };
-        if self.retrying.is_some() {
-            return false;
-        }
-        let operations = self.services.operations().read(cx);
-        let Some(request) = operations.request(id) else {
-            return false;
-        };
-        if protected_generation(&request.intent).is_none() {
-            return false;
-        }
-        match &request.state {
-            RequestState::Finished(outcome, code, _, recovery, _) => {
-                !matches!(outcome, Outcome::Success | Outcome::Noop)
-                    && (*code == ResultCode::Busy
-                        || recovery
-                            .iter()
-                            .any(|action| action.action == RecoveryActionKind::RequestRetry))
-            }
-            RequestState::NotSent(NotSent::SecretRequired) => true,
-            _ => false,
-        }
-    }
-}
-
-/// A piece of text a test reads by `id`.
-fn text(id: impl Into<gpui_kit::ElementId>, value: impl Into<String>) -> impl IntoElement {
-    let value = value.into();
-    div()
-        .id(id)
-        .test_support()
-        .aria_label(value.clone())
-        .text_sm()
-        .child(value)
-}
-
-fn heading(id: &'static str, label: &'static str) -> impl IntoElement {
-    div()
-        .id(id)
-        .test_support()
-        .aria_label(label)
-        .text_base()
-        .font_weight(gpui_kit::FontWeight::BOLD)
-        .child(label)
-}
-
-impl KeysPage {
-    /// A button in its wrapper `id`, whose focus is kept under `key`.
-    fn button(
-        &mut self,
-        id: impl Into<gpui_kit::ElementId>,
-        key: String,
-        label: &'static str,
-        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) -> Wrapped {
-        let focus = self.focus(key.clone(), cx);
-        let button = Button::new(gpui_kit::ElementId::Name(format!("{key}-button").into()))
-            .label(label)
-            .on_click(
-                cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx)),
-            );
-        wrapped(id, label, &focus, &self.scroll, button)
-    }
-
-    fn field(&self, id: &'static str, label: &'static str, cx: &Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        v_flex()
-            .gap_0p5()
-            .child(div().text_xs().text_color(muted).child(label))
-            .child(
-                wrapped(
-                    id,
-                    label,
-                    &self.focus[id],
-                    &self.scroll,
-                    Input::new(&self.inputs[id]).aria_label(label),
-                )
-                .w(px(480.)),
-            )
-    }
-
-    /// One key: its label, fingerprint, kind and selection in words, with
-    /// its actions. Delete only for a key Manyhands generated.
-    fn key_row(&mut self, ix: usize, key: &KeyDto, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let kind = match key.ownership {
-            KeyOwnership::Generated => KIND_GENERATED,
-            KeyOwnership::Imported => KIND_IMPORTED,
-        };
-        let source = match key.private_source_state {
-            KeyPrivateSourceState::Available => None,
-            KeyPrivateSourceState::Missing => Some(SOURCE_MISSING),
-            KeyPrivateSourceState::Unavailable => Some(SOURCE_UNAVAILABLE),
-        };
-        let mut actions = h_flex().gap_2().flex_wrap();
-        // A row whose ID the page cannot read offers nothing.
-        if let Ok(id) = SharedKeyId::parse(&key.id) {
-            if key.public_key_path.is_some() {
-                actions = actions.child(self.button(
-                    ("key-copy", ix),
-                    format!("key-copy-{ix}"),
-                    COPY,
-                    move |this, window, cx| this.copy(id, window, cx),
-                    cx,
-                ));
-            }
-            if !key.selected {
-                actions = actions.child(self.button(
-                    ("key-select", ix),
-                    format!("key-select-{ix}"),
-                    SELECT,
-                    move |this, window, cx| this.submit_select(id, window, cx),
-                    cx,
-                ));
-            }
-            actions = actions.child(self.button(
-                ("key-unregister", ix),
-                format!("key-unregister-{ix}"),
-                UNREGISTER,
-                move |this, window, cx| this.submit_unregister(id, window, cx),
-                cx,
-            ));
-            if key.ownership == KeyOwnership::Generated {
-                let focus = self.focus(format!("key-delete-{ix}"), cx);
-                let button = Button::new(("key-delete-button", ix))
-                    .danger()
-                    .label(DELETE)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.submit_delete(id, ix, window, cx)
-                    }));
-                actions = actions.child(wrapped(
-                    ("key-delete", ix),
-                    DELETE,
-                    &focus,
-                    &self.scroll,
-                    button,
-                ));
-            }
-        }
-        v_flex()
-            .gap_0p5()
-            .child(
-                div()
-                    .font_weight(gpui_kit::FontWeight::BOLD)
-                    .child(text(("key-label", ix), key.label.clone())),
-            )
-            .child(text(
-                ("key-fingerprint", ix),
-                key.fingerprint
-                    .clone()
-                    .unwrap_or_else(|| NO_FINGERPRINT.to_owned()),
-            ))
-            .child(div().text_color(muted).child(text(("key-kind", ix), kind)))
-            .children(key.selected.then(|| text(("key-selected", ix), SELECTED)))
-            .children(source.map(|source| text(("key-source", ix), source)))
-            .child(actions)
-    }
-
-    /// The keys, the selection and Clear selection.
-    fn key_rows(&mut self, cx: &mut Context<Self>) -> gpui_kit::Div {
-        let muted = cx.theme().muted_foreground;
-        let body = v_flex()
-            .gap_2()
-            .child(heading("keys-heading", KEYS_HEADING));
-        let keys = match &self.keys {
-            Read::Loading => return body.child(text("keys-state", READING_KEYS)),
-            Read::Busy => return body.child(text("keys-state", LABEL_BUSY)),
-            Read::Failed(code) => {
-                return body
-                    .child(text("keys-state", code.message()))
-                    .child(div().text_xs().text_color(muted).child(code.as_str()));
-            }
-            Read::Ready(keys) => keys.clone(),
-        };
-        let selection = match keys.iter().find(|key| key.selected) {
-            Some(key) => selection_line(&key.label),
-            None => SELECTION_NONE.to_owned(),
-        };
-        let mut body = body.child(text("keys-selection", selection));
-        if keys.is_empty() {
-            body = body.child(text("keys-state", NO_KEYS));
-        }
-        for (ix, key) in keys.iter().enumerate() {
-            body = body.child(self.key_row(ix, key, cx));
-        }
-        let clear = self.button(
-            CLEAR_ID,
-            CLEAR_ID.to_owned(),
-            CLEAR,
-            |this, window, cx| this.submit_clear(window, cx),
-            cx,
-        );
-        body.child(clear).children(self.copied_line(cx))
-    }
-
-    fn copied_line(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let muted = cx.theme().muted_foreground;
-        let line = match self.copied.as_ref()? {
-            Copied::Done => v_flex().child(text("keys-copied", COPIED)),
-            Copied::Busy => v_flex().child(text("keys-copied", LABEL_BUSY)),
-            Copied::Failed(code) => v_flex().child(text("keys-copied", code.message())).child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(text("keys-copy-code", code.as_str())),
-            ),
-        };
-        Some(line)
-    }
-
-    /// The answer to the page's latest request, once it has one, with
-    /// Retry for a protected generation a retry can mend.
-    fn result(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let id = self.submitted?;
-        let muted = cx.theme().muted_foreground;
-        let (line, code) = {
-            let operations = self.services.operations().read(cx);
-            let state = &operations.request(id)?.state;
-            match state {
-                RequestState::Finished(outcome, code, _, _, message) => {
-                    let line = if *outcome == Outcome::Success {
-                        outcome_label(*outcome).to_owned()
-                    } else {
-                        format!("{}: {message}", outcome_label(*outcome))
-                    };
-                    (line, Some(code.as_str()))
-                }
-                RequestState::NotSent(_) => (state_label(state), None),
-                _ => return None,
-            }
-        };
-        let retry = self.retry_offered(cx).then(|| {
-            self.button(
-                RETRY_OFFER_ID,
-                RETRY_OFFER_ID.to_owned(),
-                RETRY_OFFER,
-                move |this, window, cx| this.ask_again(id, window, cx),
-                cx,
-            )
-        });
-        Some(
-            v_flex()
-                .gap_0p5()
-                .child(text("keys-result", line))
-                .children(code.map(|code| {
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(text("keys-result-code", code))
-                }))
-                .children(retry),
-        )
-    }
-
-    fn generate_form(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let muted = cx.theme().muted_foreground;
-        let retrying = self
-            .retrying
-            .as_ref()
-            .map(|retrying| retrying.label.clone());
-        let submit = {
-            let label = if retrying.is_some() { RETRY } else { GENERATE };
-            let button =
-                Button::new((GENERATE_SUBMIT, 0usize))
-                    .primary()
-                    .label(label)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.submit_generate(window, cx)
-                    }));
-            wrapped(
-                GENERATE_SUBMIT,
-                label,
-                &self.focus[GENERATE_SUBMIT],
-                &self.scroll,
-                button,
-            )
-        };
-        let cancel = retrying.is_some().then(|| {
-            self.button(
-                RETRY_CANCEL_ID,
-                RETRY_CANCEL_ID.to_owned(),
-                RETRY_CANCEL,
-                |this, window, cx| this.cancel_retry(window, cx),
-                cx,
-            )
-        });
-        let mut form = v_flex()
-            .gap_2()
-            .child(heading("key-generate-heading", GENERATE_HEADING));
-        form = match &retrying {
-            Some(label) => form.child(text("key-generate-retrying", retrying_line(label))),
-            None => form.child(self.field(LABEL_FIELD, LABEL, cx)),
-        };
-        form.child(self.field(PASSPHRASE_FIELD, PASSPHRASE, cx))
-            .child(self.field(CONFIRMATION_FIELD, CONFIRMATION, cx))
-            .child(div().text_xs().text_color(muted).child(GENERATE_NOTE))
-            .children(
-                self.generate_message
-                    .map(|why| text("key-generate-message", why)),
-            )
-            .child(h_flex().gap_2().child(submit).children(cancel))
-    }
-
-    fn import_form(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let muted = cx.theme().muted_foreground;
-        let button = Button::new((IMPORT_SUBMIT, 0usize)).label(IMPORT).on_click(
-            cx.listener(|this, _: &ClickEvent, window, cx| this.submit_import(window, cx)),
-        );
-        v_flex()
-            .gap_2()
-            .child(heading("key-import-heading", IMPORT_HEADING))
-            .child(self.field(IMPORT_LABEL_FIELD, LABEL, cx))
-            .child(self.field(PRIVATE_FIELD, PRIVATE_PATH, cx))
-            .child(self.field(PUBLIC_FIELD, PUBLIC_PATH, cx))
-            .child(div().text_xs().text_color(muted).child(IMPORT_NOTE))
-            .children(
-                self.import_message
-                    .map(|why| text("key-import-message", why)),
-            )
-            .child(wrapped(
-                IMPORT_SUBMIT,
-                IMPORT,
-                &self.focus[IMPORT_SUBMIT],
-                &self.scroll,
-                button,
-            ))
-    }
-}
-
-impl Render for KeysPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let keys = self.key_rows(cx);
-        let generate = self.generate_form(cx);
-        let import = self.import_form(cx);
-        let result = self.result(cx);
-        v_flex()
-            .id("settings-keys")
-            .test_support()
-            .gap_4()
-            .children(
-                (!self.store_available)
-                    .then(|| text("keys-store-unavailable", KEY_STORE_UNAVAILABLE)),
-            )
-            .child(keys)
-            .child(generate)
-            .child(import)
-            .children(result)
     }
 }
 
