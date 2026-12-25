@@ -10,7 +10,7 @@ use clap::ArgMatches;
 use manyhands::{
     canonical::ItemId,
     repository::{
-        AuthoringKind, ItemDtoKind, ItemRepublishInput, ItemSyncInput, Mutation, MutationDataDto,
+        AuthoringKind, ConflictResolutionMutationDto, ItemDtoKind, ItemRepublishInput, ItemSyncInput, Mutation, MutationDataDto,
         OperationAbandonInput, OperationId, OperationResumeInput, RepoSyncInput, RepositoryService,
         RequestId,
     },
@@ -241,6 +241,12 @@ fn seen(
     let (Some(operation), Some(root)) = (named, envelope.scope.repository.as_deref()) else {
         return Seen::default();
     };
+    if stopped_after_write(envelope) {
+        return Seen {
+            stopped_after_write: Some(operation.to_string()),
+            ..Seen::default()
+        };
+    }
     if !wants_conflict(envelope) {
         return Seen::default();
     }
@@ -257,6 +263,25 @@ fn seen(
                     conflict.item_id,
                 )
             },
+        )
+}
+
+/// Whether a `conflict resolve` failed on the file system after it wrote a
+/// path: `internal_error`, a durable write recorded and no conflict data.
+/// `conflict show` of the operation then reads `retry_resolution`; no
+/// recovery action names it, so human output points there (decision 8).
+fn stopped_after_write(envelope: &Envelope<MutationDataDto>) -> bool {
+    envelope.command == human_collaboration::RESOLVE
+        && envelope.code == ResultCode::InternalError
+        && envelope.effects.is_durable()
+        && !matches!(
+            &envelope.data,
+            Some(MutationDataDto::ConflictResolution(
+                ConflictResolutionMutationDto {
+                    conflict: Some(_),
+                    ..
+                }
+            ))
         )
 }
 
@@ -297,6 +322,7 @@ fn observed(
             .is_some_and(|request| supersedable(historical, attempt, request)),
         written: envelope.code == ResultCode::ExternalChange && historical,
         item: item.filter(|_| envelope.code == ResultCode::RemoteBranchDeleted),
+        ..Seen::default()
     }
 }
 
