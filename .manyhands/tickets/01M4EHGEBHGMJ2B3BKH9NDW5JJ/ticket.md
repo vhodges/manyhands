@@ -3,8 +3,6 @@ wave: '03'
 slug: vh-9gry9
 queue: implementation
 priority: 20
-worker: Hopper <noreply@manyhands.invalid>
-worker_since: 2026-12-25T21:05:00Z
 id: 01M4EHGEBHGMJ2B3BKH9NDW5JJ
 title: The indexer reads repository configuration without a guard
 type: defect
