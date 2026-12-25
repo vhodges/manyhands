@@ -1167,6 +1167,12 @@ fn without_fixture_paths(text: &str, roots: &[&Path]) -> String {
                 canonical.to_string_lossy().into_owned(),
             ]
         })
+        // Serialized JSON escapes a backslash (a Windows path, or any
+        // `\qx`), so the escaped spelling is a root too.
+        .flat_map(|root| {
+            let escaped = serde_json::to_string(&root).unwrap();
+            [root, escaped[1..escaped.len() - 1].to_owned()]
+        })
         .collect();
     // Longest first, so a root inside another is removed whole.
     roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
@@ -1230,6 +1236,15 @@ fn fixture_paths_that_spell_the_initials_sentinel_are_not_leaks() {
     assert!(!kept.contains(INITIALS_SENTINEL), "{kept}");
     // A sentinel outside the fixture's paths is still found.
     let leaked = without_fixture_paths(&format!("{text} qx"), &[root, Path::new("/tmp/other-qx")]);
+    assert!(leaked.contains(INITIALS_SENTINEL));
+
+    // Serialized output escapes backslashes in the same roots.
+    let root = Path::new(r"C:\tmp\qx-run\repo");
+    let json = json!({"scope": {"repository": root.display().to_string()}}).to_string();
+    assert!(json.contains(r"C:\\tmp\\qx-run"), "{json}");
+    let kept = without_fixture_paths(&json, &[root]);
+    assert!(!kept.contains(INITIALS_SENTINEL), "{kept}");
+    let leaked = without_fixture_paths(&format!("{json} qx"), &[root]);
     assert!(leaked.contains(INITIALS_SENTINEL));
 }
 
