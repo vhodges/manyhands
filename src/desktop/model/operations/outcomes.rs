@@ -110,7 +110,8 @@ pub(crate) fn sync_text(outcome: &SyncOutcome, holder: Option<&str>) -> Option<S
         SyncOutcome::BranchDeleted => BRANCH_DELETED,
         SyncOutcome::HistoryUnresolved => HISTORY_UNRESOLVED_GUIDANCE,
         SyncOutcome::NothingToShare => NOTHING_TO_SHARE,
-        SyncOutcome::Failed { .. } => return None,
+        // The entry says it in Activity's words, which name the commits.
+        SyncOutcome::PrimaryAhead { .. } | SyncOutcome::Failed { .. } => return None,
     };
     Some(words.to_owned())
 }

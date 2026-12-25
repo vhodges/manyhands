@@ -1,7 +1,7 @@
 //! Whole one-shot polling acceptance over real authenticated loopback SSH.
 //! Public library only: no source inclusion, fabricated transport or cfg(test) hooks.
 #![allow(clippy::result_large_err)]
-pub use manyhands::{canonical, repository, runtime};
+pub use manyhands::{canonical, factory, repository, runtime};
 #[path = "support/ssh_harness.rs"]
 mod ssh_harness;
 #[path = "support/ssh_privacy.rs"]
@@ -174,6 +174,15 @@ const CASES: &[ssh_harness::Case] = &[
     ("poll_cancel_before_local_mutation", cancel_before_local),
     ("poll_cancel_before_discovery", cancel_before_discovery),
     ("poll_public_cancel_held_advertisement", public_cancel),
+    (
+        "poll_cancel_during_handshake_stall",
+        cancel_during_handshake_stall,
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "poll_cancel_during_connect_stall",
+        cancel_during_connect_stall,
+    ),
     ("poll_partial_batch_yield_report_and_restart", partial_batch),
     (
         "poll_disconnect_download_next_poll_finishes",
@@ -246,6 +255,14 @@ const CASES: &[ssh_harness::Case] = &[
     (
         "poll_snapshot_detects_name_content_boundary_changes",
         snapshot_boundary_control,
+    ),
+    (
+        "factory_setup_approves_the_host_and_the_first_poll_records",
+        factory_setup_and_first_poll,
+    ),
+    (
+        "factory_publishes_and_closes_over_ssh",
+        factory_publishes_and_closes_over_ssh,
     ),
 ];
 
@@ -749,6 +766,12 @@ fn guidance(d: PollDisposition) -> &'static str {
         PollDisposition::MaterializationIncomplete => {
             "Inspect and repair the retained partial materialization."
         }
+        PollDisposition::Merged => {
+            "Done on the primary while its remote branch remains: run context cleanup to delete the branch and retire the context."
+        }
+        PollDisposition::Unheld => {
+            "Closed on the primary, but its branch holds changes the primary does not: review them with context cleanup --prepare."
+        }
         _ => panic!("exceptional guidance only"),
     }
 }
@@ -1065,6 +1088,17 @@ fn ticket_fast_forward() -> Result<(), FixtureError> {
 fn all_three_fast_forward() -> Result<(), FixtureError> {
     clean_case(&[None, Some(D), Some(T)])
 }
+// Cycle 05 Part D: a document context at a tip the primary holds reads `merged`.
+fn assert_current_but_held_document(r: &RemotePollReport) {
+    for t in r.targets() {
+        let expected = if t.target().is_some_and(|x| x.remote_ref() == reference(D)) {
+            PollDisposition::Merged
+        } else {
+            PollDisposition::Current
+        };
+        assert_eq!(t.disposition(), expected);
+    }
+}
 fn already_current() -> Result<(), FixtureError> {
     let p = Pair::new()?;
     let base = p.base()?;
@@ -1079,23 +1113,14 @@ fn already_current() -> Result<(), FixtureError> {
     let initial = p.poll()?;
     assert_eq!(sentinel_states(&p.b.repo()?)?, sentinels);
     assert_eq!(initial.targets().len(), 3);
-    assert!(
-        initial
-            .targets()
-            .iter()
-            .all(|t| t.disposition() == PollDisposition::Current)
-    );
+    assert_current_but_held_document(&initial);
     let before = snapshot(&p.b)?;
     let odb = objects(&p.b.repo()?)?;
     let refs = all_refs(&p.b.repo()?)?;
     for _ in 0..2 {
         let r = p.poll()?;
         assert_eq!(r.targets().len(), 3);
-        assert!(
-            r.targets()
-                .iter()
-                .all(|t| t.disposition() == PollDisposition::Current)
-        );
+        assert_current_but_held_document(&r);
         assert_eq!(snapshot(&p.b)?, before);
         assert_eq!(objects(&p.b.repo()?)?, odb);
         assert_eq!(all_refs(&p.b.repo()?)?, refs);
@@ -1748,6 +1773,9 @@ fn policy_case(reason: PollIneligibility) -> Result<(), FixtureError> {
             false,
             Some(time::OffsetDateTime::now_utc().unix_timestamp() + 60),
         ),
+        PollIneligibility::PublicationOff => {
+            unreachable!("publication is a registration's setting, not a polling policy")
+        }
     };
     fixed(db.execute("UPDATE remote_polling_state SET enabled=?1,paused=?2,recovery_suspended=?3,next_eligible_at=?4,latest_outcome='completed'",rusqlite::params![enabled,paused,suspended,next]))?;
     let before = fixed(p.b.service.remote_snapshot(&p.b.root))?;
@@ -1826,6 +1854,9 @@ fn whole_review_invalid_auto(reason: PollIneligibility) -> Result<(), FixtureErr
             PollIneligibility::Paused => (true, true, false),
             PollIneligibility::RecoverySuspended => (true, false, true),
             PollIneligibility::NotDue => (true, false, false),
+            PollIneligibility::PublicationOff => {
+                unreachable!("publication is a registration's setting, not a polling policy")
+            }
         };
         fixed(db.execute("UPDATE remote_polling_state SET enabled=?1,paused=?2,recovery_suspended=?3,next_eligible_at=?4,automatic_backoff_seconds=120,latest_outcome='completed',latest_attempt_at=123", rusqlite::params![enabled,paused,suspended,next]))?;
         let before = fixed(p.b.service.remote_snapshot(&p.b.root))?;
@@ -2509,6 +2540,161 @@ fn public_cancel() -> Result<(), FixtureError> {
         p.redacted(&format!("{r:?}"))?;
         Ok(())
     })?;
+    p.no_push_since(n)?;
+    assert_eq!(snapshot(&p.b)?, before);
+    p.finish()
+}
+/// Starts an automatic poll, waits for its row, cancels it through the same
+/// service and returns the measured cancel-to-return time, which must stay
+/// under `bound` (D6 Task 1: `libgit2` gives each blocking SSH call 30 s and a
+/// TCP connect 10 s). The caller has already made the stall.
+fn cancel_stalled_poll(
+    p: &Pair,
+    req: PollPublicationRemoteRequest,
+    bound: std::time::Duration,
+    stalled: impl Fn() -> bool,
+) -> Result<std::time::Duration, FixtureError> {
+    let id = req.operation_id;
+    std::thread::scope(|scope| -> Result<std::time::Duration, FixtureError> {
+        let worker = scope.spawn(|| p.b.service.poll_publication_remote(req, &mut session()));
+        let started = std::time::Instant::now();
+        // Wait for the row and for the connection to be stuck, never for a
+        // fixed time: cancelling a row that does not exist answers
+        // recovery_required, and a cancel of one not yet active has no effect.
+        while !(stalled()
+            && fixed(p.b.service.active_remote_operation(&p.b.root))?
+                .is_some_and(|op| op.operation_id() == id))
+        {
+            assert!(started.elapsed() < std::time::Duration::from_secs(20));
+            assert!(!worker.is_finished());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let cancelled = std::time::Instant::now();
+        fixed(p.b.service.cancel_remote_operation(&p.b.root, id))?;
+        let joined = fixed(worker.join())?;
+        let elapsed = cancelled.elapsed();
+        eprintln!("cancel to return {elapsed:?}");
+        // A timeout error here means the cancel was lost.
+        let (r, pending) = report(fixed(joined)?)?;
+        assert!(!pending);
+        assert_eq!(r.completion(), PollCompletion::Cancelled);
+        assert!(
+            r.targets().is_empty(),
+            "a cancel before any target is reached lists none"
+        );
+        p.redacted(&format!("{r:?}"))?;
+        assert!(elapsed < bound, "cancel took {elapsed:?}, bound {bound:?}");
+        Ok(elapsed)
+    })
+}
+fn cancel_during_handshake_stall() -> Result<(), FixtureError> {
+    let p = Pair::new()?;
+    let before = snapshot(&p.b)?;
+    let n = p.no_push_baseline()?;
+    p.server.stall_at(
+        FixtureBoundary::Handshake,
+        std::time::Duration::from_secs(45),
+    );
+    let sockets = p.server.accepted_sockets();
+    let elapsed = cancel_stalled_poll(
+        &p,
+        p.request(RemotePollInvocation::Automatic),
+        std::time::Duration::from_secs(40),
+        || p.server.accepted_sockets() > sockets,
+    )?;
+    ssh_harness::observation(&[elapsed.as_millis()]);
+    // No reservation remains, no second connection follows, nothing changed.
+    assert!(fixed(p.b.service.active_remote_operation(&p.b.root))?.is_none());
+    assert_eq!(p.server.accepted_sockets(), sockets + 1);
+    p.server.clear_fault();
+    p.no_push_since(n)?;
+    assert_eq!(snapshot(&p.b)?, before);
+    p.finish()
+}
+/// A loopback port whose TCP connect never completes: a listener that never
+/// accepts, with a backlog of zero and its one queue slot taken by a held
+/// connection, so Linux drops every further SYN and the client retransmits
+/// until its own timeout. The sockets stay open as long as this value lives.
+#[cfg(target_os = "linux")]
+struct ConnectBlackhole {
+    port: u16,
+    _listener: std::net::TcpListener,
+    _fillers: Vec<std::net::TcpStream>,
+}
+#[cfg(target_os = "linux")]
+impl ConnectBlackhole {
+    fn new() -> Result<Self, FixtureError> {
+        use std::os::fd::AsRawFd;
+        let listener = fixed(std::net::TcpListener::bind("127.0.0.1:0"))?;
+        let port = fixed(listener.local_addr())?.port();
+        // SAFETY: listen(2) on a socket this function owns, with plain integers.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+        let mut fillers = Vec::new();
+        for _ in 0..2 {
+            // The accept queue holds backlog + 1 completed connections; the
+            // second filler is dropped at the SYN and may stay unconnected.
+            if let Ok(stream) = std::net::TcpStream::connect_timeout(
+                &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                std::time::Duration::from_millis(300),
+            ) {
+                fillers.push(stream);
+            }
+        }
+        // The queue is full: a further connect must not complete.
+        let probe = std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            std::time::Duration::from_millis(500),
+        );
+        // Refused would mean the listener is gone; only a timeout is a stall.
+        assert!(
+            matches!(
+                probe.as_ref().err().map(std::io::Error::kind),
+                Some(std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)
+            ),
+            "the full accept queue must drop SYNs, got {probe:?}"
+        );
+        Ok(Self {
+            port,
+            _listener: listener,
+            _fillers: fillers,
+        })
+    }
+    /// Whether any connection to this port has been sent and not answered (state SYN_SENT in /proc/net/tcp).
+    fn connecting(&self) -> bool {
+        let suffix = format!(":{:04X}", self.port);
+        std::fs::read_to_string("/proc/net/tcp").is_ok_and(|table| {
+            table.lines().skip(1).any(|line| {
+                let mut fields = line.split_whitespace().skip(2);
+                fields
+                    .next()
+                    .is_some_and(|remote| remote.ends_with(&suffix))
+                    && fields.next() == Some("02")
+            })
+        })
+    }
+}
+#[cfg(target_os = "linux")]
+fn cancel_during_connect_stall() -> Result<(), FixtureError> {
+    let p = Pair::new()?;
+    let hole = ConnectBlackhole::new()?;
+    // Aim the publication remote and the approved host at the black hole.
+    fixed(p.b.repo()?.remote_set_url(
+        "origin",
+        &format!("ssh://fixture@127.0.0.1:{}/fixture.git", hole.port),
+    ))?;
+    let before = snapshot(&p.b)?;
+    let n = p.no_push_baseline()?;
+    let sockets = p.server.accepted_sockets();
+    let mut req = p.request(RemotePollInvocation::Automatic);
+    if let Some(approval) = req.approval.as_mut() {
+        approval.authority.port = hole.port;
+    }
+    let elapsed = cancel_stalled_poll(&p, req, std::time::Duration::from_secs(20), || {
+        hole.connecting()
+    })?;
+    ssh_harness::observation(&[elapsed.as_millis()]);
+    assert!(fixed(p.b.service.active_remote_operation(&p.b.root))?.is_none());
+    assert_eq!(p.server.accepted_sockets(), sockets);
     p.no_push_since(n)?;
     assert_eq!(snapshot(&p.b)?, before);
     p.finish()
@@ -3303,4 +3489,606 @@ fn capture_controls() -> Result<(), FixtureError> {
     let n = p.no_push_baseline()?;
     p.no_push_since(n)?;
     p.finish()
+}
+
+/// No process of a dispatcher can be alive: the factory's store is new.
+struct NoProcess;
+impl ProcessProbe for NoProcess {
+    fn exists(&self, _: u32) -> bool {
+        false
+    }
+}
+fn factory_commits(
+    store: &factory::FactoryStore,
+    url: &factory::RepositoryUrl,
+    commits: &[git2::Oid],
+) -> Result<Vec<bool>, FixtureError> {
+    let snapshot = fixed(factory::RecordsSnapshot::load(store, url))?;
+    Ok(commits
+        .iter()
+        .map(|oid| factory::FactoryRecords::seen_from_remote(&snapshot, *oid))
+        .collect())
+}
+/// `factory setup` over SSH approves the host from its fingerprint and
+/// records what the remote published; the dispatcher's first tick polls over
+/// SSH again and records the commit a peer pushed since (design Testing, SSH).
+/// The case calls the library, with the lock in a temporary directory.
+fn factory_setup_and_first_poll() -> Result<(), FixtureError> {
+    let server = SshRemoteFixture::start()?;
+    let plain = fixed(std::fs::read(server.client_key_path()))?;
+    let key = fixed(ssh_key::PrivateKey::read_openssh_file(
+        server.client_key_path(),
+    ))?;
+    let mut salt = vec![0; 16];
+    ssh_key::rand_core::RngCore::fill_bytes(&mut ssh_key::rand_core::OsRng, &mut salt);
+    let encrypted = fixed(
+        fixed(key.encrypt_with(
+            ssh_key::Cipher::Aes256Ctr,
+            ssh_key::Kdf::Bcrypt { salt, rounds: 1 },
+            ssh_key::rand_core::RngCore::next_u32(&mut ssh_key::rand_core::OsRng),
+            PASSWORD,
+        ))?
+        .to_openssh(ssh_key::LineEnding::LF),
+    )?;
+    fixed(std::fs::write(
+        server.client_key_path(),
+        encrypted.as_bytes(),
+    ))?;
+    let dir = fixed(tempfile::Builder::new().prefix("f").tempdir())?;
+    let url = server.url();
+    let mut probes = vec![
+        plain.clone(),
+        encrypted.as_bytes().to_vec(),
+        PASSWORD.as_bytes().to_vec(),
+        url.clone().into_bytes(),
+    ];
+    probes.extend(
+        plain
+            .split(|b| *b == b'\n')
+            .filter(|s| s.len() > 40)
+            .map(<[u8]>::to_vec),
+    );
+    ssh_privacy::save(&probes)?;
+    // The store names each repository by its URL, as `factory.toml` does, so
+    // the URL is looked for in the events and the logs and not in the store.
+    let store_probes: Vec<Vec<u8>> = probes
+        .iter()
+        .filter(|probe| probe.as_slice() != url.as_bytes())
+        .cloned()
+        .collect();
+
+    // The remote, as a peer seeds it: the repository's configuration naming
+    // `origin`.
+    let peer_root = dir.path().join("peer");
+    let peer = clone_owned(&server, &peer_root)?;
+    let peer_service = fixed(RepositoryService::open_at(&dir.path().join("peer-data")))?;
+    fixed(peer_service.enable(EnableRepositoryRequest {
+        root: peer_root.clone(),
+        primary_branch: "main".into(),
+        identity: None,
+        operation_id: OperationId::new(),
+    }))?;
+    let mut config = fixed(std::fs::read_to_string(
+        peer_root.join(".manyhands/config.toml"),
+    ))?;
+    config.push_str("publication_remote = \"origin\"\n");
+    let seed = commit(
+        &peer,
+        fixed(peer.refname_to_id(MAIN))?,
+        &[
+            (".manyhands/config.toml", Some((config.as_bytes(), MODE))),
+            (
+                TP,
+                Some((source(T, "Fixture ticket", "seed\n").as_bytes(), MODE)),
+            ),
+        ],
+    )?;
+    install(&peer, MAIN, seed)?;
+    push_peer(&peer, &server, MAIN)?;
+
+    // The operator's side: `factory.toml` and a clone of the remote.
+    let directory = dir.path().join("factory");
+    fixed(factory::prepare_directory(&directory))?;
+    fixed(std::fs::write(
+        directory.join(factory::CONFIG_FILE),
+        format!(
+            "operator = \"Olive Operator <olive@example.com>\"\n\n[[repository]]\nname = \"hub\"\nurl = \"{url}\"\n"
+        ),
+    ))?;
+    let clone_root = directory.join("clones/hub");
+    clone_owned(&server, &clone_root)?;
+
+    let lock = dir.path().join("factory.lock");
+    let options = factory::SetupOptions {
+        directory: &directory,
+        key: Some(server.client_key_path()),
+        lock: &lock,
+        probe: &NoProcess,
+        clock: Arc::new(SystemClock),
+    };
+    let report = {
+        let mut credentials = session();
+        let cancel = CancellationToken::new();
+        let mut steps = factory::ServiceSteps::new(
+            &mut credentials,
+            &cancel,
+            |_: factory::ConsentRequest<'_>| factory::Consent::Yes,
+        );
+        factory::setup(&options, &mut steps)
+    };
+    if !cfg!(unix) {
+        // A platform with no factory lock stops setup there as
+        // `platform_unsupported` (decision 15, E-19); the rest needs the lock.
+        assert!(
+            matches!(
+                &report.stop,
+                Some(factory::SetupStop::Failed {
+                    code: manyhands::results::ResultCode::PlatformUnsupported,
+                    ..
+                })
+            ),
+            "{report:?}"
+        );
+        assert_eq!(
+            report.code(),
+            manyhands::results::ResultCode::PlatformUnsupported
+        );
+        ssh_privacy::clean(format!("{report:?}").as_bytes(), &store_probes)?;
+        return Ok(());
+    }
+    assert!(report.stop.is_none());
+    assert_eq!(report.code(), manyhands::results::ResultCode::Ok);
+    assert_eq!(report.repositories.len(), 1);
+    assert_eq!(
+        report.repositories[0].state,
+        factory::RepositoryState::Ready
+    );
+    assert!(report.key.is_some());
+    ssh_privacy::clean(format!("{report:?}").as_bytes(), &store_probes)?;
+
+    // The host is pinned in the factory's own data directory.
+    let data = directory.join("data");
+    let service =
+        fixed(RepositoryService::open_at(&data))?.with_factory_directory(Some(directory.clone()));
+    let observed = {
+        let mut credentials = session();
+        service.observe_host(&clone_root, None, &mut credentials)
+    };
+    assert_eq!(observed.code, manyhands::results::ResultCode::Ok);
+    let observed = observed.data.ok_or(FixtureError)?;
+    let identity = server.host_identity();
+    assert_eq!(observed.presented_algorithm, identity.algorithm);
+    assert_eq!(observed.presented_fingerprint, identity.sha256);
+    assert_eq!(
+        observed.pinned_fingerprint.as_deref(),
+        Some(identity.sha256.as_str())
+    );
+
+    // The store holds what the remote had published, as seen.
+    let store = fixed(factory::FactoryStore::open_or_create(&directory))?;
+    let repository_url = factory::RepositoryUrl::parse(&url).ok_or(FixtureError)?;
+    assert_eq!(factory_commits(&store, &repository_url, &[seed])?, [true]);
+
+    // A peer publishes one more commit, and the dispatcher's first tick polls
+    // it over SSH and records it.
+    let pushed = commit(
+        &peer,
+        seed,
+        &[(
+            DP,
+            Some((source(D, "Fixture document", "seed\n").as_bytes(), MODE)),
+        )],
+    )?;
+    install(&peer, MAIN, pushed)?;
+    push_peer(&peer, &server, MAIN)?;
+    assert_eq!(
+        factory_commits(&store, &repository_url, &[pushed])?,
+        [false]
+    );
+    let config = fixed(factory::read_factory_config(&directory).map_err(|_| ()))?;
+    let mut credentials = session();
+    let mut polls = factory::ServicePolls::new(&service, &mut credentials);
+    let mut sleep = |_: std::time::Duration| {};
+    let mut dispatcher = fixed(factory::Dispatcher::new(
+        &service,
+        &store,
+        factory::DispatcherOptions {
+            directory: &directory,
+            config: &config,
+            clock: Arc::new(SystemClock),
+            started_nanos: 0,
+            dry_run: false,
+            prompts: None,
+        },
+        None,
+        &mut polls,
+        &mut sleep,
+    ))?;
+    let tick = dispatcher.tick();
+    assert_eq!(tick.stop, None);
+    assert!(tick.events.iter().any(|event| matches!(
+        &event.kind,
+        factory::EventKind::Polled { repository, code }
+            if repository == "hub" && *code == manyhands::results::ResultCode::Ok
+    )));
+    assert_eq!(
+        factory_commits(&store, &repository_url, &[seed, pushed])?,
+        [true, true]
+    );
+
+    // Nothing private reached the store, the events or the logs.
+    for event in &tick.events {
+        ssh_privacy::clean(event.to_line().as_bytes(), &probes)?;
+        ssh_privacy::clean(event.to_json().as_bytes(), &probes)?;
+    }
+    ssh_privacy::scan(&directory, &store_probes)?;
+    ssh_privacy::scan(&directory.join("logs"), &probes)?;
+    Ok(())
+}
+
+/// The closer's definition: it takes what a person approved in queue `build`
+/// and may set `merge_ready`.
+const CLOSER: &str = "---\nharness: claude\nmay_set: [merge_ready]\ntake:\n  - queue: [build]\n    status: [merge_approved]\n---\nWork on {ticket}.\n";
+
+/// The workflow: `close` at `merge_ready`, in a queue that has an owner.
+fn closing_workflow(url: &str) -> String {
+    format!(
+        "statuses = [\"open\", \"review_ready\", \"review_passed\", \"merge_ready\", \
+         \"merge_approved\"]\napproval = \"merge_approved\"\nserves = [\"{url}\"]\n\n\
+         [[queue]]\nname = \"build\"\nowner = \"Quinn Queue <quinn@example.com>\"\n\n\
+         [actions]\nmerge_ready = \"close\"\n"
+    )
+}
+
+/// The ticket as a person publishes it on its own branch: approved, in queue
+/// `build`, naming no worker.
+fn approved_ticket() -> String {
+    format!(
+        "---\nmanyhands_managed: true\nmanyhands_kind: ticket\nid: {T}\ntitle: Build it\n\
+         type: task\nstatus: merge_approved\nqueue: build\n---\nBody.\n"
+    )
+}
+
+/// A dispatcher that never polls itself: with a host, the publisher polls.
+struct NeverPolls;
+impl factory::Polls for NeverPolls {
+    fn poll(&mut self, _: &Path, _: &RequestId) -> manyhands::results::ResultCode {
+        manyhands::results::ResultCode::InternalError
+    }
+}
+
+/// What the closer's worker does: sets its ticket to `merge_ready` with the
+/// library in the worker's clone, and exits.
+struct SetsMergeReady;
+impl factory::Harness for SetsMergeReady {
+    fn run(&mut self, invocation: &factory::HarnessInvocation) -> factory::HarnessEnd {
+        let Ok(service) = RepositoryService::open_at(&invocation.data) else {
+            return factory::HarnessEnd::Failed;
+        };
+        let service = service.with_agent_socket_for_testing(None);
+        let saved = (|| {
+            let id: canonical::ItemId = T.parse().ok()?;
+            let repository = service.resolve_repository(&invocation.root).ok()?;
+            let observation = service.show_item(&repository, &id).ok()?.observation?;
+            Some(
+                service
+                    .execute(
+                        MutationCall {
+                            request_id: RequestId::new(),
+                            confirmation: None,
+                            mutation: Mutation::TicketSave(TicketSaveInput {
+                                root: invocation.root.clone(),
+                                id,
+                                draft: TicketDraft {
+                                    title: "Build it".into(),
+                                    ticket_type: "task".into(),
+                                    status: "merge_ready".into(),
+                                    project: None,
+                                    team: None,
+                                    body: "Body.\n".into(),
+                                },
+                                deps: RelationshipWrite::Unchanged,
+                                parent: RelationshipWrite::Unchanged,
+                                observation,
+                                metadata: Default::default(),
+                                fields: TicketFieldsWrite::default(),
+                            }),
+                        },
+                        &mut session(),
+                        &mut NoProgress,
+                        &CancellationToken::new(),
+                    )
+                    .code,
+            )
+        })();
+        if saved == Some(manyhands::results::ResultCode::Ok) {
+            factory::HarnessEnd::Exited(0)
+        } else {
+            factory::HarnessEnd::Failed
+        }
+    }
+}
+
+/// A run that ended before it was started.
+struct Over(factory::RunEnd);
+impl factory::WorkerRun for Over {
+    fn finished(&mut self) -> Option<factory::RunEnd> {
+        Some(self.0)
+    }
+    fn end(&mut self, _: std::time::Duration) {}
+}
+
+/// A host that runs the worker's side within `start`, over the public
+/// surface: prepare the clone, run the harness, pack the results out.
+struct InProcessHost<H>(H);
+impl<H: factory::Harness> factory::WorkerHost for InProcessHost<H> {
+    fn start(
+        &mut self,
+        run: &factory::RunRequest,
+    ) -> Result<Box<dyn factory::WorkerRun>, factory::HostFailure> {
+        let end = match factory::prepare_worker(run) {
+            Err(failure) => factory::RunEnd::Failed(failure),
+            Ok(()) => match self.0.run(&run.invocation()) {
+                factory::HarnessEnd::Failed => {
+                    factory::RunEnd::Failed(factory::HostFailure::HarnessFailed)
+                }
+                factory::HarnessEnd::Exited(status) => match factory::pack_worker(run) {
+                    Ok(()) => factory::RunEnd::Exited(status),
+                    Err(failure) => factory::RunEnd::Failed(failure),
+                },
+            },
+        };
+        Ok(Box::new(Over(end)))
+    }
+
+    fn pack_out(&mut self, run: &factory::RunRequest) -> Result<(), factory::HostFailure> {
+        factory::pack_worker(run)
+    }
+}
+
+/// The dispatcher with a host publishes the closer's work over SSH and closes
+/// the ticket there (A-15): the factory's synchronization of the ticket's
+/// branch, the close's own synchronization, its publication of the primary
+/// and its guarded removal of the published branch are transport behavior
+/// the in-process seam replaces, and this is the one end-to-end check that
+/// they connect. Edge cases belong to the library's tables.
+fn factory_publishes_and_closes_over_ssh() -> Result<(), FixtureError> {
+    let server = SshRemoteFixture::start()?;
+    let plain = fixed(std::fs::read(server.client_key_path()))?;
+    let key = fixed(ssh_key::PrivateKey::read_openssh_file(
+        server.client_key_path(),
+    ))?;
+    let mut salt = vec![0; 16];
+    ssh_key::rand_core::RngCore::fill_bytes(&mut ssh_key::rand_core::OsRng, &mut salt);
+    let encrypted = fixed(
+        fixed(key.encrypt_with(
+            ssh_key::Cipher::Aes256Ctr,
+            ssh_key::Kdf::Bcrypt { salt, rounds: 1 },
+            ssh_key::rand_core::RngCore::next_u32(&mut ssh_key::rand_core::OsRng),
+            PASSWORD,
+        ))?
+        .to_openssh(ssh_key::LineEnding::LF),
+    )?;
+    fixed(std::fs::write(
+        server.client_key_path(),
+        encrypted.as_bytes(),
+    ))?;
+    let dir = fixed(tempfile::Builder::new().prefix("f").tempdir())?;
+    let url = server.url();
+    let mut probes = vec![
+        plain.clone(),
+        encrypted.as_bytes().to_vec(),
+        PASSWORD.as_bytes().to_vec(),
+        url.clone().into_bytes(),
+    ];
+    probes.extend(
+        plain
+            .split(|b| *b == b'\n')
+            .filter(|s| s.len() > 40)
+            .map(<[u8]>::to_vec),
+    );
+    ssh_privacy::save(&probes)?;
+    // The store and the clones name the repository by its URL.
+    let store_probes: Vec<Vec<u8>> = probes
+        .iter()
+        .filter(|probe| probe.as_slice() != url.as_bytes())
+        .cloned()
+        .collect();
+
+    // The remote, as a peer seeds it: the configuration naming `origin`, the
+    // workflow with `close` at `merge_ready`, and the closer.
+    let peer_root = dir.path().join("peer");
+    let peer = clone_owned(&server, &peer_root)?;
+    let peer_service = fixed(RepositoryService::open_at(&dir.path().join("peer-data")))?;
+    fixed(peer_service.enable(EnableRepositoryRequest {
+        root: peer_root.clone(),
+        primary_branch: "main".into(),
+        identity: None,
+        operation_id: OperationId::new(),
+    }))?;
+    let mut config = fixed(std::fs::read_to_string(
+        peer_root.join(".manyhands/config.toml"),
+    ))?;
+    config.push_str("publication_remote = \"origin\"\n");
+    let workflow = closing_workflow(&url);
+    let agent_path = format!("{}/closer.md", factory::AGENTS_DIRECTORY);
+    let seed = commit(
+        &peer,
+        fixed(peer.refname_to_id(MAIN))?,
+        &[
+            (".manyhands/config.toml", Some((config.as_bytes(), MODE))),
+            (factory::WORKFLOW_PATH, Some((workflow.as_bytes(), MODE))),
+            (&agent_path, Some((CLOSER.as_bytes(), MODE))),
+        ],
+    )?;
+    install(&peer, MAIN, seed)?;
+    push_peer(&peer, &server, MAIN)?;
+
+    // The operator's side: `factory.toml` with the closer's worker, a clone of
+    // the remote and `factory setup`, which approves the host.
+    let directory = dir.path().join("factory");
+    fixed(factory::prepare_directory(&directory))?;
+    fixed(std::fs::write(
+        directory.join(factory::CONFIG_FILE),
+        format!(
+            "operator = \"Olive Operator <olive@example.com>\"\n\n[[repository]]\nname = \"hub\"\nurl = \"{url}\"\n\n[agents.closer]\nworkers = [\"Cy\"]\n"
+        ),
+    ))?;
+    let clone_root = directory.join("clones/hub");
+    clone_owned(&server, &clone_root)?;
+    let lock = dir.path().join("factory.lock");
+    let options = factory::SetupOptions {
+        directory: &directory,
+        key: Some(server.client_key_path()),
+        lock: &lock,
+        probe: &NoProcess,
+        clock: Arc::new(SystemClock),
+    };
+    let report = {
+        let mut credentials = session();
+        let cancel = CancellationToken::new();
+        let mut steps = factory::ServiceSteps::new(
+            &mut credentials,
+            &cancel,
+            |_: factory::ConsentRequest<'_>| factory::Consent::Yes,
+        );
+        factory::setup(&options, &mut steps)
+    };
+    if !cfg!(unix) {
+        // A platform with no factory lock stops setup there as
+        // `platform_unsupported` (decision 15, E-19); the rest needs the lock.
+        assert!(
+            matches!(
+                &report.stop,
+                Some(factory::SetupStop::Failed {
+                    code: manyhands::results::ResultCode::PlatformUnsupported,
+                    ..
+                })
+            ),
+            "{report:?}"
+        );
+        assert_eq!(
+            report.code(),
+            manyhands::results::ResultCode::PlatformUnsupported
+        );
+        ssh_privacy::clean(format!("{report:?}").as_bytes(), &store_probes)?;
+        return Ok(());
+    }
+    assert!(report.stop.is_none());
+    assert_eq!(report.code(), manyhands::results::ResultCode::Ok);
+    ssh_privacy::clean(format!("{report:?}").as_bytes(), &store_probes)?;
+
+    // The owner approves the definitions.
+    let store = fixed(factory::FactoryStore::open_or_create(&directory))?;
+    let repository_url = factory::RepositoryUrl::parse(&url).ok_or(FixtureError)?;
+    let now = time::OffsetDateTime::now_utc();
+    let approved = [
+        (factory::WORKFLOW_PATH, workflow.as_bytes()),
+        (agent_path.as_str(), CLOSER.as_bytes()),
+    ];
+    let entries: Vec<factory::ApprovalEntry<'_>> = approved
+        .iter()
+        .map(|(path, bytes)| {
+            factory::ApprovalEntry::file(
+                &repository_url,
+                path,
+                bytes,
+                factory::DefinitionDigest::of(bytes),
+                factory::PriorState::Absent,
+                factory::ApprovedBy::Approve,
+                now,
+            )
+        })
+        .collect();
+    fixed(store.approve_all(&entries))?;
+
+    // A person publishes the ticket on its own branch, approved.
+    let branch = format!("refs/heads/manyhands/ticket/{T}");
+    let ticket = commit(
+        &peer,
+        seed,
+        &[(TP, Some((approved_ticket().as_bytes(), MODE)))],
+    )?;
+    fixed(peer.reference(&branch, ticket, true, "owned fixture update"))?;
+    push_peer(&peer, &server, &branch)?;
+
+    // The dispatcher with a host: no lock, the publisher serves the polls.
+    let service = fixed(RepositoryService::open_at(&directory.join("data")))?
+        .with_agent_socket_for_testing(None)
+        .with_factory_directory(Some(directory.clone()));
+    let config = fixed(factory::read_factory_config(&directory).map_err(|_| ()))?;
+    let mut credentials = session();
+    let mut publisher = factory::ServicePolls::new(&service, &mut credentials);
+    let mut never = NeverPolls;
+    let mut host = InProcessHost(SetsMergeReady);
+    let mut sleep = |_: std::time::Duration| {};
+    let mut dispatcher = fixed(factory::Dispatcher::new(
+        &service,
+        &store,
+        factory::DispatcherOptions {
+            directory: &directory,
+            config: &config,
+            clock: Arc::new(SystemClock),
+            started_nanos: 0,
+            dry_run: false,
+            prompts: None,
+        },
+        None,
+        &mut never,
+        &mut sleep,
+    ))?
+    .with_host(&mut host, &mut publisher);
+    let bare = fixed(git2::Repository::open_bare(server.repository_path()))?;
+    let closed = |bare: &git2::Repository| {
+        primary_ticket(bare).is_some_and(|text| text.contains("closed_at:"))
+    };
+    let mut events = Vec::new();
+    for _ in 0..12 {
+        let tick = dispatcher.tick();
+        assert_eq!(tick.stop, None);
+        events.extend(tick.events);
+        if closed(&bare) {
+            break;
+        }
+    }
+
+    // The SSH remote's primary holds the closure, made by the dispatcher,
+    // with no worker on the ticket, and the ticket's branch is gone.
+    let text = primary_ticket(&bare).ok_or(FixtureError)?;
+    assert!(text.contains("closed_at:"));
+    assert!(
+        text.lines().any(|line| line.starts_with("closed_by:")
+            && line.contains(factory::DISPATCHER_NAME)
+            && line.contains(factory::FACTORY_EMAIL)),
+        "{text}"
+    );
+    assert!(!text.lines().any(|line| line.starts_with("worker")));
+    assert!(bare.refname_to_id(&branch).is_err());
+    let words: Vec<String> = events
+        .iter()
+        .filter_map(|event| {
+            let json: serde_json::Value = serde_json::from_str(&event.to_json()).ok()?;
+            json["event"].as_str().map(str::to_owned)
+        })
+        .collect();
+    for word in ["run_started", "published", "closed"] {
+        assert!(words.iter().any(|seen| seen == word), "{word}: {words:?}");
+    }
+
+    // Nothing private reached the store, the events or the logs.
+    for event in &events {
+        ssh_privacy::clean(event.to_line().as_bytes(), &probes)?;
+        ssh_privacy::clean(event.to_json().as_bytes(), &probes)?;
+    }
+    ssh_privacy::scan(&directory, &store_probes)?;
+    ssh_privacy::scan(&directory.join("logs"), &probes)?;
+    Ok(())
+}
+
+/// The ticket's file on the primary of the bare remote.
+fn primary_ticket(bare: &git2::Repository) -> Option<String> {
+    let tip = bare.refname_to_id(MAIN).ok()?;
+    let tree = bare.find_commit(tip).ok()?.tree().ok()?;
+    let entry = tree.get_path(Path::new(TP)).ok()?;
+    Some(String::from_utf8_lossy(bare.find_blob(entry.id()).ok()?.content()).into_owned())
 }

@@ -3,7 +3,7 @@
 //! blocked or held, with its way out (L1).
 
 use gpui_kit::{
-    AnyElement, App, Context, IntoElement, ParentElement, Styled, Window,
+    AnyElement, App, Context, ElementId, IntoElement, ParentElement, Styled, Window,
     component::{ActiveTheme, v_flex},
 };
 use manyhands::{
@@ -15,11 +15,18 @@ use manyhands::{
 };
 
 use super::{
-    CONTINUE, LifecycleDialog, NOT_SENT, OPEN_FOLDER, Phase, RESUME, STILL_RUNNING, button,
-    share_main, sharing_main, text,
+    CHECK_NOW, CHECKING_ORIGIN, CONTINUE, LifecycleDialog, NOT_SENT, OPEN_FOLDER, Phase, RESUME,
+    STILL_RUNNING, button, share_main, sharing_main, text,
 };
 use crate::desktop::{
     model::{
+        activity::{
+            copy::{
+                BRANCH_HOLDS_NO_CLOSURE, NOTHING_TO_WITHDRAW, already_in,
+                primary_holds_the_document,
+            },
+            lifecycle_lines::LifecyclePath,
+        },
         lifecycle_lock::LockKey,
         operations::{
             HISTORY_UNRESOLVED_BLOCKER, HISTORY_UNRESOLVED_GUIDANCE, primary_name, primary_subject,
@@ -49,9 +56,10 @@ pub(crate) fn blocker_words(blocker: LifecycleBlocker, known: Option<&str>) -> S
         AlreadyClosed, CommentPublicationPending, ConflictPending, ContextBehindRemote,
         ContextConflicted, ContextDirty, ContextMissing, ContextNonconforming,
         DocumentInvalidAfterIntegration, HistoryUnknown, HistoryUnresolved, IdentityRequired,
-        IntegrationConflict, LocalOperationPending, NotADocument, NotATicket, PrimaryAheadOfRemote,
-        PrimaryConflicted, PrimaryDirty, PrimaryMissing, PrimaryNotCheckedOut, PrimaryReopened,
-        RemoteContextDeleted, TicketInvalidAfterClosure,
+        IntegrationConflict, LocalOperationPending, NotADocument, NotATicket, NotDoneOnPrimary,
+        PrimaryAheadOfRemote, PrimaryConflicted, PrimaryDirty, PrimaryMissing,
+        PrimaryNotCheckedOut, PrimaryReopened, RemoteContextDeleted, RemoteContextUnmaterialized,
+        TicketInvalidAfterClosure,
     };
     let subject = primary_subject(known);
     let primary = primary_name(known);
@@ -75,6 +83,7 @@ pub(crate) fn blocker_words(blocker: LifecycleBlocker, known: Option<&str>) -> S
         ContextBehindRemote => "This item's working copy is behind its shared copy.",
         IntegrationConflict => return format!("This item's changes conflict with {primary}."),
         RemoteContextDeleted => "This item's shared copy was deleted.",
+        RemoteContextUnmaterialized => "This item's shared copy is not on this computer yet.",
         HistoryUnknown => "Whether this item's shared copy still stands is not known.",
         HistoryUnresolved => HISTORY_UNRESOLVED_BLOCKER,
         AlreadyClosed => "This ticket is already closed.",
@@ -84,6 +93,8 @@ pub(crate) fn blocker_words(blocker: LifecycleBlocker, known: Option<&str>) -> S
         }
         TicketInvalidAfterClosure => "The ticket would not be valid once closed.",
         IdentityRequired => "Your name and email are not set for this repository.",
+        // Only a cleanup of a merged item's context gives it (F7-41).
+        NotDoneOnPrimary => "This item is not on the primary branch in this repository yet.",
     };
     words.to_owned()
 }
@@ -118,8 +129,10 @@ pub(super) fn guidance(
         | LifecycleWayOut::RetryRequest { .. }
         | LifecycleWayOut::ResumeOperation { .. }
         | LifecycleWayOut::SendAgain
+        | LifecycleWayOut::PrepareAgain
         | LifecycleWayOut::CancelThenSendAgain { .. }
         | LifecycleWayOut::ResolveChildConflict { .. }
+        | LifecycleWayOut::SyncItem { .. }
         | LifecycleWayOut::Republish { .. } => None,
     }
 }
@@ -245,6 +258,57 @@ impl LifecycleDialog {
         cx.notify();
     }
 
+    /// The header and line of a prepare that gave no preview, where it has
+    /// its own: a pull-request promote of a document the primary already
+    /// holds (F7-28), and a withdraw of a branch that holds no closure
+    /// (F7-34).
+    pub(super) fn answered_words(&self, cx: &App) -> Option<(String, String)> {
+        let Phase::Answered { code, .. } = &self.phase else {
+            return None;
+        };
+        if *code != ResultCode::AlreadyApplied {
+            return None;
+        }
+        match self.path(None, cx)? {
+            LifecyclePath::PullRequestPromote => Some((
+                already_in(&self.primary()),
+                primary_holds_the_document(&self.primary()),
+            )),
+            LifecyclePath::Withdraw => Some((
+                NOTHING_TO_WITHDRAW.to_owned(),
+                BRANCH_HOLDS_NO_CLOSURE.to_owned(),
+            )),
+            _ => None,
+        }
+    }
+
+    /// The header of a prepare that gave no preview, where it has one of its
+    /// own.
+    pub(super) fn answered_header(&self, cx: &App) -> Option<String> {
+        self.answered_words(cx).map(|(header, _)| header)
+    }
+
+    /// The body of a prepare that gave no preview: the library's message and
+    /// code, in R-27's words for `setup_pending`, and in the promote's or
+    /// the withdraw's for the answers that have their own.
+    pub(super) fn answered_body(&self, code: ResultCode, message: &str, cx: &App) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let (id, line): (ElementId, String) = if let Some((_, line)) = self.answered_words(cx) {
+            (("lifecycle-outcome", 0usize).into(), line)
+        } else {
+            ("lifecycle-message".into(), self.message_of(code, message))
+        };
+        v_flex()
+            .gap_1()
+            .child(text(id, line).text_sm())
+            .child(
+                text("lifecycle-code", code.as_str())
+                    .text_xs()
+                    .text_color(muted),
+            )
+            .into_any_element()
+    }
+
     /// Whether the item's lifecycle is queued or running in this process,
     /// or a resume of the operation that holds it: Continue and Resume are
     /// not offered meanwhile (P22).
@@ -275,10 +339,7 @@ impl LifecycleDialog {
     }
 
     pub(super) fn item_id(&self) -> Option<&manyhands::canonical::ItemId> {
-        match &self.intent {
-            Intent::TicketClose { id, .. } | Intent::DocumentPromote { id, .. } => Some(id),
-            _ => None,
-        }
+        self.intent.lifecycle_item().map(|(_, _, id)| id)
     }
 
     /// Continue: the request holding the item, sent again under its own
@@ -341,19 +402,41 @@ impl LifecycleDialog {
         }
     }
 
-    /// The held item's one way on, as a button; while the item's lifecycle
-    /// is in flight, that it is still running.
+    /// Whether this process's own Check now of `root` is queued or running.
+    fn checking_origin(&self, root: &std::path::Path) -> bool {
+        self.services
+            .worker()
+            .in_flight(|intent| matches!(intent, Intent::PollOnce { root: asked } if asked == root))
+    }
+
+    /// Check now, from a blocked prepare whose way out is the poll: `poll
+    /// once` of the item's repository, as the person's own action. The
+    /// dialog does not prepare again by itself (D6 C2).
+    fn check_now(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root().map(|root| root.to_path_buf()) else {
+            return;
+        };
+        if self.checking_origin(&root) {
+            return;
+        }
+        self.services
+            .worker()
+            .submit(Intent::PollOnce { root }, Lane::User, None, None);
+        cx.notify();
+    }
+
+    /// The held item's one way on, as a primary button; while the item's
+    /// lifecycle is in flight, that it is still running, in its place.
     pub(super) fn held_action(
         &self,
         way_out: &LifecycleWayOut,
         cx: &Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<(bool, AnyElement)> {
         if self.in_flight(cx) {
-            return Some(
-                text("lifecycle-still-running", STILL_RUNNING)
-                    .text_sm()
-                    .into_any_element(),
-            );
+            let waiting = text("lifecycle-still-running", STILL_RUNNING)
+                .text_sm()
+                .into_any_element();
+            return Some((false, waiting));
         }
         match way_out {
             LifecycleWayOut::RetryRequest { request_id } => {
@@ -371,8 +454,9 @@ impl LifecycleDialog {
     }
 
     /// A blocked prepare's rows: each blocker in words, then each way out
-    /// that is guidance, and its code; and its buttons: Repair locally…,
-    /// Open folder for a dirty main and Share main when it is a way out.
+    /// that is guidance, and its code; and its buttons, none primary:
+    /// Repair locally…, Open folder for a dirty main and Share main when it
+    /// is a way out.
     pub(super) fn blocked_body(
         &self,
         code: ResultCode,
@@ -380,7 +464,7 @@ impl LifecycleDialog {
         way_out: &[LifecycleWayOut],
         shared: bool,
         cx: &Context<Self>,
-    ) -> (impl IntoElement + use<>, Vec<AnyElement>) {
+    ) -> (impl IntoElement + use<>, Vec<(bool, AnyElement)>) {
         let item = match self.heading.kind {
             manyhands::repository::ItemDtoKind::Ticket => "ticket",
             manyhands::repository::ItemDtoKind::Document => "document",
@@ -388,6 +472,10 @@ impl LifecycleDialog {
         let muted = cx.theme().muted_foreground;
         let primary = self.primary();
         let known = self.known_primary();
+        // The poll is a way out with a button of its own (D6 C2): while
+        // this process's Check now runs, the dialog says so instead.
+        let polls = way_out.contains(&LifecycleWayOut::PollOnce);
+        let checking = polls && self.root().is_some_and(|root| self.checking_origin(root));
         let guidance: Vec<String> = way_out
             .iter()
             .filter_map(|step| guidance(step, item, &primary))
@@ -410,6 +498,7 @@ impl LifecycleDialog {
             .children(
                 shared.then(|| text("lifecycle-sharing-main", sharing_main(&primary)).text_sm()),
             )
+            .children(checking.then(|| text("lifecycle-checking", CHECKING_ORIGIN).text_sm()))
             .child(
                 text("lifecycle-code", code.as_str())
                     .text_xs()
@@ -426,6 +515,10 @@ impl LifecycleDialog {
                 false,
                 move |_, _, cx: &mut App| cx.open_with_system(&root),
             ));
+        }
+        if polls && !checking {
+            let check = self.on(cx, |dialog, _, cx| dialog.check_now(cx));
+            actions.push(button("lifecycle-check-now", CHECK_NOW, false, check));
         }
         if way_out.contains(&LifecycleWayOut::SharePrimary) && !shared {
             let share = self.on(cx, |dialog, _, cx| dialog.share_main(cx));

@@ -1,0 +1,123 @@
+{
+ "schema_version": 1,
+ "command": "factory status",
+ "request_id": null,
+ "operation_id": null,
+ "outcome": "success",
+ "code": "ok",
+ "message": "The request completed.",
+ "scope": {
+  "repository": null,
+  "item_id": null,
+  "branch": null,
+  "worktree": null,
+  "remote": null
+ },
+ "effects": {
+  "write": "not_requested",
+  "checkpoint": "not_requested",
+  "discovery": "not_requested",
+  "publication": "not_requested",
+  "integration": "not_requested",
+  "cleanup": "not_requested",
+  "commit_oid": null
+ },
+ "data": {
+  "directory": "/home/deckhand/.local/share/manyhands-factory",
+  "set_up": true,
+  "modes_ok": true,
+  "running": true,
+  "stopped_cleanly": null,
+  "started_at": "2026-12-13T14:59:52.019788845Z",
+  "lock_held_elsewhere": false,
+  "lock_invalid": false,
+  "problems": [],
+  "repositories": [
+   {
+    "name": "manyhands",
+    "url": "git@github.com:vhodges/manyhands.git",
+    "state": "ready",
+    "skip": null,
+    "last_poll": {
+     "code": "ok",
+     "at": "2026-12-13T15:59:26.968750712Z"
+    },
+    "clone_change": null
+   }
+  ],
+  "others": [],
+  "workers": [
+   {
+    "name": "Dijkstra",
+    "agent": "reviewer",
+    "holds": null,
+    "would_take": null,
+    "idle": "paused"
+   },
+   {
+    "name": "Lovelace",
+    "agent": "closer",
+    "holds": null,
+    "would_take": null,
+    "idle": "nothing_matches"
+   }
+  ],
+  "paused": [
+   {
+    "agent": "reviewer",
+    "repository": "manyhands",
+    "reason": "agent_waiting"
+   }
+  ],
+  "told": [
+   {
+    "subject": "pause:reviewer:manyhands",
+    "recipient": "operator",
+    "reason": "agent_waiting"
+   },
+   {
+    "subject": "stuck:manyhands:01M98Y33A9XWTGT5AVCRQC1VZ1:3",
+    "recipient": "operator",
+    "reason": "no_commits"
+   },
+   {
+    "subject": "stuck:manyhands:01M98Y33A9XWTGT5AVCRQC1VZ1:3",
+    "recipient": "person:Vince Hodges <vince@imbas.ca>",
+    "reason": "no_commits"
+   }
+  ],
+  "runs": [
+   {
+    "run": 4,
+    "repository": "manyhands",
+    "ticket": "01M98Y320YWRV7NWKMAR3STDR8",
+    "worker": "Hopper",
+    "agent": "implementer",
+    "kind": "run",
+    "step": "running",
+    "began_at": "2026-12-13T15:59:33.432171964Z",
+    "elapsed_seconds": 34,
+    "counted_runs": 0,
+    "last_result": null
+   }
+  ],
+  "tickets": [
+   {
+    "repository": "manyhands",
+    "ticket": "01M98Y33A9XWTGT5AVCRQC1VZ1",
+    "flagged": null,
+    "parked": null,
+    "stuck": {
+     "run": 3,
+     "reason": "no_commits"
+    },
+    "counted_runs": 3,
+    "last_result": "no_change"
+   }
+  ],
+  "backoffs": [],
+  "clears": [],
+  "ticket": null
+ },
+ "recovery": []
+}
