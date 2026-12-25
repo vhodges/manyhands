@@ -92,6 +92,7 @@ pub(crate) fn pending_row(
         OperationAction, OperationDto, OperationFamily, OperationNextAction, OperationOwner,
     };
     OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(operation.to_owned()),
         family: OperationFamily::Local,
         owner: OperationOwner::Repository,

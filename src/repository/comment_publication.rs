@@ -335,6 +335,23 @@ impl RepositoryService {
         )
     }
 
+    /// Whether the request already has its checkpoint, so it is past the
+    /// point where the remote's closure is checked. A binding alone does
+    /// not show one: an interruption between the file write and the commit
+    /// leaves a binding that a retry still checkpoints. A binding that
+    /// cannot be read, or whose checkpoint is recorded, is the submission's
+    /// own to answer.
+    pub(crate) fn comment_has_checkpoint(&self, root: &Path, id: OperationId) -> bool {
+        match self.read_comment_binding(root, id) {
+            Ok(None) => false,
+            Ok(Some(binding)) => {
+                binding.checkpoint_oid.is_some()
+                    || self.prove_comment_receipt(root, &binding, None).is_ok()
+            }
+            Err(_) => true,
+        }
+    }
+
     #[doc(hidden)]
     pub fn submit_comment_with_identity_config_for_testing<P: SessionCredentialProvider>(
         &self,
@@ -1049,13 +1066,9 @@ impl CommentReceipt {
         let Ok(linked) = Repository::open(&context.worktree) else {
             return Ok(false);
         };
-        let (Ok(root_common), Ok(linked_common)) = (
-            std::fs::canonicalize(repository.commondir()),
-            std::fs::canonicalize(linked.commondir()),
-        ) else {
-            return Ok(false);
-        };
-        if root_common != linked_common {
+        // Both are reported: a common directory that cannot be resolved is
+        // not this repository's.
+        if !path_identity::same(repository.commondir(), linked.commondir()).unwrap_or(false) {
             return Ok(false);
         }
         Ok(repository

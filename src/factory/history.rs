@@ -158,6 +158,33 @@ pub(crate) enum HistoryProblem {
     Unreadable(String),
 }
 
+impl HistoryProblem {
+    /// The problem in plain words, for a reason an operator reads.
+    pub(crate) fn describe(&self) -> String {
+        match self {
+            Self::Grafts => "the clone has an info/grafts file".to_owned(),
+            Self::Shallow => "the clone is shallow".to_owned(),
+            Self::ReplaceRefs => "the clone has refs under refs/replace/".to_owned(),
+            Self::Alternates => "the clone borrows objects from another repository".to_owned(),
+            Self::CommitGraph => "the clone has a commit-graph file".to_owned(),
+            Self::MissingObject(oid) => format!("the clone lacks the object {oid}"),
+            Self::WrongObjectType(oid) => {
+                format!("the object {oid} is not of the type its use needs")
+            }
+            Self::MalformedTree(oid) => format!("the tree {oid} is not well formed"),
+            Self::GitDirectory(oid) => format!("the tree {oid} holds an entry that reads as .git"),
+            Self::TooLarge(Some(oid)) => format!("the object {oid} is over its size bound"),
+            Self::TooLarge(None) => "the history is over a size bound".to_owned(),
+            Self::TicketUnreadable => "a ticket file cannot be read".to_owned(),
+            Self::NoMergeBase(..) => "two commits have no merge base".to_owned(),
+            Self::SeveralMergeBases(..) => "two commits have several merge bases".to_owned(),
+            Self::Unreadable(reason) => {
+                format!("the history cannot be read: {}", plain_text(reason))
+            }
+        }
+    }
+}
+
 /// What a check may read, counted per check. [`Bounds::DEFAULT`] holds the
 /// values of the Cycle document's K-3; tests build smaller ones to show each
 /// bound's logic.
@@ -214,6 +241,19 @@ impl Bounds {
         snapshot_paths: 8_000_000,
         snapshot_bytes: 512 * 1024 * 1024,
     };
+}
+
+/// `text` without what a backend adds for programmers: git2's `; class=..;
+/// code=..` suffix and an operating system's ` (os error N)`.
+pub(crate) fn plain_text(text: &str) -> String {
+    let mut plain = text.split("; class=").next().unwrap_or(text).to_owned();
+    while let Some(start) = plain.find(" (os error ") {
+        match plain[start..].find(')') {
+            Some(end) => plain.replace_range(start..start + end + 1, ""),
+            None => break,
+        }
+    }
+    plain
 }
 
 pub(crate) fn unreadable(error: impl Display) -> HistoryProblem {

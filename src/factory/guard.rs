@@ -796,16 +796,16 @@ fn check_origin(
 }
 
 /// E (K-6), the merge of S and B over M, and the agent's changes against it.
-struct Judged {
+pub(crate) struct Judged {
     /// Every path E has, as a version or a conflict.
     expected: BTreeMap<Vec<u8>, Merged>,
     /// The paths that are the agent's changes: where T's version differs from
     /// E's, or E is a conflict. In path order.
-    changes: Vec<Vec<u8>>,
+    pub(crate) changes: Vec<Vec<u8>>,
 }
 
 /// E and the agent's changes, from the snapshots step 6 took.
-fn judge(s: &Snapshot, t: &Snapshot, b: &Snapshot, m: &Snapshot) -> Judged {
+pub(crate) fn judge(s: &Snapshot, t: &Snapshot, b: &Snapshot, m: &Snapshot) -> Judged {
     let expected = merge_paths(m, s, b);
     let mut changes: BTreeSet<Vec<u8>> = BTreeSet::new();
     for (path, outcome) in &expected {

@@ -6,27 +6,84 @@
 //! places the way out opens in the workspace; what an ended run offers;
 //! and Enter.
 
+use std::path::PathBuf;
+
 use gpui_kit::{AnyElement, App, Context, Window};
 use manyhands::{
-    repository::{LifecycleBlocker, LifecycleWayOut, MutationDataDto},
+    repository::{LifecycleBlocker, LifecycleWayOut, MutationDataDto, transport::SshAuthority},
     results::{Envelope, RecoveryActionKind, ResultCode},
 };
 
 use super::{
-    LifecycleDialog, Phase, button,
-    outcome::{Credential, Ending, LifecyclePath, OPEN_REPOSITORY_DETAILS, Reach},
+    LifecycleDialog, OPEN_FOLDER, PREPARE_AGAIN, Phase, REPAIR_LOCALLY, RESUME, RETRY,
+    REVIEW_CHANGES, button,
+    outcome::{
+        CHECK_HOST, Credential, Ending, LifecyclePath, OPEN_REPOSITORY_DETAILS,
+        OPEN_SHARING_AND_KEYS, Reach, UNLOCK,
+    },
 };
 use crate::desktop::{
-    model::activity::lifecycle_lines::{answer_blockers, branch_written},
+    model::{
+        activity::{
+            copy::SHARE_ITEM,
+            lifecycle_lines::{answer_blockers, branch_written},
+        },
+        publication::host_authority,
+    },
     services::{
         requests::{DesktopRequestId, Intent, Lane},
+        resends::AfterRepublish,
         worker::{CancelResult, GaveUp, RecordState},
     },
     view::{
         item::ItemRoute,
+        operations::republish::{REPUBLISH, STOP_AND_REPUBLISH},
         workspace::{AddRoute, Workspace, window_workspace},
     },
 };
+
+/// A button an ended run offers, by what it does: decided apart from its
+/// element (`button_of`), so that a test reads what is offered (A3, L1).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) enum Btn {
+    /// Republish…, then what follows it.
+    Republish(Option<AfterRepublish>),
+    StopAndRepublish,
+    RepairLocally,
+    ResolveChildConflict(String),
+    Retry,
+    /// Prepare again, primary where Retry is not offered.
+    PrepareAgain(bool),
+    Resume(String),
+    Unlock,
+    CheckHost(Option<SshAuthority>),
+    SharingAndKeys,
+    Share,
+    Inspect,
+    OpenFolder,
+}
+
+impl Btn {
+    /// The ID of the button's element.
+    #[cfg(all(test, feature = "desktop-test-support"))]
+    pub(super) fn id(&self) -> &'static str {
+        match self {
+            Self::Republish(_) => "lifecycle-republish",
+            Self::StopAndRepublish => "lifecycle-stop-and-republish",
+            Self::RepairLocally => "lifecycle-repair-locally",
+            Self::ResolveChildConflict(_) => "lifecycle-resolve-conflict",
+            Self::Retry => "lifecycle-retry",
+            Self::PrepareAgain(_) => "lifecycle-prepare-again",
+            Self::Resume(_) => "lifecycle-resume",
+            Self::Unlock => "lifecycle-unlock",
+            Self::CheckHost(_) => "lifecycle-check-host",
+            Self::SharingAndKeys => "lifecycle-sharing-and-keys",
+            Self::Share => "lifecycle-share",
+            Self::Inspect => "lifecycle-inspect",
+            Self::OpenFolder => "lifecycle-open-folder",
+        }
+    }
+}
 
 /// What an ended run offers.
 #[derive(Default)]
@@ -255,6 +312,139 @@ impl LifecycleDialog {
                 .iter()
                 .any(|step| matches!(step, LifecycleWayOut::SyncItem { .. })),
             waiting,
+        }
+    }
+
+    /// The buttons an ended run offers, in the order they are drawn:
+    /// Stop and republish… or Republish…, Repair locally… and Review
+    /// changes…, then the way out's own.
+    pub(super) fn button_kinds(
+        &self,
+        id: DesktopRequestId,
+        envelope: &Envelope<MutationDataDto>,
+        way_out: &[LifecycleWayOut],
+        offers: &Offers,
+    ) -> Vec<Btn> {
+        let mut buttons: Vec<Btn> = self
+            .republish_kind(id, envelope, way_out, offers.waiting)
+            .into_iter()
+            .collect();
+        buttons.extend(self.repair_kinds(way_out, offers.waiting));
+        if offers.retry && !offers.waiting {
+            buttons.push(Btn::Retry);
+        }
+        if offers.prepare {
+            buttons.push(Btn::PrepareAgain(!offers.retry));
+        }
+        buttons.extend(
+            offers
+                .resume
+                .clone()
+                .filter(|_| !offers.waiting)
+                .map(Btn::Resume),
+        );
+        match offers.credential {
+            Some(Credential::Locked) if !offers.waiting => buttons.push(Btn::Unlock),
+            Some(Credential::Host) => buttons.push(Btn::CheckHost(host_authority(envelope))),
+            _ => {}
+        }
+        if matches!(
+            offers.credential,
+            Some(Credential::Locked | Credential::Key)
+        ) {
+            buttons.push(Btn::SharingAndKeys);
+        }
+        if offers.share && !offers.waiting {
+            buttons.push(Btn::Share);
+        }
+        if offers.inspect {
+            buttons.push(Btn::Inspect);
+        }
+        if offers.open_folder && self.root().is_some() {
+            buttons.push(Btn::OpenFolder);
+        }
+        buttons
+    }
+
+    /// The element of `button`, with whether it is primary.
+    pub(super) fn button_of(&self, button: &Btn, cx: &Context<Self>) -> (bool, AnyElement) {
+        match button {
+            Btn::Republish(after) => {
+                let after = after.clone();
+                let go = self.on(cx, move |dialog, window, cx| {
+                    dialog.republish(after.clone(), window, cx)
+                });
+                super::button("lifecycle-republish", REPUBLISH, true, go)
+            }
+            Btn::StopAndRepublish => {
+                let go = self.on(cx, |dialog, window, cx| {
+                    dialog.stop_and_republish(window, cx)
+                });
+                super::button("lifecycle-stop-and-republish", STOP_AND_REPUBLISH, true, go)
+            }
+            Btn::RepairLocally => {
+                let go = self.on(cx, |dialog, window, cx| dialog.repair_locally(window, cx));
+                super::button("lifecycle-repair-locally", REPAIR_LOCALLY, false, go)
+            }
+            Btn::ResolveChildConflict(operation) => {
+                let operation = operation.clone();
+                let go = self.on_inside(cx, move |dialog, window, cx| {
+                    dialog.resolve_child_conflict(&operation, window, cx)
+                });
+                super::button("lifecycle-resolve-conflict", REVIEW_CHANGES, false, go)
+            }
+            Btn::Retry => {
+                let retry = self.on(cx, |dialog, _, cx| dialog.resend(cx));
+                super::button("lifecycle-retry", RETRY, true, retry)
+            }
+            Btn::PrepareAgain(primary) => {
+                let again = self.on(cx, |dialog, _, cx| dialog.prepare_anew(cx));
+                super::button("lifecycle-prepare-again", PREPARE_AGAIN, *primary, again)
+            }
+            Btn::Resume(operation) => {
+                let operation = operation.clone();
+                let go = self.on(cx, move |dialog, _, cx| dialog.resume_held(&operation, cx));
+                super::button("lifecycle-resume", RESUME, false, go)
+            }
+            Btn::Unlock => {
+                let unlock = self.on(cx, |dialog, _, cx| dialog.unlock(cx));
+                super::button("lifecycle-unlock", UNLOCK, true, unlock)
+            }
+            Btn::CheckHost(authority) => {
+                let authority = authority.clone();
+                let go = self.on(cx, move |dialog, window, cx| {
+                    if let Some(root) = dialog.root().map(|root| root.to_path_buf()) {
+                        let authority = authority.clone();
+                        dialog.route(window, cx, ItemRoute::CheckHost { root, authority });
+                    }
+                });
+                super::button("lifecycle-check-host", CHECK_HOST, false, go)
+            }
+            Btn::SharingAndKeys => {
+                let go = self.on(cx, |dialog, window, cx| {
+                    dialog.route(window, cx, ItemRoute::SharingAndKeys)
+                });
+                super::button(
+                    "lifecycle-sharing-and-keys",
+                    OPEN_SHARING_AND_KEYS,
+                    false,
+                    go,
+                )
+            }
+            Btn::Share => {
+                let share = self.on(cx, |dialog, _, cx| dialog.share_item(cx));
+                super::button("lifecycle-share", SHARE_ITEM, true, share)
+            }
+            Btn::Inspect => self.inspect_button(cx),
+            Btn::OpenFolder => {
+                let root: PathBuf = self.root().map(PathBuf::from).unwrap_or_default();
+                super::button(
+                    "lifecycle-open-folder",
+                    OPEN_FOLDER,
+                    false,
+                    move |_, _, cx: &mut App| cx.open_with_system(&root),
+                )
+            }
         }
     }
 

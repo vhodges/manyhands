@@ -716,6 +716,12 @@ result_codes! {
         "Publication is off for this registration.";
     PullRequestMode => "pull_request_mode", Some(FailureClass::Blocked),
         "This repository works by pull requests; the command needs a direct repository.";
+    PlatformUnsupported => "platform_unsupported", Some(FailureClass::Blocked),
+        "The factory runs only on Linux in this release.";
+    FactoryRunning => "factory_running", Some(FailureClass::Blocked),
+        "A factory dispatcher is already running on this machine.";
+    SandboxUnavailable => "sandbox_unavailable", Some(FailureClass::Blocked),
+        "The sandbox's tools are missing or cannot start.";
 }
 
 impl ResultCode {
@@ -880,12 +886,16 @@ problem_codes! {
         "Break the cycle between the tickets' parents.";
     OperationsUnreadable => "operations_unreadable", None,
         "The repository's unfinished operations could not be read; run operation list for the reason.";
+    PullRequestsUnreadable => "pull_requests_unreadable", None,
+        "The repository's outstanding pull request links could not be read; run ticket show or document show on a linked item for the reason.";
     SetupUnreadable => "setup_unreadable", None,
         "The repository's pending setup could not be read, and repo setup-cancel reads it too, so it cannot clear it; repo remove drops the record with the registration, and leaves the setup branches.";
     PrimaryNotCheckedOut => "primary_not_checked_out", None,
         "The root checkout is not on the primary branch, so polls do not bring merges in, and a setup does not activate, until it is: check out the primary branch.";
     PrimaryDirty => "primary_dirty", None,
         "The root checkout has changes or an operation in progress, so polls do not bring merges in, and a setup does not activate, until it is clean: commit, move or remove them.";
+    RetirePending => "retire_pending", None,
+        "The primary has closed this ticket, and this clone's copy is out of date until its context is retired: run poll once --retire-completed, or context retire --kind ticket.";
     UnknownProblem => "unknown_problem", None,
         "Refresh the index; if the problem remains, inspect the file.";
 }

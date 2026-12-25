@@ -13,7 +13,8 @@
     "synchronization_id",
     "publication",
     "pending_reason",
-    "conflict"
+    "conflict",
+    "primary_merge_conflict"
   ],
   "properties": {
     "type": {
@@ -64,6 +65,29 @@
           "description": "resolve when every conflicted path is canonical content of one item, which can be resolved in Manyhands; external_repair when any is not, so the merge is finished in Git outside Manyhands.",
           "type": "string",
           "enum": ["resolve", "external_repair"]
+        }
+      }
+    },
+    "primary_merge_conflict": {
+      "description": "Set when the synchronization published the comment's branch without merging the primary into it, because that merge conflicts: the branch is published as it stood, and the merge is left to whoever works it next. Null otherwise.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["type", "paths", "pull_request"],
+      "properties": {
+        "type": {
+          "description": "primary_merge_conflict: the one value that tells this data apart, as in primary_merge_conflict.schema.json.",
+          "type": "string"
+        },
+        "paths": {
+          "description": "The paths the merge conflicts in, sorted. A path is the repository's own text: a consumer escapes it as a field.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pull_request": {
+          "description": "The pull request link the synchronization would have given, as in primary_merge_conflict.schema.json; null when it gives none.",
+          "$ref": "pull_request.schema.json"
         }
       }
     }

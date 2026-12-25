@@ -331,6 +331,13 @@ pub trait SynchronizationObserver {
     /// about to stop the synchronization at that safe point learns it
     /// here.
     fn verified(&mut self, _commit: git2::Oid, _published: bool) {}
+
+    /// Told once, when a synchronization that publishes past a conflict
+    /// (`SynchronizationSettings::publish_past_primary_conflict`) found that
+    /// merging the primary into the branch conflicts, and went on without the
+    /// merge. `paths` are the conflicted paths, sorted, never their contents.
+    /// Nothing remembers it: a later synchronization tries the merge again.
+    fn primary_merge_skipped(&mut self, _paths: Vec<String>) {}
 }
 
 /// The observer of a synchronization nothing observes.
@@ -352,6 +359,13 @@ pub struct SynchronizationSettings {
     /// begun without this setting, is `RecoveryRequired` and is not
     /// continued.
     pub refuse_divergence: bool,
+    /// When merging the primary into a context's branch conflicts, publish
+    /// the branch as it stands, without the merge, and tell the observer
+    /// (`primary_merge_skipped`), instead of stopping on a pending conflict.
+    /// The merge is left to whoever works the branch next. Only the primary
+    /// stage of a context target is passed over: a conflict with the remote
+    /// copy of the branch still stops, since pushing would not fast-forward.
+    pub publish_past_primary_conflict: bool,
 }
 
 #[derive(Debug)]
@@ -668,7 +682,7 @@ pub(in super::super) fn materialized_target(
             let registered = repository
                 .find_worktree(&item_id.to_string())
                 .map_err(|_| SynchronizationError::TargetNotMaterialized)?;
-            if registered.path().canonicalize().ok() != context.worktree.canonicalize().ok() {
+            if !path_identity::is_at(registered.path(), &context.worktree).unwrap_or(false) {
                 return Err(SynchronizationError::TargetNotMaterialized);
             }
             (context.worktree, context.branch)
@@ -3652,6 +3666,17 @@ struct DivergenceInputs<'a> {
     selected_tracking: Option<git2::Oid>,
     context: Option<git2::Oid>,
     primary: git2::Oid,
+    /// `SynchronizationSettings::publish_past_primary_conflict`.
+    publish_past_primary_conflict: bool,
+}
+
+/// What `integrate_divergence` came to.
+#[derive(Debug)]
+struct Integrated {
+    /// The head the target ended at.
+    local: git2::Oid,
+    /// The conflicted paths of a primary merge that was passed over.
+    skipped_primary: Option<Vec<String>>,
 }
 
 /// Re-observe every input that was frozen after Fetch before mutating the
@@ -3684,7 +3709,7 @@ fn recheck_divergence_inputs(
 fn integrate_divergence(
     service: &RepositoryService,
     input: DivergenceInputs<'_>,
-) -> Result<git2::Oid, SynchronizationError> {
+) -> Result<Integrated, SynchronizationError> {
     let DivergenceInputs {
         root,
         primary_branch,
@@ -3693,8 +3718,10 @@ fn integrate_divergence(
         owner,
         context,
         primary,
+        publish_past_primary_conflict,
         ..
     } = input;
+    let mut skipped_primary = None;
     let target_repository = local_target(service, root, primary_branch, target)?;
     let path = target_repository
         .workdir()
@@ -3958,6 +3985,35 @@ fn integrate_divergence(
                         tree.id(),
                     )?;
                     local = candidate;
+                } else if publish_past_primary_conflict
+                    && stage == merge::IntegrationStage::Primary
+                    && matches!(target, SynchronizationTarget::Context { .. })
+                {
+                    // The merge is passed over, as an effect that changed
+                    // nothing, as for an incoming commit already integrated:
+                    // no conflict is installed or recorded, and the branch
+                    // is published as it stands.
+                    let paths = prepare::conflicted_paths(&path, local, incoming)?;
+                    service.begin_synchronization_integration_effect_in_window(
+                        root,
+                        owner,
+                        window.number,
+                        ordinal,
+                        None,
+                    )?;
+                    let tree = repository
+                        .find_commit(local)
+                        .map_err(|_| SynchronizationError::RecoveryRequired)?
+                        .tree_id();
+                    service.observe_synchronization_integration_effect_in_window(
+                        root,
+                        owner,
+                        window.number,
+                        ordinal,
+                        local,
+                        tree,
+                    )?;
+                    skipped_primary = Some(paths);
                 } else {
                     service.begin_synchronization_integration_effect_in_window(
                         root,
@@ -3997,7 +4053,10 @@ fn integrate_divergence(
             }
         }
     }
-    Ok(local)
+    Ok(Integrated {
+        local,
+        skipped_primary,
+    })
 }
 
 /// Task 6's injected child seam executes the real local synchronization stack;
@@ -4121,8 +4180,10 @@ fn promotion_test_drive_local_inner(
             selected_tracking: Some(incoming),
             context,
             primary,
+            publish_past_primary_conflict: false,
         },
     )
+    .map(|integrated| integrated.local)
 }
 
 /// Classify a fresh Push-direction advertisement against one recorded intent
@@ -4387,6 +4448,70 @@ impl RepositoryService {
         }
         error
     }
+    /// The paths of a primary merge this operation passed over, read back
+    /// from its recorded steps: the Primary step applied with no change,
+    /// whose incoming commit the head does not hold. It is what a finish
+    /// that never integrates again (a recorded push verified on a retry or
+    /// resume) tells `observer`, so that the answer warns as the
+    /// interrupted one would have.
+    fn recorded_primary_skip(
+        &self,
+        root: &Path,
+        owner: &RemoteReservation,
+        primary_branch: &str,
+        target: &SynchronizationTarget,
+        observer: &mut dyn SynchronizationObserver,
+    ) -> Result<(), SynchronizationError> {
+        let step = state::with_transaction(self, root, |tx, id| {
+            let record = reservation::owned(self, tx, id, owner)?;
+            let window = state::latest_integration_window(tx, &record)?;
+            for ordinal in 0..=1 {
+                if let Some(step) =
+                    state::integration_step_in_window(tx, record.id, window.number, ordinal)?
+                    && step.intent.stage == merge::IntegrationStage::Primary
+                {
+                    return Ok(Some(step));
+                }
+            }
+            Ok(None)
+        })?;
+        let Some(step) = step else {
+            return Ok(());
+        };
+        let local = step.intent.local_oid;
+        if step.phase != state::IntegrationStepPhase::Applied || step.result_oid != Some(local) {
+            return Ok(());
+        }
+        let repository = local_target(self, root, primary_branch, target)?;
+        let incoming = step.intent.incoming_oid;
+        if repository
+            .graph_descendant_of(local, incoming)
+            .unwrap_or(true)
+            || local == incoming
+        {
+            return Ok(());
+        }
+        let path = repository
+            .workdir()
+            .ok_or(SynchronizationError::RecoveryRequired)?;
+        let paths = prepare::conflicted_paths(path, local, incoming)?;
+        if !paths.is_empty() {
+            observer.primary_merge_skipped(paths);
+        }
+        Ok(())
+    }
+    /// The head `integrated` ended at, telling `observer` of a primary merge
+    /// it passed over.
+    fn integrated(
+        &self,
+        integrated: Integrated,
+        observer: &mut dyn SynchronizationObserver,
+    ) -> git2::Oid {
+        if let Some(paths) = integrated.skipped_primary {
+            observer.primary_merge_skipped(paths);
+        }
+        integrated.local
+    }
     /// The tail of a publishing synchronization, from R-30's push decision
     /// to the push: a ticket context does not push a head whose ticket lacks
     /// the closure of the primary it fetched. Every path of a
@@ -4564,6 +4689,58 @@ impl RepositoryService {
             |root| self.synchronization_boundary(root, owner),
             operation,
         )
+    }
+
+    /// Whether the publication remote's primary shows the ticket `item`
+    /// closed, as of a fetch of that one ref into its tracking ref. The
+    /// fetch holds no reservation and changes no local branch. A repository
+    /// with no publication remote shows nothing. Any failure of the fetch is
+    /// the caller's to read as "could not tell".
+    pub(in super::super) fn remote_primary_closes_ticket<P: SessionCredentialProvider>(
+        &self,
+        root: &Path,
+        item: &crate::canonical::ItemId,
+        session: &mut SessionCredentials<P>,
+    ) -> Result<bool, SynchronizationError> {
+        // Publication off asks nothing of the remote, and a setting that
+        // cannot be read is not read as on.
+        if !matches!(
+            self.registration_publication(root),
+            Ok(Some(crate::repository::Publication::On) | None)
+        ) {
+            return Ok(false);
+        }
+        let ConfigurationInspection::Valid(config) = read_configuration(root)? else {
+            return Ok(false);
+        };
+        let Some(remote) = config.publication_remote.as_deref() else {
+            return Ok(false);
+        };
+        let plan = RemoteRefPlan::from_configuration(remote, &config.primary_branch)
+            .map_err(|_| SynchronizationError::RecoveryRequired)?;
+        let expected = self.observation_configuration(root, &plan)?;
+        self.with_scoped_action_remote(
+            VerifySshTransportRequest {
+                root: root.to_owned(),
+                direction: SshDirection::Fetch,
+                approval: None,
+            },
+            session,
+            &plan,
+            &expected,
+            |_| Ok(()),
+            |r| r.fetch_exact(&plan, &SynchronizationTarget::Primary),
+        )?;
+        let repository =
+            git2::Repository::open(root).map_err(|_| SynchronizationError::RecoveryRequired)?;
+        let Ok(tip) = repository.refname_to_id(plan.primary().tracking_ref()) else {
+            return Ok(false);
+        };
+        Ok(prepare::primary_holds_closure(
+            &repository,
+            tip,
+            &crate::repository::closure::observe::ticket_path(item),
+        )?)
     }
 
     /// `with_synchronization_remote`, for a call whose operation runs more
@@ -5169,18 +5346,17 @@ impl RepositoryService {
                     let entry = tree
                         .get_path(relative)
                         .map_err(|_| SynchronizationError::RecoveryRequired)?;
+                    let workdir = repository
+                        .workdir()
+                        .ok_or(SynchronizationError::RecoveryRequired)?;
                     if entry.filemode() != 0o100644
                         || repository
                             .find_blob(entry.id())
                             .map_err(|_| SynchronizationError::RecoveryRequired)?
                             .content()
                             != bytes.bytes()
-                        || owned_result_digest(
-                            repository
-                                .workdir()
-                                .ok_or(SynchronizationError::RecoveryRequired)?,
-                            relative,
-                        )? != *blake3::hash(bytes.bytes()).as_bytes()
+                        || owned_result_digest(workdir, relative)?
+                            != *blake3::hash(bytes.bytes()).as_bytes()
                     {
                         return Err(SynchronizationError::ExternalChange);
                     }
@@ -5254,12 +5430,11 @@ impl RepositoryService {
                     std::str::from_utf8(&token.path)
                         .map_err(|_| SynchronizationError::RecoveryRequired)?,
                 );
-                if owned_result_digest(
-                    repository
-                        .workdir()
-                        .ok_or(SynchronizationError::RecoveryRequired)?,
-                    relative,
-                )? != *blake3::hash(bytes.bytes()).as_bytes()
+                let workdir = repository
+                    .workdir()
+                    .ok_or(SynchronizationError::RecoveryRequired)?;
+                if owned_result_digest(workdir, relative)?
+                    != *blake3::hash(bytes.bytes()).as_bytes()
                 {
                     return Err(SynchronizationError::ExternalChange);
                 }
@@ -6369,7 +6544,7 @@ impl RepositoryService {
         settings: SynchronizationSettings,
         observer: &mut dyn SynchronizationObserver,
     ) -> Result<SynchronizationResult, SynchronizationError> {
-        self.synchronize_remote_observed_inner(request, session, settings, observer, None)
+        self.synchronize_remote_observed_inner(request, session, settings, observer, None, false)
     }
     /// Parent-issued attempt identity never disappears into the ordinary-sync
     /// path. The reservation/restart transaction revalidates it atomically.
@@ -6380,13 +6555,38 @@ impl RepositoryService {
         observer: &mut dyn SynchronizationObserver,
         execution: &ChildExecution,
     ) -> Result<SynchronizationResult, SynchronizationError> {
+        self.synchronize_promotion_child_with(
+            request,
+            session,
+            SynchronizationSettings::default(),
+            false,
+            observer,
+            execution,
+        )
+    }
+    /// `synchronize_promotion_child_observed`, as `settings` say, and, with
+    /// `refuse_local_update`, refusing any update of the local branch: a plan
+    /// that would fast-forward it answers `ExternalChange` before anything of
+    /// the update is recorded or pushed. The close with expected tips asks
+    /// for both on its children (a context child is the only one with a
+    /// local update to refuse; a primary child's divergence is refused).
+    pub(in super::super) fn synchronize_promotion_child_with<P: SessionCredentialProvider>(
+        &self,
+        request: SynchronizeRemoteRequest,
+        session: &mut SessionCredentials<P>,
+        settings: SynchronizationSettings,
+        refuse_local_update: bool,
+        observer: &mut dyn SynchronizationObserver,
+        execution: &ChildExecution,
+    ) -> Result<SynchronizationResult, SynchronizationError> {
         execution.validate_request(&request)?;
         self.synchronize_remote_observed_inner(
             request,
             session,
-            SynchronizationSettings::default(),
+            settings,
             observer,
             Some(execution),
+            refuse_local_update,
         )
     }
     fn synchronize_remote_observed_inner<P: SessionCredentialProvider>(
@@ -6396,6 +6596,7 @@ impl RepositoryService {
         settings: SynchronizationSettings,
         observer: &mut dyn SynchronizationObserver,
         execution: Option<&ChildExecution>,
+        refuse_local_update: bool,
     ) -> Result<SynchronizationResult, SynchronizationError> {
         let existing = match self.open_synchronization(&mut request, execution)? {
             Opened::Replayed(result) => return Ok(result),
@@ -6699,8 +6900,10 @@ impl RepositoryService {
                         selected_tracking,
                         context: frozen_context,
                         primary: frozen_primary,
+                        publish_past_primary_conflict: settings.publish_past_primary_conflict,
                     },
                 )?;
+                let merged = self.integrated(merged, observer);
                 evidence.local_oid = Some(merged);
                 // The frozen pass is this call's local update, whichever of
                 // its stages it applied.
@@ -6993,6 +7196,15 @@ impl RepositoryService {
                 {
                     return Err(SynchronizationError::RecoveryRequired);
                 }
+                if settings.publish_past_primary_conflict {
+                    self.recorded_primary_skip(
+                        &root,
+                        &owner,
+                        &config.primary_branch,
+                        &request.target,
+                        observer,
+                    )?;
+                }
                 // A pull-only operation verified only that the push
                 // endpoint holds its candidate: it published nothing.
                 return self.finish_synchronization_publication(
@@ -7020,6 +7232,15 @@ impl RepositoryService {
                     // kind comes from the same stored evidence as the
                     // uninterrupted path, never from when the crash happened.
                     let authority = self.synchronization_publication_authority(&root, &owner)?;
+                    if settings.publish_past_primary_conflict {
+                        self.recorded_primary_skip(
+                            &root,
+                            &owner,
+                            &config.primary_branch,
+                            &request.target,
+                            observer,
+                        )?;
+                    }
                     return self.finish_synchronization_publication(
                         &request,
                         &owner,
@@ -7149,8 +7370,10 @@ impl RepositoryService {
                         selected_tracking: evidence.tracking_oid,
                         context,
                         primary: primary.ok_or(SynchronizationError::PrimaryMissing)?,
+                        publish_past_primary_conflict: settings.publish_past_primary_conflict,
                     },
                 )?;
+                let merged = self.integrated(merged, observer);
                 evidence.local_oid = Some(merged);
                 if merged != local {
                     updated = vec![hand_off_context(&request.target)];
@@ -7230,6 +7453,12 @@ impl RepositoryService {
                 // The head is the initial one, so this is the plan that
                 // deferred the absence check: it makes no local update.
                 if integration.local_update && absence_deferred {
+                    return Err(SynchronizationError::ExternalChange);
+                }
+                // The close with expected tips never takes in what moved
+                // after its tips: no local update, a fast-forward included,
+                // is recorded or pushed.
+                if integration.local_update && refuse_local_update {
                     return Err(SynchronizationError::ExternalChange);
                 }
                 if integration.local_update {

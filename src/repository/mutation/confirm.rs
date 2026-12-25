@@ -196,7 +196,7 @@ pub(crate) enum Seen {
     },
 }
 
-/// The re-entry of a command that needs confirmation: every such
+/// The re-entry of a binding that needs confirmation: every such
 /// binding is entered again through here, with its three probes.
 ///
 /// In order:
@@ -440,7 +440,7 @@ impl RepositoryService {
         presented: Option<ConfirmationId>,
     ) -> Result<Consent, Envelope<MutationDataDto>> {
         let binding = reply.binding;
-        let confirmation_id = match (binding.command().needs_confirmation(), presented) {
+        let confirmation_id = match (binding.needs_confirmation(), presented) {
             (false, None) => return Ok(Consent::NotNeeded),
             (false, Some(_)) => return Err(reply.stopped(ResultCode::NotConfirmable)),
             (true, None) => return Err(reply.stopped(ResultCode::ConfirmationRequired)),

@@ -848,6 +848,7 @@ pub fn ticket_data(envelope: &Envelope<MutationDataDto>) -> &TicketMutationDto {
         MutationDataDto::PullRequestClosure(_) => panic!("a branch record's data"),
         MutationDataDto::PullRequestPromotion(_) => panic!("a pull-request promote's data"),
         MutationDataDto::PullRequestLink(_) => panic!("a pull request link's data"),
+        MutationDataDto::PrimaryMergeConflict(_) => panic!("a primary merge conflict warning"),
         MutationDataDto::ContextCleanup(_) => panic!("a cleanup's data"),
     }
 }
@@ -888,6 +889,7 @@ pub fn document_data(envelope: &Envelope<MutationDataDto>) -> &DocumentMutationD
         MutationDataDto::PullRequestClosure(_) => panic!("a branch record's data"),
         MutationDataDto::PullRequestPromotion(_) => panic!("a pull-request promote's data"),
         MutationDataDto::PullRequestLink(_) => panic!("a pull request link's data"),
+        MutationDataDto::PrimaryMergeConflict(_) => panic!("a primary merge conflict warning"),
         MutationDataDto::ContextCleanup(_) => panic!("a cleanup's data"),
     }
 }
@@ -1034,6 +1036,7 @@ pub fn remote_data(envelope: &Envelope<MutationDataDto>) -> &RemoteMutationDto {
         MutationDataDto::PullRequestClosure(_) => panic!("a branch record's data"),
         MutationDataDto::PullRequestPromotion(_) => panic!("a pull-request promote's data"),
         MutationDataDto::PullRequestLink(_) => panic!("a pull request link's data"),
+        MutationDataDto::PrimaryMergeConflict(_) => panic!("a primary merge conflict warning"),
         MutationDataDto::ContextCleanup(_) => panic!("a cleanup's data"),
     }
 }
@@ -1074,6 +1077,7 @@ pub fn operation_data(envelope: &Envelope<MutationDataDto>) -> &OperationMutatio
         MutationDataDto::PullRequestClosure(_) => panic!("a branch record's data"),
         MutationDataDto::PullRequestPromotion(_) => panic!("a pull-request promote's data"),
         MutationDataDto::PullRequestLink(_) => panic!("a pull request link's data"),
+        MutationDataDto::PrimaryMergeConflict(_) => panic!("a primary merge conflict warning"),
         MutationDataDto::ContextCleanup(_) => panic!("a cleanup's data"),
     }
 }
@@ -1114,6 +1118,7 @@ pub fn key_data(envelope: &Envelope<MutationDataDto>) -> &KeyMutationDto {
         MutationDataDto::PullRequestClosure(_) => panic!("a branch record's data"),
         MutationDataDto::PullRequestPromotion(_) => panic!("a pull-request promote's data"),
         MutationDataDto::PullRequestLink(_) => panic!("a pull request link's data"),
+        MutationDataDto::PrimaryMergeConflict(_) => panic!("a primary merge conflict warning"),
         MutationDataDto::ContextCleanup(_) => panic!("a cleanup's data"),
     }
 }
@@ -1154,6 +1159,7 @@ pub fn identity_data(envelope: &Envelope<MutationDataDto>) -> &IdentityMutationD
         MutationDataDto::PullRequestClosure(_) => panic!("a branch record's data"),
         MutationDataDto::PullRequestPromotion(_) => panic!("a pull-request promote's data"),
         MutationDataDto::PullRequestLink(_) => panic!("a pull request link's data"),
+        MutationDataDto::PrimaryMergeConflict(_) => panic!("a primary merge conflict warning"),
         MutationDataDto::ContextCleanup(_) => panic!("a cleanup's data"),
     }
 }

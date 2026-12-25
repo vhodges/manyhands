@@ -45,7 +45,7 @@ claims against the code and test support. Specifically:
    failure point, test helper, file path or line number the documents name:
    does it exist with that name, signature and behavior? Is it public where
    the plan uses it? (Key places: <modules, test support, Cargo.toml,
-   .github/workflows/build.yml>.)
+   .github/workflows/>.)
 2. Library and third-party behavior the design relies on, read from source:
    <the specific behaviors, e.g. what a function returns when called again
    with the same operation ID, which result code a failure maps to, what a
@@ -54,7 +54,7 @@ claims against the code and test support. Specifically:
    can it fail? Fixtures, harness=false targets, test schedulers, platform
    paths (Windows, macOS), environment leaks (umask, the developer's
    terminal, system Git identity, the real profile directory), and whether
-   each new target is in the CI test list.
+   each new target is in AGENTS.md's area table.
 4. Anything that fails on first contact with the code: wrong names,
    impossible steps, missing prerequisites, task order that leaves a commit
    red or uncompiled, existing tests the change breaks that the plan does not
@@ -82,7 +82,7 @@ Worktree (read files here only): <path>. Drafts at commit <SHA>:
 Your lens: CONTRACT, CONSISTENCY AND COMPLETENESS. Check the documents
 against their authorities and against each other; not against the Rust
 source. Authorities:
-- AGENTS.md (Devenv, native CI after merge, ticket workflow, merge not
+- AGENTS.md (Devenv, the test regime and CI, ticket workflow, merge not
   rebase, closure through `ticket close`, which performs the merge)
 - docs/Waves/<wave>.md: this Cycle's section (scope, exclusions, exit
   evidence), the neighbouring Cycles' sections, the track rules

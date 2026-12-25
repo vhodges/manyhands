@@ -359,6 +359,7 @@ fn branch_conflict(command: &str) -> Envelope<MutationDataDto> {
 
 fn pending_row(action: OperationAction, item: &str) -> OperationDto {
     OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(LISTED.to_owned()),
         family: OperationFamily::Remote,
         owner: OperationOwner::Repository,

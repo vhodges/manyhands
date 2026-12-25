@@ -110,6 +110,7 @@ pub const CASES: &[&str] = &[
     "item_resolve_history_already_applied",
     "item_resolve_history_invalid_input",
     "item_resolve_history_preview",
+    "item_sync_primary_merge_conflict",
     "item_sync_publication_off",
     "item_sync_publication_remote_required",
     "item_sync_pull_request_link",

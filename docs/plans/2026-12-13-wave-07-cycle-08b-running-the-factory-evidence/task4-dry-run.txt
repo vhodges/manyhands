@@ -1,0 +1,8 @@
+2026-12-13T14:59:01.458320441Z started pid=1410599 directory="/home/deckhand/.local/share/manyhands-factory" repositories=["manyhands"] workers=["Hopper","Dijkstra","Lovelace"] dry_run=true
+2026-12-13T14:59:01.458344436Z polled repository="manyhands" code="ok"
+2026-12-13T14:59:01.458344436Z recorded repository="manyhands" commits=14 comments=1 changes=1
+2026-12-13T14:59:01.458344436Z would_take worker="Hopper" agent="implementer" repository="manyhands" ticket="01M98Y33A9XWTGT5AVCRQC1VZ1" slug="vh-yh1jn" title="Human comment list output grows with the square of reply depth"
+2026-12-13T14:59:01.458344436Z idle worker="Dijkstra" agent="reviewer" reason="nothing_matches"
+2026-12-13T14:59:01.458344436Z idle worker="Lovelace" agent="closer" reason="nothing_matches"
+2026-12-13T14:59:09.648018406Z stopping reason="dry_run"
+2026-12-13T14:59:09.648018406Z stopped reason="dry_run" code="ok"

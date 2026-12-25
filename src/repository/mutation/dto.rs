@@ -1276,6 +1276,9 @@ pub enum MutationDataDto {
     /// Of an `item sync` that published, or found current, a branch whose
     /// ticket holds a provisional closure: where to open the pull request.
     PullRequestLink(Box<PullRequestLinkDataDto>),
+    /// Of an `item sync` or an `operation resume` that published a branch
+    /// without merging the primary into it, because that merge conflicts.
+    PrimaryMergeConflict(Box<PrimaryMergeConflictDto>),
     PollPolicy(PollPolicyMutationDto),
     Poll(PollMutationDto),
     PollRetirement(PollRetirementMutationDto),
@@ -2078,6 +2081,73 @@ impl PullRequestClosureMutationDto {
 }
 
 contract_enum!(
+    /// The tag of `PrimaryMergeConflictDto`: one value, so that the data of a
+    /// synchronization that published past a conflict is told apart by it
+    /// alone.
+    PrimaryMergeConflictType {
+        PrimaryMergeConflict => "primary_merge_conflict",
+    }
+);
+
+/// A warning of a synchronization that published a branch as it stood
+/// because merging the primary into it conflicts: the branch is published
+/// without the merge, which is left to whoever works the branch next. It is
+/// the data of an `item sync` or `operation resume`, and the
+/// `primary_merge_conflict` of a `comment add`. It names the conflicted
+/// paths, sorted, and holds no content. Nothing remembers it: the next
+/// synchronization tries the merge again and warns again. It carries the
+/// pull request link the same `item sync` would have given as its data, or
+/// null, so that the warning never takes the link's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PrimaryMergeConflictDto {
+    pub r#type: PrimaryMergeConflictType,
+    pub paths: Vec<String>,
+    pub pull_request: Option<Box<crate::repository::PullRequestDto>>,
+}
+
+impl PrimaryMergeConflictDto {
+    pub(crate) fn of(paths: Vec<String>) -> Self {
+        Self {
+            r#type: PrimaryMergeConflictType::PrimaryMergeConflict,
+            paths,
+            pull_request: None,
+        }
+    }
+
+    /// The warning, with the link of the answer it takes the data of.
+    pub(crate) fn with_link(mut self, link: Option<&PullRequestLinkDataDto>) -> Self {
+        self.pull_request = link.map(|link| Box::new(link.pull_request.clone()));
+        self
+    }
+
+    /// The data as a finished record stored it: a closed object of its
+    /// three keys.
+    pub(crate) fn from_stored(stored: &serde_json::Value) -> Option<Self> {
+        if stored.as_object()?.len() != 3
+            || stored.get("type")?.as_str()?
+                != PrimaryMergeConflictType::PrimaryMergeConflict.as_str()
+        {
+            return None;
+        }
+        Some(Self {
+            r#type: PrimaryMergeConflictType::PrimaryMergeConflict,
+            paths: stored
+                .get("paths")?
+                .as_array()?
+                .iter()
+                .map(|path| path.as_str().map(str::to_owned))
+                .collect::<Option<_>>()?,
+            pull_request: match stored.get("pull_request")? {
+                serde_json::Value::Null => None,
+                link => Some(Box::new(crate::repository::PullRequestDto::from_stored(
+                    link,
+                )?)),
+            },
+        })
+    }
+}
+
+contract_enum!(
     /// The tag of `PullRequestLinkDataDto`: one value, so that the data of an
     /// `item sync` that gives a link is told apart by it alone.
     PullRequestLinkDataType {
@@ -2354,6 +2424,10 @@ pub struct CommentMutationDto {
     /// The next step of the conflict the synchronization stopped on, when
     /// it stopped on one.
     pub conflict: Option<ConflictNextDto>,
+    /// Set when the synchronization published the comment's branch without
+    /// merging the primary into it, because that merge conflicts. Null
+    /// otherwise, and in a record stored before it existed.
+    pub primary_merge_conflict: Option<PrimaryMergeConflictDto>,
 }
 
 impl CommentMutationDto {
@@ -2390,6 +2464,10 @@ impl CommentMutationDto {
             conflict: match stored.get("conflict")? {
                 serde_json::Value::Null => None,
                 conflict => Some(ConflictNextDto::from_stored(conflict)?),
+            },
+            primary_merge_conflict: match stored.get("primary_merge_conflict") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(warning) => Some(PrimaryMergeConflictDto::from_stored(warning)?),
             },
         })
     }
@@ -3554,6 +3632,7 @@ impl MutationDataDto {
             | Self::PullRequestClosure(_)
             | Self::PullRequestPromotion(_)
             | Self::PullRequestLink(_)
+            | Self::PrimaryMergeConflict(_)
             // A cleanup's category carries no authority either.
             | Self::ContextCleanup(_)
             | Self::PollPolicy(_)
@@ -3772,6 +3851,15 @@ impl MutationDataDto {
             {
                 PullRequestLinkDataDto::from_stored(stored)
                     .map(|data| Self::PullRequestLink(Box::new(data)))
+            }
+            // An `item sync` or a resume that published past a conflict with
+            // the primary reports it, told apart by its tag.
+            Command::ItemSync | Command::OperationResume
+                if stored.get("type").and_then(|t| t.as_str())
+                    == Some(PrimaryMergeConflictType::PrimaryMergeConflict.as_str()) =>
+            {
+                PrimaryMergeConflictDto::from_stored(stored)
+                    .map(|data| Self::PrimaryMergeConflict(Box::new(data)))
             }
             // A resume reports data only of a synchronization it took
             // up: the host that synchronization stopped for, or the

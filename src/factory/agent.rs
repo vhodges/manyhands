@@ -11,7 +11,7 @@ use super::workflow::{Collector, Workflow};
 use super::{DefinitionProblem, DefinitionProblemCode as Code, PromptTemplate};
 
 /// The keys an agent's front matter may have.
-const KEYS: [&str; 4] = ["harness", "model", "may_set", "take"];
+const KEYS: [&str; 5] = ["harness", "model", "may_set", "take_status", "take"];
 /// The longest agent or harness name.
 const NAME_LIMIT: usize = 64;
 
@@ -23,6 +23,9 @@ pub struct AgentDefinition {
     pub model: Option<String>,
     /// The statuses the agent may move a ticket to; possibly none.
     pub may_set: Vec<String>,
+    /// The status the dispatcher sets, with the worker record, when it takes
+    /// a ticket for this agent; `None` leaves the status as it is.
+    pub take_status: Option<String>,
     pub take: Vec<TakeAlternative>,
     pub prompt: PromptTemplate,
 }
@@ -191,6 +194,7 @@ fn parse(
             harness: fields.harness,
             model: fields.model,
             may_set: fields.may_set,
+            take_status: fields.take_status,
             take: fields.take,
             prompt,
         }),
@@ -221,6 +225,7 @@ struct Fields {
     harness: String,
     model: Option<String>,
     may_set: Vec<String>,
+    take_status: Option<String>,
     take: Vec<TakeAlternative>,
 }
 
@@ -230,10 +235,12 @@ fn front_matter(mapping: &Mapping, cross: Option<&Cross<'_>>, found: &mut Collec
             found.add(Code::UnknownKey, key_text(key));
         }
     }
+    let may_set = may_set(mapping, cross, found);
     Fields {
         harness: harness(mapping, found),
         model: model(mapping, found),
-        may_set: may_set(mapping, cross, found),
+        take_status: take_status(mapping, &may_set, cross, found),
+        may_set,
         take: take(mapping, cross, found),
     }
 }
@@ -286,6 +293,39 @@ fn may_set(mapping: &Mapping, cross: Option<&Cross<'_>>, found: &mut Collector<'
         }
     }
     statuses
+}
+
+/// The status a take sets. Like a `may_set` entry it must be a status of the
+/// workflow and not a reserved one (so never the approval status), and it must
+/// be one of the agent's own `may_set`: the dispatcher writes what the agent
+/// could have written.
+fn take_status(
+    mapping: &Mapping,
+    may_set: &[String],
+    cross: Option<&Cross<'_>>,
+    found: &mut Collector<'_>,
+) -> Option<String> {
+    let key = "take_status";
+    let value = mapping.get(key)?;
+    let Some(status) = value.as_str() else {
+        found.add(Code::InvalidValue, key.to_owned());
+        return None;
+    };
+    match cross {
+        Some(cross) if !cross.workflow.statuses.iter().any(|s| s == status) => {
+            found.add(Code::UnknownStatus, key.to_owned());
+            None
+        }
+        Some(cross) if cross.workflow.is_reserved_status(status) => {
+            found.add(Code::ReservedStatus, key.to_owned());
+            None
+        }
+        _ if !may_set.iter().any(|s| s == status) => {
+            found.add(Code::InvalidValue, key.to_owned());
+            None
+        }
+        _ => Some(status.to_owned()),
+    }
 }
 
 fn take(
