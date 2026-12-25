@@ -2,6 +2,8 @@
 slug: vh-6rc9a
 queue: implementation
 priority: 10
+worker: Dijkstra <noreply@manyhands.invalid>
+worker_since: 2026-12-25T12:38:17Z
 id: 01M4PB80T7SVB23TQ6466RDHCB
 title: Repeating a document move that already committed is refused
 type: defect
