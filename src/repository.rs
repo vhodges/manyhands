@@ -7347,7 +7347,7 @@ impl RepositoryService {
                 record,
                 LocalStep::ConfigurationWritten,
             )?;
-            let tree_id = initialization_tree(&repository, &config_path, unborn, &root)?;
+            let tree_id = initialization_tree(&repository, unborn, &root)?;
             let tree = repository.find_tree(tree_id).map_err(|error| {
                 RepositoryError::git(RepositoryOperation::Enable, Some(root.clone()), error)
             })?;
@@ -13238,7 +13238,6 @@ fn replace_bytes_atomically(
 
 fn initialization_tree(
     repository: &Repository,
-    config_path: &Path,
     unborn: bool,
     root: &Path,
 ) -> Result<git2::Oid, RepositoryError> {
@@ -13256,9 +13255,11 @@ fn initialization_tree(
             RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error)
         })?;
     }
-    let source = std::fs::read(config_path).map_err(|error| {
-        RepositoryError::io(RepositoryOperation::Enable, Some(root.to_owned()), error)
-    })?;
+    let source = read_configuration_bytes(root)
+        .and_then(|bytes| bytes.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound)))
+        .map_err(|error| {
+            RepositoryError::io(RepositoryOperation::Enable, Some(root.to_owned()), error)
+        })?;
     let blob = repository.blob(&source).map_err(|error| {
         RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error)
     })?;
@@ -14601,6 +14602,53 @@ fn committed_configuration_blob_oid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every write, sync, recovery and enablement read of the configuration
+    /// goes through `read_configuration_bytes`: a pipe, a link or an
+    /// oversize file is refused (the read of a pipe returns), nothing at the
+    /// path is `None`, and a valid file reads byte for byte.
+    #[cfg(unix)]
+    #[test]
+    fn configuration_bytes_refuse_what_the_guarded_reader_refuses() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = path_identity::test_support::canonical_tempdir();
+        let config = root.path().join(canonical::CONFIG_PATH);
+        assert!(read_configuration_bytes(root.path()).unwrap().is_none());
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        assert!(read_configuration_bytes(root.path()).unwrap().is_none());
+
+        let valid = b"format_version = 1\nprimary_branch = \"main\"\n".to_vec();
+        std::fs::write(&config, &valid).unwrap();
+        assert_eq!(read_configuration_bytes(root.path()).unwrap(), Some(valid));
+
+        std::fs::remove_file(&config).unwrap();
+        std::fs::write(
+            &config,
+            vec![b'#'; MAX_READ_CONFIGURATION_BYTES as usize + 1],
+        )
+        .unwrap();
+        assert!(read_configuration_bytes(root.path()).is_err());
+
+        std::fs::remove_file(&config).unwrap();
+        std::fs::write(root.path().join("elsewhere.toml"), b"x").unwrap();
+        std::os::unix::fs::symlink(root.path().join("elsewhere.toml"), &config).unwrap();
+        assert!(read_configuration_bytes(root.path()).is_err());
+
+        std::fs::remove_file(&config).unwrap();
+        let path = std::ffi::CString::new(config.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let target = root.path().to_owned();
+        std::thread::spawn(move || {
+            let _ = sender.send(read_configuration_bytes(&target).is_err());
+        });
+        assert!(
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the read of a pipe did not return")
+        );
+    }
 
     /// Amended 2026-10-30 by C4 (dogfooding). A comment's problems are
     /// those of its own path, its item and its parent chain, with any file
