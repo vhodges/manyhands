@@ -579,8 +579,35 @@ fn run_observed<L: Lifecycle>(
             }
             _ => (),
         }
+        if recorded_primary(&root, &r)
+            .is_ok_and(|primary| unapplied_candidate(&repo, &primary, &r))
+        {
+            index_children_owed(service, &root, &r);
+            return Err(L::Error::recovery_required());
+        }
     }
     Ok(recovery::<L>(service, &root, &mut r))
+}
+/// Whether `r`, at `integrating`, holds a candidate merge the primary does not
+/// contain. Nothing of the integration happened then, so no exit may report
+/// one: it stops as `recovery_required` and keeps the row.
+fn unapplied_candidate<R: LifecycleRecord>(
+    repo: &git2::Repository,
+    primary: &str,
+    r: &R,
+) -> bool {
+    if r.step() != Step::Integrating || r.integration_kind() != Some(IntegrationKind::Merged) {
+        return false;
+    }
+    let Some(candidate) = r.integration_oid() else {
+        return false;
+    };
+    match repo.refname_to_id(&format!("refs/heads/{primary}")) {
+        Ok(tip) => {
+            tip != candidate && !repo.graph_descendant_of(tip, candidate).unwrap_or(false)
+        }
+        Err(_) => true,
+    }
 }
 /// A record at `integrating` whose recorded candidate merge the primary never
 /// took, while the primary moved past the base the candidate was built on (or
@@ -917,9 +944,13 @@ fn promote_inner<L: Lifecycle>(
                     None,
                     false,
                 );
+                let unapplied = !stale && unapplied_candidate(&repo, &bound_primary, &r);
                 drop(_lease);
                 if stale {
                     return Err(L::Error::primary_advanced());
+                }
+                if unapplied {
+                    return Err(L::Error::recovery_required());
                 }
                 return Ok(recovery::<L>(service, &root, &mut r));
             }
@@ -1130,6 +1161,12 @@ fn promote_inner<L: Lifecycle>(
         drop(prepared);
         if stale {
             return Err(L::Error::primary_advanced());
+        }
+        let unapplied = canonical_repository_root(&root, RepositoryOperation::RepositorySnapshot)
+            .ok()
+            .is_none_or(|(repo, _)| unapplied_candidate(&repo, &bound_primary, &r));
+        if unapplied {
+            return Err(L::Error::recovery_required());
         }
         return Ok(recovery::<L>(service, &root, &mut r));
     }

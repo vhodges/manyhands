@@ -3059,13 +3059,14 @@ fn integrating_retry_with_partial_checkout_is_pending_until_verified_baseline_re
         .unwrap();
     assert_eq!(f.primary(), base);
     let before = directory_image(f.root.path());
-    let pending = authoritative(f.run(req.clone()).unwrap());
-    assert_eq!(
-        pending.cleanup(),
-        PromotionCleanup::Pending {
-            reason: PromotionCleanupPending::RecoveryRequired
-        }
-    );
+    // The candidate is not main's: no integration is reported, the row stays.
+    assert!(matches!(
+        f.run(req.clone()),
+        Err(DocumentPromotionError::RecoveryRequired)
+    ));
+    let kept = f.stored(req.operation_id);
+    assert_eq!(kept.step, record::PromotionStep::Integrating);
+    assert_eq!(kept.integration_oid, Some(candidate));
     assert!(before == directory_image(f.root.path()));
     // Disposable fixture's verified operator baseline repair; never performed
     // automatically by the production retry path.
@@ -3128,6 +3129,29 @@ fn integrating_retry_after_main_moved_resets_the_unapplied_candidate() {
         Err(DocumentPromotionError::ReconfirmationRequired)
     ));
     assert_eq!(promotion_merges_on_main(&f.repo), 0);
+}
+#[test]
+fn integrating_retry_with_main_diverged_from_the_base_stops_without_reporting_integration() {
+    let f = Fixture::new();
+    let req = f.request();
+    let stale = stop_at_integrating(&f, &req);
+    let base = stale.base_oid.unwrap();
+    let parent = f.repo.find_commit(base).unwrap().parent_id(0).unwrap();
+    let sibling = commit_on(&f.repo, parent, "ordinary.txt", b"diverged\n");
+    f.repo
+        .reference("refs/heads/main", sibling, true, "diverge")
+        .unwrap();
+    checkout(&f.repo, sibling);
+    for _ in 0..2 {
+        assert!(matches!(
+            f.run(req.clone()),
+            Err(DocumentPromotionError::RecoveryRequired)
+        ));
+        let kept = f.stored(req.operation_id);
+        assert_eq!(kept.step, record::PromotionStep::Integrating);
+        assert_eq!(kept.integration_oid, stale.integration_oid);
+    }
+    assert_eq!(f.primary(), sibling);
 }
 #[test]
 fn integrating_retry_after_published_primary_moved_resets_and_resynchronizes_the_context() {

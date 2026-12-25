@@ -1033,9 +1033,22 @@ impl Refused {
     }
 
     fn with_identity(identity: Option<(&str, &str)>) -> Self {
-        let mut world = World::with_service(|data| {
-            FailOnce::at(FailurePoint::AfterClosureCheckpoint).open_service(data)
-        });
+        Self::stopped_at(FailurePoint::AfterClosureCheckpoint, identity, |case| {
+            case.primary_moved(&items::ticket_source(
+                items::TICKET_A,
+                "Moved on primary",
+                "",
+            ));
+        })
+    }
+
+    /// Stopped at `point`, then `moved` moves main.
+    fn stopped_at(
+        point: FailurePoint,
+        identity: Option<(&str, &str)>,
+        moved: impl FnOnce(&Case),
+    ) -> Self {
+        let mut world = World::with_service(|data| FailOnce::at(point).open_service(data));
         saved(&world, CLOSE);
         if let Some((name, email)) = identity {
             world.set_local_config("user.name", name);
@@ -1065,11 +1078,7 @@ impl Refused {
             env,
             verb: CLOSE,
         };
-        case.primary_moved(&items::ticket_source(
-            items::TICKET_A,
-            "Moved on primary",
-            "",
-        ));
+        moved(&case);
         Self { case, operation }
     }
 }
@@ -1085,6 +1094,41 @@ fn a_stop_past_the_checkpoint_keeps_closed_by_and_title_to_the_index() {
         Some(MUTATION),
     );
     assert_only_the_index_holds(case.world.data.path(), &[SENTINELS[0]]);
+}
+
+/// A close stopped at the integration, before main took its candidate merge,
+/// then retried after main moved: nothing was integrated, so nothing says so.
+#[test]
+fn a_retry_after_main_moved_past_an_unapplied_merge_reports_no_integration() {
+    for diverged in [false, true] {
+        let refused = Refused::stopped_at(FailurePoint::BeforeIntegrationRef, None, |case| {
+            // Not the ticket's file: the merge would not conflict.
+            if diverged {
+                case.git(&["reset", "--hard", "--quiet", "main~1"]);
+            }
+            items::write(&case.world.root, "unrelated.txt", "moved\n");
+            items::commit(
+                &case.world.fixture,
+                &["unrelated.txt"],
+                items::COMMITTED_AT + 60,
+            );
+        });
+        let case = &refused.case;
+        let main = case.git(&["rev-parse", "main"]);
+        if diverged {
+            let answer = case.json(&["--request-id", REQUEST_1], 4, "recovery_required", None);
+            assert_eq!(answer["effects"]["integration"], "not_requested", "{answer}");
+            assert!(answer["effects"]["commit_oid"].is_null(), "{answer}");
+            assert!(answer["data"]["integration"].is_null(), "{answer}");
+            assert_eq!(case.git(&["rev-parse", "main"]), main);
+        } else {
+            // The retry integrates once, and what it reports main holds.
+            let answer = case.json(&["--request-id", REQUEST_1], 0, "ok", None);
+            let merged = answer["effects"]["commit_oid"].as_str().unwrap();
+            case.git(&["merge-base", "--is-ancestor", merged, "main"]);
+            assert_ne!(case.git(&["rev-parse", "main"]), main);
+        }
+    }
 }
 
 #[test]
