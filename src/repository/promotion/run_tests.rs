@@ -3073,6 +3073,92 @@ fn integrating_retry_with_partial_checkout_is_pending_until_verified_baseline_re
     outcome(f.run(req).unwrap());
     assert_eq!(promotion_commits(&f.repo), 1);
 }
+/// Cancel-like stop at `integrating`, after the candidate merge is recorded
+/// and before main takes it.
+fn stop_at_integrating(f: &Fixture, req: &PromoteDocumentRequest) -> record::PromotionRecord {
+    let (root, op, mut once) = (f.root.path().to_owned(), req.operation_id, false);
+    hook(f, move |s, p| {
+        if p == FailurePoint::BeforeIntegrationRef && !once {
+            once = true;
+            assert!(s.cancel_document_promotion(&root, op).unwrap());
+        }
+    });
+    assert!(matches!(
+        f.run_io(req.clone(), &mut FakeIo::default()),
+        Err(DocumentPromotionError::Interrupted)
+    ));
+    let stale = f.stored(op);
+    assert_eq!(stale.step, record::PromotionStep::Integrating);
+    assert!(stale.integration_oid.is_some());
+    stale
+}
+fn promotion_merges_on_main(repo: &git2::Repository) -> usize {
+    let mut walk = repo.revwalk().unwrap();
+    walk.push(repo.refname_to_id("refs/heads/main").unwrap())
+        .unwrap();
+    walk.map(|oid| repo.find_commit(oid.unwrap()).unwrap())
+        .filter(|c| c.summary() == Some(format!("Promote document {ITEM}").as_str()))
+        .count()
+}
+fn assert_reset_before_integration(f: &Fixture, op: OperationId) {
+    let reset = f.stored(op);
+    assert_eq!(reset.step, record::PromotionStep::ContextSynchronized);
+    assert_eq!((reset.base_oid, reset.integration_oid), (None, None));
+    assert_eq!(reset.integration_kind, None);
+    assert_eq!(promotion_merges_on_main(&f.repo), 0);
+}
+#[test]
+fn integrating_retry_after_main_moved_resets_the_unapplied_candidate() {
+    // Local only: the consent binds the primary, so the moved primary ends
+    // the retry that follows the reset at reconfirmation, with nothing merged.
+    let f = Fixture::new();
+    let req = f.request();
+    stop_at_integrating(&f, &req);
+    write(&f.repo, "primary-only", "advance");
+    let moved = commit(&f.repo);
+    let mut io = FakeIo::default();
+    assert!(matches!(
+        f.run_io(req.clone(), &mut io),
+        Err(DocumentPromotionError::PrimaryAdvanced)
+    ));
+    assert_eq!(f.primary(), moved);
+    assert_reset_before_integration(&f, req.operation_id);
+    assert!(matches!(
+        f.run_io(req, &mut io),
+        Err(DocumentPromotionError::ReconfirmationRequired)
+    ));
+    assert_eq!(promotion_merges_on_main(&f.repo), 0);
+}
+#[test]
+fn integrating_retry_after_published_primary_moved_resets_and_resynchronizes_the_context() {
+    // With a remote the consent binds no commit: the moved published primary
+    // is not in the context, so after the reset the ordinary advance path
+    // takes the record back to `confirmed` for a new context attempt, and no
+    // retry reports a merge main never took.
+    let f = Fixture::new();
+    f.remote();
+    let req = f.request();
+    stop_at_integrating(&f, &req);
+    let tracking = f.repo.refname_to_id("refs/remotes/origin/main").unwrap();
+    let moved = commit_on(&f.repo, tracking, "ordinary.txt", b"primary-only\n");
+    f.repo
+        .reference("refs/remotes/origin/main", moved, true, "fixture poll")
+        .unwrap();
+    let mut io = FakeIo::default();
+    for step in [
+        record::PromotionStep::ContextSynchronized,
+        record::PromotionStep::Confirmed,
+    ] {
+        assert!(matches!(
+            f.run_io(req.clone(), &mut io),
+            Err(DocumentPromotionError::PrimaryAdvanced)
+        ));
+        let stored = f.stored(req.operation_id);
+        assert_eq!(stored.step, step);
+        assert_eq!((stored.base_oid, stored.integration_oid), (None, None));
+        assert_eq!(promotion_merges_on_main(&f.repo), 0);
+    }
+}
 #[test]
 fn already_current_publication_is_stored_and_replayed_without_children_or_deletion() {
     let f = Fixture::new();

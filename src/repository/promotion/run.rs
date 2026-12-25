@@ -569,7 +569,9 @@ fn run_observed<L: Lifecycle>(
             }
             integrate::IntegrationState::RecoveryRequired
                 if recorded_primary(&root, &r).is_ok_and(|primary| {
-                    reset_stale_integration::<L>(service, &root, &repo, &primary, &mut r, None)
+                    reset_stale_integration::<L>(
+                        service, &root, &repo, &primary, &mut r, None, false,
+                    )
                 }) =>
             {
                 index_children_owed(service, &root, &r);
@@ -585,7 +587,8 @@ fn run_observed<L: Lifecycle>(
 /// the base a fresh preparation takes did), holds a stale candidate. Its
 /// integration is prepared again from before the candidate: the record steps
 /// back and `true` says so, with `r` the stepped-back record. Any other
-/// divergence is not this and changes nothing.
+/// divergence is not this and changes nothing. `advanced` is the
+/// preparation's own proof that the published primary moved.
 fn reset_stale_integration<L: Lifecycle>(
     service: &RepositoryService,
     root: &Path,
@@ -593,6 +596,7 @@ fn reset_stale_integration<L: Lifecycle>(
     primary: &str,
     r: &mut L::Record,
     fresh_base: Option<Oid>,
+    advanced: bool,
 ) -> bool {
     let (Some(candidate), Some(base), Ok(tip)) = (
         r.integration_oid(),
@@ -606,7 +610,7 @@ fn reset_stale_integration<L: Lifecycle>(
         || r.integration_kind() != Some(IntegrationKind::Merged)
         || tip == candidate
         || repo.graph_descendant_of(tip, candidate).unwrap_or(true)
-        || !(past_base(tip) || fresh_base.is_some_and(past_base))
+        || !(advanced || past_base(tip) || fresh_base.is_some_and(past_base))
     {
         return false;
     }
@@ -904,8 +908,15 @@ fn promote_inner<L: Lifecycle>(
             }
             integrate::IntegrationState::NotIntegrated => (),
             integrate::IntegrationState::RecoveryRequired => {
-                let stale =
-                    reset_stale_integration::<L>(service, &root, &repo, &bound_primary, &mut r, None);
+                let stale = reset_stale_integration::<L>(
+                    service,
+                    &root,
+                    &repo,
+                    &bound_primary,
+                    &mut r,
+                    None,
+                    false,
+                );
                 drop(_lease);
                 if stale {
                     return Err(L::Error::primary_advanced());
@@ -1066,6 +1077,25 @@ fn promote_inner<L: Lifecycle>(
             .map_err(mapped::<L::Error>)?;
             return Err(L::Error::primary_advanced());
         }
+        // A candidate merge recorded at `integrating` that the published
+        // primary has since left behind is stale: the integration is
+        // prepared again, as from `context_synchronized`.
+        Err(e) if e.is_primary_advanced() && r.step() == Step::Integrating => {
+            if let Ok((repo, _)) =
+                canonical_repository_root(&root, RepositoryOperation::RepositorySnapshot)
+            {
+                reset_stale_integration::<L>(
+                    service,
+                    &root,
+                    &repo,
+                    &bound_primary,
+                    &mut r,
+                    None,
+                    true,
+                );
+            }
+            return Err(e);
+        }
         Err(e) if e.is_consent_refusal() && r.step() != Step::Integrating => {
             return Err(abandon::<L>(
                 service,
@@ -1094,6 +1124,7 @@ fn promote_inner<L: Lifecycle>(
                     &bound_primary,
                     &mut r,
                     Some(fresh_base),
+                    false,
                 )
             });
         drop(prepared);
