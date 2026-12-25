@@ -5,7 +5,7 @@ priority: 10
 id: 01M67BN4DMYV41ME9FHEBCZ2RA
 title: Point a conflict resolve that failed after writing at conflict show
 type: task
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
