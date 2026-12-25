@@ -1,13 +1,14 @@
 ---
+wave: '03'
+slug: vh-9gry9
+id: 01M4EHGEBHGMJ2B3BKH9NDW5JJ
+title: The indexer reads repository configuration without a guard
+type: defect
+status: open
+project: manyhands
+team: core
 manyhands_managed: true
 manyhands_kind: ticket
-id: "01M4EHGEBHGMJ2B3BKH9NDW5JJ"
-title: "The indexer reads repository configuration without a guard"
-type: "defect"
-status: "open"
-project: "manyhands"
-team: "core"
-wave: "03"
 ---
 
 F1 made the read boundary read `.manyhands/config.toml` through the guarded
