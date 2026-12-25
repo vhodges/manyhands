@@ -24,9 +24,9 @@ pub struct KeyStore {
 
 impl KeyStore {
     pub fn for_current_user() -> Result<Self, KeyMaterialError> {
-        let dirs = directories::BaseDirs::new()
-            .ok_or_else(|| error(KeyMaterialErrorKind::HomeUnavailable))?;
-        Self::for_home(dirs.home_dir())
+        let home =
+            super::user_home().ok_or_else(|| error(KeyMaterialErrorKind::HomeUnavailable))?;
+        Self::for_home(&home)
     }
 
     /// Configure an existing absolute home without creating SSH directories.

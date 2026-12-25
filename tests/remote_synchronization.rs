@@ -33,6 +33,14 @@ fn main() {
     }
     ssh_harness::run_with_output_privacy(CASES, OUTPUT_CONTROLS);
 }
+/// The receive updates once every started helper relay's audit has landed. The
+/// fixture appends a receive update from its relay's audit, which can land after
+/// the client sees the server's answer; faster Windows disks exposed it
+/// (vh-smwk9, decision 21). Not for a read while a relay is held open.
+fn settled_updates(server: &SshRemoteFixture) -> Result<Vec<ReceiveUpdate>, FixtureError> {
+    server.wait_for_helper_audits()?;
+    Ok(server.receive_updates())
+}
 const CASES: &[ssh_harness::Case] = &[
     ("c5_identity_configured_bracketed", || {
         c5_identity_configured_refused(BRACKETED_NAME)
@@ -340,14 +348,14 @@ fn primary_current_fast_forward_local_ahead() -> Result<(), FixtureError> {
     let fh = repo.path().join("FETCH_HEAD");
     fixed(std::fs::write(&fh, b"FETCH_HEAD-preservation-sentinel"))?;
     fixed(repo.reference("refs/remotes/origin/unrelated", base, true, "fixture"))?;
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     outcome(
         fixed(w.sync(w.primary()))?,
         false,
         SynchronizationTarget::Primary,
         base,
     );
-    assert_eq!(w.server.receive_updates().len(), n);
+    assert_eq!(settled_updates(&w.server)?.len(), n);
     let advanced = advance(&w.peer, "refs/heads/main", "peer-advance")?;
     // E-33: the peer's tip also adds a managed document, so the fast-forward
     // below brings an item and records its arrival.
@@ -382,7 +390,7 @@ fn primary_current_fast_forward_local_ahead() -> Result<(), FixtureError> {
         new
     };
     push_peer(&w.peer, &w.server, "refs/heads/main")?;
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     let request = w.primary();
     let operation = request.operation_id;
     outcome(
@@ -421,7 +429,7 @@ fn primary_current_fast_forward_local_ahead() -> Result<(), FixtureError> {
         fixed(fixed(repo.index())?.write_tree())?,
         fixed(repo.find_commit(advanced))?.tree_id()
     );
-    assert_eq!(w.server.receive_updates().len(), n);
+    assert_eq!(settled_updates(&w.server)?.len(), n);
     let local = advance(&repo, "refs/heads/main", "local-advance")?;
     outcome(
         fixed(w.sync(w.primary()))?,
@@ -448,7 +456,7 @@ fn context_first_current_fast_forward_local_ahead() -> Result<(), FixtureError> 
     let repo = fixed(git2::Repository::open(&context.worktree))?;
     let main_before = primary_image(&w.root)?;
     let first = fixed(repo.refname_to_id(CONTEXT))?;
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     // Public save followed immediately by public synchronization, without an
     // intervening fixture index refresh (01M4GD0KKXW684QBA49F6EX3WE).
     let synchronized = w.sync(w.context_request());
@@ -464,14 +472,14 @@ fn context_first_current_fast_forward_local_ahead() -> Result<(), FixtureError> 
         first,
     );
     one_update(&w.server, n, CONTEXT, git2::Oid::zero(), first);
-    let current_updates = w.server.receive_updates();
+    let current_updates = settled_updates(&w.server)?;
     outcome(
         fixed(w.sync(w.context_request()))?,
         false,
         w.context_request().target,
         first,
     );
-    assert_eq!(w.server.receive_updates(), current_updates);
+    assert_eq!(settled_updates(&w.server)?, current_updates);
     let mut remote = fixed(w.peer.find_remote("origin"))?;
     let mut fetch = git2::FetchOptions::new();
     fetch.remote_callbacks(callbacks(&w.server));
@@ -488,7 +496,7 @@ fn context_first_current_fast_forward_local_ahead() -> Result<(), FixtureError> 
             .reference(CONTEXT, next, true, "owned authenticated peer context"),
     )?;
     push_peer(&w.peer, &w.server, CONTEXT)?;
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     outcome(
         fixed(w.sync(w.context_request()))?,
         false,
@@ -504,7 +512,7 @@ fn context_first_current_fast_forward_local_ahead() -> Result<(), FixtureError> 
         fixed(fixed(repo.index())?.write_tree())?,
         fixed(repo.find_commit(next))?.tree_id()
     );
-    assert_eq!(w.server.receive_updates().len(), n);
+    assert_eq!(settled_updates(&w.server)?.len(), n);
     let local = advance(&repo, CONTEXT, "context-local")?;
     outcome(
         fixed(w.sync(w.context_request()))?,
@@ -533,7 +541,7 @@ fn receiver_rejection_and_exact_restart() -> Result<(), FixtureError> {
     w.server.reject_primary_updates(true)?;
     w.server.hostile_rejection(HOSTILE);
     let before = physical(&w.root, &w.root)?;
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     let req = w.primary();
     assert!(matches!(
         w.sync(req.clone()),
@@ -541,7 +549,7 @@ fn receiver_rejection_and_exact_restart() -> Result<(), FixtureError> {
     ));
     assert_eq!(physical(&w.root, &w.root)?, before);
     assert_eq!(fixed(w.bare()?.refname_to_id("refs/heads/main"))?, old);
-    let updates = w.server.receive_updates();
+    let updates = settled_updates(&w.server)?;
     assert_eq!(updates.len(), n + 1);
     assert!(!updates[n].accepted);
     assert_eq!(updates[n].new_oid, new);
@@ -611,7 +619,7 @@ fn distinct_push_ancestry_and_tracking() -> Result<(), FixtureError> {
     ))?;
 
     let fetch = fixed(repo.refname_to_id("refs/heads/main"))?;
-    let n = destination.receive_updates().len();
+    let n = settled_updates(&destination)?.len();
     let mut request = w.primary();
     request.approval = None;
     outcome(
@@ -640,7 +648,7 @@ fn distinct_push_ancestry_and_tracking() -> Result<(), FixtureError> {
     assert!(repo.find_commit(divergent).is_err());
     let local = advance(&repo, "refs/heads/main", "fetch-local")?;
     let before = physical(&w.root, &w.root)?;
-    let n = destination.receive_updates().len();
+    let n = settled_updates(&destination)?.len();
     let mut request = w.primary();
     request.approval = None;
     assert!(matches!(
@@ -651,7 +659,7 @@ fn distinct_push_ancestry_and_tracking() -> Result<(), FixtureError> {
     assert!(repo.find_commit(divergent).is_ok());
     assert!(!fixed(repo.graph_descendant_of(local, divergent))?);
     assert!(!fixed(repo.graph_descendant_of(divergent, local))?);
-    assert_eq!(destination.receive_updates().len(), n);
+    assert_eq!(settled_updates(&destination)?.len(), n);
     assert_eq!(fixed(push.refname_to_id("refs/heads/main"))?, divergent);
     assert_eq!(
         fixed(repo.refname_to_id("refs/remotes/origin/main"))?,
@@ -742,7 +750,7 @@ fn primary_divergence_preservation() -> Result<(), FixtureError> {
     let local = advance(&repo, "refs/heads/main", "local-divergent")?;
     let incoming = advance(&w.peer, "refs/heads/main", "remote-divergent")?;
     push_peer(&w.peer, &w.server, "refs/heads/main")?;
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     let result = fixed(w.sync(w.primary()))?;
     let SynchronizationResult::Complete(SynchronizationOutcome::Published { oid, .. }) = result
     else {
@@ -753,7 +761,7 @@ fn primary_divergence_preservation() -> Result<(), FixtureError> {
     assert_eq!(fixed(merge.parent_id(0))?, local);
     assert_eq!(fixed(merge.parent_id(1))?, incoming);
     assert_eq!(fixed(w.bare()?.refname_to_id("refs/heads/main"))?, oid);
-    assert_eq!(w.server.receive_updates().len(), n + 1);
+    assert_eq!(settled_updates(&w.server)?.len(), n + 1);
     Ok(())
 }
 fn context_remote_divergence_preservation() -> Result<(), FixtureError> {
@@ -785,7 +793,7 @@ fn context_divergence(virtual_primary: bool) -> Result<(), FixtureError> {
     } else {
         None
     };
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     let result = fixed(w.sync(w.context_request()))?;
     let SynchronizationResult::Complete(SynchronizationOutcome::Published { oid, .. }) = result
     else {
@@ -800,7 +808,7 @@ fn context_divergence(virtual_primary: bool) -> Result<(), FixtureError> {
     );
     assert_eq!(fixed(merge.parent_id(1))?, primary.unwrap_or(remote));
     assert_eq!(fixed(w.bare()?.refname_to_id(CONTEXT))?, oid);
-    assert_eq!(w.server.receive_updates().len(), n + 1);
+    assert_eq!(settled_updates(&w.server)?.len(), n + 1);
     Ok(())
 }
 /// The design's connection counts (Phase 2, "Fewer listings"), on one
@@ -822,7 +830,7 @@ fn a_pushing_sync_uses_four_connections_and_a_merging_one_five() -> Result<(), F
     let context = w.context()?;
     let sockets = w.server.accepted_sockets();
     let reads = repository::key_reads::counts();
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     let published = fixed(w.sync(w.context_request()))?;
     let first = fixed(w.bare()?.refname_to_id(CONTEXT))?;
     outcome(published, true, w.context_request().target, first);
@@ -837,7 +845,7 @@ fn a_pushing_sync_uses_four_connections_and_a_merging_one_five() -> Result<(), F
     )?;
     let sockets = w.server.accepted_sockets();
     let reads = repository::key_reads::counts();
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     outcome(
         fixed(w.sync(w.context_request()))?,
         true,
@@ -861,7 +869,7 @@ fn a_pushing_sync_uses_four_connections_and_a_merging_one_five() -> Result<(), F
     fixed(server.reference("refs/heads/main", primary, true, "fixture"))?;
     let sockets = w.server.accepted_sockets();
     let reads = repository::key_reads::counts();
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     let SynchronizationResult::Complete(SynchronizationOutcome::Published { oid, .. }) =
         fixed(w.sync(w.context_request()))?
     else {
@@ -907,7 +915,7 @@ fn primary_conflict_is_retained_and_inspectable() -> Result<(), FixtureError> {
     push_peer(&w.peer, &w.server, "refs/heads/main")?;
     let request = w.primary();
     let operation_id = request.operation_id;
-    let receives = w.server.receive_updates().len();
+    let receives = settled_updates(&w.server)?.len();
     assert!(matches!(
         w.sync(request),
         Err(SynchronizationError::ConflictPending {
@@ -927,7 +935,7 @@ fn primary_conflict_is_retained_and_inspectable() -> Result<(), FixtureError> {
     }))?;
     assert_eq!(merge_heads, vec![incoming]);
     assert!(fixed(std::fs::read_to_string(w.root.join("conflict")))?.contains("<<<<<<<"));
-    assert_eq!(w.server.receive_updates().len(), receives);
+    assert_eq!(settled_updates(&w.server)?.len(), receives);
 
     let inspection = fixed(
         w.service
@@ -1144,7 +1152,7 @@ fn context_stage_is_retained_when_primary_conflicts() -> Result<(), FixtureError
     fixed(server.reference("refs/heads/main", primary, true, "fixture"))?;
     let request = w.context_request();
     let operation_id = request.operation_id;
-    let receives = w.server.receive_updates().len();
+    let receives = settled_updates(&w.server)?.len();
     assert!(matches!(
         w.sync(request),
         Err(SynchronizationError::ConflictPending {
@@ -1159,7 +1167,7 @@ fn context_stage_is_retained_when_primary_conflicts() -> Result<(), FixtureError
     assert_eq!(fixed(context_repo.head())?.target(), Some(context_next));
     assert!(fixed(context_repo.index())?.has_conflicts());
     assert!(fixed(std::fs::read_to_string(context.worktree.join("conflict")))?.contains("<<<<<<<"));
-    assert_eq!(w.server.receive_updates().len(), receives);
+    assert_eq!(settled_updates(&w.server)?.len(), receives);
     let inspection = fixed(
         w.service
             .inspect_synchronization_recovery(&w.root, operation_id),
@@ -1200,13 +1208,13 @@ fn verified_context_immediate_deletion() -> Result<(), FixtureError> {
     fixed(w.sync(w.context_request()))?;
     fixed(fixed(w.bare()?.find_reference(CONTEXT))?.delete())?;
     let before = physical(&w.root, &context.worktree)?;
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     assert!(matches!(
         w.sync(w.context_request()),
         Err(SynchronizationError::RemoteContextDeleted)
     ));
     assert_eq!(physical(&w.root, &context.worktree)?, before);
-    assert_eq!(w.server.receive_updates().len(), n);
+    assert_eq!(settled_updates(&w.server)?.len(), n);
     assert!(w.bare()?.find_reference(CONTEXT).is_err());
     Ok(())
 }
@@ -1240,8 +1248,8 @@ fn incompatible_generation_history_unknown() -> Result<(), FixtureError> {
         &mut SessionCredentials::new(Provider),
     ))?;
     let before = physical(&w.root, &context.worktree)?;
-    let n = w.server.receive_updates().len();
-    let push_updates = destination.receive_updates();
+    let n = settled_updates(&w.server)?.len();
+    let push_updates = settled_updates(&destination)?;
     let push_accepted = accepted(&destination);
     let push_repo = fixed(git2::Repository::open_bare(destination.repository_path()))?;
     assert!(push_repo.find_reference(CONTEXT).is_err());
@@ -1252,8 +1260,8 @@ fn incompatible_generation_history_unknown() -> Result<(), FixtureError> {
         Err(SynchronizationError::HistoryUnknown)
     ));
     assert_eq!(physical(&w.root, &context.worktree)?, before);
-    assert_eq!(w.server.receive_updates().len(), n);
-    assert_eq!(destination.receive_updates(), push_updates);
+    assert_eq!(settled_updates(&w.server)?.len(), n);
+    assert_eq!(settled_updates(&destination)?, push_updates);
     assert_eq!(accepted(&destination), push_accepted);
     assert!(push_repo.find_reference(CONTEXT).is_err());
     Ok(())
@@ -1280,7 +1288,7 @@ fn acceptance_restart(disconnect: bool) -> Result<(), FixtureError> {
     } else {
         fixed(db.execute_batch("CREATE TRIGGER fail_verify BEFORE UPDATE ON remote_operation_records WHEN NEW.sync_checkpoint='push_verified' BEGIN SELECT RAISE(ABORT,'fixed failure'); END"))?;
     }
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     let accepted_before = accepted(&w.server);
     assert!(w.sync(req.clone()).is_err());
     assert_eq!(
@@ -1310,7 +1318,7 @@ fn acceptance_restart(disconnect: bool) -> Result<(), FixtureError> {
     ssh_privacy::clean(format!("{result:?}").as_bytes(), &w.probes)?;
     w.privacy()?;
     outcome(result, true, SynchronizationTarget::Primary, candidate);
-    assert_eq!(w.server.receive_updates().len(), n + 1);
+    assert_eq!(settled_updates(&w.server)?.len(), n + 1);
     assert_eq!(accepted(&w.server), accepted_before + 1);
     assert_eq!(commit_inventory(&w.bare()?)?, commits);
     assert_eq!(physical(&w.root, &w.root)?, before);
@@ -1409,7 +1417,7 @@ fn merge_candidate_race_continues_through_appended_publication() -> Result<(), F
     push_peer(&w.peer, &w.server, "refs/heads/main")?;
     let first_race = commit(&server, incoming, "race-one", b"race-one")?;
     w.server.race_primary_update(incoming, first_race)?;
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     let req = w.primary();
     assert!(matches!(
         w.sync(req.clone()),
@@ -1418,7 +1426,7 @@ fn merge_candidate_race_continues_through_appended_publication() -> Result<(), F
     let merged = fixed(repo.refname_to_id("refs/heads/main"))?;
     assert_eq!(parents(&repo, merged)?, [local, incoming]);
     assert_eq!(fixed(server.refname_to_id("refs/heads/main"))?, first_race);
-    let updates = w.server.receive_updates();
+    let updates = settled_updates(&w.server)?;
     assert_eq!(updates.len(), n + 1);
     assert_eq!(
         updates[n],
@@ -1464,7 +1472,7 @@ fn merge_candidate_race_continues_through_appended_publication() -> Result<(), F
     assert_eq!(parents(&repo, continued)?, [merged, first_race]);
     assert_eq!(merge_commits(&repo)?, 2);
     assert_eq!(fixed(server.refname_to_id("refs/heads/main"))?, second_race);
-    let updates = w.server.receive_updates();
+    let updates = settled_updates(&w.server)?;
     assert_eq!(updates.len(), n + 2);
     assert_eq!(
         updates[n + 1],
@@ -1572,7 +1580,7 @@ fn merge_candidate_race_continues_through_appended_publication() -> Result<(), F
         oid,
     );
     assert_eq!(w.server.accepted_keys().len(), auth);
-    assert_eq!(w.server.receive_updates().len(), n + 3);
+    assert_eq!(settled_updates(&w.server)?.len(), n + 3);
     assert_eq!(merge_commits(&repo)?, 3);
     Ok(())
 }
@@ -1589,7 +1597,7 @@ fn merge_candidate_continuation_ambiguous_acceptance_verifies_same_attempt()
     push_peer(&w.peer, &w.server, "refs/heads/main")?;
     let race = commit(&server, incoming, "race-one", b"race-one")?;
     w.server.race_primary_update(incoming, race)?;
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     let req = w.primary();
     assert!(matches!(
         w.sync(req.clone()),
@@ -1610,7 +1618,7 @@ fn merge_candidate_continuation_ambiguous_acceptance_verifies_same_attempt()
         fixed(w.bare()?.refname_to_id("refs/heads/main"))?,
         continued
     );
-    let updates = w.server.receive_updates();
+    let updates = settled_updates(&w.server)?;
     assert_eq!(updates.len(), n + 2);
     assert_eq!(
         updates[n + 1],
@@ -1634,7 +1642,7 @@ fn merge_candidate_continuation_ambiguous_acceptance_verifies_same_attempt()
         SynchronizationTarget::Primary,
         continued,
     );
-    assert_eq!(w.server.receive_updates().len(), n + 2);
+    assert_eq!(settled_updates(&w.server)?.len(), n + 2);
     assert_eq!(commit_inventory(&w.bare()?)?, commits);
     assert_eq!(physical(&w.root, &w.root)?, before);
     assert_eq!(merge_commits(&repo)?, 2);
@@ -1725,7 +1733,7 @@ fn merge_candidate_publication_stop(stop: PublicationStop) -> Result<(), Fixture
     push_peer(&w.peer, &w.server, "refs/heads/main")?;
     let race = commit(&server, incoming, "race-one", b"race-one")?;
     w.server.race_primary_update(incoming, race)?;
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     let req = w.primary();
     assert!(matches!(
         w.sync(req.clone()),
@@ -1733,7 +1741,7 @@ fn merge_candidate_publication_stop(stop: PublicationStop) -> Result<(), Fixture
     ));
     let merged = fixed(repo.refname_to_id("refs/heads/main"))?;
     assert_eq!(parents(&repo, merged)?, [local, incoming]);
-    assert_eq!(w.server.receive_updates().len(), n + 1);
+    assert_eq!(settled_updates(&w.server)?.len(), n + 1);
     let legacy = legacy_push(&w, req.operation_id)?;
     let mut restart = req.clone();
     restart.restart = true;
@@ -1790,7 +1798,7 @@ fn merge_candidate_publication_stop(stop: PublicationStop) -> Result<(), Fixture
         if pushed { stopped_head } else { race }
     );
     assert_eq!(
-        w.server.receive_updates().len(),
+        settled_updates(&w.server)?.len(),
         n + 1 + usize::from(pushed)
     );
     assert_eq!(legacy_push(&w, req.operation_id)?, legacy);
@@ -1800,7 +1808,7 @@ fn merge_candidate_publication_stop(stop: PublicationStop) -> Result<(), Fixture
     let logs = ref_logs(&repo)?;
     let commits = commit_inventory(&w.bare()?)?;
     let local_commits = commit_inventory(&repo)?;
-    let updates = w.server.receive_updates();
+    let updates = settled_updates(&w.server)?;
     w.server.disconnect_at(FixtureBoundary::Handshake);
     for round in 0..3 {
         let offline = fixed(RepositoryService::open_at(&w.data()))?;
@@ -1820,7 +1828,7 @@ fn merge_candidate_publication_stop(stop: PublicationStop) -> Result<(), Fixture
         assert!(ref_logs(&repo)? == logs);
         assert_eq!(commit_inventory(&repo)?, local_commits);
         assert_eq!(commit_inventory(&w.bare()?)?, commits);
-        assert_eq!(w.server.receive_updates(), updates);
+        assert_eq!(settled_updates(&w.server)?, updates);
     }
     w.server.clear_fault();
     w.privacy()?;
@@ -1842,7 +1850,7 @@ fn merge_candidate_publication_stop(stop: PublicationStop) -> Result<(), Fixture
     assert_eq!(fixed(w.bare()?.refname_to_id("refs/heads/main"))?, oid);
     assert_eq!(merge_commits(&repo)?, 2);
     // One push of the continuation in total, across the stop and the restarts.
-    let updates = w.server.receive_updates();
+    let updates = settled_updates(&w.server)?;
     assert_eq!(updates.len(), n + 2);
     assert_eq!(
         updates[n + 1],
@@ -1905,7 +1913,7 @@ fn merge_candidate_publication_stop(stop: PublicationStop) -> Result<(), Fixture
         oid,
     );
     assert_eq!(w.server.accepted_keys().len(), auth);
-    assert_eq!(w.server.receive_updates().len(), n + 2);
+    assert_eq!(settled_updates(&w.server)?.len(), n + 2);
     assert_eq!(merge_commits(&repo)?, 2);
     Ok(())
 }
@@ -1926,7 +1934,7 @@ fn merge_candidate_continuation_intervention(takeover: bool) -> Result<(), Fixtu
     push_peer(&w.peer, &w.server, "refs/heads/main")?;
     let race = commit(&server, incoming, "race-one", b"race-one")?;
     w.server.race_primary_update(incoming, race)?;
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     let req = w.primary();
     assert!(matches!(
         w.sync(req.clone()),
@@ -1956,7 +1964,7 @@ fn merge_candidate_continuation_intervention(takeover: bool) -> Result<(), Fixtu
         assert!(matches!(stopped, Err(SynchronizationError::Interrupted)));
         assert_eq!(attempts[0].6, "prepared");
         // Nothing was pushed, and the same ID only replays the interruption.
-        assert_eq!(w.server.receive_updates().len(), n + 1);
+        assert_eq!(settled_updates(&w.server)?.len(), n + 1);
         assert_eq!(fixed(w.bare()?.refname_to_id("refs/heads/main"))?, race);
         let auth = w.server.accepted_keys().len();
         for _ in 0..2 {
@@ -1966,7 +1974,7 @@ fn merge_candidate_continuation_intervention(takeover: bool) -> Result<(), Fixtu
             ));
         }
         assert_eq!(w.server.accepted_keys().len(), auth);
-        assert_eq!(w.server.receive_updates().len(), n + 1);
+        assert_eq!(settled_updates(&w.server)?.len(), n + 1);
         assert_eq!(publication_attempts(&w)?, attempts);
         assert!(physical(&w.root, &w.root)? == before);
         assert_eq!(merge_commits(&repo)?, 2);
@@ -1991,7 +1999,7 @@ fn merge_candidate_continuation_intervention(takeover: bool) -> Result<(), Fixtu
     ssh_privacy::clean(format!("{result:?}").as_bytes(), &w.probes)?;
     w.privacy()?;
     outcome(result, true, SynchronizationTarget::Primary, continued);
-    assert_eq!(w.server.receive_updates().len(), n + 2);
+    assert_eq!(settled_updates(&w.server)?.len(), n + 2);
     assert_eq!(merge_commits(&repo)?, 2);
     assert!(physical(&w.root, &w.root)? == before);
     let verified = publication_attempts(&w)?;
@@ -2009,7 +2017,7 @@ fn merge_candidate_ambiguous_acceptance_exact_restart() -> Result<(), FixtureErr
     let local = advance(&repo, "refs/heads/main", "local-divergent")?;
     let incoming = advance(&w.peer, "refs/heads/main", "remote-divergent")?;
     push_peer(&w.peer, &w.server, "refs/heads/main")?;
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     let req = w.primary();
     w.server.disconnect_at(FixtureBoundary::AfterReceivePack);
     assert!(w.sync(req.clone()).is_err());
@@ -2029,7 +2037,7 @@ fn merge_candidate_ambiguous_acceptance_exact_restart() -> Result<(), FixtureErr
         SynchronizationTarget::Primary,
         merged,
     );
-    assert_eq!(w.server.receive_updates().len(), n + 1);
+    assert_eq!(settled_updates(&w.server)?.len(), n + 1);
     assert_eq!(commit_inventory(&w.bare()?)?, commits);
     assert_eq!(physical(&w.root, &w.root)?, before);
     assert_eq!(merge_commits(&repo)?, 1);
@@ -2054,7 +2062,7 @@ fn merge_candidate_accepted_then_advanced_is_contained_without_push() -> Result<
     let local = advance(&repo, "refs/heads/main", "local-divergent")?;
     let incoming = advance(&w.peer, "refs/heads/main", "remote-divergent")?;
     push_peer(&w.peer, &w.server, "refs/heads/main")?;
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     let req = w.primary();
     w.server.disconnect_at(FixtureBoundary::AfterReceivePack);
     assert!(w.sync(req.clone()).is_err());
@@ -2077,7 +2085,7 @@ fn merge_candidate_accepted_then_advanced_is_contained_without_push() -> Result<
     assert_eq!(fixed(repo.refname_to_id("refs/heads/main"))?, ahead);
     assert!(fixed(repo.statuses(None))?.is_empty());
     assert_eq!(fixed(w.bare()?.refname_to_id("refs/heads/main"))?, ahead);
-    assert_eq!(w.server.receive_updates().len(), n + 1);
+    assert_eq!(settled_updates(&w.server)?.len(), n + 1);
     assert_eq!(merge_commits(&repo)?, 1);
     assert_eq!(
         publication_attempts(&w)?,
@@ -2108,7 +2116,7 @@ fn merge_candidate_context_deleted_after_push_is_not_recreated() -> Result<(), F
     let local = fixed(server.refname_to_id(CONTEXT))?;
     let remote = commit(&server, base, "remote-context", b"remote-context")?;
     fixed(server.reference(CONTEXT, remote, true, "fixture"))?;
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     let req = w.context_request();
     w.server.disconnect_at(FixtureBoundary::AfterReceivePack);
     assert!(w.sync(req.clone()).is_err());
@@ -2128,7 +2136,7 @@ fn merge_candidate_context_deleted_after_push_is_not_recreated() -> Result<(), F
             Err(SynchronizationError::RemoteContextDeleted)
         ));
         assert_eq!(physical(&w.root, &context.worktree)?, before);
-        assert_eq!(w.server.receive_updates().len(), n + 1);
+        assert_eq!(settled_updates(&w.server)?.len(), n + 1);
         assert!(w.bare()?.find_reference(CONTEXT).is_err());
         assert!(publication_attempts(&w)?.is_empty());
         assert_eq!(legacy_push(&w, req.operation_id)?, legacy);
@@ -2172,7 +2180,7 @@ fn merge_candidate_endpoint_change_fences_continuation() -> Result<(), FixtureEr
     push_peer(&w.peer, &w.server, "refs/heads/main")?;
     let race = commit(&server, incoming, "race-one", b"race-one")?;
     w.server.race_primary_update(incoming, race)?;
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     let req = w.primary();
     assert!(matches!(
         w.sync(req.clone()),
@@ -2204,8 +2212,8 @@ fn merge_candidate_endpoint_change_fences_continuation() -> Result<(), FixtureEr
         ))?;
         assert!(generations.0 < generations.1);
         assert_eq!(physical(&w.root, &w.root)?, before);
-        assert_eq!(w.server.receive_updates().len(), n + 1);
-        assert!(destination.receive_updates().is_empty());
+        assert_eq!(settled_updates(&w.server)?.len(), n + 1);
+        assert!(settled_updates(&destination)?.is_empty());
         assert!(publication_attempts(&w)?.is_empty());
         assert_eq!(legacy_push(&w, req.operation_id)?, legacy);
         assert_eq!(merge_commits(&repo)?, 1);
@@ -2268,7 +2276,7 @@ fn merge_candidate_push_only_divergence_is_never_inferred_from_fetch() -> Result
     let push_only = commit(&push, base, "push-only", b"push-only")?;
     fixed(push.reference("refs/heads/main", push_only, true, "fixture"))?;
     assert!(repo.find_commit(push_only).is_err());
-    let fetch_updates = w.server.receive_updates().len();
+    let fetch_updates = settled_updates(&w.server)?.len();
     let mut req = w.primary();
     req.approval = None;
     assert!(matches!(
@@ -2290,8 +2298,8 @@ fn merge_candidate_push_only_divergence_is_never_inferred_from_fetch() -> Result
         assert_eq!(physical(&w.root, &w.root)?, before);
         assert_eq!(fixed(repo.refname_to_id("refs/heads/main"))?, merged);
         assert_eq!(merge_commits(&repo)?, 1);
-        assert!(destination.receive_updates().is_empty());
-        assert_eq!(w.server.receive_updates().len(), fetch_updates);
+        assert!(settled_updates(&destination)?.is_empty());
+        assert_eq!(settled_updates(&w.server)?.len(), fetch_updates);
         assert_eq!(fixed(push.refname_to_id("refs/heads/main"))?, push_only);
         assert_eq!(
             fixed(repo.refname_to_id("refs/remotes/origin/main"))?,
@@ -2359,7 +2367,7 @@ fn index_pending(publish: bool, flag_failure: bool) -> Result<(), FixtureError> 
     let before = physical(&w.root, &w.root)?;
     let commands = w.server.commands().len();
     let auth = w.server.accepted_keys().len();
-    let updates = w.server.receive_updates();
+    let updates = settled_updates(&w.server)?;
     let observed = scans.clone();
     w.service.set_observation_hook_for_testing(move || {
         observed.fetch_add(1, Ordering::SeqCst);
@@ -2389,7 +2397,7 @@ fn index_pending(publish: bool, flag_failure: bool) -> Result<(), FixtureError> 
     );
     assert_eq!(w.server.accepted_keys().len(), auth);
     assert_eq!(w.server.commands().len(), commands);
-    assert_eq!(w.server.receive_updates(), updates);
+    assert_eq!(settled_updates(&w.server)?, updates);
     assert_eq!(physical(&w.root, &w.root)?, before);
     w.service
         .set_observation_hook_for_testing(|| panic!("completed handoff must not scan"));
@@ -2426,13 +2434,13 @@ fn receiver_expected_old_divergent_race() -> Result<(), FixtureError> {
     let competing = commit(&server, old, "race-competitor", b"race-competitor")?;
     w.server.race_primary_update(old, competing)?;
     let before = physical(&w.root, &w.root)?;
-    let n = w.server.receive_updates().len();
+    let n = settled_updates(&w.server)?.len();
     let req = w.primary();
     assert!(matches!(
         w.sync(req.clone()),
         Err(SynchronizationError::PushRejected)
     ));
-    let updates = w.server.receive_updates();
+    let updates = settled_updates(&w.server)?;
     assert_eq!(updates.len(), n + 1);
     assert_eq!(
         updates[n],
@@ -2783,7 +2791,7 @@ fn ignored_collision(context: bool, kind: IgnoredCollision) -> Result<(), Fixtur
             .any(|e| e.status().contains(git2::Status::IGNORED))
     );
     let before = physical(&w.root, workdir)?;
-    let updates = w.server.receive_updates();
+    let updates = settled_updates(&w.server)?;
     let req_id = req.operation_id;
     // Must reach durable LocalPrepared, not blanket-reject all ignored artifacts.
     let result = w.sync(req);
@@ -2804,7 +2812,7 @@ fn ignored_collision(context: bool, kind: IgnoredCollision) -> Result<(), Fixtur
     );
     assert_eq!(physical(&w.root, workdir)?, before);
     assert_eq!(fixed(repo.refname_to_id(reference))?, old);
-    assert_eq!(w.server.receive_updates(), updates);
+    assert_eq!(settled_updates(&w.server)?, updates);
     assert_eq!(fixed(w.bare()?.refname_to_id(reference))?, incoming);
     let checkpoint:(String,Option<String>) = fixed(w.db()?.query_row("SELECT sync_checkpoint,authoritative_kind FROM remote_operation_records WHERE operation_ulid=?1",[req_id.to_string()],|r|Ok((r.get(0)?,r.get(1)?))))?;
     assert_eq!(checkpoint, ("local_prepared".into(), None));
@@ -2852,7 +2860,7 @@ fn ignored_noncolliding(context: bool) -> Result<(), FixtureError> {
     ))?;
     let old = fixed(repo.refname_to_id(reference))?;
     let next = incoming_owned_paths(&w, old, reference, false)?;
-    let updates = w.server.receive_updates();
+    let updates = settled_updates(&w.server)?;
     outcome(fixed(w.sync(req.clone()))?, false, req.target, next);
     assert_eq!(fixed(repo.refname_to_id(reference))?, next);
     assert_eq!(
@@ -2860,7 +2868,7 @@ fn ignored_noncolliding(context: bool) -> Result<(), FixtureError> {
         fixed(repo.find_commit(next))?.tree_id()
     );
     assert!(fixed(std::fs::read(workdir.join("safety-control")))? == BODY.as_bytes());
-    assert_eq!(w.server.receive_updates(), updates);
+    assert_eq!(settled_updates(&w.server)?, updates);
     Ok(())
 }
 
@@ -2873,7 +2881,7 @@ fn fixture_push_waits_for_receiver_receipt(duplicate: bool) -> Result<(), Fixtur
         w.root.join("safety-control"),
         BODY.as_bytes(),
     ))?;
-    let before = w.server.receive_updates();
+    let before = settled_updates(&w.server)?;
     let old = if duplicate {
         // Re-send the same old/new pair as the setup push. Its earlier receipt
         // must not satisfy the new push's wait.
@@ -2887,7 +2895,7 @@ fn fixture_push_waits_for_receiver_receipt(duplicate: bool) -> Result<(), Fixtur
         fixed(repo.refname_to_id(reference))?
     };
     let (w, next) = fixture_push_with_audit_controller(w, old, duplicate, || Ok(()))?;
-    let updates = w.server.receive_updates();
+    let updates = settled_updates(&w.server)?;
     assert!(updates.len() == before.len() + 1, "exactly one new receipt");
     assert!(
         updates.last()
@@ -2911,7 +2919,7 @@ fn fixture_push_waits_for_receiver_receipt(duplicate: bool) -> Result<(), Fixtur
         fixed(repo.find_commit(next))?.tree_id()
     );
     assert!(fixed(std::fs::read(w.root.join("safety-control")))? == BODY.as_bytes());
-    assert_eq!(w.server.receive_updates(), updates);
+    assert_eq!(settled_updates(&w.server)?, updates);
     Ok(())
 }
 
@@ -3000,7 +3008,7 @@ fn fixture_receiver_controller_cleanup(unwind: bool) -> Result<(), FixtureError>
 
 fn fixture_noop_push() -> Result<(), FixtureError> {
     let w = World::new()?;
-    let before = w.server.receive_updates();
+    let before = settled_updates(&w.server)?;
     let oid = fixed(w.peer.refname_to_id("refs/heads/main"))?;
     push_peer(&w.peer, &w.server, "refs/heads/main")?;
     outcome(
@@ -3009,14 +3017,14 @@ fn fixture_noop_push() -> Result<(), FixtureError> {
         SynchronizationTarget::Primary,
         oid,
     );
-    assert_eq!(w.server.receive_updates(), before);
+    assert_eq!(settled_updates(&w.server)?, before);
     Ok(())
 }
 
 fn fixture_rejected_push() -> Result<(), FixtureError> {
     let w = World::new()?;
     let reference = "refs/heads/main";
-    let before = w.server.receive_updates().len();
+    let before = settled_updates(&w.server)?.len();
     let old = fixed(w.bare()?.refname_to_id(reference))?;
     let new = advance(&w.peer, reference, "owned-rejected-update")?;
     w.server.reject_primary_updates(true)?;
@@ -3034,7 +3042,7 @@ fn fixture_rejected_push() -> Result<(), FixtureError> {
         },
     )?;
     assert_eq!(fixed(w.bare()?.refname_to_id(reference))?, old);
-    assert!(w.server.receive_updates().len() == before + 1);
+    assert!(settled_updates(&w.server)?.len() == before + 1);
     Ok(())
 }
 

@@ -599,7 +599,11 @@ fn context_retire(f: &Fixture) -> Watched {
     let repository = Repository::open(&f.root).unwrap();
     for name in repository.worktrees().unwrap().iter().flatten() {
         let worktree = repository.find_worktree(name).unwrap();
-        if worktree.path() == f.worktree(OTHER) {
+        // `Worktree::path()` is the text Git recorded (`C:/...` on Windows),
+        // not the canonical form `f.worktree` is spelled in.
+        if crate::repository::path_identity::is_at(worktree.path(), &f.worktree(OTHER))
+            .unwrap_or(false)
+        {
             fs::remove_dir_all(worktree.path()).unwrap();
             worktree
                 .prune(Some(git2::WorktreePruneOptions::new().valid(true)))

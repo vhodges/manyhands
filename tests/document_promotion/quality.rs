@@ -1,6 +1,16 @@
 //! Quality recheck regressions use the real public service and deterministic gates.
 use super::*;
 
+/// The receive updates once every started helper relay's audit has landed. The
+/// fixture appends a receive update from its relay's audit, which can land after
+/// the client sees the server's answer; faster Windows disks exposed it
+/// (vh-smwk9, decision 21). Not for a read while a relay is held open.
+fn settled_updates(
+    server: &SshRemoteFixture,
+) -> Result<Vec<ssh_remote::ReceiveUpdate>, FixtureError> {
+    server.wait_for_helper_audits()?;
+    Ok(server.receive_updates())
+}
 fn image_probes() -> Result<Vec<Vec<u8>>, FixtureError> {
     let probes = vec![b"image-control-private-sentinel".to_vec()];
     ssh_privacy::save(&probes)?;
@@ -150,6 +160,21 @@ fn promotion_category(result: &Result<DocumentPromotionResult, DocumentPromotion
     }
 }
 
+// A refresh's result as two numbers, for the diagnosis of vh-qvz7e (decision
+// 17): the outcome, then the error's kind. Outcome: 1 Refreshed, 2
+// IndexPending, 3 RetryRequired, 10 an error. Kind: 0 when there is no error;
+// for an error, 1 plus the `RepositoryErrorKind`'s position in its
+// declaration (`kind as u128`; the enum is `#[non_exhaustive]`, so a test
+// cannot name every variant, and a new variant takes the next number).
+fn refresh_category(result: &Result<RefreshOutcome, RepositoryError>) -> [u128; 2] {
+    match result {
+        Ok(RefreshOutcome::Refreshed { .. }) => [1, 0],
+        Ok(RefreshOutcome::IndexPending { .. }) => [2, 0],
+        Ok(RefreshOutcome::RetryRequired { .. }) => [3, 0],
+        Err(e) => [10, e.kind as u128 + 1],
+    }
+}
+
 fn refresh_f11_inner(compound: bool, takeover: bool) -> Result<(), FixtureError> {
     use std::sync::mpsc;
     use std::time::Duration;
@@ -206,12 +231,17 @@ fn refresh_f11_inner(compound: bool, takeover: bool) -> Result<(), FixtureError>
     }))?;
     let ordinary_id = OperationId::new();
     let foreign_id = OperationId::new();
+    // The waits below are hang bounds, not speed checks (vh-qvz7e). Each hook
+    // waits 300 s, where it waited 30 s, for its release: the watchdog's bound,
+    // since the watchdog bounds the case and a hook must not fail before it.
+    // The main thread waits 120 s, where it waited 30 s, for each refresh to
+    // reach its hook. Windows' free runners outran 30 s under load.
     let (observed, held) = mpsc::channel();
     let (release, resume) = release_channel();
     older.set_refresh_persist_hook_for_testing(move || {
         ssh_harness::observation(&[2110, 2]);
         observed.send(()).unwrap();
-        resume.recv_timeout(Duration::from_secs(30)).unwrap();
+        resume.recv_timeout(Duration::from_secs(300)).unwrap();
     });
     let (b_observed, b_held) = mpsc::channel();
     let (b_release, b_resume) = release_channel();
@@ -220,34 +250,53 @@ fn refresh_f11_inner(compound: bool, takeover: bool) -> Result<(), FixtureError>
         .set_refresh_persist_hook_for_testing(move || {
             ssh_harness::observation(&[2110, 3]);
             b_observed.send(()).unwrap();
-            b_resume.recv_timeout(Duration::from_secs(30)).unwrap();
+            b_resume.recv_timeout(Duration::from_secs(300)).unwrap();
         });
-    let receipts = p.server.receive_updates();
+    let receipts = settled_updates(&p.server)?;
+    // Steps 4, 12, 13 and 14 report each refresh's result for vh-qvz7e's
+    // diagnosis (decision 17): the older refresh (12, or 4 and 14 for the
+    // compound path's promotion) and the foreign refresh (13).
     std::thread::scope(|scope| -> Result<(), FixtureError> {
         let worker=scope.spawn(|| -> Result<bool,FixtureError> {
             if compound {
                 let result=p.execute(&older,request.clone());
                 ssh_harness::observation(&[2110, 4, promotion_category(&result)]);
+                // Step 14: the kind of a repository error of the promotion, 1
+                // plus `RepositoryErrorKind as u128`; 0 for any other result.
+                ssh_harness::observation(&[
+                    2110,
+                    14,
+                    match &result {
+                        Err(DocumentPromotionError::Repository(e)) => e.kind as u128 + 1,
+                        _ => 0,
+                    },
+                ]);
                 let r=fixed(result)?;
                 // Its exit's index step completed once it reclaimed the fenced
                 // claim; its cleanup stopped before completion.
                 Ok(matches!(r,DocumentPromotionResult::Complete(ref o) if o.cleanup()==PromotionCleanup::Pending{reason:PromotionCleanupPending::RecoveryRequired}))
             } else {
-                Ok(matches!(fixed(older.refresh_repository(RefreshRepositoryRequest{root:p.a.root.clone(),operation_id:ordinary_id}))?,RefreshOutcome::Refreshed{..}))
+                let result=older.refresh_repository(RefreshRepositoryRequest{root:p.a.root.clone(),operation_id:ordinary_id});
+                let [outcome,kind]=refresh_category(&result);
+                ssh_harness::observation(&[2110, 12, outcome, kind]);
+                Ok(matches!(fixed(result)?,RefreshOutcome::Refreshed{..}))
             }
         });
         let b_worker = scope.spawn(|| {
-            foreign
+            let result = foreign
                 .service
                 .refresh_repository(RefreshRepositoryRequest {
                     root: foreign.root.clone(),
                     operation_id: foreign_id,
-                })
+                });
+            let [outcome, kind] = refresh_category(&result);
+            ssh_harness::observation(&[2110, 13, outcome, kind]);
+            result
         });
         let captures = (|| -> Result<(OwnerRow, OwnerRow), FixtureError> {
-            fixed(held.recv_timeout(Duration::from_secs(30)))?;
+            fixed(held.recv_timeout(Duration::from_secs(120)))?;
             ssh_harness::observation(&[2110, 5]);
-            fixed(b_held.recv_timeout(Duration::from_secs(30)))?;
+            fixed(b_held.recv_timeout(Duration::from_secs(120)))?;
             ssh_harness::observation(&[2110, 6]);
             let owner = if compound {
                 exit_indexing_row(&p.a, foreign_id)?
@@ -357,8 +406,7 @@ fn refresh_f11_inner(compound: bool, takeover: bool) -> Result<(), FixtureError>
         }))?,
         RefreshOutcome::Refreshed { .. }
     ));
-    p.server.wait_for_helper_audits()?;
-    assert_eq!(p.server.receive_updates(), receipts);
+    assert_eq!(settled_updates(&p.server)?, receipts);
     assert_eq!(promotion_merges(&p.a)?, 1);
     p.privacy()
 }
@@ -425,7 +473,7 @@ fn push_peer_to(
         Err(e) if e.code() == git2::ErrorCode::NotFound => git2::Oid::zero(),
         Err(_) => return Err(FixtureError),
     };
-    let cursor = server.receive_updates().len();
+    let cursor = settled_updates(server)?.len();
     let mut remote = fixed(repo.remote_anonymous(&server.url()))?;
     let mut options = git2::PushOptions::new();
     options.remote_callbacks(callbacks(p, server));
@@ -524,7 +572,7 @@ pub(super) fn verified_routes(mode: usize) -> Result<(), FixtureError> {
         }
         incoming
     };
-    let receipts = push.receive_updates();
+    let receipts = settled_updates(&push)?;
     // Reject permission consumption to prove verification and consumption share
     // one transaction: no verified checkpoint/attempt may commit on rollback.
     fixed(p.a.db()?.execute_batch("CREATE TRIGGER quality_consumption_failure BEFORE DELETE ON retired_contexts BEGIN SELECT RAISE(ABORT,'fixed verification rollback'); END;"))?;
@@ -567,7 +615,7 @@ pub(super) fn verified_routes(mode: usize) -> Result<(), FixtureError> {
         &request,
         RemoteOperationSafePoint::AfterPushVerification,
     )?;
-    assert_eq!(push.receive_updates(), receipts); // Reconciliation/already-current never push again.
+    assert_eq!(settled_updates(&push)?, receipts); // Reconciliation/already-current never push again.
     assert_eq!(
         fixed(git2::Repository::open_bare(push.repository_path()))?
             .refname_to_id(CONTEXT)
@@ -611,7 +659,7 @@ pub(super) fn verified_routes(mode: usize) -> Result<(), FixtureError> {
     );
     p.diagnostics(&format!("{result:?}"))?;
     assert!(matches!(fixed(result)?, SynchronizationResult::Complete(_)));
-    assert_eq!(push.receive_updates(), receipts);
+    assert_eq!(settled_updates(&push)?, receipts);
     p.privacy()
 }
 
