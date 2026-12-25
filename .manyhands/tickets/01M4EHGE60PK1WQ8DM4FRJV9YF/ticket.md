@@ -1,13 +1,13 @@
 ---
+wave: '03'
+id: 01M4EHGE60PK1WQ8DM4FRJV9YF
+title: Committed files in an item worktree are stored as uncommitted
+type: defect
+status: done
+project: manyhands
+team: core
 manyhands_managed: true
 manyhands_kind: ticket
-id: "01M4EHGE60PK1WQ8DM4FRJV9YF"
-title: "Committed files in an item worktree are stored as uncommitted"
-type: "defect"
-status: "open"
-project: "manyhands"
-team: "core"
-wave: "03"
 ---
 
 A file that is committed and unchanged in an item worktree is usually stored
