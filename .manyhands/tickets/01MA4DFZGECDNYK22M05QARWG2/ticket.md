@@ -1,5 +1,7 @@
 ---
 slug: vh-ewntb
+queue: implementation
+priority: 20
 id: 01MA4DFZGECDNYK22M05QARWG2
 title: Six desktop scheduler and keyboard tests fail under load
 type: defect
