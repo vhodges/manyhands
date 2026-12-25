@@ -1804,7 +1804,9 @@ fn a_new_request_after_a_partial_resolution_is_external_change_naming_the_origin
     let run = case.resolve_text(&operation, REQUEST_4, &input);
     assert_eq!(run.status, 3);
     assert!(
-        stderr(&run).contains(&format!("hint: send request {REQUEST_3} again with its original command and input\n")),
+        stderr(&run).contains(&format!(
+            "hint: send request {REQUEST_3} again with its original command and input\n"
+        )),
         "{}",
         stderr(&run)
     );

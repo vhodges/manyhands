@@ -247,7 +247,9 @@ fn a_busy_result_names_its_holder_in_commands_that_run() {
     let output = failure_output(false, &envelope, None);
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(
-        text.contains("next: manyhands-cli operation show --repo '/a b' --operation-id 'OPERATION'\n"),
+        text.contains(
+            "next: manyhands-cli operation show --repo '/a b' --operation-id 'OPERATION'\n"
+        ),
         "{text}"
     );
     assert!(

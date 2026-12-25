@@ -199,7 +199,9 @@ fn a_new_request_after_a_partial_resolution_names_the_original_one() {
     )
     .lines;
     assert!(
-        lines.starts_with(&format!("hint: send request {ORIGINAL} again with its original command and input\n")),
+        lines.starts_with(&format!(
+            "hint: send request {ORIGINAL} again with its original command and input\n"
+        )),
         "{lines}"
     );
     assert!(lines.contains("same input"), "{lines}");

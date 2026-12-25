@@ -325,16 +325,20 @@ pub fn action_line(action: &RecoveryAction, root: Option<&str>, runnable: bool) 
             (RecoveryActionKind::RequestCancel, _, Some(request)) => {
                 Some(format!("request cancel --request-id {}", quoted(request)))
             }
-            (RecoveryActionKind::OperationShow, Some(operation), _) if root.is_some() => Some(format!(
-                "operation show --repo {} --operation-id {}",
-                quoted(root.unwrap_or_default()),
-                quoted(operation)
-            )),
-            (RecoveryActionKind::OperationResume, Some(operation), _) if root.is_some() => Some(format!(
-                "operation resume --repo {} --operation-id {}",
-                quoted(root.unwrap_or_default()),
-                quoted(operation)
-            )),
+            (RecoveryActionKind::OperationShow, Some(operation), _) if root.is_some() => {
+                Some(format!(
+                    "operation show --repo {} --operation-id {}",
+                    quoted(root.unwrap_or_default()),
+                    quoted(operation)
+                ))
+            }
+            (RecoveryActionKind::OperationResume, Some(operation), _) if root.is_some() => {
+                Some(format!(
+                    "operation resume --repo {} --operation-id {}",
+                    quoted(root.unwrap_or_default()),
+                    quoted(operation)
+                ))
+            }
             _ => None,
         };
         if let Some(command) = command {

@@ -1408,18 +1408,21 @@ impl RepositoryService {
             .ok()
             .map(|repository| repository.registration_id());
         let holder = self
-            .read_session(RepositoryOperation::Read, |connection| match repository_id {
-                Some(repository_id) => {
-                    records::operation_or_parent_holder(connection, root, repository_id, active)
-                }
-                None => Ok(records::operation_holder(
-                    connection,
-                    OperationFamily::Remote,
-                    root,
-                    active,
-                    None,
-                )?),
-            })
+            .read_session(
+                RepositoryOperation::Read,
+                |connection| match repository_id {
+                    Some(repository_id) => {
+                        records::operation_or_parent_holder(connection, root, repository_id, active)
+                    }
+                    None => Ok(records::operation_holder(
+                        connection,
+                        OperationFamily::Remote,
+                        root,
+                        active,
+                        None,
+                    )?),
+                },
+            )
             .ok()
             .flatten();
         Some((active, holder))

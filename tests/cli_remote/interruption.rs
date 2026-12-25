@@ -1631,7 +1631,9 @@ mod pressed {
         let stderr = cancelled(pty);
         assert!(stderr.contains(CANCELLED), "{stderr}");
         assert!(
-            stderr.contains(&format!("hint: send request {request} again with its original command and input\n")),
+            stderr.contains(&format!(
+                "hint: send request {request} again with its original command and input\n"
+            )),
             "{stderr}"
         );
         assert!(
