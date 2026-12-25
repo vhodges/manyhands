@@ -21,9 +21,7 @@ Manyhands uses one user-selected SSH private key for every Git-over-SSH
 operation. It generates Ed25519 OpenSSH private keys, registers imported keys
 without copying their private material, keeps passphrases only for one
 application session, and requires explicit trust for an unknown SSH host key.
-All remote Git operations use `git2`/libgit2 callbacks. A system Git executable,
-SSH-agent fallback, default-key fallback, credential helper, OAuth token, and
-Git-forge key upload are not runtime dependencies.
+All remote Git operations use `git2`/libgit2 callbacks. A system Git executable, default-key fallback, credential helper, OAuth token, and Git-forge key upload are not runtime dependencies. An ssh-agent is used only to sign for the selected key ([Agent signing](#agent-signing)).
 
 ## Scope
 
@@ -164,6 +162,8 @@ unlock-required and never reads a passphrase from arguments, environment,
 files or redirected stdin. CLI resident sessions are outside the MVP. These
 interaction refinements were approved by the product owner on 2026-10-05.
 
+Amended 2026-12-08 by Wave 07 Cycle 06 (vh-eqzn3; the Cycle document's K-5, K-6, K-10 and decision 11, and the Cycle's design D-4): the sentences above that the CLI has no resident session and reads no passphrase under `--json` are read of every command except `factory setup` and `factory run`. The dispatcher's key lives in the factory's own data directory, `<factory directory>/data`, and not in the application's: `factory setup --key <path>` imports it there as an imported key with the label `manyhands-factory` and selects it, and a key already imported is selected again. `factory run` asks for the key's passphrase at most once per process, during its first tick, on the controlling terminal's device even with `--json` (its prompts never go to standard output), and keeps it for the process in the zeroizing holder every session uses; with an ssh-agent that holds the key nothing is asked, and with `--non-interactive` nothing is ever asked. After the first tick its provider answers every request as unavailable, so a later poll that would need the passphrase answers `unlock_required`, which stops the dispatcher, as do `no_selected_key`, `key_unavailable`, `unlock_failed` and `key_rejected`. No passphrase passes to another process, and none is read from an argument, an environment variable, a file or redirected standard input. Host trust is the ordinary host trust of that data directory: `factory setup` shows the host, port, algorithm and fingerprint, and pins the host only after the operator approves it (the ordinary `host approve`), never replaces a pin that names another key (`host_replacement_required`), and answers `host_approval_required` when the operator cannot be asked. The Git commit identity boundary above stands: the dispatcher's identity, `Manyhands Factory <noreply@manyhands.invalid>`, is fixed and written into each factory clone's own Git configuration by `factory setup`, never derived from the key, its label or the host, and it is not an application-wide commit identity.
+
 Every Git-over-SSH operation builds fresh `git2::RemoteCallbacks` inside the
 operation that uses them. The credentials callback:
 
@@ -172,11 +172,20 @@ operation that uses them. The credentials callback:
 - Uses the URL username when present, or returns an SSH username credential only
   when libgit2 requests one before key authentication.
 - Supplies the session passphrase only to the selected key's credential call.
-- Rejects HTTP(S), username/password, SSH-agent, credential-helper, and default
-  credential requests with a typed non-secret error.
+- Rejects HTTP(S), username/password, credential-helper, and default credential requests with a typed non-secret error, and never lets the agent offer or sign with any key but the selected one.
 
 Neither callbacks nor `git2` handles may be retained in desktop or CLI model
 state, transferred across threads, or reused after an operation ends.
+
+## Agent Signing
+
+Amended 2026-11-17 (ticket `01M67Y754SJ1FTYQJFR37Z4ZTY`, owner decision): an ssh-agent may sign for the selected key. This lets an unattended CLI run, such as an LLM agent's, authenticate with a passphrase-protected key the person has already unlocked in their agent, with no prompt and no `unlock_required`.
+
+- The agent is the one named by SSH_AUTH_SOCK as the process had it when the service opened. `~/.ssh/config` is never read, so `IdentityAgent` and, on macOS, `UseKeychain` have no effect. `UseKeychain` makes Apple's `ssh` fetch a passphrase from the keychain and load the key into the agent; Manyhands only uses a key that is already in the agent (`ssh-add`, or `ssh-add --apple-load-keychain` on macOS).
+- The selected key's public key is read from its private key file. The agent is asked for its identities, and the agent route is used only when it lists that exact key. The credential offers that one public key and asks the agent to sign for it. The agent's other keys are never offered to the server or asked to sign.
+- Ed25519 and ECDSA keys. An RSA selected key does not use the agent. Unix only for now; elsewhere the agent is unavailable.
+- Anything else about the agent (unset, unreachable, empty, key absent, malformed or oversized answers, a refused or timed-out sign, a rejection by the server) leaves the selected-key file flow exactly as before, including its prompt at a terminal and `unlock_required` without one. A failure that is not about the key, such as a host-trust or network failure, ends the attempt.
+- Host trust, redaction and the one-credential-submission bound apply unchanged. No agent detail (socket path, identity list, comments) reaches output, logs or stored results.
 
 ## Host Trust
 
@@ -192,8 +201,10 @@ normalized authority, host-key algorithm, and SHA-256 fingerprint. On a host
 key that libgit2 cannot otherwise verify, Manyhands returns a host-approval
 outcome containing the presented fingerprint. The caller must provide an
 approval for that exact authority and fingerprint before a later operation may
-continue. The approval is persisted only after the presented key is observed
-again.
+continue. **Amended 2026-10-20 by C2 (F2 decision 6):** the approval is
+persisted only after the presented algorithm/fingerprint is observed again on
+a connection that authenticates with the selected key. Observation alone,
+failed authentication, or a dismissed unlock prompt never persists approval.
 
 A changed key for an existing authority always returns a replacement-required
 outcome. It MUST NOT overwrite the existing pin, proceed with the transport, or
@@ -240,8 +251,7 @@ Git executable.
 
 The fixture and tests MUST prove:
 
-- Successful fetch and push with the selected key, and rejection with a wrong,
-  absent, default, or SSH-agent key.
+- Successful fetch and push with the selected key, and rejection with a wrong, absent, or default key. Through an agent, successful fetch with the selected key when the agent lists other keys first, with no sign request for any other key.
 - First-contact host approval, changed-host replacement, and no inherited
   developer `known_hosts` or global Git state.
 - Generated-key protection, imported-key non-deletion, explicit generated-key
@@ -268,8 +278,7 @@ This RFC is satisfied when automated evidence demonstrates that:
 - A user can register an externally supplied key without copying or deleting it;
   first use reports any actual backend or unlock incompatibility recoverably.
 - Every successful Git-over-SSH operation uses exactly the selected shared key
-  and approved host trust, without agent, default-key, or credential-helper
-  fallback.
+  and approved host trust, with an agent only signing for that key, and without default-key or credential-helper fallback.
 - First use of a protected key requests an in-session passphrase, reuses it only
   for that session, and leaves local work recoverable after cancellation or
   failure.
@@ -289,3 +298,4 @@ This RFC is satisfied when automated evidence demonstrates that:
 | Host trust uses explicit TOFU pins by host and port. | Accepted | Prevents silent first-contact or host-key replacement while remaining usable without preconfigured global state. |
 | Production uses only `git2`/libgit2 transport. | Accepted | Preserves the approved runtime Git backend boundary. |
 | Tests may use a restricted local SSH Git server with Git protocol helpers. | Accepted | Supplies real authenticated fetch/push evidence without making system Git a production dependency. |
+| An ssh-agent reached through SSH_AUTH_SOCK may sign for the selected key, and for no other key. | Accepted (2026-11-17) | Lets unattended CLI runs use a passphrase-protected key the person already unlocked, without a prompt. Supersedes the earlier "no SSH-agent" rule; default-key, helper, password and anonymous fallbacks stay refused. |

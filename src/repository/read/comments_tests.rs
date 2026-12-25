@@ -129,3 +129,40 @@ fn only_the_code_of_a_validation_problem_reaches_an_entry() {
         ])
     );
 }
+
+/// `collect_indexed` and `flattened` recursed, or the drop of the threads
+/// did, once per level of replies. On a stack this small that aborts the
+/// process, so a red run is a crash, not a failed assertion.
+#[test]
+fn a_reply_chain_twenty_thousand_deep_is_indexed_and_listed_on_a_small_stack() {
+    let (indexed, depths) = canonical::on_a_small_stack(|| {
+        let context = canonical::reply_chain_context(canonical::DEEP_CHAIN);
+        let threads = canonical::ordered_comment_threads(&context);
+        let mut indexed = BTreeSet::new();
+        collect_indexed(&threads, ".manyhands/comments/item/", &mut indexed);
+        let listed = flattened(threads, ".manyhands/comments/item/");
+        let depths = listed
+            .iter()
+            .map(|comment| (comment.id.clone(), comment.depth))
+            .collect::<Vec<_>>();
+        (indexed, depths)
+    });
+
+    let ids = (0..canonical::DEEP_CHAIN)
+        .map(canonical::reply_chain_id)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        indexed
+            .iter()
+            .map(|comment| comment.id.clone())
+            .collect::<BTreeSet<_>>(),
+        ids.iter().map(ToString::to_string).collect::<BTreeSet<_>>()
+    );
+    assert_eq!(
+        depths,
+        ids.iter()
+            .zip(0u32..)
+            .map(|(id, depth)| (Some(id.to_string()), depth))
+            .collect::<Vec<_>>()
+    );
+}

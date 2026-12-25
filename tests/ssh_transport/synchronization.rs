@@ -268,7 +268,7 @@ fn cancel_before_transfer() -> Result<(), FixtureError> {
     ))?;
     let called = Cell::new(false);
     let hook = crate::repository::transport::operation_tests::install_hook(move |point| {
-        if point == crate::repository::transport::operation_tests::Checkpoint::Reconnected
+        if point == crate::repository::transport::operation_tests::Checkpoint::TransferStarted
             && !called.replace(true)
         {
             service.cancel_remote_operation(&root, operation).unwrap();
@@ -629,6 +629,32 @@ fn gitdir_encoding() -> Result<(), FixtureError> {
     }
     Ok(())
 }
+fn verified_push_without_fetch(
+    service: &RepositoryService,
+    root: &Path,
+) -> Result<(), FixtureError> {
+    let snapshot = fixed(service.remote_snapshot(root))?;
+    let item = fixed(ITEM.parse())?;
+    // Cycle 09 reports qualified Push history in the public evidence projection,
+    // without inventing a Fetch-present observation or tracking OID.
+    assert_eq!(
+        snapshot.publication_evidence_for(AuthoringKind::Ticket, &item),
+        RemotePublicationEvidence::ObservedPublished
+    );
+    let context = snapshot
+        .contexts()
+        .iter()
+        .find(|context| context.item_id() == Some(&item))
+        .ok_or(FixtureError)?;
+    assert_eq!(
+        context.publication_evidence(),
+        RemotePublicationEvidence::ObservedPublished
+    );
+    assert_eq!(context.advertised_oid(), None);
+    assert_eq!(context.tracking_oid(), None);
+    assert_eq!(context.state(), RemoteContextState::HistoryUnknown);
+    Ok(())
+}
 fn context_absence_boundaries() -> Result<(), FixtureError> {
     // Fresh complete absence ignores stale tracking and permits first publication.
     let (case, context) = context_fixture()?;
@@ -672,11 +698,7 @@ fn context_absence_boundaries() -> Result<(), FixtureError> {
     ));
     assert_eq!(target_state(&case.root, &context.worktree)?, before);
     assert!(server.find_reference(CONTEXT_REF).is_err());
-    assert_eq!(
-        fixed(case.service.remote_snapshot(&case.root))?
-            .publication_evidence_for(AuthoringKind::Ticket, &fixed(ITEM.parse())?),
-        RemotePublicationEvidence::NeverPublished
-    ); // Push evidence must not manufacture a Fetch-present observation.
+    verified_push_without_fetch(&case.service, &case.root)?;
     // Cache history loss cannot manufacture first-publication evidence.
     let (unknown, context) = context_fixture()?;
     fixed(database(&unknown)?.execute_batch("UPDATE remote_polling_state SET history_unknown=1"))?;
@@ -685,7 +707,7 @@ fn context_absence_boundaries() -> Result<(), FixtureError> {
         unknown
             .service
             .synchronize_remote(context_request(&unknown)?, &mut session),
-        Err(SynchronizationError::HistoryUnknown)
+        Err(SynchronizationError::HistoryUnresolved)
     ));
     assert_eq!(target_state(&unknown.root, &context.worktree)?, before);
     let server = fixed(git2::Repository::open_bare(
@@ -1069,11 +1091,7 @@ fn distinct_push_context_deleted() -> Result<(), FixtureError> {
     let fetch = fixed(git2::Repository::open_bare(case.fixture.repository_path()))?;
     assert!(fetch.find_reference(CONTEXT_REF).is_err());
     assert!(server.find_reference(CONTEXT_REF).is_ok());
-    assert_eq!(
-        fixed(case.service.remote_snapshot(&case.root))?
-            .publication_evidence_for(AuthoringKind::Ticket, &fixed(ITEM.parse())?),
-        RemotePublicationEvidence::NeverPublished
-    );
+    verified_push_without_fetch(&case.service, &case.root)?;
     fixed(fixed(server.find_reference(CONTEXT_REF))?.delete())?;
     // Recreated service + new ID must retain terminal direction-qualified proof.
     let reopened = fixed(RepositoryService::open_at(
@@ -1089,11 +1107,7 @@ fn distinct_push_context_deleted() -> Result<(), FixtureError> {
     assert_eq!(target_state(&case.root, &context.worktree)?, before);
     assert!(server.find_reference(CONTEXT_REF).is_err());
     assert!(fetch.find_reference(CONTEXT_REF).is_err());
-    assert_eq!(
-        fixed(reopened.remote_snapshot(&case.root))?
-            .publication_evidence_for(AuthoringKind::Ticket, &fixed(ITEM.parse())?),
-        RemotePublicationEvidence::NeverPublished
-    );
+    verified_push_without_fetch(&reopened, &case.root)?;
     Ok(())
 }
 fn push_history_generation_fencing() -> Result<(), FixtureError> {
@@ -1170,10 +1184,17 @@ fn ambiguous_cancelled_context_absent() -> Result<(), FixtureError> {
             _ => {}
         }
     });
-    assert!(matches!(
-        reopened.synchronize_remote(context_request(&case)?, &mut session),
-        Err(SynchronizationError::RecoveryRequired)
-    ));
+    // The cancelled operation's push intent is ambiguous to a new
+    // synchronization, which is refused for it, naming it.
+    let refused = reopened.synchronize_remote(context_request(&case)?, &mut session);
+    let Err(SynchronizationError::Repository(error)) = &refused else {
+        panic!("not refused for the cancelled operation: {refused:?}");
+    };
+    assert_eq!(error.kind, RepositoryErrorKind::RecoveryRequired);
+    assert_eq!(
+        error.blocker().map(|blocker| blocker.operation_id),
+        Some(id)
+    );
     drop(hook);
     assert_eq!(pushes.get(), 0);
     assert!(observations.get() > 0);
@@ -1280,11 +1301,11 @@ fn context_deleted_before_push() -> Result<(), FixtureError> {
     let server = fixed(git2::Repository::open_bare(case.fixture.repository_path()))?;
     let path = case.fixture.repository_path().to_owned();
     let deleted = Cell::new(false);
-    let hook = crate::repository::transport::operation_tests::install_hook(move |point| {
-        if point
-            == crate::repository::transport::operation_tests::Checkpoint::PushAdvertisementObserved
-            && !deleted.replace(true)
-        {
+    // Deleted once the fetch has observed it, before the push's call (E-60).
+    // A synchronization with nothing to update locally lists the push
+    // endpoint only on that call, whose listing refuses the absence.
+    let hook = crate::repository::observation_tests::install_hook(move |point| {
+        if point == RemoteOperationSafePoint::AfterFetch && !deleted.replace(true) {
             git2::Repository::open_bare(&path)
                 .unwrap()
                 .find_reference(CONTEXT_REF)
@@ -1395,8 +1416,9 @@ fn authoritative_replay_remote_removed() -> Result<(), FixtureError> {
         fixed(case.service.synchronize_remote(req.clone(), &mut session))?,
         expected
     );
-    // A completed empty-target remote handoff still replays, without scan or
-    // new tagged local authority, even after removal/another clean local commit.
+    // A completed remote handoff still replays, without scan or new tagged
+    // local authority, even after removal/another clean local commit. Its
+    // row is the primary's handoff at the published commit (P-4).
     case.service.set_observation_hook_for_testing(|| {
         panic!("completed authoritative replay scanned discovery")
     });
@@ -1406,13 +1428,18 @@ fn authoritative_replay_remote_removed() -> Result<(), FixtureError> {
     );
     assert_eq!(case.fixture.accepted_keys().len(), effects);
     assert_eq!(target_state(&case.root, &case.root)?, before);
+    let (SynchronizationOutcome::Published { oid, .. }
+    | SynchronizationOutcome::AlreadyCurrent { oid, .. }) = pending.authoritative
+    else {
+        return Err(FixtureError);
+    };
     assert_eq!(
         fixed(db.query_row(
             "SELECT target FROM operation_records WHERE operation_ulid=?1",
             [req.operation_id.to_string()],
             |r| r.get::<_, String>(0)
         ))?,
-        ""
+        format!("synchronization-index-v1/primary/{oid}")
     );
     Ok(())
 }
@@ -1565,11 +1592,11 @@ fn before_push_endpoint_changed() -> Result<(), FixtureError> {
     let (mut session, _) = session(vec![]);
     let mut req = request(&case);
     req.approval = None;
-    assert!(
-        case.service
-            .synchronize_remote(req.clone(), &mut session)
-            .is_err()
-    );
+    // The change after the push intent is answered as one after it (E-59).
+    assert!(matches!(
+        case.service.synchronize_remote(req.clone(), &mut session),
+        Err(SynchronizationError::RecoveryRequired)
+    ));
     drop(hook);
     let server = fixed(git2::Repository::open_bare(destination.repository_path()))?;
     assert!(server.find_reference("refs/heads/main").is_err());
@@ -1741,11 +1768,14 @@ fn authenticated_action_snapshot() -> Result<(), FixtureError> {
     let repo = fixed(git2::Repository::open(&case.root))?;
     // Keep Push explicitly pinned to A; alter only Fetch during Push auth. The
     // per-call Push endpoint remains valid, but the whole action snapshot does not.
+    // The push's call is the first Push call after the fetch, and it
+    // authenticates before its listing and the push intent (E-55): the change
+    // is refused there, before the intent, as before any other call.
     fixed(repo.remote_set_pushurl("origin", Some(&case.fixture.url())))?;
     let pushing = std::rc::Rc::new(Cell::new(false));
     let stage = pushing.clone();
     let hook = crate::repository::observation_tests::install_hook(move |point| {
-        if point == RemoteOperationSafePoint::BeforePush {
+        if point == RemoteOperationSafePoint::AfterFetch {
             stage.set(true);
         }
     });
@@ -1769,11 +1799,20 @@ fn authenticated_action_snapshot() -> Result<(), FixtureError> {
     let mut req = request(&case);
     req.approval = None;
     assert!(matches!(
-        case.service.synchronize_remote(req, &mut session),
-        Err(SynchronizationError::RecoveryRequired)
+        case.service.synchronize_remote(req.clone(), &mut session),
+        Err(SynchronizationError::ExternalChange)
     ));
     drop(transport_hook);
     drop(hook);
+    let checkpoint: String = fixed(database(&case)?.query_row(
+        "SELECT sync_checkpoint FROM remote_operation_records WHERE operation_ulid=?1",
+        [req.operation_id.to_string()],
+        |r| r.get(0),
+    ))?;
+    assert_eq!(
+        checkpoint, "fetch_observed",
+        "refused before the push intent"
+    );
     assert_eq!(
         fixed(
             fixed(git2::Repository::open_bare(case.fixture.repository_path()))?
@@ -1843,10 +1882,13 @@ fn prompt_action_snapshot_and_cancel() -> Result<(), FixtureError> {
 fn scope_prepare_endpoint_race() -> Result<(), FixtureError> {
     let case = prepare()?;
     let destination = alternate_push(&case)?;
+    // The push's call is the first Push call after the fetch; its snapshot
+    // check and preparation come before its listing and the push intent
+    // (E-56), so the race is refused there, unmapped, before the intent.
     let pushing = std::rc::Rc::new(Cell::new(false));
     let stage = pushing.clone();
     let hook = crate::repository::observation_tests::install_hook(move |point| {
-        if point == RemoteOperationSafePoint::BeforePush {
+        if point == RemoteOperationSafePoint::AfterFetch {
             stage.set(true);
         }
     });
@@ -1874,11 +1916,21 @@ fn scope_prepare_endpoint_race() -> Result<(), FixtureError> {
     let mut req = request(&case);
     req.approval = None;
     assert!(matches!(
-        case.service.synchronize_remote(req, &mut session),
-        Err(SynchronizationError::RecoveryRequired)
+        case.service.synchronize_remote(req.clone(), &mut session),
+        Err(SynchronizationError::Transport(error))
+            if error.kind == SshTransportErrorKind::EndpointChanged
     ));
     drop(transport_hook);
     drop(hook);
+    let checkpoint: String = fixed(database(&case)?.query_row(
+        "SELECT sync_checkpoint FROM remote_operation_records WHERE operation_ulid=?1",
+        [req.operation_id.to_string()],
+        |r| r.get(0),
+    ))?;
+    assert_eq!(
+        checkpoint, "fetch_observed",
+        "refused before the push intent"
+    );
     assert_eq!(attempts.get(), 0);
     assert_eq!(prompts.borrow().len(), 0);
     assert_eq!(destination.accepted_keys().len(), effects);

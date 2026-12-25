@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 context cleanup preview",
+  "description": "The data of a prepare envelope that gives a preview of context cleanup: retiring the context of a ticket or a document whose work reached the primary some other way (a merge on the forge, a squash), and deleting its branch on the publication remote. It holds names, commits and paths, and no title, body or content. A prepare contacts no remote. The confirmation binds the item, its kind, the context's tip, the remote-tracking tip, the unheld entries, the publication remote and its endpoints, and the primary branch, not the primary's commit: a change to any of it before the request is accepted is external_change.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "confirmation_id",
+    "expires_at",
+    "command",
+    "scope",
+    "effects",
+    "details"
+  ],
+  "properties": {
+    "confirmation_id": {
+      "description": "What an execute presents as its consent. It is accepted by one request.",
+      "type": "string"
+    },
+    "expires_at": {
+      "description": "When the confirmation stops being accepted by a new request: ten minutes after the preview. A request that has accepted it is honored afterwards.",
+      "type": "string"
+    },
+    "command": {
+      "description": "The command the confirmation is for, as an envelope names it.",
+      "type": "string"
+    },
+    "scope": {
+      "$ref": "scope.schema.json"
+    },
+    "effects": {
+      "description": "What the command will do, in the order it does it.",
+      "type": "array",
+      "items": {
+        "$ref": "preview_effect.schema.json"
+      }
+    },
+    "details": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "item_id",
+        "kind",
+        "slug",
+        "branch",
+        "primary_branch",
+        "remote",
+        "context_oid",
+        "remote_context_oid",
+        "primary_oid",
+        "unheld"
+      ],
+      "properties": {
+        "type": {
+          "description": "The tag that tells these details from a close's or a promote's.",
+          "type": "string",
+          "enum": [
+            "context_cleanup_preview"
+          ]
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "document",
+            "ticket"
+          ]
+        },
+        "slug": {
+          "description": "The ticket's short code, when the index holds one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "description": "The item's editing branch, as its short name.",
+          "type": "string"
+        },
+        "primary_branch": {
+          "type": "string"
+        },
+        "remote": {
+          "description": "The publication remote, by its name. Null for a repository with none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "context_oid": {
+          "description": "The editing branch's head: what the cleanup deletes the local branch at.",
+          "type": "string"
+        },
+        "remote_context_oid": {
+          "description": "The remote-tracking ref's value whenever the ref exists, a stale one of a deleted branch included, since no fetch prunes it. Null with no remote, or no ref.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "primary_oid": {
+          "description": "The local primary's head, which the context is proved against. It is shown and not bound.",
+          "type": "string"
+        },
+        "unheld": {
+          "description": "What the branch holds that the primary does not: empty when the primary holds it all, else each path, relative to the repository with forward slashes, and its change against the primary. When the remote's branch was observed deleted at a tip other than the context's, its entries are joined by path.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "change"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "change": {
+                "type": "string",
+                "enum": [
+                  "added",
+                  "modified",
+                  "deleted"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
