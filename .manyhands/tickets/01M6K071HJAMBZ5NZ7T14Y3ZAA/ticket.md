@@ -1,5 +1,7 @@
 ---
 slug: vh-3m4xe
+queue: implementation
+priority: 10
 id: 01M6K071HJAMBZ5NZ7T14Y3ZAA
 title: A synchronization meeting a held lease answers internal_error, not busy
 type: defect
