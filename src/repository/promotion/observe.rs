@@ -168,7 +168,7 @@ impl ObservationSeal {
             &[] as &[&std::ffi::OsStr],
         )
         .map_err(|_| changed())?;
-        if fresh.commondir().canonicalize().ok() != repository.commondir().canonicalize().ok()
+        if !path_identity::same(fresh.commondir(), repository.commondir()).unwrap_or(false)
             || observation_guard(self.kind, &fresh, &self.root, configuration, &self.item)?
                 != self.guard
         {

@@ -12,7 +12,6 @@
 //! Nothing here depends on GPUI.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -43,7 +42,7 @@ use crate::canonical::ItemId;
 use crate::repository::keys::{SessionCredentialProvider, SessionCredentials};
 use crate::repository::{
     CancellationToken, Clock, ClosureTips, DefinitionTip, Mutation, MutationCall, NoProgress,
-    PollOnceInput, RepositoryService, RequestId, TicketOrder,
+    PollOnceInput, RepositoryService, RequestId, TicketOrder, path_identity,
 };
 use crate::results::{FailureClass, ResultCode};
 
@@ -318,11 +317,11 @@ fn build_facts(
         .enumerate()
         .map(|(index, entry)| {
             let path = clone_path(directory, &entry.name);
-            let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            let registration = gathered
-                .sets
-                .iter()
-                .find(|set| set.root == canonical || set.root == path);
+            // A registry root is stored: only the clone's path is resolved, and
+            // a clone that is not there yet is compared as spelled.
+            let registration = gathered.sets.iter().find(|set| {
+                set.root == path || path_identity::is_at(&path, &set.root).unwrap_or(false)
+            });
             let clone = match overrides.changed.get(&entry.name) {
                 Some(reason) => CloneState::Changed(reason.clone()),
                 None => match &gathered.clones[index] {
@@ -1461,14 +1460,14 @@ impl<'a> Dispatcher<'a> {
     }
 
     /// Sends notices through `send` (F-14).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn with_sender(mut self, send: SendNotice) -> Self {
         self.send = send;
         self
     }
 
     /// The strongest stop request taken and not yet acted on.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn pending_stop(&self) -> Option<StopKind> {
         self.pending_stop
     }
