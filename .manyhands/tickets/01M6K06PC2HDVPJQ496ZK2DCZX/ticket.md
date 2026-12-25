@@ -1,5 +1,7 @@
 ---
 slug: vh-30s0x
+queue: implementation
+priority: 10
 id: 01M6K06PC2HDVPJQ496ZK2DCZX
 title: item sync answers recovery_required after a refused first publication
 type: defect
