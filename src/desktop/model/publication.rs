@@ -306,6 +306,9 @@ pub(crate) enum SyncOutcome {
         next: ConflictNextDto,
     },
     BranchDeleted,
+    /// `recovery_required` with a `remote.history` action: the same request
+    /// would refuse again until the history is resolved outside the app.
+    HistoryUnresolved,
     NeedsUnlock,
     NeedsKey,
     /// The host the recovery names, when it names one (K-3).
@@ -320,6 +323,16 @@ pub(crate) enum SyncOutcome {
     NoRemote,
     /// Share on an item that has nothing saved (`NOTHING_TO_SHARE`).
     NothingToShare,
+    /// `repo sync` of a pull-request repository refused
+    /// (`primary_has_local_commits`): the local primary has commits the
+    /// remote does not, which a pull-only sync never merges or pushes. The
+    /// summaries are the newest commits, newest first; `complete` says
+    /// whether that is all of them. Retrying cannot succeed until the
+    /// commits move, so no retry is offered (R-3).
+    PrimaryAhead {
+        commits: Vec<String>,
+        complete: bool,
+    },
     /// Any other failure; `retry` when the same request can still get
     /// past it.
     Failed {
@@ -388,8 +401,28 @@ fn classify_sync(envelope: &Envelope<MutationDataDto>, attempt: ShareAttempt) ->
             next: conflict.conflict.clone(),
         };
     }
+    if let (ResultCode::PrimaryHasLocalCommits, Some(MutationDataDto::PrimaryLocalCommits(ahead))) =
+        (code, &envelope.data)
+    {
+        return SyncOutcome::PrimaryAhead {
+            commits: ahead
+                .local_commits
+                .iter()
+                .map(|commit| commit.summary.clone())
+                .collect(),
+            complete: ahead.complete,
+        };
+    }
     match code {
         ResultCode::RemoteBranchDeleted => SyncOutcome::BranchDeleted,
+        ResultCode::RecoveryRequired
+            if envelope
+                .recovery
+                .iter()
+                .any(|action| action.action == RecoveryActionKind::RemoteHistory) =>
+        {
+            SyncOutcome::HistoryUnresolved
+        }
         ResultCode::UnlockRequired | ResultCode::UnlockFailed => SyncOutcome::NeedsUnlock,
         code if KEY_CODES.contains(&code) => SyncOutcome::NeedsKey,
         code if HOST_CODES.contains(&code) => SyncOutcome::NeedsHost {
@@ -447,7 +480,9 @@ impl SyncResult {
             | SyncOutcome::Current
             | SyncOutcome::Conflict { .. }
             | SyncOutcome::BranchDeleted
-            | SyncOutcome::NothingToShare => Vec::new(),
+            | SyncOutcome::HistoryUnresolved
+            | SyncOutcome::NothingToShare
+            | SyncOutcome::PrimaryAhead { .. } => Vec::new(),
             SyncOutcome::Stopped { .. } => vec![O::Share],
             SyncOutcome::NeedsUnlock => vec![resend(O::Unlock)],
             SyncOutcome::NeedsKey => fix(O::OpenSharingAndKeys),

@@ -386,3 +386,111 @@ fn a_relationship_read_from_before_a_reload_is_dropped() {
     assert!(relationships.parent_row().is_none());
     assert!(view.not_refreshed().is_none());
 }
+
+/// Wave 06 Cycle 06, Part E (R-12, R-15): a dependency, dependent, parent or
+/// child whose closure is on its branch only reads Closing in its related
+/// row, its closed neighbour still reads Closed, and a ticket waiting for
+/// one says "Waits for closing ticket", while one waiting for an open
+/// ticket says what it said. Every row's failures are collected.
+#[test]
+fn a_closing_dependency_reads_closing() {
+    use manyhands::repository::{
+        DependencyState, ReadinessDto, ReadinessReasonCode, ReadinessReasonDto, ReadinessState,
+    };
+
+    use crate::desktop::{
+        model::tickets::blocked_reasons,
+        view::tickets::{LIFECYCLE_CLOSED, LIFECYCLE_OPEN, lifecycle_label},
+    };
+
+    let mut reads = reads(graph);
+    // The open dependency, the dependent, the parent and one child are
+    // closing.
+    reads.main.deps[0].state = DependencyState::Closing;
+    reads.main.parent.as_mut().unwrap().state = DependencyState::Closing;
+    reads.tree.dependents[0].state = DependencyState::Closing;
+    let closing_child = reads
+        .children
+        .items
+        .iter_mut()
+        .find(|item| item.id.as_deref() == Some(CHILD_A))
+        .unwrap();
+    closing_child.closure.as_mut().unwrap().state = manyhands::repository::ClosureState::Closing;
+    let relationships = loaded(&reads);
+
+    let mut failures = Vec::new();
+    let mut said = |what: String, row: &RelatedRow, wanted: Lifecycle, label: &str| {
+        if row.lifecycle != Some(wanted) {
+            failures.push(format!("{what}: reads {:?}, not {wanted:?}", row.lifecycle));
+        }
+        if let Some(lifecycle) = row.lifecycle
+            && lifecycle_label(lifecycle) != label
+        {
+            failures.push(format!(
+                "{what}: its state says {}, not {label}",
+                lifecycle_label(lifecycle)
+            ));
+        }
+    };
+    let dependencies = relationships.dependency_rows();
+    said(
+        "the open dependency, now closing".to_owned(),
+        &dependencies[0],
+        Lifecycle::Closing,
+        "Closing",
+    );
+    said(
+        "the closed dependency".to_owned(),
+        &dependencies[1],
+        Lifecycle::Closed,
+        LIFECYCLE_CLOSED,
+    );
+    said(
+        "the dependent".to_owned(),
+        &relationships.dependent_rows()[0],
+        Lifecycle::Closing,
+        "Closing",
+    );
+    said(
+        "the parent".to_owned(),
+        &relationships.parent_row().unwrap(),
+        Lifecycle::Closing,
+        "Closing",
+    );
+    let children = relationships.child_rows();
+    for child in &children {
+        let (wanted, label) = if child.id == CHILD_A {
+            (Lifecycle::Closing, "Closing")
+        } else {
+            (Lifecycle::Open, LIFECYCLE_OPEN)
+        };
+        said(format!("child {}", child.id), child, wanted, label);
+    }
+
+    // The words of a reason: a closing dependency waits for a closing
+    // ticket, an open one for an open ticket.
+    let by_id = std::collections::HashMap::new();
+    for (code, words) in [
+        (
+            ReadinessReasonCode::ClosingDependency,
+            "Waits for closing ticket",
+        ),
+        (ReadinessReasonCode::OpenDependency, "Waits for open ticket"),
+    ] {
+        let mut item = reads.main.clone();
+        item.readiness = Some(ReadinessDto {
+            state: ReadinessState::Blocked,
+            reasons: vec![ReadinessReasonDto {
+                code,
+                ids: vec![DEP_OPEN.to_owned()],
+                complete: true,
+            }],
+        });
+        let wanted = [format!("{words}: {DEP_OPEN}")];
+        let reasons = blocked_reasons(&item, &by_id);
+        if reasons != wanted {
+            failures.push(format!("{code:?}: {reasons:?}, not {wanted:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

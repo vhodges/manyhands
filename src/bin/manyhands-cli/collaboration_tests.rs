@@ -49,6 +49,7 @@ fn the_window_covers_exactly_the_stoppable_verbs() {
                 parent_id: None,
                 body: String::new(),
                 created_by: None,
+                metadata: Default::default(),
             }),
             true,
         ),
@@ -95,6 +96,18 @@ fn the_window_covers_exactly_the_stoppable_verbs() {
         ),
         (
             Mutation::PollOnce(PollOnceInput { root: root.clone() }),
+            true,
+        ),
+        (
+            Mutation::PollOnceRetiring(PollOnceInput { root: root.clone() }),
+            true,
+        ),
+        (
+            Mutation::ContextRetire(manyhands::repository::ContextRetireInput {
+                root: root.clone(),
+                kind,
+                id: item(),
+            }),
             true,
         ),
         (

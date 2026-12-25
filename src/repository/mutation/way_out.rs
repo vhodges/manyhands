@@ -12,7 +12,9 @@ use crate::{
 };
 
 use super::{
-    LifecycleBlocker, LifecycleMutationDto, LifecycleRecording, MutationDataDto, PrepareDataDto,
+    Command, LifecycleBlocker, LifecycleMutationDto, LifecycleRecording, MutationDataDto,
+    PrepareDataDto, PullRequestClosureAction, PullRequestClosureMutationDto,
+    PullRequestPromotionMutationDto, ResolveHistoryChoice,
 };
 
 /// One step of the way out of a lifecycle answer. Its IDs are the answer's;
@@ -40,9 +42,19 @@ pub enum LifecycleWayOut {
     Republish { item_id: String },
     /// `repo sync`, which publishes primary if it is still ahead.
     SharePrimary,
+    /// A new prepare of the same verb, and a new request: a branch record
+    /// that finished with this answer gives it again to its own request ID.
+    PrepareAgain,
+    /// `item sync` of the item, once the publication remote is set: a branch
+    /// record whose remote changed or went left its commit on the local
+    /// branch (R-35), and the sync publishes whatever the branch holds.
+    SyncItem { item_id: String },
     /// `poll once`, which reads primary's tracking ref and whether a
     /// published context still stands.
     PollOnce,
+    /// `remote history`, then `item resolve-history`: the shared copy's
+    /// history is unknown from evidence, which a poll can't read.
+    ResolveHistory,
     /// A save of the item, which makes its missing context.
     SaveItem { item_id: String },
     /// A refused merge no other step routes, of a promotion or a closure,
@@ -54,16 +66,156 @@ pub enum LifecycleWayOut {
     Inspect,
 }
 
+/// The verb that follows an answer of `item resolve-history`. The values
+/// carry no text: each front end words them, as for [`LifecycleWayOut`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HistoryWayOut {
+    /// `context release` of the item: `release` is no choice of the verb
+    /// (Decision 2).
+    ReleaseContext { item_id: String },
+    /// `item republish` of the item, whose published branch the remote
+    /// deleted. Resolving never stands in for its consent.
+    Republish { item_id: String },
+    /// `item sync` of the item, which publishes it or integrates what the
+    /// remote has.
+    Sync { item_id: String },
+    /// `remote history`, then `item resolve-history` for what it lists:
+    /// some context still reads unknown, so the flag stays.
+    RemoteHistory,
+}
+
+/// The way out of an answer of `remote resolve-history`: `recovery_required`
+/// means a context still reads unknown.
+pub fn clear_cache_loss_way_out(code: ResultCode) -> Option<HistoryWayOut> {
+    (code == ResultCode::RecoveryRequired).then_some(HistoryWayOut::RemoteHistory)
+}
+
+/// The way out of an answer of `item resolve-history`, from its code alone:
+/// a refused `release`, a deleted branch (or a tracking ref that says it was
+/// published), a context already resolved or present on the remote, a
+/// resolution that was made, and `recovery_required` (no current batch to
+/// read absence from: `remote history` first). Nothing for any other code.
+///
+/// `InvalidInput` names the release only for the choice `release`, which is
+/// the one input the verb refuses that way; any other `InvalidInput` is a
+/// malformed request and is told nothing.
+pub fn resolve_history_way_out(
+    choice: ResolveHistoryChoice,
+    code: ResultCode,
+    item_id: &str,
+) -> Option<HistoryWayOut> {
+    let item_id = item_id.to_owned();
+    match code {
+        ResultCode::InvalidInput if choice == ResolveHistoryChoice::Release => {
+            Some(HistoryWayOut::ReleaseContext { item_id })
+        }
+        ResultCode::RemoteBranchDeleted => Some(HistoryWayOut::Republish { item_id }),
+        ResultCode::RecoveryRequired => Some(HistoryWayOut::RemoteHistory),
+        ResultCode::Ok | ResultCode::AlreadyApplied => Some(HistoryWayOut::Sync { item_id }),
+        _ => None,
+    }
+}
+
 /// The way out of a result of `document promote`, `ticket close` or an
 /// `operation resume` that continued one. Nothing for an answer with no
 /// lifecycle data.
 pub fn lifecycle_way_out(envelope: &Envelope<MutationDataDto>) -> Vec<LifecycleWayOut> {
-    let Some(MutationDataDto::Lifecycle(data)) = &envelope.data else {
-        return Vec::new();
+    let mut route = match &envelope.data {
+        Some(MutationDataDto::Lifecycle(data)) => route_of(envelope, data),
+        // A branch record's own data, which a finished record gives.
+        Some(MutationDataDto::PullRequestClosure(data)) => branch_route(envelope, data),
+        // A pull-request promote's own data, which a finished record gives.
+        Some(MutationDataDto::PullRequestPromotion(data)) => promotion_route(envelope, data),
+        // A branch record's child that stopped on a conflict answers as `item
+        // sync` does (R-5): the conflict verbs take the record's ID, as for a
+        // direct close's child. A pull-request promote's is the same (R-25);
+        // a direct promote's conflict is the lifecycle's own data.
+        Some(MutationDataDto::SynchronizationConflict(_))
+            if envelope.command == Command::TicketClose.name()
+                || envelope.command == Command::TicketWithdrawClosure.name()
+                || envelope.command == Command::DocumentPromote.name() =>
+        {
+            child_conflict(envelope)
+        }
+        _ => return Vec::new(),
     };
-    let mut route = route_of(envelope, data);
     close_with_inspect(&envelope.recovery, &mut route);
     route
+}
+
+/// A finished branch record's way out. A record whose publication remote
+/// changed or went (R-35, the one `recovery_required` answer that carries this
+/// data) left its commit on the local branch, and `item sync` publishes it
+/// once the remote is set. The other is a deleted branch, and the
+/// record is finished, so its request would give the same answer again: the
+/// way on is a new prepare, and a new request (the deletion is then evidenced,
+/// and a close offers its new branch, keeping the closure). A withdraw needs
+/// the branch first, so it republishes it (`item republish`), and asks for a
+/// new request after only when it wrote nothing.
+fn branch_route(
+    envelope: &Envelope<MutationDataDto>,
+    data: &PullRequestClosureMutationDto,
+) -> Vec<LifecycleWayOut> {
+    if envelope.code == ResultCode::RecoveryRequired {
+        return envelope
+            .scope
+            .item_id
+            .iter()
+            .map(|item_id| LifecycleWayOut::SyncItem {
+                item_id: item_id.clone(),
+            })
+            .collect();
+    }
+    if envelope.code != ResultCode::RemoteBranchDeleted {
+        return Vec::new();
+    }
+    match data.action {
+        PullRequestClosureAction::Close | PullRequestClosureAction::NewBranch => {
+            vec![LifecycleWayOut::PrepareAgain]
+        }
+        // A withdraw that wrote its commit has it on the local branch (W5),
+        // and the republish publishes it with the rest; one that wrote
+        // nothing asks for a new request after the republish.
+        PullRequestClosureAction::Withdraw => envelope
+            .scope
+            .item_id
+            .as_ref()
+            .map(|item_id| {
+                let mut route = vec![LifecycleWayOut::Republish {
+                    item_id: item_id.clone(),
+                }];
+                if data.checkpoint_oid.is_none() {
+                    route.push(LifecycleWayOut::PrepareAgain);
+                }
+                route
+            })
+            .unwrap_or_default(),
+    }
+}
+
+/// A finished pull-request promote's way out (decision 11, R-22). A deleted
+/// branch is republished, and then promoted by a new request: the record is
+/// finished, so its own request would answer the same again. An unresolved
+/// history is resolved, as `item sync` answers that stop. Every other
+/// answer is the end of it.
+fn promotion_route(
+    envelope: &Envelope<MutationDataDto>,
+    data: &PullRequestPromotionMutationDto,
+) -> Vec<LifecycleWayOut> {
+    match envelope.code {
+        ResultCode::RemoteBranchDeleted => vec![
+            LifecycleWayOut::Republish {
+                item_id: data.item_id.clone(),
+            },
+            LifecycleWayOut::PrepareAgain,
+        ],
+        ResultCode::RecoveryRequired
+            if data.blockers.contains(&LifecycleBlocker::HistoryUnresolved) =>
+        {
+            vec![LifecycleWayOut::ResolveHistory]
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// The way out of a refused prepare of `document promote` or `ticket close`:
@@ -235,20 +387,42 @@ fn held(envelope: &Envelope<PrepareDataDto>) -> Option<LifecycleWayOut> {
 }
 
 /// A blocked prepare's way out: the poll that reads primary's tracking ref,
-/// left behind or missing, or a published context whose remote state is
-/// unknown (C5 decision 35), with `repo sync` when primary is ahead; the save
+/// left behind or missing, a published context whose remote state is
+/// unknown (C5 decision 35), or a remote context branch no tracking ref
+/// holds yet, with `repo sync` when primary is ahead; the save
 /// that makes a missing context; or the local repair of a refused merge.
 fn blocked(blockers: &[LifecycleBlocker], item: Option<&str>) -> Vec<LifecycleWayOut> {
     use LifecycleBlocker::{
         ConflictPending, ContextConflicted, ContextDirty, ContextMissing, HistoryUnknown,
-        IntegrationConflict, LocalOperationPending, PrimaryAheadOfRemote, PrimaryMissing,
+        HistoryUnresolved, IntegrationConflict, LocalOperationPending, PrimaryAheadOfRemote,
+        PrimaryMissing, RemoteContextUnmaterialized,
     };
     let tracking = |blocker: &LifecycleBlocker| {
         matches!(
             blocker,
-            PrimaryAheadOfRemote | PrimaryMissing | HistoryUnknown
+            PrimaryAheadOfRemote | PrimaryMissing | HistoryUnknown | RemoteContextUnmaterialized
         )
     };
+    if blockers.contains(&HistoryUnresolved)
+        && blockers.iter().all(|blocker| {
+            tracking(blocker) || matches!(blocker, HistoryUnresolved | ContextMissing)
+        })
+    {
+        // The poll still reads what it can; the repair is the way out of
+        // the unresolved history.
+        let mut route = Vec::new();
+        if blockers
+            .iter()
+            .any(|blocker| *blocker != HistoryUnknown && tracking(blocker))
+        {
+            route.push(LifecycleWayOut::PollOnce);
+            if blockers.contains(&PrimaryAheadOfRemote) {
+                route.push(LifecycleWayOut::SharePrimary);
+            }
+        }
+        route.push(LifecycleWayOut::ResolveHistory);
+        return route;
+    }
     if blockers.iter().any(tracking)
         && blockers
             .iter()

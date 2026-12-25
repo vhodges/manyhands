@@ -117,6 +117,7 @@ fn comment(
         publication,
         pending_reason,
         conflict,
+        primary_merge_conflict: None,
     })
 }
 
@@ -835,6 +836,39 @@ fn sync_a_key_problem_needs_a_key() {
     }
 }
 
+/// `recovery_required` with a `remote.history` action is its own outcome
+/// and offers no Retry (it would refuse again); other recovery_required
+/// answers stay generic failures.
+#[test]
+fn sync_unresolved_history_is_not_retried() {
+    let history =
+        share(ResultCode::RecoveryRequired, nothing()).with_recovery(vec![RecoveryAction::new(
+            RecoveryActionKind::RemoteHistory,
+            [("root", "/fixture/repo".into())],
+        )]);
+    for target in [ShareTarget::Item, ShareTarget::Main] {
+        for (record, expected) in [
+            (RecordState::Accepted, vec![S::GiveUp]),
+            (RecordState::Finished, vec![]),
+        ] {
+            assert_eq!(
+                sync(&history, target, record),
+                SyncOutcome::HistoryUnresolved
+            );
+            assert_eq!(
+                sync_offers(&history, target, record),
+                expected,
+                "{target:?} {record:?}"
+            );
+        }
+    }
+    let plain = share(ResultCode::RecoveryRequired, nothing());
+    assert!(matches!(
+        sync(&plain, ShareTarget::Item, RecordState::Finished),
+        SyncOutcome::Failed { .. }
+    ));
+}
+
 #[test]
 fn sync_a_host_problem_needs_the_host_it_names() {
     for (code, kind) in [
@@ -978,4 +1012,69 @@ fn sync_otherwise_failed_retries_while_owed_and_shares_when_final() {
         sync_offers(&transient, ShareTarget::Main, RecordState::Finished),
         [S::Retry]
     );
+}
+
+/// `repo sync` of a pull-request repository refused for the commits its
+/// primary holds that the remote does not (R-3): the outcome keeps the
+/// commits' first lines and whether they are all, Activity says them, and
+/// nothing is offered but Give up while the record is accepted, because a
+/// retry cannot succeed until the commits move.
+#[test]
+fn primary_has_local_commits_lists_the_commits() {
+    use super::super::activity::copy::primary_ahead_words;
+    use manyhands::repository::{LocalCommitDto, PrimaryLocalCommitsDto, PrimaryLocalCommitsType};
+
+    let summaries = ["Fix typo", "wip"];
+    for complete in [true, false] {
+        let mut envelope = share(ResultCode::PrimaryHasLocalCommits, nothing());
+        envelope.data = Some(MutationDataDto::PrimaryLocalCommits(
+            PrimaryLocalCommitsDto {
+                r#type: PrimaryLocalCommitsType::PrimaryLocalCommits,
+                local_commits: summaries
+                    .iter()
+                    .map(|summary| LocalCommitDto {
+                        oid: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+                        summary: (*summary).to_owned(),
+                    })
+                    .collect(),
+                complete,
+            },
+        ));
+        let commits: Vec<String> = summaries
+            .iter()
+            .map(|summary| (*summary).to_owned())
+            .collect();
+        let expected = SyncOutcome::PrimaryAhead {
+            commits: commits.clone(),
+            complete,
+        };
+        assert_eq!(
+            sync(&envelope, ShareTarget::Main, RecordState::Finished),
+            expected,
+            "complete: {complete}"
+        );
+        assert_eq!(
+            sync_offers(&envelope, ShareTarget::Main, RecordState::Finished),
+            [],
+            "complete: {complete}: no retry, no new share"
+        );
+        assert_eq!(
+            sync_offers(&envelope, ShareTarget::Main, RecordState::Accepted),
+            [S::GiveUp],
+            "complete: {complete}: only to stop trying"
+        );
+        let said = primary_ahead_words("trunk", Some("origin"), &commits, complete);
+        assert_eq!(
+            said.title,
+            "Couldn't update trunk: it has commits origin doesn't have"
+        );
+        let more = if complete { "" } else { " and more" };
+        assert_eq!(
+            said.description,
+            Some(format!(
+                "\u{201c}Fix typo\u{201d}, \u{201c}wip\u{201d}{more}. Move them to a branch for a \
+                 pull request, then update again."
+            ))
+        );
+    }
 }

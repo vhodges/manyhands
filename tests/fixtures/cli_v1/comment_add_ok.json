@@ -8,6 +8,7 @@
     "item_id": "01ARZ3NDEKTSV4RRFFQ69G5FC0",
     "parent_id": null,
     "pending_reason": "no_publication_remote",
+    "primary_merge_conflict": null,
     "publication": "pending",
     "synchronization_id": "<synchronization-id>",
     "type": "comment"

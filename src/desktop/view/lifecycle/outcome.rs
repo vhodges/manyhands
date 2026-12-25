@@ -11,6 +11,9 @@
 //!   `cleaning_up` Tidy up. The steps before it are done. Save is done
 //!   before the run starts. `integrating` comes only when a merge runs
 //!   (R-14), so an already-contained merge is done once a later stage comes.
+//!   A pull-request path lights its own steps (`stage_step` by path): the
+//!   primary is never merged into or shared, so no stage of it passes
+//!   `Merge`.
 //! - **Ending.** Success or no change is Done: a local-only run whose
 //!   tidy-up completed among them (R-7). `cancelled` is Stopped, `busy` still
 //!   running (P22) unless main was already reached with sharing or the
@@ -25,51 +28,50 @@
 
 use manyhands::{
     repository::{
-        ItemDtoKind, LifecycleBlocker, LifecycleCleanupPendingReason, LifecycleCleanupState,
-        LifecycleIntegrationKind, LifecycleMutationDto, LifecyclePublicationPendingReason,
-        LifecyclePublicationState, LifecycleWayOut, MutationDataDto, ProgressStage,
+        ItemDtoKind, LifecycleMutationDto, LifecyclePublicationPendingReason, LifecycleWayOut,
+        ProgressStage,
     },
-    results::{
-        CleanupEffect, Effects, Envelope, IntegrationEffect, Outcome, PublicationEffect, ResultCode,
-    },
+    results::ResultCode,
 };
 
-use super::confirm::{KEEP_LOCAL, MARK_CLOSED, SAVE_STEP, Step, TIDY_UP};
+use super::{
+    COULDNT_CLOSE, close_title,
+    confirm::{
+        KEEP_LOCAL, MARK_CLOSED, SAVE_STEP, SHARE_WITH_THE_REMOTE, Step, TIDY_UP, cleanup_steps,
+        pull_request_steps,
+    },
+};
+// The outcome types, words and lines live in the model so Activity's rows
+// can read them without a view module (R-41); each keeps its old path.
+#[cfg(all(test, feature = "desktop-test-support"))]
+pub(crate) use crate::desktop::model::activity::lifecycle_lines::{
+    ENDING_DONE, ENDING_FAILED, ENDING_STOPPED, SHARED, SHARING_PENDING, STATE_DONE, STATE_FAILED,
+    STATE_NOT_DONE, STATE_NOT_STARTED, STATE_RUNNING, TIDIED_UP, merged, not_merged,
+};
+pub(crate) use crate::desktop::model::activity::lifecycle_lines::{
+    Ending, LifecyclePath, Reach, StepKey, StepState, cleanup_reason, lifecycle_data, outcome_lines,
+};
 use crate::desktop::{
     model::{
-        operations::{Progressing, stage_text},
+        activity::copy::{
+            CLEANING_UP_TITLE, COULDNT_CLEAN_UP, COULDNT_FINISH_APPROVING, COULDNT_WITHDRAW,
+            RECORDING_THE_CLOSURE, SHARING, WITHDRAWING, approve_for_pull_request_title,
+            clean_up_title, withdraw_title,
+        },
         publication::{HOST_CODES, KEY_CODES},
     },
     services::requests::Intent,
 };
 
-pub(crate) const STOP: &str = "Stop at a safe point";
-pub(crate) const STOPPING: &str = "Stopping\u{2026}";
-pub(crate) const ENDING_DONE: &str = "Done";
-pub(crate) const ENDING_FAILED: &str = "Failed";
-pub(crate) const ENDING_STOPPED: &str = "Stopped at a safe point";
-pub(crate) const STATE_DONE: &str = "Done";
-pub(crate) const STATE_RUNNING: &str = "Running";
-pub(crate) const STATE_NOT_STARTED: &str = "Not started";
-pub(crate) const STATE_NOT_DONE: &str = "Not done";
-pub(crate) const STATE_FAILED: &str = "Failed";
+// The model owns these words (R-41); the dialog keeps its old paths.
+pub(crate) use crate::desktop::model::activity::copy::{
+    CHECK_HOST, OPEN_SHARING_AND_KEYS, STOP, STOPPING, UNLOCK, share_main,
+};
 /// A stop at a safe point answered `cancelled` (MH-COLLAB-006).
 pub(crate) const CANCELLATION_FINISHED: &str =
     "The cancellation finished: nothing after the completed steps ran.";
 /// Stop was pressed, and the run finished first.
 pub(crate) const FINISHED_BEFORE_STOP: &str = "It finished before it could stop.";
-/// The merge into the primary branch, named `primary` (R-35).
-pub(crate) fn merged(primary: &str) -> String {
-    format!("Merged into {primary}")
-}
-/// Nothing reached the primary branch, named `primary`.
-pub(crate) fn not_merged(primary: &str) -> String {
-    format!("Nothing was merged into {primary}.")
-}
-pub(crate) const SHARED: &str = "Shared";
-pub(crate) const ALREADY_SHARED: &str = "Already shared";
-pub(crate) const SHARING_PENDING: &str = "Sharing pending (no remote)";
-pub(crate) const TIDIED_UP: &str = "Tidied up";
 /// P18: the run stopped with no parent record, and the library deleted its
 /// request: a new prepare is what follows.
 pub(crate) const NO_RECORD: &str = "This run stopped before it changed anything, and nothing of it is kept. Prepare again to see what it would do now.";
@@ -78,76 +80,124 @@ pub(crate) const REMOVED: &str = "Cancelled before it ran. Nothing was changed."
 /// The run's entry was dismissed from the operation area, and its answer
 /// with it.
 pub(crate) const DISMISSED: &str = "This run was dismissed from Activity.";
-pub(crate) const UNLOCK: &str = "Unlock\u{2026}";
-pub(crate) const OPEN_SHARING_AND_KEYS: &str = "Open Sharing & keys";
-pub(crate) const CHECK_HOST: &str = "Check host";
-pub(crate) const OPEN_REPOSITORY_DETAILS: &str = "Open repository details";
+pub(crate) const OPEN_REPOSITORY_DETAILS: &str = "Open repository details\u{2026}";
 
-/// A step of the run, in the library's order (R-8).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum StepKey {
-    Save,
-    /// Share with origin, or Keep on this computer.
-    ShareContext,
-    MarkClosed,
-    Merge,
-    SharePrimary,
-    TidyUp,
+/// A pull-request path's titles (Part F item 5, R-18, R-19): what Ask, Running
+/// and Failed read; Done reads the answer's own header, and Stopped and
+/// Waiting keep today's words.
+pub(crate) struct Titles {
+    pub ask: String,
+    pub running: &'static str,
+    pub failed: &'static str,
 }
 
-/// Where a step stands.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StepState {
-    NotStarted,
-    Running,
-    Done,
-    /// The run ended short of it.
-    NotDone,
-    /// The run failed here.
-    Failed,
-}
-
-impl StepState {
-    pub(crate) fn words(self) -> &'static str {
-        match self {
-            Self::NotStarted => STATE_NOT_STARTED,
-            Self::Running => STATE_RUNNING,
-            Self::Done => STATE_DONE,
-            Self::NotDone => STATE_NOT_DONE,
-            Self::Failed => STATE_FAILED,
-        }
+/// The titles of `path` for the item `short` names; `None` for the direct
+/// path, whose titles stay Wave 04 Cycle 05b's.
+pub(crate) fn titles(path: LifecyclePath, short: &str) -> Option<Titles> {
+    match path {
+        LifecyclePath::PullRequestClose | LifecyclePath::NewBranch => Some(Titles {
+            ask: close_title(short),
+            running: RECORDING_THE_CLOSURE,
+            failed: COULDNT_CLOSE,
+        }),
+        LifecyclePath::PullRequestPromote => Some(Titles {
+            ask: approve_for_pull_request_title(short),
+            running: SHARING,
+            failed: COULDNT_FINISH_APPROVING,
+        }),
+        LifecyclePath::Withdraw => Some(Titles {
+            ask: withdraw_title(short),
+            running: WITHDRAWING,
+            failed: COULDNT_WITHDRAW,
+        }),
+        LifecyclePath::Cleanup => Some(Titles {
+            ask: clean_up_title(short),
+            running: CLEANING_UP_TITLE,
+            failed: COULDNT_CLEAN_UP,
+        }),
+        LifecyclePath::Direct => None,
     }
 }
 
-/// The step a stage lights (L3); `None` for a stage before the steps, or
-/// one no lifecycle reports.
-pub(crate) fn stage_step(stage: ProgressStage) -> Option<StepKey> {
+/// The step a stage lights (L3) on `path`; `None` for a stage before the
+/// steps, one no lifecycle reports, or one the path never reports. A direct
+/// path's mapping is today's; a pull-request path's maps `recording` to
+/// `RecordClosure` (where the path has it) and `publishing` to
+/// `ShareBranch`, and never passes `Merge` (Ruling 0-1, R-17, R-38):
+///
+/// - a pull-request close: `connecting` to `pushing` bring in the primary
+///   and share, `recording` records, `publishing` shares the branch;
+/// - a new branch: no context child, so `recording` and `publishing` only;
+/// - a withdraw: `recording`, which only a rerun, retry, resend or resume
+///   reports, lights its second step as `publishing` does (Ruling 6a-4);
+/// - a pull-request promote reports `connecting` to `pushing` only
+///   (decision 12);
+/// - a cleanup's `cleaning_up` is its one step.
+pub(crate) fn stage_step(path: LifecyclePath, stage: ProgressStage) -> Option<StepKey> {
     use ProgressStage::{
         Accepted, CleaningUp, Connecting, Fetching, Indexing, Integrating, Observing, Publishing,
         Pushing, Recording, Stopping, UpdatingLocal, Verifying, Writing,
     };
-    match stage {
-        Connecting | Fetching | UpdatingLocal | Pushing => Some(StepKey::ShareContext),
-        Recording => Some(StepKey::MarkClosed),
-        Integrating => Some(StepKey::Merge),
-        Publishing => Some(StepKey::SharePrimary),
-        CleaningUp => Some(StepKey::TidyUp),
-        Accepted | Observing | Writing | Verifying | Indexing | Stopping => None,
+    let context = matches!(stage, Connecting | Fetching | UpdatingLocal | Pushing);
+    match (path, stage) {
+        (LifecyclePath::Direct, _) => match stage {
+            Connecting | Fetching | UpdatingLocal | Pushing => Some(StepKey::ShareContext),
+            Recording => Some(StepKey::MarkClosed),
+            Integrating => Some(StepKey::Merge),
+            Publishing => Some(StepKey::SharePrimary),
+            CleaningUp => Some(StepKey::TidyUp),
+            Accepted | Observing | Writing | Verifying | Indexing | Stopping => None,
+        },
+        (LifecyclePath::PullRequestClose, Recording) => Some(StepKey::RecordClosure),
+        (LifecyclePath::NewBranch, Recording) => Some(StepKey::RecordClosure),
+        (LifecyclePath::Withdraw, Recording) => Some(StepKey::ShareBranch),
+        (
+            LifecyclePath::PullRequestClose | LifecyclePath::NewBranch | LifecyclePath::Withdraw,
+            Publishing,
+        ) => Some(StepKey::ShareBranch),
+        (
+            LifecyclePath::PullRequestClose
+            | LifecyclePath::PullRequestPromote
+            | LifecyclePath::Withdraw,
+            _,
+        ) if context => Some(StepKey::ShareContext),
+        (LifecyclePath::Cleanup, CleaningUp) => Some(StepKey::TidyUp),
+        _ => None,
     }
 }
 
+/// The step lit once the run reports `stage` on `path`, after `reached`
+/// was lit: the furthest of the two, so what is lit never goes back. `stage`
+/// is `None` where the run reports none or no path is known.
+pub(crate) fn lit(
+    reached: Option<StepKey>,
+    stage: Option<(LifecyclePath, ProgressStage)>,
+) -> Option<StepKey> {
+    reached.max(stage.and_then(|(path, stage)| stage_step(path, stage)))
+}
+
 /// The steps of a run whose preview this dialog does not hold (opened
-/// again from the operation area, or a Continue or Resume): by the item's
-/// kind, naming the main branch `primary` and the publication remote the
-/// workspace knows (`remote`: `None` when it knows none, `Some(None)` when the
-/// repository has none). Local-only when it has none, or the answer says main
-/// waits for one (review M-5).
+/// again from the operation area, or a Continue or Resume): by the `path` its
+/// verb, answer and the repository's mode name (LP8), naming the main branch
+/// `primary` and the publication remote the workspace knows (`remote`:
+/// `None` when it knows none, `Some(None)` when the repository has none). A
+/// direct path's are by the item's kind, local-only when it has no remote, or
+/// the answer says main waits for one (review M-5); a pull-request path's
+/// are `pull_request_steps`, and a cleanup's its one step, which names no
+/// branch here (the preview names it).
 pub(crate) fn steps_by_kind(
+    path: LifecyclePath,
     kind: ItemDtoKind,
     answer: Option<&LifecycleMutationDto>,
     primary: &str,
     remote: Option<Option<&str>>,
 ) -> Vec<Step> {
+    if path == LifecyclePath::Cleanup {
+        return cleanup_steps(None, remote);
+    }
+    if path != LifecyclePath::Direct {
+        return pull_request_steps(path, primary, remote.flatten());
+    }
     let local = remote == Some(None)
         || answer.is_some_and(|data| {
             data.publication_pending == Some(LifecyclePublicationPendingReason::NoPublicationRemote)
@@ -159,7 +209,7 @@ pub(crate) fn steps_by_kind(
         (false, Some(remote)) => {
             Step::new(StepKey::ShareContext, format!("Share with {remote}"), "")
         }
-        (false, None) => Step::new(StepKey::ShareContext, "Share with the remote", ""),
+        (false, None) => Step::new(StepKey::ShareContext, SHARE_WITH_THE_REMOTE, ""),
     });
     if kind == ItemDtoKind::Ticket {
         steps.push(Step::new(StepKey::MarkClosed, MARK_CLOSED, ""));
@@ -172,7 +222,7 @@ pub(crate) fn steps_by_kind(
     if !local {
         let title = match named {
             Some(remote) => format!("Share {primary} with {remote}"),
-            None => format!("Share {primary}"),
+            None => share_main(primary),
         };
         steps.push(Step::new(StepKey::SharePrimary, title, ""));
     }
@@ -193,270 +243,9 @@ pub(crate) fn running_states(keys: &[StepKey], reached: Option<StepKey>) -> Vec<
         .collect()
 }
 
-/// How a run ended.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Ending {
-    Done,
-    Failed,
-    Stopped,
-    /// `busy`: another call of it still holds the item (P22).
-    StillRunning,
-}
-
-impl Ending {
-    pub(crate) fn of(envelope: &Envelope<MutationDataDto>) -> Self {
-        match (envelope.outcome, envelope.code) {
-            (Outcome::Success | Outcome::Noop, _) => Self::Done,
-            (_, ResultCode::Cancelled) => Self::Stopped,
-            (_, ResultCode::Busy) if Self::reached_main_pending(envelope) => Self::Failed,
-            (_, ResultCode::Busy) => Self::StillRunning,
-            _ => Self::Failed,
-        }
-    }
-
-    /// A `busy` answer of a run that already merged into main and left its
-    /// sharing with the remote pending (a push refused because another
-    /// process holds the repository): nothing else is running it, and
-    /// what is pending is Failed (A3, R-7), not a run in flight. A
-    /// repository with no remote has no sharing to leave pending, so its
-    /// `busy` is still another call holding the item (P22).
-    fn reached_main_pending(envelope: &Envelope<MutationDataDto>) -> bool {
-        lifecycle_data(envelope).is_some_and(|data| {
-            data.integration.is_some()
-                && data.publication == Some(LifecyclePublicationState::Pending)
-                && data.publication_pending
-                    != Some(LifecyclePublicationPendingReason::NoPublicationRemote)
-        })
-    }
-
-    pub(crate) fn words(self) -> &'static str {
-        match self {
-            Self::Done => ENDING_DONE,
-            Self::Failed => ENDING_FAILED,
-            Self::Stopped => ENDING_STOPPED,
-            Self::StillRunning => super::STILL_RUNNING,
-        }
-    }
-}
-
-/// The lifecycle data of an answer.
-pub(crate) fn lifecycle_data(
-    envelope: &Envelope<MutationDataDto>,
-) -> Option<&LifecycleMutationDto> {
-    match &envelope.data {
-        Some(MutationDataDto::Lifecycle(data)) => Some(data),
-        _ => None,
-    }
-}
-
-/// How far an ended run got, from its answer and the last stage seen.
-pub(crate) struct Reach {
-    /// Main holds the item: its data says how, or its effects report a
-    /// merge with a tidy-up asked for, which only follows one into main
-    /// (before it, an integration is the context's own).
-    pub integrated: bool,
-    pub recorded: bool,
-    pub shared: bool,
-    pub tidied: bool,
-    reached: Option<StepKey>,
-    /// The step the answer's blockers stand in the way of (review M-1).
-    blocked_at: Option<StepKey>,
-}
-
-impl Reach {
-    pub(crate) fn of(envelope: &Envelope<MutationDataDto>, reached: Option<StepKey>) -> Self {
-        let data = lifecycle_data(envelope);
-        let effects = &envelope.effects;
-        let past = |key: StepKey| reached.is_some_and(|reached| reached > key);
-        let integrated = data.is_some_and(|data| data.integration.is_some())
-            || (effects.integration == IntegrationEffect::Complete
-                && effects.cleanup != CleanupEffect::NotRequested)
-            || past(StepKey::Merge);
-        let shared = data.is_some_and(|data| {
-            matches!(
-                data.publication,
-                Some(
-                    LifecyclePublicationState::Published
-                        | LifecyclePublicationState::AlreadyCurrent
-                )
-            )
-        }) || (integrated
-            && effects.cleanup != CleanupEffect::NotRequested
-            && matches!(
-                effects.publication,
-                PublicationEffect::Published | PublicationEffect::Current
-            ))
-            || past(StepKey::SharePrimary);
-        Self {
-            integrated,
-            recorded: data.is_some_and(|data| data.recording.is_some())
-                || effects.checkpoint == manyhands::results::CheckpointEffect::Committed
-                || integrated
-                || past(StepKey::MarkClosed),
-            shared,
-            tidied: data.is_some_and(|data| data.cleanup == Some(LifecycleCleanupState::Complete))
-                || effects.cleanup == CleanupEffect::Complete,
-            reached,
-            blocked_at: data.and_then(|data| blocked_step(&data.blockers)),
-        }
-    }
-
-    fn done(&self, key: StepKey, local: bool) -> bool {
-        match key {
-            StepKey::Save => true,
-            StepKey::ShareContext => {
-                self.recorded
-                    || self.integrated
-                    || self
-                        .reached
-                        .is_some_and(|reached| reached > StepKey::ShareContext)
-            }
-            StepKey::MarkClosed => self.recorded,
-            StepKey::Merge => self.integrated,
-            // Local-only, main waits for a remote: nothing to do now.
-            StepKey::SharePrimary => self.shared || (local && self.integrated),
-            StepKey::TidyUp => self.tidied,
-        }
-    }
-
-    /// Each step's state once the run ended as `ending`.
-    pub(crate) fn states(&self, keys: &[StepKey], ending: Ending, local: bool) -> Vec<StepState> {
-        // Where the blockers stand in the way, that step failed; with none,
-        // the first step not done.
-        let at = self.blocked_at.filter(|at| keys.contains(at));
-        let mut failed = false;
-        keys.iter()
-            .map(|key| {
-                if self.done(*key, local) || ending == Ending::Done {
-                    StepState::Done
-                } else if !failed && ending == Ending::Failed && at.is_none_or(|at| at == *key) {
-                    failed = true;
-                    StepState::Failed
-                } else {
-                    StepState::NotDone
-                }
-            })
-            .collect()
-    }
-}
-
-/// The step a stop's blockers stand in the way of (review M-1): a dirty
-/// main or a refused merge, the merge; a conflict on the item's own copy,
-/// its sharing. The earliest, when they name more than one; `None` when
-/// none of them names a step.
-fn blocked_step(blockers: &[LifecycleBlocker]) -> Option<StepKey> {
-    blockers
-        .iter()
-        .filter_map(|blocker| match blocker {
-            LifecycleBlocker::PrimaryDirty | LifecycleBlocker::IntegrationConflict => {
-                Some(StepKey::Merge)
-            }
-            LifecycleBlocker::ContextConflicted | LifecycleBlocker::ConflictPending => {
-                Some(StepKey::ShareContext)
-            }
-            _ => None,
-        })
-        .min()
-}
-
-/// The outcome lines (A3): the merge, the sharing and the tidy-up, each
-/// apart; before main, that nothing was merged.
-pub(crate) fn outcome_lines(
-    envelope: &Envelope<MutationDataDto>,
-    reach: &Reach,
-    primary: &str,
-) -> Vec<String> {
-    if !reach.integrated {
-        return vec![not_merged(primary)];
-    }
-    let data = lifecycle_data(envelope);
-    let effects: &Effects = &envelope.effects;
-    let mut lines = vec![match data.and_then(|data| data.integration) {
-        Some(LifecycleIntegrationKind::AlreadyContained) => format!("Already in {primary}"),
-        _ => merged(primary),
-    }];
-    let publication = match data.and_then(|data| data.publication) {
-        Some(LifecyclePublicationState::Published) => Some(SHARED.to_owned()),
-        Some(LifecyclePublicationState::AlreadyCurrent) => Some(ALREADY_SHARED.to_owned()),
-        Some(LifecyclePublicationState::Pending) => {
-            match data.and_then(|data| data.publication_pending) {
-                Some(LifecyclePublicationPendingReason::NoPublicationRemote) => {
-                    Some(SHARING_PENDING.to_owned())
-                }
-                reason => Some(format!(
-                    "Not shared: {}",
-                    publication_reason(reason, primary)
-                )),
-            }
-        }
-        None => match effects.publication {
-            PublicationEffect::Published => Some(SHARED.to_owned()),
-            PublicationEffect::Current => Some(ALREADY_SHARED.to_owned()),
-            PublicationEffect::NotRequested | PublicationEffect::Pending => None,
-        },
-    };
-    lines.extend(publication);
-    let cleanup = match data.and_then(|data| data.cleanup) {
-        Some(LifecycleCleanupState::Complete) => Some(TIDIED_UP.to_owned()),
-        Some(LifecycleCleanupState::Pending) => Some(format!(
-            "Not tidied up yet: {}",
-            cleanup_reason(data.and_then(|data| data.cleanup_pending), primary)
-        )),
-        None => match effects.cleanup {
-            CleanupEffect::Complete => Some(TIDIED_UP.to_owned()),
-            CleanupEffect::Pending => Some("Not tidied up yet.".to_owned()),
-            CleanupEffect::NotRequested => None,
-        },
-    };
-    lines.extend(cleanup);
-    lines
-}
-
-/// Why sharing is pending, in words; `primary` names the primary branch.
-fn publication_reason(reason: Option<LifecyclePublicationPendingReason>, primary: &str) -> String {
-    use LifecyclePublicationPendingReason as R;
-    let words = match reason {
-        Some(R::NoPublicationRemote) => "this repository has no remote",
-        Some(R::Conflict) => return format!("{primary} on the remote has changes that conflict"),
-        Some(R::Rejected) => "the remote refused it",
-        Some(R::Transport) => "the remote could not be reached",
-        Some(R::Identity) => "your name and email are not set",
-        Some(R::Busy) => "another operation holds the repository",
-        Some(R::Yielding) => "a check for others' changes is running",
-        Some(R::RecoveryRequired) => "the repository needs attention",
-        Some(R::Cancelled) => "it was stopped",
-        None => "it did not finish",
-    };
-    words.to_owned()
-}
-
-/// Why tidying up is pending, in words; `primary` names the primary branch.
-pub(crate) fn cleanup_reason(
-    reason: Option<LifecycleCleanupPendingReason>,
-    primary: &str,
-) -> String {
-    use LifecycleCleanupPendingReason as R;
-    let words = match reason {
-        Some(R::AwaitingPublication) => return format!("{primary} is not shared yet"),
-        Some(R::ContextChanged) => "the working copy changed",
-        Some(R::IgnoredFiles) => "the working copy holds ignored files",
-        Some(R::RemoteContextChanged) => "the shared branch changed",
-        Some(R::RemoteDeletionTransport) => "the remote could not be reached",
-        Some(R::RemoteDeletionRejected) => "the remote refused to delete the shared branch",
-        Some(R::RemoteDeletionConfiguration) => "the remote is not set up to delete it",
-        Some(R::RemoteDeletionKey) => "no key could be used",
-        Some(R::RemoteDeletionUnlock) => "the key must be unlocked",
-        Some(R::RemoteDeletionHost) => "the host must be approved",
-        Some(R::RecoveryRequired) => "the repository needs attention",
-        Some(R::Cancelled) => "it was stopped",
-        None => "it did not finish",
-    };
-    words.to_owned()
-}
-
 /// A way out of an execute result in words, for one with no button here;
 /// `None` for one the dialog offers as a button (Retry, Resume, Continue,
-/// Share main). Repair locally… and Resolve conflict… are buttons beside
+/// Share main). Repair locally… and Review changes… are buttons beside
 /// their words (`repair.rs`), and so are Republish… and Stop and
 /// republish… (`republish.rs`).
 pub(crate) fn guidance(
@@ -480,12 +269,17 @@ pub(crate) fn guidance(
         LifecycleWayOut::RepairOutside => {
             format!("Fix the conflict with {primary} outside Manyhands, then retry.")
         }
-        LifecycleWayOut::PollOnce | LifecycleWayOut::SaveItem { .. } | LifecycleWayOut::Inspect => {
+        LifecycleWayOut::PollOnce
+        | LifecycleWayOut::ResolveHistory
+        | LifecycleWayOut::SaveItem { .. }
+        | LifecycleWayOut::Inspect => {
             return super::prepare::guidance(way_out, item, primary);
         }
         LifecycleWayOut::SendAgain
+        | LifecycleWayOut::PrepareAgain
         | LifecycleWayOut::RetryRequest { .. }
         | LifecycleWayOut::ResumeOperation { .. }
+        | LifecycleWayOut::SyncItem { .. }
         | LifecycleWayOut::SharePrimary => return None,
     })
 }
@@ -513,33 +307,9 @@ impl Credential {
     }
 }
 
-/// What a running lifecycle's operation area entry says: "Closing · …" or
-/// "Merging · …", by its latest stage, naming the primary branch `primary`
-/// when known. `None` for any other request.
-pub(crate) fn progress_words(
-    intent: &Intent,
-    stage: Option<ProgressStage>,
-    primary: Option<&str>,
-) -> Option<String> {
-    let prefix = match intent {
-        Intent::TicketClose { .. } => "Closing",
-        Intent::DocumentPromote { .. } => "Merging",
-        _ => return None,
-    };
-    // A lifecycle's stages have the words a share's have.
-    let words = stage
-        .and_then(|stage| stage_text(Progressing::Share, stage, None, primary))
-        .or_else(|| stage_text(Progressing::Share, ProgressStage::Accepted, None, primary))
-        .unwrap_or_default();
-    Some(format!("{prefix} \u{b7} {words}"))
-}
-
 /// The item's ID a lifecycle request names, for its entry.
 pub(crate) fn item_of(intent: &Intent) -> Option<String> {
-    match intent {
-        Intent::TicketClose { id, .. } | Intent::DocumentPromote { id, .. } => {
-            Some(super::short_id(&id.to_string()))
-        }
-        _ => None,
-    }
+    intent
+        .lifecycle_item()
+        .map(|(_, _, id)| super::short_id(&id.to_string()))
 }
