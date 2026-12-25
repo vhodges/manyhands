@@ -1442,19 +1442,30 @@ fn diagnostic_persistence_does_not_rewrite_literal_unix_backslashes() {
     let enabled = support::enabled_repository(&fixture);
     fs::create_dir_all(fixture.root.join("docs")).unwrap();
     symlink_file("missing.md", fixture.root.join("docs/private\\name.md")).unwrap();
-    let before = support::repository_and_worktree_snapshot(&fixture);
-    let error = enabled
+    fs::write(fixture.root.join("docs/plain\\name.md"), "not a document\n").unwrap();
+    let RefreshOutcome::Refreshed { snapshot } = enabled
         .service
         .refresh_repository(refresh_request!(&fixture.root))
-        .unwrap_err();
-    assert_eq!(error.kind, RepositoryErrorKind::IndexUnavailable);
-    assert_eq!(
-        error.to_string(),
-        "repository operation RepositorySnapshot failed (IndexUnavailable): stored relative path is invalid"
+        .unwrap()
+    else {
+        panic!("expected a refreshed snapshot");
+    };
+    let reported = snapshot
+        .problems
+        .iter()
+        .filter_map(|problem| problem.path.as_deref())
+        .collect::<Vec<_>>();
+    assert!(
+        reported.contains(&Path::new("docs/private\\name.md")),
+        "{reported:?}"
     );
-    assert!(std::error::Error::source(&error).is_none());
-    assert!(!format!("{error:?}").contains("private\\name"));
-    assert_eq!(support::repository_and_worktree_snapshot(&fixture), before);
+    // A rebuilt snapshot of the stored index reads the same paths back.
+    let again = enabled.service.repository_snapshot(&fixture.root).unwrap();
+    assert_eq!(again.problems, snapshot.problems);
+    enabled
+        .service
+        .rebuild_repository(rebuild_request!(&fixture.root))
+        .unwrap();
 }
 
 #[test]
@@ -1465,7 +1476,7 @@ fn cached_diagnostic_paths_decode_strictly_without_mutating_or_repairing_rows() 
     let absolute = root.join("private-path.md").to_str().unwrap().to_owned();
     for (path, valid) in [
         ("docs/private-path.md", true),
-        ("docs\\private-path.md", false),
+        ("docs\\private-path.md", !cfg!(windows)),
         (absolute.as_str(), false),
         ("../private-path.md", false),
         ("docs/../private-path.md", false),
@@ -2299,6 +2310,10 @@ fn assert_corrupt_cached_metadata_is_rejected(fixture: &support::TestRepository)
         "active-path-id-mismatch",
         "global-duplicate-id",
     ] {
+        if corruption == "backslash-path" && !cfg!(windows) {
+            // A backslash is an ordinary file-name character off Windows.
+            continue;
+        }
         let data = tempfile::tempdir().unwrap();
         let service = RepositoryService::open_at(data.path()).unwrap();
         service

@@ -268,6 +268,30 @@ fn only_a_resume_s_original_request_and_a_resolve_s_stale_or_deleted_result_read
 }
 
 #[test]
+fn only_a_resolve_that_failed_after_writing_a_path_is_marked_stopped_after_write() {
+    use ResultCode::*;
+    use manyhands::results::WriteEffect;
+    for (command, code, written, stopped) in [
+        ("conflict resolve", InternalError, true, true),
+        // Nothing durable: no path was written, so there is nothing to retry.
+        ("conflict resolve", InternalError, false, false),
+        ("conflict resolve", ExternalChange, true, false),
+        ("operation resume", InternalError, true, false),
+        ("comment add", InternalError, true, false),
+    ] {
+        let mut envelope = refusal(command, code, REQUEST, &[]);
+        if written {
+            envelope.effects.write = WriteEffect::Written;
+        }
+        assert_eq!(
+            stopped_after_write(&envelope),
+            stopped,
+            "{command} {code:?}"
+        );
+    }
+}
+
+#[test]
 fn a_resolve_refused_on_a_conflict_with_written_paths_is_marked_written() {
     let stale = refusal("conflict resolve", ResultCode::ExternalChange, REQUEST, &[]);
     // `historical`: an attempt has written paths (R-39).
