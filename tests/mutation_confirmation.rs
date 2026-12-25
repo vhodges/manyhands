@@ -30,6 +30,8 @@ mod support;
 #[path = "mutation_confirmation/enablement_index.rs"]
 mod enablement_index;
 
+#[path = "mutation_confirmation/retirement.rs"]
+mod retirement;
 #[path = "mutation_confirmation/unusable_identity.rs"]
 mod unusable_identity;
 
@@ -1341,6 +1343,8 @@ fn a_save_and_a_refresh_succeed_on_a_repository_whose_preview_is_outstanding() {
             deps: Vec::new(),
             parent: None,
             initials: Some("ab".to_owned()),
+            metadata: Default::default(),
+            fields: Default::default(),
         }),
     );
     assert_eq!(saved.outcome, Outcome::Success, "{}", saved.message);
@@ -2421,6 +2425,10 @@ fn killed_enable(root: &Path) -> Mutation {
         primary_branch: "main".to_owned(),
         identity: None,
         slug_prefix: None,
+        publication_remote: None,
+        integration: None,
+        forge: None,
+        local_only: false,
     })
 }
 
@@ -2578,6 +2586,10 @@ fn of_two_requests_racing_for_one_confirmation_one_is_confirmation_used() {
                 primary_branch: "main".to_owned(),
                 identity: None,
                 slug_prefix: None,
+                publication_remote: None,
+                integration: None,
+                forge: None,
+                local_only: false,
             }),
         );
         assert_eq!(enabled.code, ResultCode::Ok, "{}", enabled.message);

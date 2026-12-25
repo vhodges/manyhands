@@ -71,7 +71,13 @@ pub(super) fn launch(
     request: &PromoteDocumentRequest,
     point: usize,
 ) -> Result<(), FixtureError> {
+    // The observations (prefix 2120, a number no other observation of this
+    // target uses) name the step a returned error came from (vh-qvz7e): 1 the
+    // privacy check, 2 the child's output (then 1 and its exit code, or 0 and
+    // 0 for a signal), 3 the probe load, 4 and 5 the stdout and stderr scans,
+    // 6 the status assertion, 7 the audit wait.
     p.privacy()?;
+    ssh_harness::observation(&[2120, 1]);
     let output = fixed(
         std::process::Command::new(fixed(std::env::current_exe())?)
             .arg("--promotion-exit")
@@ -91,13 +97,20 @@ pub(super) fn launch(
             .stdin(std::process::Stdio::null())
             .output(),
     )?;
+    let [has_code, code] = ssh_harness::exit_values(output.status);
+    ssh_harness::observation(&[2120, 2, has_code, code]);
     let probes = ssh_privacy::load(&PathBuf::from(
         std::env::var_os(ssh_privacy::PROBES).ok_or(FixtureError)?,
     ))?;
+    ssh_harness::observation(&[2120, 3]);
     ssh_privacy::clean(&output.stdout, &probes)?;
+    ssh_harness::observation(&[2120, 4]);
     ssh_privacy::clean(&output.stderr, &probes)?;
+    ssh_harness::observation(&[2120, 5]);
     assert_eq!(output.status.code(), Some(FAILURE_POINT_EXIT_STATUS));
+    ssh_harness::observation(&[2120, 6]);
     p.server.wait_for_helper_audits()?;
+    ssh_harness::observation(&[2120, 7]);
     Ok(())
 }
 fn receives(p: &Pair, cursor: usize) -> Result<[usize; 3], FixtureError> {

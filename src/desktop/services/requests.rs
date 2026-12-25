@@ -14,19 +14,72 @@ use std::path::{Path, PathBuf};
 
 use manyhands::{
     repository::{
-        AuthoringKind, ConfirmationId, ContextPrepareIntent, InitialsChange, OperationId,
-        ProgressStage, RelationshipWrite, RequestId, SharedKeyId, transport::SshAuthority,
+        AuthoringKind, ConfirmationId, ContextPrepareIntent, InitialsChange, ItemDtoKind,
+        MutationDataDto, OperationAction, OperationDto, OperationId, ProgressStage,
+        RelationshipWrite, RequestId, SharedKeyId, TicketFieldsWrite, transport::SshAuthority,
     },
     results::{Effects, FailureClass, Outcome, RecoveryAction, RecoveryActionKind, ResultCode},
 };
 
-use manyhands::canonical::ItemId;
+use manyhands::canonical::{ForgeSetting, Integration, ItemId};
 
 mod build;
 
 pub(crate) use build::NotBuilt;
 
 use super::JobKind;
+use crate::desktop::model::repository_state::{PrimaryName, repo_sync_words};
+
+/// What a lifecycle request does to its item (design Part K).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LifecycleVerb {
+    /// Close ticket…: a ticket closed.
+    Close,
+    /// Approve and merge…: a document's work promoted.
+    Promote,
+    /// Withdraw closure…: a ticket's recorded closure taken back.
+    Withdraw,
+    /// Clean up…: an item's merged context removed.
+    Cleanup,
+}
+
+impl LifecycleVerb {
+    /// The request of this verb on the item `id` of `kind` in the
+    /// repository at `root`: a cleanup's names the kind for its heading (the
+    /// mutation takes only the item).
+    pub(crate) fn request(self, root: PathBuf, id: ItemId, kind: ItemDtoKind) -> Intent {
+        match self {
+            Self::Close => Intent::TicketClose { root, id },
+            Self::Promote => Intent::DocumentPromote { root, id },
+            Self::Withdraw => Intent::TicketWithdrawClosure { root, id },
+            Self::Cleanup => Intent::ContextCleanup { root, id, kind },
+        }
+    }
+
+    /// The verb of a listed row of the library's close or promote action
+    /// (design Part K, LP3; R-25): `Withdraw` when its request's command is
+    /// `ticket withdraw-closure`, `Cleanup` when it is `context cleanup`,
+    /// otherwise `Close` or `Promote` by its action. A withdraw listed
+    /// before its reservation row exists has no command and reads as a
+    /// close (K-11). `None` for any other action.
+    pub(crate) fn of_row(operation: &OperationDto) -> Option<Self> {
+        let by_action = match operation.action {
+            OperationAction::Close => Self::Close,
+            OperationAction::Promote => Self::Promote,
+            _ => return None,
+        };
+        Some(match operation.attribution.command.as_deref() {
+            Some(WITHDRAW_COMMAND) => Self::Withdraw,
+            Some(CLEANUP_COMMAND) => Self::Cleanup,
+            _ => by_action,
+        })
+    }
+}
+
+/// The command of the request that holds a withdraw's row.
+const WITHDRAW_COMMAND: &str = "ticket withdraw-closure";
+/// The command of the request that holds a cleanup's row.
+const CLEANUP_COMMAND: &str = "context cleanup";
 
 /// Which queue a job waits in. The worker always takes the next user job
 /// before any background job.
@@ -53,6 +106,15 @@ impl CommentBody {
     }
 }
 
+/// One path's resolution as Save resolution sends it: the token the
+/// conflict read gave the path, and the whole text that is to be its
+/// result. It derives neither `Debug` nor `Display`: it holds item text.
+#[derive(Clone)]
+pub(crate) struct PathResolution {
+    pub token: String,
+    pub source: String,
+}
+
 /// One command the desktop can ask the library for, with the values it
 /// was asked with. One variant per command D1 offers, and the two saves
 /// of a draft.
@@ -70,8 +132,24 @@ pub(crate) enum Intent {
         primary_branch: String,
         identity: Option<(String, String)>,
         slug_prefix: Option<String>,
+        /// The remote a pull-request setup is published to (Wave 06 Cycle 06
+        /// design Part B item 4). `None` for a direct add and for a folder
+        /// with a configuration, which registers only (R-31).
+        publication_remote: Option<String>,
+        /// `Some(PullRequest)` for a pull-request add, and `None` otherwise:
+        /// a direct add never names its mode.
+        integration: Option<Integration>,
+        /// The `[forge]` setting of a pull-request add whose host the
+        /// library does not recognise (R-5).
+        forge: Option<ForgeSetting>,
     },
     RepoRemove {
+        root: PathBuf,
+    },
+    /// Cancel setup… (Wave 06 Cycle 06, Part C item 3): `repo setup-cancel`
+    /// ends a pending setup. Confirmed, sent through the generic dialog; a
+    /// first-time setup's cancel unregisters the repository.
+    RepoSetupCancel {
         root: PathBuf,
     },
     RepoIdentitySet {
@@ -97,6 +175,27 @@ pub(crate) enum Intent {
         root: PathBuf,
     },
     IndexRebuild {
+        root: PathBuf,
+    },
+    /// Check now (D6 C1): `poll once` of the repository's publication
+    /// remote, on the user lane. A resend of it under a request ID is what
+    /// Resume does for a Check now's row left active (L-4, U-15).
+    PollOnce {
+        root: PathBuf,
+    },
+    /// The interval between a repository's automatic polls (D6 C1): a
+    /// policy verb, one write that reports `writing` and is never accepted
+    /// (Fact 2). Sent again, last commit wins (C5 decision 15).
+    PollConfigure {
+        root: PathBuf,
+        interval_seconds: u64,
+    },
+    /// Pauses a repository's automatic polling (a policy verb).
+    PollPause {
+        root: PathBuf,
+    },
+    /// Resumes a repository's automatic polling (a policy verb).
+    PollResume {
         root: PathBuf,
     },
     /// Whether the key is protected, never the passphrase.
@@ -163,6 +262,7 @@ pub(crate) enum Intent {
         body: String,
         deps: RelationshipWrite<Vec<String>>,
         parent: RelationshipWrite<String>,
+        fields: TicketFieldsWrite,
         observation: String,
     },
     /// Prepares the work context an edit or a new item is written in. No
@@ -178,6 +278,16 @@ pub(crate) enum Intent {
     /// command records a checkpoint, so the desktop never sends one again
     /// across the other (R-78, `undone_by`).
     ContextRelease {
+        root: PathBuf,
+        kind: AuthoringKind,
+        id: ItemId,
+    },
+    /// Retires the completed item's local copy: its work context, branch
+    /// and worktree (D6 Part E, Fact 24). Unconfirmed; every run takes a
+    /// fresh authenticated observation, so on the background lane it never
+    /// prompts (B5) and answers a locked key as `unlock_required`. The
+    /// library decides everything about safety.
+    ContextRetire {
         root: PathBuf,
         kind: AuthoringKind,
         id: ItemId,
@@ -210,6 +320,7 @@ pub(crate) enum Intent {
         body: String,
         deps: Vec<String>,
         parent: Option<String>,
+        fields: TicketFieldsWrite,
     },
     /// A document moved to another path.
     DocumentMove {
@@ -259,6 +370,71 @@ pub(crate) enum Intent {
     RepoSync {
         root: PathBuf,
     },
+    /// Republish… (D5 Part C): an item's editing branch, which the remote
+    /// deleted, pushed to it again at the local commit the preview showed.
+    /// Confirmed: ordinary sharing never recreates a deleted branch.
+    ItemRepublish {
+        root: PathBuf,
+        kind: AuthoringKind,
+        id: ItemId,
+    },
+    /// Approve and merge…: a document's work merged into the primary
+    /// branch, shared, and tidied up. No identity or input: the library
+    /// takes the configured identity (C5 decision 6).
+    DocumentPromote {
+        root: PathBuf,
+        id: ItemId,
+    },
+    /// Close ticket…: a ticket marked closed, merged into the primary
+    /// branch, shared, and tidied up. `closed_by` is the configured
+    /// identity (C5 decision 6).
+    TicketClose {
+        root: PathBuf,
+        id: ItemId,
+    },
+    /// Withdraw closure…: a closing ticket's recorded closure taken back on
+    /// its branch, which is shared. A pull-request repository's only; the
+    /// mutation takes no input but the repository and the item.
+    TicketWithdrawClosure {
+        root: PathBuf,
+        id: ItemId,
+    },
+    /// Clean up…: an item's merged context removed, its branch on the
+    /// publication remote deleted and its copy on this computer taken away.
+    /// The mutation takes the repository and the item; `kind` is the item's,
+    /// for the dialog's heading and the lock's words.
+    ContextCleanup {
+        root: PathBuf,
+        id: ItemId,
+        kind: ItemDtoKind,
+    },
+    /// Save resolution of a remote synchronization's conflict (D5 B3): the
+    /// synchronization, a comment's operation or a lifecycle's, as the
+    /// read was asked by; the read's observation; and every path's result.
+    /// It holds item text.
+    ConflictResolve {
+        root: PathBuf,
+        operation_id: OperationId,
+        observation: String,
+        resolutions: Vec<PathResolution>,
+    },
+    /// Repair locally… (D5 B6): main brought into the item's work context,
+    /// from the observation `observe_local_context_sync` gave.
+    LocalContextSync {
+        root: PathBuf,
+        kind: AuthoringKind,
+        id: ItemId,
+        observation: String,
+    },
+    /// Save resolution of a local synchronization's conflict (D5 B3), with
+    /// the inspection's observation (R-11) and every path's result. It
+    /// holds item text.
+    LocalContextResolve {
+        root: PathBuf,
+        operation_id: OperationId,
+        observation: String,
+        resolutions: Vec<PathResolution>,
+    },
 }
 
 impl Intent {
@@ -270,6 +446,7 @@ impl Intent {
             Self::RepoCreate { .. }
             | Self::RepoEnable { .. }
             | Self::RepoRemove { .. }
+            | Self::RepoSetupCancel { .. }
             | Self::RepoIdentitySet { .. }
             | Self::RemoteRemove { .. }
             | Self::KeyDelete { .. }
@@ -277,11 +454,20 @@ impl Intent {
             | Self::HostReplace { .. }
             | Self::OperationAbandon { .. }
             | Self::DocumentRepair { .. }
-            | Self::TicketRepair { .. } => true,
+            | Self::TicketRepair { .. }
+            | Self::ItemRepublish { .. }
+            | Self::DocumentPromote { .. }
+            | Self::TicketClose { .. }
+            | Self::TicketWithdrawClosure { .. }
+            | Self::ContextCleanup { .. } => true,
             Self::RemoteAdd { .. }
             | Self::RemoteSelect { .. }
             | Self::IndexRefresh { .. }
             | Self::IndexRebuild { .. }
+            | Self::PollOnce { .. }
+            | Self::PollConfigure { .. }
+            | Self::PollPause { .. }
+            | Self::PollResume { .. }
             | Self::KeyGenerate { .. }
             | Self::KeyImport { .. }
             | Self::KeySelect { .. }
@@ -292,13 +478,29 @@ impl Intent {
             | Self::TicketSave { .. }
             | Self::ContextPrepare { .. }
             | Self::ContextRelease { .. }
+            | Self::ContextRetire { .. }
             | Self::DocumentCreate { .. }
             | Self::TicketCreate { .. }
             | Self::DocumentMove { .. }
             | Self::FolderCreate { .. }
             | Self::CommentAdd { .. }
             | Self::ItemSync { .. }
-            | Self::RepoSync { .. } => false,
+            | Self::RepoSync { .. }
+            | Self::ConflictResolve { .. }
+            | Self::LocalContextSync { .. }
+            | Self::LocalContextResolve { .. } => false,
+        }
+    }
+
+    /// What Activity calls the command, in a repository whose primary
+    /// branch is `primary` when known and which is in pull-request mode when
+    /// `pull_request`: `repo sync` names the primary branch and the mode's
+    /// verb (R-35b, Part A), as the repository menu does; every other command
+    /// is its `label`.
+    pub(crate) fn label_in(&self, primary: Option<&str>, pull_request: bool) -> String {
+        match self {
+            Self::RepoSync { .. } => repo_sync_words(PrimaryName::new(primary), pull_request),
+            _ => self.label().to_owned(),
         }
     }
 
@@ -309,12 +511,17 @@ impl Intent {
             Self::RepoCreate { .. } => "Create repository",
             Self::RepoEnable { .. } => "Add repository",
             Self::RepoRemove { .. } => "Remove repository",
+            Self::RepoSetupCancel { .. } => "Cancel setup",
             Self::RepoIdentitySet { .. } => "Set identity",
             Self::RemoteAdd { .. } => "Add remote",
             Self::RemoteRemove { .. } => "Remove remote",
             Self::RemoteSelect { .. } => "Select remote",
             Self::IndexRefresh { .. } => "Refresh index",
             Self::IndexRebuild { .. } => "Rebuild index",
+            Self::PollOnce { .. } => "Check now",
+            Self::PollConfigure { .. } => "Set check interval",
+            Self::PollPause { .. } => "Pause checking",
+            Self::PollResume { .. } => "Resume checking",
             Self::KeyGenerate { .. } => "Generate key",
             Self::KeyImport { .. } => "Import key",
             Self::KeySelect { .. } => "Select key",
@@ -329,6 +536,7 @@ impl Intent {
             Self::TicketSave { .. } => "Save ticket",
             Self::ContextPrepare { .. } => "Prepare to edit",
             Self::ContextRelease { .. } => "Release work context",
+            Self::ContextRetire { .. } => "Retire local copy",
             Self::DocumentCreate { .. } => "Create document",
             Self::TicketCreate { .. } => "Create ticket",
             Self::DocumentMove { .. } => "Move document",
@@ -337,7 +545,15 @@ impl Intent {
             Self::TicketRepair { .. } => "Repair ticket",
             Self::CommentAdd { .. } => "Post comment",
             Self::ItemSync { .. } => "Share item",
-            Self::RepoSync { .. } => "Share main",
+            Self::RepoSync { .. } => "Share the primary branch",
+            Self::ItemRepublish { .. } => "Republish",
+            Self::DocumentPromote { .. } => "Approve and merge",
+            Self::TicketClose { .. } => "Close ticket",
+            Self::TicketWithdrawClosure { .. } => "Withdraw closure",
+            Self::ContextCleanup { .. } => "Clean up",
+            Self::ConflictResolve { .. } => "Resolve conflict",
+            Self::LocalContextSync { .. } => "Repair locally",
+            Self::LocalContextResolve { .. } => "Resolve local conflict",
         }
     }
 
@@ -347,12 +563,17 @@ impl Intent {
             Self::RepoCreate { root, .. }
             | Self::RepoEnable { root, .. }
             | Self::RepoRemove { root }
+            | Self::RepoSetupCancel { root }
             | Self::RepoIdentitySet { root, .. }
             | Self::RemoteAdd { root, .. }
             | Self::RemoteRemove { root, .. }
             | Self::RemoteSelect { root, .. }
             | Self::IndexRefresh { root }
             | Self::IndexRebuild { root }
+            | Self::PollOnce { root }
+            | Self::PollConfigure { root, .. }
+            | Self::PollPause { root }
+            | Self::PollResume { root }
             | Self::HostApprove { root, .. }
             | Self::HostReplace { root, .. }
             | Self::OperationResume { root, .. }
@@ -361,6 +582,7 @@ impl Intent {
             | Self::TicketSave { root, .. }
             | Self::ContextPrepare { root, .. }
             | Self::ContextRelease { root, .. }
+            | Self::ContextRetire { root, .. }
             | Self::DocumentCreate { root, .. }
             | Self::TicketCreate { root, .. }
             | Self::DocumentMove { root, .. }
@@ -369,13 +591,45 @@ impl Intent {
             | Self::TicketRepair { root, .. }
             | Self::CommentAdd { root, .. }
             | Self::ItemSync { root, .. }
-            | Self::RepoSync { root } => Some(root),
+            | Self::RepoSync { root }
+            | Self::ItemRepublish { root, .. }
+            | Self::DocumentPromote { root, .. }
+            | Self::TicketClose { root, .. }
+            | Self::TicketWithdrawClosure { root, .. }
+            | Self::ContextCleanup { root, .. }
+            | Self::ConflictResolve { root, .. }
+            | Self::LocalContextSync { root, .. }
+            | Self::LocalContextResolve { root, .. } => Some(root),
             Self::KeyGenerate { .. }
             | Self::KeyImport { .. }
             | Self::KeySelect { .. }
             | Self::KeyClear
             | Self::KeyRemove { .. }
             | Self::KeyDelete { .. } => None,
+        }
+    }
+
+    /// What a lifecycle request does to its item: `None` for any other
+    /// request. Every place of the desktop that asks whether a request is a
+    /// lifecycle asks here, so that a verb added later is known to all of
+    /// them (design Part K, LP2).
+    pub(crate) fn lifecycle_verb(&self) -> Option<LifecycleVerb> {
+        self.lifecycle_item().map(|(verb, ..)| verb)
+    }
+
+    /// The verb, the kind and the ID of the item a lifecycle request is
+    /// about: `None` for any other request (design Part K, LP2).
+    pub(crate) fn lifecycle_item(&self) -> Option<(LifecycleVerb, ItemDtoKind, &ItemId)> {
+        match self {
+            Self::TicketClose { id, .. } => Some((LifecycleVerb::Close, ItemDtoKind::Ticket, id)),
+            Self::TicketWithdrawClosure { id, .. } => {
+                Some((LifecycleVerb::Withdraw, ItemDtoKind::Ticket, id))
+            }
+            Self::DocumentPromote { id, .. } => {
+                Some((LifecycleVerb::Promote, ItemDtoKind::Document, id))
+            }
+            Self::ContextCleanup { id, kind, .. } => Some((LifecycleVerb::Cleanup, *kind, id)),
+            _ => None,
         }
     }
 
@@ -388,6 +642,20 @@ impl Intent {
         }
     }
 
+    /// Whether this intent, answered `data` and gone through, left its
+    /// repository unregistered: a removal always, a setup's cancel when its
+    /// own answer says it removed the registration (a first-time setup's
+    /// does, a setting change's does not). Any other intent does not.
+    pub(crate) fn unregisters(&self, data: Option<&MutationDataDto>) -> bool {
+        match self {
+            Self::RepoRemove { .. } => true,
+            Self::RepoSetupCancel { .. } => {
+                matches!(data, Some(MutationDataDto::SetupCancel(cancel)) if cancel.unregistered)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether the command can change the items of its repository, so
     /// that its open tabs read their items again once it has finished
     /// (ruling R-B2). Repository removal closes the tabs instead; the
@@ -396,6 +664,7 @@ impl Intent {
         match self {
             Self::IndexRefresh { .. }
             | Self::IndexRebuild { .. }
+            | Self::PollOnce { .. }
             | Self::OperationResume { .. }
             | Self::OperationAbandon { .. }
             | Self::RepoCreate { .. }
@@ -404,6 +673,7 @@ impl Intent {
             | Self::TicketSave { .. }
             | Self::ContextPrepare { .. }
             | Self::ContextRelease { .. }
+            | Self::ContextRetire { .. }
             | Self::DocumentCreate { .. }
             | Self::TicketCreate { .. }
             | Self::DocumentMove { .. }
@@ -412,12 +682,24 @@ impl Intent {
             | Self::TicketRepair { .. }
             | Self::CommentAdd { .. }
             | Self::ItemSync { .. }
-            | Self::RepoSync { .. } => true,
+            | Self::RepoSync { .. }
+            | Self::ItemRepublish { .. }
+            | Self::DocumentPromote { .. }
+            | Self::TicketClose { .. }
+            | Self::TicketWithdrawClosure { .. }
+            | Self::ContextCleanup { .. }
+            | Self::ConflictResolve { .. }
+            | Self::LocalContextSync { .. }
+            | Self::LocalContextResolve { .. } => true,
             Self::RepoRemove { .. }
+            | Self::RepoSetupCancel { .. }
             | Self::RepoIdentitySet { .. }
             | Self::RemoteAdd { .. }
             | Self::RemoteRemove { .. }
             | Self::RemoteSelect { .. }
+            | Self::PollConfigure { .. }
+            | Self::PollPause { .. }
+            | Self::PollResume { .. }
             | Self::KeyGenerate { .. }
             | Self::KeyImport { .. }
             | Self::KeySelect { .. }
@@ -429,25 +711,52 @@ impl Intent {
         }
     }
 
-    /// Whether the library honours a cancellation after accepting the
-    /// command, at a synchronization's safe points (fact 9): the comment,
-    /// the two syncs and `operation resume`. Every other command, the saves
-    /// among them, cannot be stopped once accepted.
+    /// Whether the call's cancellation token is honoured after the library
+    /// accepts the command, at a synchronization's safe points (fact 9): the
+    /// comment, the two syncs, a republish (P21), `operation resume`, Check
+    /// now (`poll once`), a retirement (Fact 24), a promotion or closure, which stops between its
+    /// steps (D5 fact 2), a local synchronization and its resolution, and a
+    /// remote resolution.
+    /// Every other command, the saves and the poll policy verbs among them
+    /// (one write, never accepted: Fact 2), cannot be stopped once accepted.
+    ///
+    /// This is not the library's `Command::stops_at_safe_points`
+    /// (`R/mutation/command.rs:407-414`), which says whether `request
+    /// cancel` reaches a stopped request between calls. The two disagree
+    /// for `ConflictResolve` (as for `OperationResume`): its continuation
+    /// looks at the call's token (`bind/conflict.rs:877-879`), but `request
+    /// cancel` never reaches it, and its record goes on any stop
+    /// (`bind/conflict.rs:1111-1114`). So it is never given up
+    /// (`can_be_given_up`; R-24).
     pub(crate) fn stops_at_safe_points(&self) -> bool {
         match self {
             Self::OperationResume { .. }
+            | Self::PollOnce { .. }
+            | Self::ContextRetire { .. }
             | Self::CommentAdd { .. }
             | Self::ItemSync { .. }
-            | Self::RepoSync { .. } => true,
+            | Self::RepoSync { .. }
+            | Self::ItemRepublish { .. }
+            | Self::DocumentPromote { .. }
+            | Self::TicketClose { .. }
+            | Self::TicketWithdrawClosure { .. }
+            | Self::ContextCleanup { .. }
+            | Self::ConflictResolve { .. }
+            | Self::LocalContextSync { .. }
+            | Self::LocalContextResolve { .. } => true,
             Self::RepoCreate { .. }
             | Self::RepoEnable { .. }
             | Self::RepoRemove { .. }
+            | Self::RepoSetupCancel { .. }
             | Self::RepoIdentitySet { .. }
             | Self::RemoteAdd { .. }
             | Self::RemoteRemove { .. }
             | Self::RemoteSelect { .. }
             | Self::IndexRefresh { .. }
             | Self::IndexRebuild { .. }
+            | Self::PollConfigure { .. }
+            | Self::PollPause { .. }
+            | Self::PollResume { .. }
             | Self::KeyGenerate { .. }
             | Self::KeyImport { .. }
             | Self::KeySelect { .. }
@@ -468,6 +777,14 @@ impl Intent {
             | Self::DocumentRepair { .. }
             | Self::TicketRepair { .. } => false,
         }
+    }
+
+    /// Whether Give up may send the request again (decision 8; R-24): a
+    /// command that stops at safe points, but for a remote resolution. Its
+    /// resend after a stop may checkpoint the resolution and still read as
+    /// already finished, since no record of it stands between calls.
+    pub(crate) fn can_be_given_up(&self) -> bool {
+        self.stops_at_safe_points() && !matches!(self, Self::ConflictResolve { .. })
     }
 
     /// R-78 (owner, 2026-10-26): whether sending this request again, once
@@ -540,12 +857,17 @@ impl Intent {
             Self::RepoCreate { .. } => JobKind::RepoCreate,
             Self::RepoEnable { .. } => JobKind::RepoEnable,
             Self::RepoRemove { .. } => JobKind::RepoRemove,
+            Self::RepoSetupCancel { .. } => JobKind::RepoSetupCancel,
             Self::RepoIdentitySet { .. } => JobKind::RepoIdentitySet,
             Self::RemoteAdd { .. } => JobKind::RemoteAdd,
             Self::RemoteRemove { .. } => JobKind::RemoteRemove,
             Self::RemoteSelect { .. } => JobKind::RemoteSelect,
             Self::IndexRefresh { .. } => JobKind::IndexRefresh,
             Self::IndexRebuild { .. } => JobKind::IndexRebuild,
+            Self::PollOnce { .. } => JobKind::PollOnce,
+            Self::PollConfigure { .. } => JobKind::PollConfigure,
+            Self::PollPause { .. } => JobKind::PollPause,
+            Self::PollResume { .. } => JobKind::PollResume,
             Self::KeyGenerate { .. } => JobKind::KeyGenerate,
             Self::KeyImport { .. } => JobKind::KeyImport,
             Self::KeySelect { .. } => JobKind::KeySelect,
@@ -560,6 +882,7 @@ impl Intent {
             Self::TicketSave { .. } => JobKind::TicketSave,
             Self::ContextPrepare { .. } => JobKind::ContextPrepare,
             Self::ContextRelease { .. } => JobKind::ContextRelease,
+            Self::ContextRetire { .. } => JobKind::ContextRetire,
             Self::DocumentCreate { .. } => JobKind::DocumentCreate,
             Self::TicketCreate { .. } => JobKind::TicketCreate,
             Self::DocumentMove { .. } => JobKind::DocumentMove,
@@ -569,6 +892,14 @@ impl Intent {
             Self::CommentAdd { .. } => JobKind::Comment,
             Self::ItemSync { .. } => JobKind::SynchronizeItem,
             Self::RepoSync { .. } => JobKind::SynchronizeRepo,
+            Self::ItemRepublish { .. } => JobKind::ItemRepublish,
+            Self::DocumentPromote { .. } => JobKind::DocumentPromote,
+            Self::TicketClose { .. } => JobKind::TicketClose,
+            Self::TicketWithdrawClosure { .. } => JobKind::TicketWithdrawClosure,
+            Self::ContextCleanup { .. } => JobKind::ContextCleanup,
+            Self::ConflictResolve { .. } => JobKind::ConflictResolve,
+            Self::LocalContextSync { .. } => JobKind::LocalContextSync,
+            Self::LocalContextResolve { .. } => JobKind::LocalContextResolve,
         }
     }
 }
@@ -648,6 +979,10 @@ pub(crate) struct DesktopRequest {
     /// the same attempt.
     pub attempt: u32,
     pub state: RequestState,
+    /// Once finished, the repository its answer's scope names: the root as
+    /// the library registered it, for an add (Wave 04 Cycle 05a R-29).
+    /// `None` until then, and for an answer that names none.
+    pub registered_root: Option<PathBuf>,
 }
 
 /// Where a request stands.
@@ -677,3 +1012,15 @@ pub(crate) enum RequestState {
 #[cfg(test)]
 #[path = "requests_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "requests_poll_tests.rs"]
+mod poll_tests;
+
+#[cfg(test)]
+#[path = "requests_retire_tests.rs"]
+mod retire_tests;
+
+#[cfg(all(test, feature = "desktop-test-support"))]
+#[path = "requests_poll_worker_tests.rs"]
+mod poll_worker_tests;
