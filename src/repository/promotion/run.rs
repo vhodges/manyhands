@@ -579,8 +579,7 @@ fn run_observed<L: Lifecycle>(
             }
             _ => (),
         }
-        if recorded_primary(&root, &r)
-            .is_ok_and(|primary| unapplied_candidate(&repo, &primary, &r))
+        if recorded_primary(&root, &r).is_ok_and(|primary| unapplied_candidate(&repo, &primary, &r))
         {
             index_children_owed(service, &root, &r);
             return Err(L::Error::recovery_required());
@@ -591,11 +590,7 @@ fn run_observed<L: Lifecycle>(
 /// Whether `r`, at `integrating`, holds a candidate merge the primary does not
 /// contain. Nothing of the integration happened then, so no exit may report
 /// one: it stops as `recovery_required` and keeps the row.
-fn unapplied_candidate<R: LifecycleRecord>(
-    repo: &git2::Repository,
-    primary: &str,
-    r: &R,
-) -> bool {
+fn unapplied_candidate<R: LifecycleRecord>(repo: &git2::Repository, primary: &str, r: &R) -> bool {
     if r.step() != Step::Integrating || r.integration_kind() != Some(IntegrationKind::Merged) {
         return false;
     }
@@ -603,9 +598,7 @@ fn unapplied_candidate<R: LifecycleRecord>(
         return false;
     };
     match repo.refname_to_id(&format!("refs/heads/{primary}")) {
-        Ok(tip) => {
-            tip != candidate && !repo.graph_descendant_of(tip, candidate).unwrap_or(false)
-        }
+        Ok(tip) => tip != candidate && !repo.graph_descendant_of(tip, candidate).unwrap_or(false),
         Err(_) => true,
     }
 }

@@ -1117,7 +1117,10 @@ fn a_retry_after_main_moved_past_an_unapplied_merge_reports_no_integration() {
         let main = case.git(&["rev-parse", "main"]);
         if diverged {
             let answer = case.json(&["--request-id", REQUEST_1], 4, "recovery_required", None);
-            assert_eq!(answer["effects"]["integration"], "not_requested", "{answer}");
+            assert_eq!(
+                answer["effects"]["integration"], "not_requested",
+                "{answer}"
+            );
             assert!(answer["effects"]["commit_oid"].is_null(), "{answer}");
             assert!(answer["data"]["integration"].is_null(), "{answer}");
             assert_eq!(case.git(&["rev-parse", "main"]), main);
