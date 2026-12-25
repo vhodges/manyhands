@@ -5,7 +5,7 @@ priority: 10
 id: 01M6GHWZ5CXXFC7YB3EVJ6Q4A7
 title: Pending comment publications are listed without Resume
 type: gap
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
