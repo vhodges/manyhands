@@ -1985,7 +1985,17 @@ impl RepositoryService {
         let root = &request.root;
         let operation = RepositoryOperation::RefreshRepository;
         self.require_index_available(operation, Some(root))?;
-        let (repository, root) = canonical_repository_root(root, operation)?;
+        let (repository, root) =
+            canonical_repository_root(root, operation).inspect_err(|error| {
+                if matches!(
+                    error.kind,
+                    RepositoryErrorKind::InvalidPath
+                        | RepositoryErrorKind::NotRepository
+                        | RepositoryErrorKind::InaccessibleRepository
+                ) {
+                    self.record_inaccessible(root);
+                }
+            })?;
         let owing = match scope {
             RefreshScope::Owing(contexts) => Some(contexts),
             RefreshScope::Whole | RefreshScope::Recorded => None,
@@ -2052,6 +2062,32 @@ impl RepositoryService {
             let _ = set_refresh_operation(&self.registry_path, owner, "failed", None, &root);
         }
         result
+    }
+
+    /// Stores a registration whose root a refresh could not open as
+    /// `inaccessible`; the next refresh that opens it stores `accessible`
+    /// again. Reads never probe, so this is where the value is observed.
+    /// Best effort: the refresh's own error is the answer, and a root that
+    /// is not registered, or an index that cannot be written, changes
+    /// nothing. A root that is gone is looked up as given, since it cannot
+    /// be canonicalized.
+    fn record_inaccessible(&self, root: &Path) {
+        let operation = RepositoryOperation::RefreshRepository;
+        let canonical = std::fs::canonicalize(root).ok();
+        let Some(key) = canonical.as_deref().unwrap_or(root).to_str() else {
+            return;
+        };
+        let Ok(_cache_guard) = cache_write_guard(&self.registry_path, root, operation) else {
+            return;
+        };
+        let Ok(connection) = open_registry(&self.registry_path, &mut |_| {}) else {
+            return;
+        };
+        let _ = connection.execute(
+            "UPDATE repositories SET accessibility = 'inaccessible'
+              WHERE root_path = ?1 AND accessibility != 'inaccessible'",
+            [key],
+        );
     }
 
     /// A refresh of the whole repository under `owner`'s claim of its row
