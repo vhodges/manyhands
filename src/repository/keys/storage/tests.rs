@@ -262,3 +262,7 @@ fn rejects_unknown_or_malformed_identity_encodings() {
 #[cfg(windows)]
 #[path = "windows_tests.rs"]
 mod windows;
+
+#[cfg(windows)]
+#[path = "windows_home_tests.rs"]
+mod windows_home;

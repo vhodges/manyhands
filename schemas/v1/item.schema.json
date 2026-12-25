@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 document or ticket",
+  "description": "A nonconforming entry has a null id and null metadata. In a list, body, source and observation are null. A ticket's slug, parent, deps, queue, priority, assignee, worker and worker_since are its own fields and are not repeated in unknown_metadata. The five field values are null when absent or invalid, and for a document and a nonconforming entry; worker_since is in closure.closed_at's format. readiness is null for a document and for a nonconforming entry.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "kind",
+    "path",
+    "title",
+    "type",
+    "status",
+    "project",
+    "team",
+    "queue",
+    "priority",
+    "assignee",
+    "worker",
+    "worker_since",
+    "closure",
+    "slug",
+    "parent",
+    "deps",
+    "readiness",
+    "pull_request",
+    "merged_at",
+    "unknown_metadata",
+    "body",
+    "source",
+    "observation",
+    "context",
+    "changed_at",
+    "change_source",
+    "problems",
+    "index"
+  ],
+  "properties": {
+    "id": {
+      "type": ["string", "null"]
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["document", "ticket"]
+    },
+    "path": {
+      "type": "string"
+    },
+    "title": {
+      "type": ["string", "null"]
+    },
+    "type": {
+      "type": ["string", "null"]
+    },
+    "status": {
+      "type": ["string", "null"]
+    },
+    "project": {
+      "type": ["string", "null"]
+    },
+    "team": {
+      "type": ["string", "null"]
+    },
+    "queue": {
+      "type": ["string", "null"]
+    },
+    "priority": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "assignee": {
+      "type": ["string", "null"]
+    },
+    "worker": {
+      "type": ["string", "null"]
+    },
+    "worker_since": {
+      "type": ["string", "null"]
+    },
+    "closure": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["state", "closed_at", "closed_by", "merged_at", "publication"],
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": ["open", "closed", "closing"]
+        },
+        "closed_at": {
+          "type": ["string", "null"]
+        },
+        "closed_by": {
+          "type": ["string", "null"]
+        },
+        "merged_at": {
+          "description": "When the closure reached the primary, as this clone recorded it: an RFC 3339 UTC time in whole seconds, the same format as closed_at. Set only by a complete read of a closed ticket this clone has a record for. Null for any other state, for a closure this clone saw no arrival of, and in every list.",
+          "type": ["string", "null"]
+        },
+        "publication": {
+          "description": "Set only by a complete read of a closing ticket in a pull-request repository: published when the ticket at the remote tracking ref of its branch holds the same closure, pending otherwise, including when there is no tracking ref. Null for any other state, in direct mode and in every list.",
+          "type": ["string", "null"],
+          "enum": ["published", "pending", null]
+        }
+      }
+    },
+    "slug": {
+      "type": ["string", "null"]
+    },
+    "parent": {
+      "description": "The ticket's parent, in the shape of a dependency.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["id", "state"],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": ["open", "closed", "unresolved", "closing"]
+        }
+      }
+    },
+    "deps": {
+      "type": "array",
+      "items": {
+        "$ref": "dependency.schema.json"
+      }
+    },
+    "readiness": {
+      "description": "closed for a ticket whose primary copy has closure metadata. An open ticket is ready when every dependency is a closed ticket, and blocked otherwise: a closed dependency never blocks, whatever it depends on, and a closing one does. A closing ticket is decided as an open one is. reasons is empty unless it is blocked.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["state", "reasons"],
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": ["ready", "blocked", "closed"]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "readiness_reason.schema.json"
+          }
+        }
+      }
+    },
+    "pull_request": {
+      "description": "The pull request link this clone gave a ticket or a document. Set only by a complete read (show, and show --path) of a ticket that has one and whose closure state is not closed, or of a document read from its active context that has one while the primary does not hold the document; null in every list, for a document with no link, with no active context or held by the primary, for a ticket without a link, and for a closed ticket whether or not its link remains.",
+      "$ref": "pull_request.schema.json"
+    },
+    "merged_at": {
+      "description": "When a document's current copy reached the primary, as this clone recorded it: an RFC 3339 UTC time in whole seconds, the same format as closure.closed_at. Set only by a complete read (show, and show --path) of a document this clone has a record for, from its primary copy or its active context alike; for an edit in progress it is the time of the version the primary holds. Null for a ticket, whose time is closure.merged_at, for a nonconforming entry, for a document with no record, and in every list.",
+      "type": ["string", "null"]
+    },
+    "unknown_metadata": {
+      "description": "Front matter keys Manyhands does not define. Any JSON value may appear under a key.",
+      "type": "object"
+    },
+    "body": {
+      "type": ["string", "null"]
+    },
+    "source": {
+      "type": ["string", "null"]
+    },
+    "observation": {
+      "type": ["string", "null"]
+    },
+    "context": {
+      "$ref": "item_context.schema.json"
+    },
+    "changed_at": {
+      "type": ["string", "null"]
+    },
+    "change_source": {
+      "type": ["string", "null"],
+      "enum": ["git_commit", "uncommitted", null]
+    },
+    "problems": {
+      "type": "array",
+      "items": {
+        "$ref": "problem.schema.json"
+      }
+    },
+    "index": {
+      "$ref": "repository_index.schema.json"
+    }
+  }
+}
