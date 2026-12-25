@@ -17,14 +17,17 @@ use rusqlite::Connection;
 use super::{
     CommentDto, CommentListDto, ReadError, ResolvedRepository,
     items::{
-        EffectiveCopy, ItemFileRead, behind, effective_copy, invalid_stored_data,
-        is_plain_relative, item_not_found, metadata_problems, problem, read_item_file,
-        stored_index_state, stored_items, stored_problems,
+        ContextFreshness, EffectiveCopy, ItemFileRead, Presentation, behind, effective_copy,
+        invalid_stored_data, is_plain_relative, item_not_found, metadata_problems, problem,
+        read_item_file, retire_pending, stored_index_state_with, stored_items_with,
+        stored_problems_with,
     },
 };
 use crate::{
     canonical::{self, ItemId},
-    repository::{RepositoryOperation, RepositoryService, discovery::UnknownMetadata},
+    repository::{
+        DirtyContexts, RepositoryOperation, RepositoryService, discovery::UnknownMetadata,
+    },
     results::{ProblemCode, ResultCode, timestamp_string},
 };
 
@@ -90,11 +93,12 @@ fn stored_comments(
     Ok(comments)
 }
 
-/// Takes `created_by` out of a comment's unknown keys. The author is its
-/// value when that is what `closed_by` may be, a non-empty string with no
-/// NUL; `Err` is any other value, which names nobody.
+/// Takes `created_by` out of a comment's unknown keys, where the parser
+/// leaves a value it does not take for the comment's author. The author is
+/// its value when that is what `closed_by` may be, a non-empty string with
+/// no NUL; `Err` is any other value, which names nobody.
 fn take_author(unknown: &mut serde_yaml::Mapping) -> Result<Option<String>, ()> {
-    match unknown.remove(CREATED_BY) {
+    match unknown.shift_remove(CREATED_BY) {
         None => Ok(None),
         Some(serde_yaml::Value::String(author)) if !author.is_empty() && !author.contains('\0') => {
             Ok(Some(author))
@@ -108,10 +112,11 @@ fn comment_dto(mut comment: canonical::Comment, depth: u32, directory: &str) -> 
     // Validation accepted the comment, so its file is named for its ID.
     let path = format!("{directory}{}.md", comment.id);
     let mut problems = Vec::new();
-    let author = take_author(&mut comment.unknown).unwrap_or_else(|()| {
+    let unparsed = take_author(&mut comment.unknown).unwrap_or_else(|()| {
         problems.push(problem(ProblemCode::InvalidField, &path));
         None
     });
+    let author = comment.created_by.take().or(unparsed);
     let unknown = UnknownMetadata::from_yaml(&comment.unknown);
     problems.extend(metadata_problems(&unknown, &path));
     CommentDto {
@@ -138,13 +143,15 @@ fn flattened(threads: Vec<canonical::CommentThread>, directory: &str) -> Vec<Com
     // The comments still to list at each depth, the deepest last.
     let mut pending = vec![threads.into_iter()];
     while let Some(level) = pending.last_mut() {
-        let Some(thread) = level.next() else {
+        let Some(mut thread) = level.next() else {
             pending.pop();
             continue;
         };
         let depth = u32::try_from(pending.len() - 1).unwrap_or(u32::MAX);
-        comments.push(comment_dto(thread.comment, depth, directory));
-        pending.push(thread.replies.into_iter());
+        // A thread drops its replies itself, so its fields are not moved out.
+        let replies = std::mem::take(&mut thread.replies);
+        comments.push(comment_dto(thread.comment.clone(), depth, directory));
+        pending.push(replies.into_iter());
     }
     comments
 }
@@ -166,12 +173,19 @@ fn nonconforming_entry(item: &str, path: &str, codes: &[ProblemCode]) -> Comment
 }
 
 /// What the index would hold for these threads, were it refreshed now.
+/// Each chain of replies is walked without recursion, however long it is.
 fn collect_indexed(
     threads: &[canonical::CommentThread],
     directory: &str,
     comments: &mut BTreeSet<IndexedComment>,
 ) {
-    for thread in threads {
+    // The threads still to collect at each depth, the deepest last.
+    let mut pending = vec![threads.iter()];
+    while let Some(level) = pending.last_mut() {
+        let Some(thread) = level.next() else {
+            pending.pop();
+            continue;
+        };
         let comment = &thread.comment;
         comments.insert(IndexedComment {
             path: format!("{directory}{}.md", comment.id),
@@ -179,7 +193,7 @@ fn collect_indexed(
             parent_id: comment.parent_id.as_ref().map(ToString::to_string),
             created_at: comment.created_at.unix_timestamp(),
         });
-        collect_indexed(&thread.replies, directory, comments);
+        pending.push(thread.replies.iter());
     }
 }
 
@@ -232,8 +246,9 @@ impl RepositoryService {
     /// and is taken from the problems the last refresh stored: an ID that
     /// another item's comment has too, and a parent that is a comment on
     /// another item. A file with such a stored problem that is no newer
-    /// than that refresh keeps it; one that is newer is checked like any
-    /// other, and the index is `stale`.
+    /// than its context's last indexing, in a context owed none, keeps it;
+    /// any other is checked like any other file, and the index is `stale`
+    /// (see `ContextFreshness::is_behind`).
     ///
     /// A file that is not a comment of the item by either means, that is
     /// not valid UTF-8, or that is no longer a regular file follows the
@@ -244,8 +259,9 @@ impl RepositoryService {
     /// comment directory, or the directory that holds every item's, or
     /// stopped part of the way through it: there may be comments it never
     /// saw. `index.state` is `stale` when the item's file or a comment's
-    /// is newer than the last refresh, or the comments are no longer what
-    /// the index stored.
+    /// is newer than the last indexing of the item's context, or that
+    /// context is owed one, or the comments are no longer what the index
+    /// stored.
     ///
     /// An item the index does not hold, whose file is gone, or whose file
     /// now holds another item is `item_not_found`, as it is for
@@ -260,8 +276,10 @@ impl RepositoryService {
     ) -> Result<CommentListDto, ReadError> {
         let id = item.to_string();
         self.read_session(RepositoryOperation::Read, |connection| {
-            let (index, refreshed_at) = stored_index_state(connection, repo)?;
-            let stored = stored_items(connection, repo)?;
+            let owed = DirtyContexts::read(connection, repo.registration_id())?;
+            let (index, refreshed_at) = stored_index_state_with(connection, repo, &owed)?;
+            let presentation = Presentation::read(connection, repo.registration_id())?;
+            let stored = stored_items_with(connection, repo, &presentation)?;
             let EffectiveCopy {
                 row,
                 file: item_file,
@@ -283,7 +301,7 @@ impl RepositoryService {
             // comments, and whether it could look at all of them.
             let mut stored_codes: BTreeMap<String, Vec<ProblemCode>> = BTreeMap::new();
             let mut complete = true;
-            for stored in stored_problems(connection, repo)? {
+            for stored in stored_problems_with(connection, repo, &presentation)? {
                 if &stored.context.worktree != worktree {
                     continue;
                 }
@@ -306,9 +324,11 @@ impl RepositoryService {
                 .cloned()
                 .collect();
 
-            // Newer than the refresh, the item may no longer be what the
-            // index stored its comments against.
-            let mut is_behind = item_file.newer_than(refreshed_at);
+            // Newer than its context's indexing, or in a context owed one,
+            // the item may no longer be what the index stored its comments
+            // against.
+            let freshness = ContextFreshness::read(connection, repo, worktree, &owed)?;
+            let mut is_behind = freshness.is_behind(&item_file, refreshed_at);
             let mut entries: BTreeMap<String, Vec<ProblemCode>> = BTreeMap::new();
             let mut sources = Vec::new();
             // An item file that is not text is not an item, and then no
@@ -344,7 +364,7 @@ impl RepositoryService {
                 };
                 match read {
                     ItemFileRead::Found(file) => {
-                        let newer = file.newer_than(refreshed_at);
+                        let newer = freshness.is_behind(&file, refreshed_at);
                         is_behind |= newer;
                         // A problem that takes the whole context to find
                         // cannot be found again from this item's files. As
@@ -392,6 +412,11 @@ impl RepositoryService {
                 items,
                 complete,
                 context: row.context.dto(),
+                problems: if retire_pending(row, &stored) {
+                    vec![problem(ProblemCode::RetirePending, &row.path)]
+                } else {
+                    Vec::new()
+                },
                 index: if is_behind { behind(&index) } else { index },
             })
         })
