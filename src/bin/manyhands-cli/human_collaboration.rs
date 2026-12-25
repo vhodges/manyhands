@@ -70,6 +70,10 @@ pub struct Seen {
     /// The item a `conflict resolve` that met a deleted remote branch was
     /// synchronizing, which its envelope does not name.
     pub item: Option<String>,
+    /// The operation a `conflict resolve` named when it failed on the file
+    /// system after writing a path (`internal_error` with a durable write
+    /// and no conflict data): `conflict show` of it reads the way on.
+    pub stopped_after_write: Option<String>,
 }
 
 const RESERVATION_NOTE: &str = "the refused request keeps its reservation until it is cancelled; sending it again then ends it and releases the reservation.";
@@ -169,12 +173,16 @@ pub fn conflict(next: &ConflictNextDto, root: Option<&str>) -> (String, Option<S
             "conflict: operation {operation} stopped on a conflict; next action: {}",
             next.next_action.as_str()
         ),
-        root.map(|root| {
-            format!(
-                "manyhands-cli conflict show --repo {} --operation-id {operation}",
-                quoted(root)
-            )
-        }),
+        root.map(|root| show_line(root, &operation)),
+    )
+}
+
+/// The `conflict show` of `operation` in the repository at `root`.
+fn show_line(root: &str, operation: &str) -> String {
+    format!(
+        "manyhands-cli conflict show --repo {} --operation-id {}",
+        quoted(root),
+        field(operation)
     )
 }
 
@@ -407,6 +415,13 @@ impl Lines {
             }
             ResultCode::ExternalChange if seen.written => {
                 lines.notes.push(HAND_EDIT_NOTE.into());
+            }
+            // No recovery action names `conflict show`, so the line is built
+            // from the operation the request named (decision 8).
+            ResultCode::InternalError => {
+                if let (Some(root), Some(operation)) = (root, &seen.stopped_after_write) {
+                    lines.next.push(show_line(root, operation));
+                }
             }
             ResultCode::Busy if envelope.command == REPUBLISH => {
                 lines.lead.push(BUSY_REPUBLISH_NOTE.into());
