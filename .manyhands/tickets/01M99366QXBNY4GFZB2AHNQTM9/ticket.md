@@ -1,5 +1,7 @@
 ---
 slug: vh-n09rb
+queue: implementation
+priority: 30
 id: 01M99366QXBNY4GFZB2AHNQTM9
 title: A merged document edited before its context is retired reads "Its shared copy was deleted"
 type: defect
