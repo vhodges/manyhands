@@ -69,7 +69,10 @@ use super::{
         },
         command::Command,
         context::context_names,
-        dto::{CommentMutationDto, CommentMutationType, CommentPendingReason, MutationDataDto},
+        dto::{
+            CommentMutationDto, CommentMutationType, CommentPendingReason, MutationDataDto,
+            PrimaryMergeConflictDto,
+        },
         evidence::Position,
         identity::{FieldValue, IntentDigestBuilder, RequestId},
         outcome,
@@ -343,6 +346,9 @@ pub(super) fn resumed(
         }
     };
     let pending = PublicationEffect::Pending;
+    let primary_merge_conflict = child
+        .as_ref()
+        .and_then(|child| primary_merge_conflict_of(&child.ran));
     let (mut answer, standing, published, reason, conflict) = match (child, publication) {
         // A resume of a comment in a registration with publication off is
         // refused before it is taken up (the resume's `prepare`); a library
@@ -464,10 +470,20 @@ pub(super) fn resumed(
         publication: published,
         pending_reason: reason.filter(|_| published == pending),
         conflict,
+        primary_merge_conflict,
     };
     Ran {
         answer: answer.with_data(MutationDataDto::Comment(data)),
         standing,
+    }
+}
+
+/// The warning a comment's synchronization gave: it published the branch
+/// without merging the primary into it, because that conflicts.
+fn primary_merge_conflict_of(ran: &Ran) -> Option<PrimaryMergeConflictDto> {
+    match &ran.answer.data {
+        Some(MutationDataDto::PrimaryMergeConflict(warning)) => Some((**warning).clone()),
+        _ => None,
     }
 }
 
@@ -588,6 +604,34 @@ impl CommentAddBinding {
             approval: None,
             confirmed_identity: None,
         };
+        // A request on a ticket that has not committed its comment, new or
+        // rerun (a rerun that wrote nothing, or stopped before its commit,
+        // checkpoints once): the
+        // remote's primary may show the ticket closed, which the local
+        // primary does not yet (a fetch that cannot be made shows nothing).
+        // Local work that refuses the write is the domain's refusal, which
+        // opens no connection.
+        if matches!(self.kind, AuthoringKind::Ticket)
+            && !service.comment_has_checkpoint(&accepted.root(), accepted.operation_id)
+            && !service.local_work_refuses_write(
+                accepted.operation_id,
+                &accepted.root(),
+                &self.kind,
+                &self.id,
+                RepositoryOperation::SubmitComment,
+            )
+            && call
+                .session
+                .remote_closes_ticket(service, &accepted.root(), &self.id)
+        {
+            let closed = crate::repository::RepositoryError::new(
+                RepositoryOperation::SubmitComment,
+                Some(accepted.root()),
+                crate::repository::RepositoryErrorKind::TicketClosed,
+                "the ticket is closed",
+            );
+            return self.refused(service, accepted, &closed.into());
+        }
         let mut child = None;
         let submitted = service.submit_comment_with_metadata(
             request,
@@ -721,6 +765,9 @@ fn saved(
             (effect, ResultCode::Ok, Standing::Final)
         }
     };
+    let primary_merge_conflict = child
+        .as_ref()
+        .and_then(|child| primary_merge_conflict_of(&child.ran));
     let mut conflict = None;
     // The operation the synchronization was refused for, when its answer
     // names one: the comment's answer names it too, as `data.blocker`.
@@ -817,6 +864,7 @@ fn saved(
         publication: effects.publication,
         pending_reason,
         conflict,
+        primary_merge_conflict,
     };
     Ran {
         answer: Answer {

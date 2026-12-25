@@ -127,6 +127,7 @@ fn comment(value: &Value) -> CommentMutationDto {
                 .unwrap()
         }),
         conflict: (!value["conflict"].is_null()).then(|| next_step(&value["conflict"])),
+        primary_merge_conflict: None,
     }
 }
 
@@ -1300,4 +1301,46 @@ fn an_item_sync_that_gives_a_link_prints_its_line() {
         &Seen::default(),
     );
     no_raw_control(stdout(&odd));
+
+    // Published past a conflict with the primary, the warning keeps the link.
+    let warned = |url: Option<&str>| {
+        let mut envelope = link(None);
+        envelope.data = Some(MutationDataDto::PrimaryMergeConflict(Box::new(
+            manyhands::repository::PrimaryMergeConflictDto {
+                r#type: manyhands::repository::PrimaryMergeConflictType::PrimaryMergeConflict,
+                paths: vec!["src/a.rs".into()],
+                pull_request: Some(Box::new(manyhands::repository::PullRequestDto {
+                    source: "manyhands/ticket/x".into(),
+                    target: "main".into(),
+                    forge: None,
+                    url: url.map(str::to_owned),
+                })),
+            },
+        )));
+        envelope
+    };
+    let with_url = output(
+        &warned(Some("https://forge.example/pr/7")),
+        false,
+        &Seen::default(),
+    );
+    let text = format!("{}{}", stdout(&with_url), stderr(&with_url));
+    assert!(
+        text.contains("pull request: https://forge.example/pr/7\n"),
+        "{text}"
+    );
+    assert!(text.contains("src/a.rs"), "{text}");
+    let without = output(&warned(None), false, &Seen::default());
+    let text = format!("{}{}", stdout(&without), stderr(&without));
+    assert!(
+        text.contains("open a pull request from manyhands/ticket/x into main\n"),
+        "{text}"
+    );
+    let odd = output(
+        &warned(Some("https://forge.example/\u{1b}[31m")),
+        false,
+        &Seen::default(),
+    );
+    no_raw_control(stdout(&odd));
+    no_raw_control(stderr(&odd));
 }

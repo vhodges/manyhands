@@ -642,7 +642,63 @@ pub fn dispatch(
         "agent check" => return crate::factory::agent_check(service, session, args),
         "queue list" => return crate::factory::queue_list(service, session),
         "queue show" => return crate::factory::queue_show(service, session, args),
+        "skills list" => return crate::skills::run(session, "list", args),
+        "skills install" => return crate::skills::run(session, "install", args),
+        "skills check" => return crate::skills::run(session, "check", args),
         "factory approve" => return crate::approve::factory_approve(service, session, args),
+        "factory setup" => {
+            return crate::dispatcher::factory_setup(
+                service,
+                session,
+                args,
+                crate::dispatcher::lock_path(),
+                &manyhands::repository::SystemProbe,
+            );
+        }
+        "factory run" => {
+            return crate::dispatcher::factory_run(
+                service,
+                session,
+                args,
+                crate::dispatcher::lock_path(),
+                &manyhands::repository::SystemProbe,
+            );
+        }
+        "factory stop" => {
+            return crate::dispatcher::factory_stop(
+                service,
+                session,
+                args,
+                &manyhands::repository::SystemProbe,
+            );
+        }
+        "factory check" => return crate::dispatcher::factory_check(service, session),
+        "factory login" => return crate::dispatcher::factory_login(service, session, args),
+        "factory status" => {
+            return crate::dispatcher::factory_status(
+                service,
+                session,
+                args,
+                crate::dispatcher::lock_path(),
+                &manyhands::repository::SystemProbe,
+            );
+        }
+        "factory clear" => {
+            return crate::dispatcher::factory_clear(
+                service,
+                session,
+                args,
+                &manyhands::repository::SystemProbe,
+            );
+        }
+        "factory follow" => {
+            return crate::dispatcher::factory_follow(
+                service,
+                session,
+                args,
+                &manyhands::repository::SystemProbe,
+            );
+        }
         "item sync" => return crate::collaboration::item_sync(service, session, command, args),
         "item republish" => {
             return crate::collaboration::item_republish(service, session, command, args);

@@ -32,7 +32,7 @@ mod cleanup;
 mod closure;
 pub use closure::{
     BranchAnswer, BranchClosureOutcome, BranchRecording, CloseTicketRequest, ClosureAction,
-    ClosureBlocker, ClosureExpectation, ClosureRecording, ClosureWithdrawalPreflight,
+    ClosureBlocker, ClosureExpectation, ClosureRecording, ClosureTips, ClosureWithdrawalPreflight,
     PlannedClosure, PreviewTicketClosureRequest, TicketClosureError, TicketClosureOutcome,
     TicketClosurePreflight, TicketClosurePreview, TicketClosureResult,
 };
@@ -52,6 +52,11 @@ mod coordination;
 mod definition_write;
 #[cfg(test)]
 mod definition_write_tests;
+mod factory_writes;
+#[cfg(test)]
+mod factory_writes_tests;
+#[cfg(test)]
+mod remote_closure_comment_tests;
 pub use comment_publication::*;
 mod blocker;
 #[cfg(test)]
@@ -74,7 +79,7 @@ pub use blocker::{Blocker, Sleeper, WaitPolicy};
 pub(crate) use blocker::{BlockerRow, LiveHolder};
 mod liveness;
 #[doc(hidden)]
-pub use liveness::{ProcessProbe, this_host};
+pub use liveness::{ProcessProbe, SystemProbe, this_host};
 mod local_sync;
 mod mutation;
 #[cfg(unix)]
@@ -82,7 +87,9 @@ mod native_resolution;
 #[cfg(windows)]
 #[path = "repository/native_resolution/windows.rs"]
 mod native_resolution;
+pub(crate) mod path_identity;
 mod promotion;
+pub(crate) use promotion::run::transient_code;
 mod publication;
 pub use publication::Publication;
 mod pull_request_links;
@@ -115,12 +122,18 @@ use coordination::{
     cache_read_guard, cache_write_guard, leases_are_free, repository_lease,
 };
 use discovery::{
-    ContextKey, ContextObservation, ListedContext, ObservedActivity, ObservedCommentThread,
-    ObservedContexts, RootConfiguration, RootObservation, RootObservationProblem, migrate_registry,
-    observe_contexts, open_registry, open_registry_read_only,
+    CANNOT_BE_INSPECTED, CANNOT_BE_READ, ContextKey, ContextObservation, ListedContext,
+    ObservedActivity, ObservedCommentThread, ObservedContexts, RootConfiguration, RootObservation,
+    RootObservationProblem, migrate_registry, observe_contexts, open_registry,
+    open_registry_read_only,
+};
+use factory_writes::WorkerWrite;
+pub(crate) use factory_writes::{
+    BringIn, BringInApplied, BringInPlan, WorkerRecordOutcome, WorkerRecordRequest,
+    WorkerRecordValue,
 };
 pub use keys::{
-    GeneratedKeyDeletionPreflight, PrivateKeySourceState, PublicKeyMetadataState,
+    GeneratedKeyDeletionPreflight, KeyReadiness, PrivateKeySourceState, PublicKeyMetadataState,
     RegisterSharedKeyOutcome, RegisterSharedKeyRequest, SharedKeyId, SharedKeyIdParseError,
     SharedKeyOwnership, SharedKeyRegistration, SharedKeySelectionOutcome,
     UnregisterSharedKeyOutcome,
@@ -183,6 +196,11 @@ pub(crate) use remote::conflict_read::{
 #[cfg(test)]
 #[allow(unused_imports)] // Used by the source-included isolated SSH test runner.
 pub(crate) use remote::observation_tests;
+/// The poll's test seam, for the dispatcher's tests in `crate::factory` (Wave 07
+/// Cycle 06, design R-7).
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use remote::synthetic_fetch;
 const INDEX_OWNER_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const INDEX_OWNER_STALE_AFTER: i64 = 3;
 const REGISTRY_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -255,7 +273,11 @@ fn authoring_write_target(target: &AuthoringTarget, paths: &[&Path]) -> String {
 ///
 /// The short code is written once: only where the metadata has no `slug`
 /// key or has it as null. Any other value, valid or not, stays.
-fn apply_ticket_write_options(unknown: &mut serde_yaml::Mapping, options: TicketWriteOptions) {
+fn apply_ticket_write_options(
+    unknown: &mut serde_yaml::Mapping,
+    options: TicketWriteOptions,
+    worker: WorkerWrite,
+) {
     if let Some(slug) = options.slug
         && unknown.get("slug").is_none_or(serde_yaml::Value::is_null)
     {
@@ -282,6 +304,7 @@ fn apply_ticket_write_options(unknown: &mut serde_yaml::Mapping, options: Ticket
     write_field(unknown, "assignee", options.fields.assignee, |assignee| {
         assignee.into()
     });
+    worker.apply(unknown);
     options.metadata.apply(unknown);
 }
 
@@ -1205,6 +1228,17 @@ pub struct DiscoveredCommentThread {
     pub path: PathBuf,
     pub created_at: OffsetDateTime,
     pub replies: Vec<DiscoveredCommentThread>,
+}
+
+impl Drop for DiscoveredCommentThread {
+    /// Drops the replies without recursion, however long a chain of them
+    /// is: the drop glue would use a stack frame for each level.
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.replies);
+        while let Some(mut thread) = pending.pop() {
+            pending.append(&mut thread.replies);
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -2844,6 +2878,22 @@ impl RepositoryService {
         item_id: &canonical::ItemId,
         commit: git2::Oid,
     ) -> Result<ItemContext, RepositoryError> {
+        self.context_at_commit_or_ahead(root, kind, item_id, commit, false)
+    }
+
+    /// `context_at_commit`, which with `ahead_ok` also keeps a branch that is
+    /// ahead of `commit` (one that has `commit` in its history): the worktree
+    /// is then made at the branch's tip, and a worktree already made must be
+    /// at it. A branch that is behind `commit` or has diverged from it is
+    /// refused as the branch anywhere else is.
+    fn context_at_commit_or_ahead(
+        &self,
+        root: &Path,
+        kind: AuthoringKind,
+        item_id: &canonical::ItemId,
+        commit: git2::Oid,
+        ahead_ok: bool,
+    ) -> Result<ItemContext, RepositoryError> {
         let operation = RepositoryOperation::PrepareContext;
         let (repository, root) = canonical_repository_root(root, operation)?;
         let configuration = match read_configuration_for(&root, operation)? {
@@ -2919,13 +2969,22 @@ impl RepositoryService {
             Err(error) if error.code() == git2::ErrorCode::NotFound => None,
             Err(error) => return Err(git(error)),
         };
-        if existing
-            .as_ref()
-            .is_some_and(|existing| existing.get().target() != Some(commit))
-        {
-            return Err(mismatched(
-                "the deterministic authoring branch exists at another commit",
-            ));
+        // Where the branch must be for the context to be this call's: at
+        // `commit`, or with `ahead_ok` anywhere that holds it.
+        let mut expected = commit;
+        if let Some(existing) = existing.as_ref() {
+            let at = existing.get().target();
+            let keeps = at == Some(commit)
+                || (ahead_ok
+                    && at.is_some_and(|tip| {
+                        repository.graph_descendant_of(tip, commit).unwrap_or(false)
+                    }));
+            if !keeps {
+                return Err(mismatched(
+                    "the deterministic authoring branch exists at another commit",
+                ));
+            }
+            expected = at.unwrap_or(commit);
         }
         if directory != registered {
             return Err(mismatched(
@@ -2946,7 +3005,7 @@ impl RepositoryService {
                 .head()
                 .and_then(|head| head.peel_to_commit())
                 .map_err(git)?;
-            if head.id() != commit {
+            if head.id() != expected {
                 return Err(mismatched(
                     "the deterministic worktree is not at the commit",
                 ));
@@ -3428,7 +3487,7 @@ impl RepositoryService {
         request: SaveTicketRequest,
         options: TicketWriteOptions,
     ) -> Result<SaveOutcome, RepositoryError> {
-        self.save_ticket_with_effective_config(request, options, None)
+        self.save_ticket_with_effective_config(request, options, None, WorkerWrite::Unchanged)
     }
 
     #[doc(hidden)]
@@ -3441,6 +3500,7 @@ impl RepositoryService {
             request,
             TicketWriteOptions::default(),
             Some(effective_config),
+            WorkerWrite::Unchanged,
         )
     }
 
@@ -3449,6 +3509,7 @@ impl RepositoryService {
         request: SaveTicketRequest,
         options: TicketWriteOptions,
         effective_config: Option<&Config>,
+        worker: WorkerWrite,
     ) -> Result<SaveOutcome, RepositoryError> {
         let operation = RepositoryOperation::SaveTicket;
         self.require_index_available(operation, Some(&request.target.root))?;
@@ -3597,7 +3658,7 @@ impl RepositoryService {
                     {
                         unknown.insert("slug".into(), slug.clone());
                     }
-                    apply_ticket_write_options(&mut unknown, options);
+                    apply_ticket_write_options(&mut unknown, options, worker);
                     canonical::Ticket {
                         id: context.item_id.clone(),
                         title: request.draft.title,
@@ -3636,7 +3697,7 @@ impl RepositoryService {
                     ticket.project = request.draft.project;
                     ticket.team = request.draft.team;
                     ticket.body = request.draft.body;
-                    apply_ticket_write_options(&mut ticket.unknown, options);
+                    apply_ticket_write_options(&mut ticket.unknown, options, worker);
                     ticket
                 }
                 // Refused before the operation began.
@@ -4956,6 +5017,54 @@ impl RepositoryService {
             ));
         }
         Ok(())
+    }
+
+    /// Whether local work the registry holds already refuses a write of the
+    /// item `item_id`: a synchronization merge that owns its context, or a
+    /// pending local row in its way. Such a write is refused without a
+    /// connection, and a caller that would open one first leaves it to that
+    /// refusal. A pending row of `own`, the operation asking, is its retry's
+    /// own and refuses nothing. A registry that cannot be read says no.
+    fn local_work_refuses_write(
+        &self,
+        own: OperationId,
+        root: &Path,
+        kind: &AuthoringKind,
+        item_id: &canonical::ItemId,
+        operation: RepositoryOperation,
+    ) -> bool {
+        if self
+            .reject_pending_synchronization_target(root, kind, item_id, operation)
+            .is_err()
+        {
+            return true;
+        }
+        let Ok(_cache_guard) = cache_read_guard(&self.registry_path, root, operation) else {
+            return false;
+        };
+        let Ok(connection) = self.open_migrated_registry(operation) else {
+            return false;
+        };
+        let Ok(root_path) = registry_root_key(root, operation) else {
+            return false;
+        };
+        let repository_id: Option<i64> = connection
+            .query_row(
+                "SELECT id FROM repositories WHERE root_path=?1",
+                [root_path],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        repository_id.is_some_and(|id| {
+            recovery::require_no_pending_local(&connection, id, &recovery::CallScope::item(item_id))
+                .is_err_and(|error| {
+                    error
+                        .blocker()
+                        .is_none_or(|blocker| blocker.operation_id != own)
+                })
+        })
     }
 
     /// The branch record that holds the ticket (R-17), read from the
@@ -8499,8 +8608,9 @@ fn stored_context_basis(
 ///
 /// A problem carries no kind that says it is transient. A read that failed
 /// is stored with the code of where it was met (`source` or `context`) and
-/// the I/O error in its guidance, so it is told by that text, which these
-/// sites in `discovery.rs` write: `collect_source` ("the source cannot be
+/// the I/O error in its guidance, so it is told by that text, not by a code.
+/// The text is `CANNOT_BE_READ` and `CANNOT_BE_INSPECTED`, which these sites in
+/// `discovery.rs` build their messages from: `collect_source` ("the source cannot be
 /// inspected", "the canonical source cannot be read as UTF-8"),
 /// `read_managed_directory` and `read_document_directory` ("a directory
 /// entry cannot be read"), `directory_exists`, `read_managed_directory` and
@@ -8508,16 +8618,20 @@ fn stored_context_basis(
 /// `collect_documents`, `collect_tickets`, `collect_comments`,
 /// `collect_comment_directory` and `collect_managed_out_of_path_sources`
 /// ("the directory entry type cannot be read"), and `list_item_contexts`
-/// ("the worktree entry type cannot be read"). A change to one of those
-/// texts must keep it matched here. A `retry-required` problem
+/// ("the worktree entry type cannot be read"). Rewording one of those
+/// messages keeps it matched, as long as it keeps the constant. A `retry-required` problem
 /// (`persist_retry_problem`, `persist_rebuild_retry`) is transient too. A
 /// configuration that cannot be read is not matched here: it is stored as
 /// a configuration that is not valid, which has the primary observed again
 /// on its own.
-const TRANSIENT_PROBLEM: &str = "(problems.code = 'retry-required'
+fn transient_problem_sql() -> String {
+    format!(
+        "(problems.code = 'retry-required'
      OR (problems.code IN ('source', 'context')
-         AND (problems.guidance LIKE '%cannot be read%'
-              OR problems.guidance LIKE '%cannot be inspected%')))";
+         AND (problems.guidance LIKE '%{CANNOT_BE_READ}%'
+              OR problems.guidance LIKE '%{CANNOT_BE_INSPECTED}%')))"
+    )
+}
 
 /// What the index stores of each context of one registration, as a refresh
 /// of the whole repository reads it, by context.
@@ -8569,11 +8683,12 @@ impl StoredContexts {
             [repository_id],
             |row| row.get(0),
         )?;
+        let transient = transient_problem_sql();
         let mut statement = connection.prepare(&format!(
             "SELECT item_id, basis, indexed_at, dirty != 0,
                     EXISTS(SELECT 1 FROM problems
                             WHERE problems.context_id = contexts.id
-                              AND ({TRANSIENT_PROBLEM}
+                              AND ({transient}
                                    OR (contexts.item_id IS NULL
                                        AND (problems.path = '.manyhands/worktrees'
                                             OR problems.path LIKE '.manyhands/worktrees/%'))))
@@ -8937,6 +9052,9 @@ fn persist_field_problems(
     Ok(())
 }
 
+/// Stores each comment of `comments`, a comment before its replies, each
+/// with its parent's ID. The replies are kept on a stack of their own, so
+/// that no depth of replies uses the call stack.
 fn persist_comments(
     transaction: &rusqlite::Transaction<'_>,
     item_id: i64,
@@ -8944,16 +9062,18 @@ fn persist_comments(
     parent: Option<&canonical::ItemId>,
     root: &Path,
 ) -> Result<(), RepositoryError> {
-    for comment in comments {
+    // The comments still to store at each depth, with their parent's ID,
+    // the deepest last.
+    let mut pending = vec![(comments.iter(), parent)];
+    while let Some((level, parent)) = pending.last_mut() {
+        let parent = *parent;
+        let Some(comment) = level.next() else {
+            pending.pop();
+            continue;
+        };
         transaction.execute("INSERT INTO discovered_comments (item_id, comment_id, parent_comment_id, canonical_path, created_at) VALUES (?1, ?2, ?3, ?4, ?5)", params![item_id, comment.id.to_string(), parent.map(ToString::to_string), comment.path.to_str(), comment.created_at.unix_timestamp()])
             .map_err(|error| RepositoryError::sqlite(error).for_operation(RepositoryOperation::RefreshRepository, root))?;
-        persist_comments(
-            transaction,
-            item_id,
-            &comment.replies,
-            Some(&comment.id),
-            root,
-        )?;
+        pending.push((comment.replies.iter(), Some(&comment.id)));
     }
     Ok(())
 }
@@ -9133,8 +9253,12 @@ fn read_repository_snapshot(
                 .collect::<Result<Vec<_>, _>>()
         })
         .map_err(|error| snapshot_index_error_source(root, error))?;
-    let item_contexts = read::presents_item_contexts(connection, *repository_id)
+    let presentation = read::Presentation::read(connection, *repository_id)
         .map_err(|error| snapshot_index_error_source(root, error))?;
+    let stored_kinds: BTreeMap<i64, String> = contexts
+        .iter()
+        .map(|(id, kind, ..)| (*id, kind.clone()))
+        .collect();
     let contexts = contexts
         .into_iter()
         .map(|(id, stored_kind, branch, worktree, item_id, head_oid)| {
@@ -9147,7 +9271,7 @@ fn read_repository_snapshot(
             stored_context_fields(kind, branch.as_deref(), item_id.as_ref(), &worktree, root)?;
             Ok((
                 id,
-                read::presents_context(&stored_kind, item_contexts),
+                presentation.presents_context(&stored_kind),
                 DiscoveredContext {
                     kind,
                     branch,
@@ -9268,26 +9392,17 @@ fn read_repository_snapshot(
             }
         }
     }
-    // What the reads present (Table A of the fast-writes design): nothing in
-    // a context they do not present, and of an item the primary holds and
-    // its own worktree's item context holds too, the worktree's copy alone,
-    // without the primary's copy or its comments. Any other item the index
-    // holds twice is not what a store writes.
+    // What the reads present is `read::Presentation`'s rule (Table A of the
+    // fast-writes design). Any other item the index holds twice is not what a
+    // store writes.
     let presented: BTreeSet<&Path> = contexts
         .iter()
         .filter(|(_, presented, _)| *presented)
         .map(|(_, _, context)| context.worktree.as_path())
         .collect();
-    let in_own_worktree: BTreeSet<canonical::ItemId> = contexts
-        .iter()
-        .filter(|(_, presented, context)| {
-            *presented && context.kind == DiscoveryContextKind::Active
-        })
-        .filter_map(|(_, _, context)| context.item_id.clone())
-        .collect();
     items.retain(|item| {
         presented.contains(item.context.as_path())
-            && !(item.context == root && in_own_worktree.contains(&item.id))
+            && !(item.context == root && presentation.hides_primary_item(&item.id.to_string()))
     });
     for item in &items {
         if !item_ids.insert(item.id.clone()) || !insert_comment_ids(&item.comments, &mut item_ids) {
@@ -9323,39 +9438,40 @@ fn read_repository_snapshot(
         .map_err(|error| snapshot_index_error_source(root, error))?;
     let mut presented_problems = Vec::new();
     for (context_id, context, path, code, guidance, observed_at, id) in problems {
-        let stored = context_id.and_then(|context_id| {
-            contexts
-                .iter()
-                .find(|(row, _, _)| *row == context_id)
-                .map(|(_, presented, context)| (*presented, context))
-        });
+        let stored = context_id
+            .map(|context_id| {
+                contexts
+                    .iter()
+                    .find(|(row, _, _)| *row == context_id)
+                    .zip(stored_kinds.get(&context_id))
+                    .map(|((_, _, context), kind)| (kind, context))
+                    .ok_or_else(|| {
+                        snapshot_index_error(root, "stored problem names a context not stored")
+                    })
+            })
+            .transpose()?;
         // Each is presented where `index status` lists it.
         let (context, path) = match stored {
-            Some((_, context)) if context.kind == DiscoveryContextKind::Invalid => {
-                let item = context
-                    .item_id
-                    .as_ref()
-                    .expect("validated invalid context item");
-                (
-                    Some(root_path.to_owned()),
-                    Some(read::invalid_context_problem_path(
-                        &format!(".manyhands/worktrees/{item}"),
-                        path.as_deref(),
-                    )),
-                )
+            Some((kind, stored)) => {
+                match presentation.place_problem(kind, stored.worktree == root, path.as_deref()) {
+                    read::ProblemPlacement::Primary => {
+                        let item = stored
+                            .item_id
+                            .as_ref()
+                            .expect("validated invalid context item");
+                        (
+                            Some(root_path.to_owned()),
+                            Some(read::invalid_context_problem_path(
+                                &format!(".manyhands/worktrees/{item}"),
+                                path.as_deref(),
+                            )),
+                        )
+                    }
+                    read::ProblemPlacement::Hidden => continue,
+                    read::ProblemPlacement::Own => (context, path),
+                }
             }
-            Some((false, _)) => continue,
-            Some((true, stored))
-                if stored.worktree == root
-                    && path.as_deref().is_some_and(|path| {
-                        in_own_worktree
-                            .iter()
-                            .any(|item| read::is_in_item_directories(path, &item.to_string()))
-                    }) =>
-            {
-                continue;
-            }
-            _ => (context, path),
+            None => (context, path),
         };
         presented_problems.push((
             (
@@ -9451,49 +9567,122 @@ fn read_stored_comments(
     }) {
         return Err(snapshot_index_error(root, "comment parent is missing"));
     }
-    let mut ancestors = BTreeSet::new();
-    let threads = stored_comment_children(&comments, None, &mut ancestors, root)?;
-    if threads.iter().map(comment_thread_len).sum::<usize>() != comments.len() {
+    let threads = stored_comment_children(&comments, root)?;
+    if comment_threads_len(&threads) != comments.len() {
         return Err(snapshot_index_error(root, "comment tree is cyclic"));
     }
     Ok(threads)
 }
 
-fn stored_comment_children(
-    comments: &[StoredComment],
-    parent: Option<&canonical::ItemId>,
-    ancestors: &mut BTreeSet<canonical::ItemId>,
-    root: &Path,
-) -> Result<Vec<DiscoveredCommentThread>, RepositoryError> {
-    comments
-        .iter()
-        .filter(|comment| comment.parent_id.as_ref() == parent)
-        .map(|comment| {
-            if !ancestors.insert(comment.id.clone()) {
-                return Err(snapshot_index_error(root, "comment tree is cyclic"));
-            }
-            let replies = stored_comment_children(comments, Some(&comment.id), ancestors, root)?;
-            ancestors.remove(&comment.id);
-            Ok(DiscoveredCommentThread {
-                id: comment.id.clone(),
-                path: comment.path.clone(),
-                created_at: comment.created_at,
-                replies,
-            })
-        })
-        .collect()
+/// A stored comment whose replies are being read: those done, and those
+/// still to read.
+struct StoredInProgress<'comments> {
+    comment: &'comments StoredComment,
+    replies: Vec<DiscoveredCommentThread>,
+    pending: std::slice::Iter<'comments, &'comments StoredComment>,
 }
 
-fn comment_thread_len(thread: &DiscoveredCommentThread) -> usize {
-    1 + thread.replies.iter().map(comment_thread_len).sum::<usize>()
+/// The stored comments as threads, from the root comments down, each
+/// level in the order `comments` has them. A comment that is its own
+/// ancestor is an error. The comments still to read at each level are kept
+/// on a stack of their own, so that no depth of replies uses the call
+/// stack.
+fn stored_comment_children(
+    comments: &[StoredComment],
+    root: &Path,
+) -> Result<Vec<DiscoveredCommentThread>, RepositoryError> {
+    let mut by_parent = BTreeMap::<Option<canonical::ItemId>, Vec<&StoredComment>>::new();
+    for comment in comments {
+        by_parent
+            .entry(comment.parent_id.clone())
+            .or_default()
+            .push(comment);
+    }
+    let children_of = |parent: Option<&canonical::ItemId>| {
+        by_parent
+            .get(&parent.cloned())
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+    };
+    let mut ancestors = BTreeSet::new();
+    let mut roots = Vec::new();
+    let mut root_pending = children_of(None);
+    let mut open: Vec<StoredInProgress<'_>> = Vec::new();
+    loop {
+        let next = match open.last_mut() {
+            Some(top) => top.pending.next(),
+            None => root_pending.next(),
+        };
+        match next {
+            Some(&comment) => {
+                if !ancestors.insert(comment.id.clone()) {
+                    return Err(snapshot_index_error(root, "comment tree is cyclic"));
+                }
+                open.push(StoredInProgress {
+                    comment,
+                    replies: Vec::new(),
+                    pending: children_of(Some(&comment.id)),
+                });
+            }
+            None => {
+                let Some(done) = open.pop() else {
+                    return Ok(roots);
+                };
+                ancestors.remove(&done.comment.id);
+                let thread = DiscoveredCommentThread {
+                    id: done.comment.id.clone(),
+                    path: done.comment.path.clone(),
+                    created_at: done.comment.created_at,
+                    replies: done.replies,
+                };
+                match open.last_mut() {
+                    Some(parent) => parent.replies.push(thread),
+                    None => roots.push(thread),
+                }
+            }
+        }
+    }
 }
+
+/// How many comments there are in `threads`, replies included.
+fn comment_threads_len(threads: &[DiscoveredCommentThread]) -> usize {
+    let mut count = 0;
+    let mut pending = vec![threads.iter()];
+    while let Some(level) = pending.last_mut() {
+        match level.next() {
+            Some(thread) => {
+                count += 1;
+                pending.push(thread.replies.iter());
+            }
+            None => {
+                pending.pop();
+            }
+        }
+    }
+    count
+}
+
+/// Adds the ID of each comment of `comments`, a comment before its replies,
+/// to `ids`; false at the first that `ids` already has.
 fn insert_comment_ids(
     comments: &[DiscoveredCommentThread],
     ids: &mut BTreeSet<canonical::ItemId>,
 ) -> bool {
-    comments
-        .iter()
-        .all(|comment| ids.insert(comment.id.clone()) && insert_comment_ids(&comment.replies, ids))
+    let mut pending = vec![comments.iter()];
+    while let Some(level) = pending.last_mut() {
+        match level.next() {
+            Some(comment) => {
+                if !ids.insert(comment.id.clone()) {
+                    return false;
+                }
+                pending.push(comment.replies.iter());
+            }
+            None => {
+                pending.pop();
+            }
+        }
+    }
+    true
 }
 
 fn stored_item_id(value: &str, root: &Path) -> Result<canonical::ItemId, RepositoryError> {
@@ -12149,11 +12338,9 @@ fn validate_context_worktree_identity(
                 error,
             )
         })?;
-    let actual = std::fs::canonicalize(worktree.path())
+    let at_expected = path_identity::same(worktree.path(), &context.worktree)
         .map_err(|error| RepositoryError::io(operation, Some(context.root.clone()), error))?;
-    let expected = std::fs::canonicalize(&context.worktree)
-        .map_err(|error| RepositoryError::io(operation, Some(context.root.clone()), error))?;
-    if actual != expected {
+    if !at_expected {
         return Err(RepositoryError::new(
             operation,
             Some(context.root.clone()),
@@ -12239,7 +12426,7 @@ fn branch_checked_out_in_another_worktree(
     operation: RepositoryOperation,
     root: &Path,
 ) -> Result<bool, RepositoryError> {
-    let expected = expected_path.canonicalize().ok();
+    let expected = path_identity::canonical(expected_path).ok();
     let names = repository
         .worktrees()
         .map_err(|error| RepositoryError::git(operation, Some(root.to_owned()), error))?;
@@ -12259,7 +12446,13 @@ fn branch_checked_out_in_another_worktree(
         // libgit2 can register a plain native path while the validated intended
         // location is canonical (verbatim on Windows). Only an existing path
         // resolving to that location is ours; absent/unavailable paths refuse.
-        let registered = path.canonicalize().map_err(|error| {
+        // `registered_at` answers "not ours" for an alias that is not a plain
+        // spelling, where this guard refuses it, so the two steps stay apart.
+        let ours = match &expected {
+            Some(expected) => path_identity::is_at(path, expected),
+            None => path_identity::canonical(path).map(|_| false),
+        }
+        .map_err(|error| {
             RepositoryError::new(
                 operation,
                 Some(root.to_owned()),
@@ -12267,33 +12460,25 @@ fn branch_checked_out_in_another_worktree(
                 error,
             )
         })?;
-        if expected.as_deref() == Some(registered.as_path()) {
+        if ours {
             // Representation equivalence cannot make an untrusted root alias
             // ours. Check the registered spelling too before exempting it from
             // the other-worktree guard; later context validation stays intact.
-            for ancestor in path.ancestors() {
-                let metadata = std::fs::symlink_metadata(ancestor).map_err(|error| {
-                    RepositoryError::new(
-                        operation,
-                        Some(root.to_owned()),
-                        RepositoryErrorKind::MismatchedAuthoringContext,
-                        error,
-                    )
-                })?;
-                let redirected = metadata.file_type().is_symlink();
-                #[cfg(windows)]
-                let redirected = {
-                    use std::os::windows::fs::MetadataExt;
-                    redirected || metadata.file_attributes() & 0x400 != 0
-                };
-                if redirected || !metadata.is_dir() {
-                    return Err(RepositoryError::new(
-                        operation,
-                        Some(root.to_owned()),
-                        RepositoryErrorKind::MismatchedAuthoringContext,
-                        "the registered authoring worktree path must contain only real directories",
-                    ));
-                }
+            let plain = path_identity::plain_spelling(path).map_err(|error| {
+                RepositoryError::new(
+                    operation,
+                    Some(root.to_owned()),
+                    RepositoryErrorKind::MismatchedAuthoringContext,
+                    error,
+                )
+            })?;
+            if !plain {
+                return Err(RepositoryError::new(
+                    operation,
+                    Some(root.to_owned()),
+                    RepositoryErrorKind::MismatchedAuthoringContext,
+                    "the registered authoring worktree path must contain only real directories",
+                ));
             }
             continue;
         }
@@ -12411,9 +12596,13 @@ fn canonical_repository_root(
             "repository has no working directory",
         )
     })?;
-    let root = std::fs::canonicalize(root)
+    // Both sides are resolved paths: `selected` was canonicalized above and
+    // libgit2 reports the working directory in its own spelling.
+    let at_root = path_identity::same(root, &selected)
         .map_err(|error| RepositoryError::io(operation, Some(selected.clone()), error))?;
-    if selected != root {
+    if !at_root {
+        let root = path_identity::canonical(root)
+            .map_err(|error| RepositoryError::io(operation, Some(selected.clone()), error))?;
         return Err(RepositoryError::new(
             operation,
             Some(root),
@@ -12422,7 +12611,7 @@ fn canonical_repository_root(
         ));
     }
 
-    Ok((repository, root))
+    Ok((repository, selected))
 }
 
 fn canonicalization_error(
@@ -12537,16 +12726,24 @@ fn committed_configuration_matches_worktree(
     repository: &Repository,
     root: &Path,
 ) -> Result<bool, ()> {
-    let tree = repository
+    let head = repository
         .head()
-        .and_then(|head| head.peel_to_tree())
+        .and_then(|head| head.peel_to_commit())
         .map_err(|_| ())?;
-    let entry = tree
-        .get_path(Path::new(canonical::CONFIG_PATH))
+    let entry = head
+        .tree()
+        .and_then(|tree| tree.get_path(Path::new(canonical::CONFIG_PATH)))
         .map_err(|_| ())?;
-    let blob = repository.find_blob(entry.id()).map_err(|_| ())?;
     let source = std::fs::read(root.join(canonical::CONFIG_PATH)).map_err(|_| ())?;
-    Ok(blob.content() == source)
+    // As Git reads it: a checkout through `core.autocrlf` leaves other bytes
+    // than the blob's.
+    Ok(integration::filtered::disk_holds_blob(
+        repository,
+        head.id(),
+        entry.id(),
+        canonical::CONFIG_PATH,
+        &source,
+    ))
 }
 
 fn read_configuration(root: &Path) -> Result<ConfigurationInspection, RepositoryError> {
@@ -12764,9 +12961,10 @@ fn validate_creation_target(root: &Path) -> Result<(), RepositoryError> {
             "the selected target is no longer a real directory",
         ));
     }
-    let canonical = std::fs::canonicalize(root)
+    // Whether `root` is already its own canonical spelling.
+    let canonical = path_identity::is_at(root, root)
         .map_err(|error| canonicalization_error(RepositoryOperation::CreateAndEnable, error))?;
-    if canonical != root {
+    if !canonical {
         return Err(RepositoryError::new(
             RepositoryOperation::CreateAndEnable,
             Some(root.to_owned()),
@@ -12818,7 +13016,7 @@ impl OwnedTarget {
                 "the operation-created target was replaced before cleanup",
             ));
         }
-        if std::fs::canonicalize(&self.root)? != self.root {
+        if !path_identity::is_at(&self.root, &self.root)? {
             return Err(std::io::Error::other(
                 "the operation-created target no longer resolves to its original path",
             ));
@@ -13482,13 +13680,18 @@ fn ensure_configuration_path_clean(
         std::fs::symlink_metadata(root.join(canonical::CONFIG_PATH))
             .ok()
             .filter(regular_nonexecutable_file)
-            .and_then(|_| repository.find_blob(oid).ok())
-            .and_then(|blob| {
-                std::fs::read(root.join(canonical::CONFIG_PATH))
-                    .ok()
-                    .map(|bytes| bytes == blob.content())
+            .and_then(|_| std::fs::read(root.join(canonical::CONFIG_PATH)).ok())
+            .is_some_and(|bytes| {
+                // As Git reads it: a checkout through `core.autocrlf` leaves
+                // other bytes than the blob's.
+                integration::filtered::disk_holds_blob(
+                    repository,
+                    head.id(),
+                    oid,
+                    canonical::CONFIG_PATH,
+                    &bytes,
+                )
             })
-            .unwrap_or(false)
     });
     let index = repository
         .index()
@@ -13860,7 +14063,7 @@ fn lifecycle_contexts(item: &canonical::ItemId) -> [ContextKey; 2] {
 /// second is known to follow it. A row still mid-write, or a context stored
 /// with no time, stays owed.
 #[derive(Debug, Default)]
-struct DirtyContexts {
+pub(crate) struct DirtyContexts {
     every: bool,
     contexts: BTreeSet<ContextKey>,
 }
@@ -14469,7 +14672,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn guarded_missing_file_install_rejects_a_renamed_temp_source() {
-        let root = tempfile::tempdir().unwrap();
+        // The guarded writer opens every component without following links,
+        // so the root is the canonical one.
+        let root = path_identity::test_support::canonical_tempdir();
         std::fs::create_dir(root.path().join("docs")).unwrap();
         let data = tempfile::tempdir().unwrap();
         let service = RepositoryService::open_at(data.path()).unwrap();

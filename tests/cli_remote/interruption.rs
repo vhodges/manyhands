@@ -1,5 +1,4 @@
-//! Interruption through the binary, over SSH, and the exit evidence that
-//! needs the server.
+//! Interruption through the binary, over SSH.
 //!
 //! - **Ctrl-C** through a pseudo-terminal (decision 14, R-21, R-36). Task 7's
 //!   spike records what a press during a blocked network call answers.
@@ -12,9 +11,6 @@
 //! - **`request cancel`** from a second invocation, for the four verbs that
 //!   stop at safe points (R-35, fact 11).
 //! - **Lost stdout** (R-25).
-//! - **Exit evidence** (R-27) for the codes only a server gives: the
-//!   transport refusals, an index hand-off refused after a publication, and
-//!   a poll holding the reservation.
 //!
 //! The server holds the next advertisement until the case lets it go, so
 //! each press or cancellation lands while the run waits on the transfer;
@@ -24,9 +20,12 @@
 //! command arrived. Every run goes through `scan_output`.
 use super::*;
 use cli_pair::{CONTEXT, CliClone, CliPair, ITEM, OTHER_ITEM, PRIMARY};
+#[cfg(unix)]
+use collaboration::C2;
 use collaboration::{
-    PRIVATE_BODY, add, assert_saved, checkpoints, comment_args, comment_input, comment_path,
-    connections, holds, item_sync, oid, private_body, repo_sync, request_show, resume, save,
+    C1, PRIVATE_BODY, R1, R2, R3, R4, R5, R6, add, assert_saved, checkpoints, comment_args,
+    comment_input, comment_path, connections, holds, item_sync, oid, private_body, repo_sync,
+    request_show, resume, save,
 };
 use conflicts::{
     assert_effects, assert_republished, confirm, confirm_args, confirmation, no_record, prepare,
@@ -35,6 +34,8 @@ use conflicts::{
 use lifecycle::Verb;
 use ssh_remote::{FixtureError, fixed};
 use std::io::{Read, Write};
+#[cfg(unix)]
+use unlock::approve;
 
 pub const CASES: &[ssh_harness::Case] = &[
     #[cfg(unix)]
@@ -100,20 +101,8 @@ pub const CASES: &[ssh_harness::Case] = &[
         pressed::c4_interruption_press_after_the_last_safe_point,
     ),
     (
-        "c4_interruption_transport_refusals",
-        c4_interruption_transport_refusals,
-    ),
-    (
-        "c4_interruption_index_hand_off_refused",
-        c4_interruption_index_hand_off_refused,
-    ),
-    (
         "a_publication_killed_after_push_prepared_resumes_to_published",
         a_publication_killed_after_push_prepared_resumes_to_published,
-    ),
-    (
-        "c4_interruption_poll_holds_the_reservation",
-        c4_interruption_poll_holds_the_reservation,
     ),
     // C5 (Task 13a).
     #[cfg(unix)]
@@ -255,15 +244,6 @@ pub const CASES: &[ssh_harness::Case] = &[
     ),
 ];
 
-const R1: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR1";
-const R2: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR2";
-const R3: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR3";
-const R4: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR4";
-const R5: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR5";
-const R6: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR6";
-const C1: &str = "01ARZ3NDEKTSV4RRFFQ69G5FC1";
-const C2: &str = "01ARZ3NDEKTSV4RRFFQ69G5FC2";
-
 fn sync_args<'a>(clone: &'a CliClone, request: &'a str) -> Vec<&'a str> {
     vec![
         "item",
@@ -275,30 +255,6 @@ fn sync_args<'a>(clone: &'a CliClone, request: &'a str) -> Vec<&'a str> {
         "--request-id",
         request,
     ]
-}
-
-/// Pins the world's host as `host approve` would. The world's key is
-/// protected, so this is done through the library, which can unlock it.
-fn approve(w: &remote_world::World) -> Result<(), FixtureError> {
-    use repository::transport::{
-        HostApproval, SshAuthority, SshDirection, VerifySshTransportRequest,
-    };
-    fixed(w.service.verify_ssh_transport(
-        VerifySshTransportRequest {
-            root: w.root.clone(),
-            direction: SshDirection::Fetch,
-            approval: Some(HostApproval {
-                authority: SshAuthority {
-                    host: "127.0.0.1".into(),
-                    port: w.server.address().port(),
-                },
-                expected: None,
-                presented: w.server.host_identity(),
-            }),
-        },
-        &mut repository::keys::SessionCredentials::new(remote_world::Provider),
-    ))?;
-    Ok(())
 }
 
 /// A divergence of the item's branch that merges cleanly: A's first
@@ -539,203 +495,6 @@ fn c4_interruption_request_cancel_of_item_republish() -> Result<(), FixtureError
     assert_republished(&p, &republished, tip, updates, primary)
 }
 
-/// R-27's exit evidence for the transport codes only a server gives, through
-/// `repo sync` on a world whose key is protected. One request meets each in
-/// turn and is sent again once its recovery is done: a host not yet approved
-/// (`host_approval_required`, offering `host.approve`); a protected key with
-/// no terminal to unlock it (`unlock_required`); a server that lets the
-/// client in without its selected key (`key_rejected`); and a host that
-/// presents another key than the one approved (`host_replacement_required`,
-/// offering `host.replace`). Each is blocked, exit 3, with the request's own
-/// retry offered and its publication pending, and nothing reaches the
-/// server's branches. Meanwhile the request holds its reservation, so a new
-/// one is `busy` (Known Limits, `01M4R19PC0T6ZPKM39X9DF26HX`).
-fn c4_interruption_transport_refusals() -> Result<(), FixtureError> {
-    let w = remote_world::World::new()?;
-    private_fixture(&w.server);
-    let env = CliEnv::new(w.data());
-    let root = w.root.to_str().unwrap().to_owned();
-    let updates = w.server.receive_updates().len();
-    let sync = |request: &str, code: &str, status: i32| {
-        checked(
-            &env,
-            &["repo", "sync", "--repo", &root, "--request-id", request],
-            &[],
-            code,
-            status,
-            None,
-        )
-    };
-    let retry = serde_json::json!({"action": "request.retry", "operation_id": null, "arguments": {"request_id": R1}});
-    let refused = |code: &str, first: Option<&str>| {
-        let value = sync(R1, code, 3);
-        assert_eq!(value["outcome"], "blocked");
-        assert_effects(&value, &[("publication", "pending")]);
-        let recovery = value["recovery"].as_array().unwrap();
-        let actions: Vec<_> = recovery.iter().map(|action| &action["action"]).collect();
-        match first {
-            Some(first) => assert_eq!(actions, [first, "request.retry"]),
-            None => assert_eq!(actions, ["request.retry"]),
-        }
-        assert_eq!(*recovery.last().unwrap(), retry);
-        value
-    };
-
-    refused("host_approval_required", Some("host.approve"));
-    approve(&w)?;
-    let holder = refused("unlock_required", None)["operation_id"].clone();
-    // The new request is told which operation holds the reservation, and
-    // offered to look at it.
-    let busy = sync(R2, "busy", 5);
-    assert_eq!(
-        busy["recovery"],
-        serde_json::json!([
-            {"action": "request.retry", "operation_id": null, "arguments": {"request_id": R2}},
-            {"action": "operation.show", "operation_id": holder, "arguments": {}}
-        ])
-    );
-    assert_eq!(busy["data"]["blocker"]["operation_id"], holder);
-    checked(
-        &env,
-        &["request", "show", "--request-id", R2],
-        &[],
-        "request_not_found",
-        2,
-        None,
-    );
-    w.server.accept_anonymous();
-    refused("key_rejected", None);
-    w.server.rotate_host_key()?;
-    refused("host_replacement_required", Some("host.replace"));
-    let record = checked(
-        &env,
-        &["request", "show", "--request-id", R1],
-        &[],
-        "ok",
-        0,
-        Some("request.schema.json"),
-    );
-    assert_eq!(record["data"]["state"], "accepted");
-    assert_eq!(w.server.receive_updates().len(), updates);
-    Ok(())
-}
-
-/// R-27's exit evidence for `poll_yielding`, staged as Part A stages it
-/// (`tests/mutation_remote.rs`,
-/// `a_poll_holding_the_reservation_is_poll_yielding_and_leaves_no_record`).
-/// A's first `repo sync` makes the repository's remote known to the journal
-/// a poll reserves in. A poll then holds the reservation, taken through the
-/// public service as the desktop's observer takes it. `repo sync` through
-/// the binary yields to it: `poll_yielding`, exit 5, with nothing done, its
-/// own retry offered, no request record, and no connection to the server.
-fn c4_interruption_poll_holds_the_reservation() -> Result<(), FixtureError> {
-    use repository::{
-        OperationId, RemoteOperationPriority, RemoteOperationTarget, RemoteRefPlan,
-        RemoteReservationOutcome, RepositoryService,
-    };
-    let p = CliPair::new()?;
-    let a = &p.a;
-    repo_sync(a, R1, "already_applied", 0);
-    let service = fixed(RepositoryService::open_at(&a.env.data))?;
-    let plan = fixed(RemoteRefPlan::from_configuration("origin", "main"))?;
-    let poll = fixed(service.reserve_remote_operation_with_priority(
-        &a.root,
-        OperationId::new(),
-        &RemoteOperationTarget::for_poll(&plan),
-        RemoteOperationPriority::Poll,
-    ))?;
-    assert!(matches!(poll, RemoteReservationOutcome::Reserved(_)));
-    let (keys, sockets) = (connections(&p), p.server.accepted_sockets());
-
-    let yielded = repo_sync(a, R2, "poll_yielding", 5);
-    assert_eq!(yielded["outcome"], "error");
-    assert_eq!(yielded["request_id"], R2);
-    assert_effects(&yielded, &[]);
-    assert!(yielded["effects"]["commit_oid"].is_null());
-    assert_eq!(
-        yielded["recovery"],
-        serde_json::json!([{"action": "request.retry", "operation_id": null, "arguments": {"request_id": R2}}])
-    );
-    checked(
-        &a.env,
-        &["request", "show", "--request-id", R2],
-        &[],
-        "request_not_found",
-        2,
-        None,
-    );
-    assert_eq!(connections(&p), keys);
-    assert_eq!(p.server.accepted_sockets(), sockets);
-    drop((poll, service));
-    Ok(())
-}
-
-/// The registry's refusal of an index hand-off, as the library's tables
-/// stage it (`tests/mutation_remote/resume.rs`, `c4_resume_comment_hand_off`).
-const FAIL_HAND_OFF: &str = "CREATE TRIGGER fail_handoff BEFORE UPDATE ON operation_records WHEN NEW.state='completed' AND NEW.action='refresh' BEGIN SELECT RAISE(ABORT,'fixed failure'); END";
-
-/// R-27's exit evidence for `discovery_pending`, which follows a
-/// publication. A's second comment is published while the registry refuses
-/// its index hand-off: `comment add` answers `discovery_pending`, partial,
-/// exit 4, written, committed and published, discovery pending, offering
-/// `operation resume` of the comment's operation. While the refusal stands,
-/// the resume says so again. Once the registry takes it, the resume does the
-/// hand-off with no connection and no push, and the comment's own request
-/// is finished.
-fn c4_interruption_index_hand_off_refused() -> Result<(), FixtureError> {
-    let p = CliPair::new()?;
-    let a = &p.a;
-    private_body();
-    add(a, R1, C1, None, PRIVATE_BODY, "ok", 0);
-    let registry = a.env.data.join(repository::REGISTRY_FILE);
-    fixed(fixed(rusqlite::Connection::open(&registry))?.execute_batch(FAIL_HAND_OFF))?;
-    let pushes = remote_world::accepted(&p.server);
-    let owed = add(a, R2, C2, None, PRIVATE_BODY, "discovery_pending", 4);
-    let checkpoint = a.tip(CONTEXT)?.ok_or(FixtureError)?;
-    assert_eq!(owed["outcome"], "partial");
-    assert_effects(
-        &owed,
-        &[
-            ("write", "written"),
-            ("checkpoint", "committed"),
-            ("discovery", "pending"),
-            ("publication", "published"),
-        ],
-    );
-    assert_eq!(oid(&owed["effects"]["commit_oid"]), checkpoint);
-    assert_eq!(owed["data"]["publication"], "published");
-    let comment = owed["operation_id"].as_str().unwrap().to_owned();
-    let recovery = owed["recovery"].as_array().unwrap();
-    assert_eq!(recovery.len(), 1, "{owed}");
-    assert_eq!(recovery[0]["action"], "operation.resume");
-    assert_eq!(recovery[0]["operation_id"], comment.as_str());
-    assert_eq!(p.served(CONTEXT)?, Some(checkpoint));
-    assert_eq!(remote_world::accepted(&p.server), pushes + 1);
-
-    let still = resume(a, &comment, R3, "discovery_pending", 4);
-    assert_eq!(still["recovery"][0]["action"], "operation.resume");
-    fixed(
-        fixed(rusqlite::Connection::open(&registry))?.execute_batch("DROP TRIGGER fail_handoff"),
-    )?;
-    let opened = connections(&p);
-    let resumed = resume(a, &comment, R4, "ok", 0);
-    assert_effects(
-        &resumed,
-        &[("discovery", "current"), ("publication", "published")],
-    );
-    assert_eq!(oid(&resumed["effects"]["commit_oid"]), checkpoint);
-    assert!(resumed["recovery"].as_array().unwrap().is_empty());
-    assert_eq!(connections(&p), opened);
-    let again = add(a, R2, C2, None, PRIVATE_BODY, "ok", 0);
-    assert_eq!(again["data"]["publication"], "published");
-    assert_eq!(remote_world::accepted(&p.server), pushes + 1);
-    assert_eq!(
-        checkpoints(&a.repo()?, checkpoint, &comment_path(C2))?,
-        [checkpoint]
-    );
-    Ok(())
-}
-
 /// A `comment add` killed once its first push is prepared, for a ticket
 /// branch the remote has never had: the server holds the push's commands,
 /// which the client sends only after recording the push intent and passing
@@ -812,9 +571,9 @@ fn a_publication_killed_after_push_prepared_resumes_to_published() -> Result<(),
     Ok(())
 }
 
-/// A JSON-mode run whose stdout is closed before it writes anything. As
-/// `collect_cli` does, it waits up to 30 s for the run, then up to one second
-/// for stderr to reach its end.
+/// A JSON-mode run whose stdout is closed before it writes anything. It waits
+/// up to 30 s (it runs alone; `collect_cli` waits longer) for the run, then up
+/// to one second for stderr to reach its end.
 fn with_stdout_closed(env: &CliEnv, args: &[&str], input: &[u8]) -> CliRun {
     let mut run = Started::spawn(env, args);
     let child = run.child();
@@ -1384,12 +1143,18 @@ mod pressed {
         let a = &p.a;
         private_body();
         let pushes = remote_world::accepted(&p.server);
-        let hold = p.server.hold_advertisement()?;
+        // The comment's first connection is the closed-ticket check's fetch,
+        // before anything is committed; the press is on the second, the
+        // synchronization's.
+        let check = p.server.hold_advertisement()?;
         let mut pty = at_a_terminal(
             &a.env,
             &comment_args(a, ITEM, R1),
             &comment_input(C1, None, PRIVATE_BODY),
         );
+        check.wait_until_held()?;
+        let hold = p.server.hold_advertisement()?;
+        check.release()?;
         pressed_while_held(&mut pty, hold)?;
         let stderr = cancelled(pty);
         let checkpoint = a.tip(CONTEXT)?.ok_or(FixtureError)?;
@@ -1403,7 +1168,7 @@ mod pressed {
             "{stderr}"
         );
         assert!(
-            stderr.contains("Pending reason: synchronization\nPublication: pending\n"),
+            stderr.contains("Pending reason: synchronization\nPrimary merge conflict: none\nPublication: pending\n"),
             "{stderr}"
         );
         assert!(stderr.ends_with(PUBLICATION_NOTE), "{stderr}");
@@ -1599,7 +1364,7 @@ mod pressed {
             "{stderr}"
         );
         assert!(
-            stderr.contains("Pending reason: synchronization\nPublication: pending\n"),
+            stderr.contains("Pending reason: synchronization\nPrimary merge conflict: none\nPublication: pending\n"),
             "{stderr}"
         );
         assert!(stderr.ends_with(PUBLICATION_NOTE), "{stderr}");
@@ -2339,6 +2104,7 @@ mod c5 {
     /// A parent begun through the domain's own entry point and stopped at
     /// its first safe point, as `tests/cli_remote/lifecycle.rs` begins one:
     /// no request record holds it.
+    #[cfg(unix)]
     pub(super) fn begun_outside(clone: &CliClone, verb: Verb) -> Result<String, FixtureError> {
         use repository::{
             CloseTicketRequest, DocumentPromotionPreflight, FailurePoint, OperationId,

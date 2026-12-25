@@ -38,6 +38,9 @@ pub(crate) const CANT_BE_READ_TYPE: &str = "Can't be read";
 pub(crate) const UNSAVED_MARKER: &str = "You have unsaved work on this.";
 pub(crate) const CONFLICT_MARKER: &str =
     "This has a conflict to resolve. Open it to choose what to keep.";
+/// The prefix of the line, and the name of the marker, that says a factory
+/// worker has the ticket: `Being worked: {worker}, since {HH:MM} UTC`.
+pub(crate) const WORKED_PREFIX: &str = "Being worked: ";
 /// The accessible name of a row's age: `Updated {relative time}`.
 pub(crate) const UPDATED_PREFIX: &str = "Updated ";
 /// The hint above the rows, for one ticket and for `{k}`.
@@ -309,6 +312,29 @@ pub(crate) fn age_label(changed_at: Option<&str>, now: OffsetDateTime) -> String
     }
 }
 
+/// Who holds a ticket and since when, for a row that has a worker record:
+/// `Hopper, since 15:13 UTC`. The worker is the name of its identity, without
+/// the address; a time that cannot be read is left out.
+pub(crate) fn worker_label(row: &TicketRow) -> Option<String> {
+    let worker = row.worker.as_deref()?;
+    let name = worker.split('<').next().unwrap_or(worker).trim();
+    let name = if name.is_empty() { worker } else { name };
+    let since = row
+        .worker_since
+        .as_deref()
+        .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
+        .map(|at| at.to_offset(time::UtcOffset::UTC));
+    Some(match since {
+        Some(at) => format!("{name}, since {:02}:{:02} UTC", at.hour(), at.minute()),
+        None => name.to_owned(),
+    })
+}
+
+/// The marker line of a ticket a worker holds: `Being worked: {label}`.
+pub(crate) fn worked_line(row: &TicketRow) -> Option<String> {
+    worker_label(row).map(|label| format!("{WORKED_PREFIX}{label}"))
+}
+
 /// A row's tooltip, line by line, each only where it applies (R-14); its
 /// description is the lines joined by "; ".
 pub(crate) fn ticket_tooltip(row: &TicketRow, repo: &str) -> Vec<String> {
@@ -335,6 +361,7 @@ pub(crate) fn ticket_tooltip(row: &TicketRow, repo: &str) -> Vec<String> {
     lines.push(row.context.label().to_owned());
     lines.push(row.context.git_line());
     lines.extend(row.reasons.iter().cloned());
+    lines.extend(worked_line(row));
     match row.lifecycle {
         Some(Lifecycle::Closed) => lines.push(CLOSED_LINE.to_owned()),
         Some(Lifecycle::Closing) => lines.push(CLOSING_LINE.to_owned()),

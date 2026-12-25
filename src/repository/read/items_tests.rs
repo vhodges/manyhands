@@ -1236,3 +1236,59 @@ fn ticket_priority_order_puts_priorities_first_then_ids() {
         ]
     );
 }
+
+/// `observed_comments` recursed once per level of replies, and so did the
+/// drop of the threads. On a stack this small that aborts the process, so a
+/// red run is a crash, not a failed assertion.
+#[test]
+fn a_reply_chain_twenty_thousand_deep_is_listed_for_storing_on_a_small_stack() {
+    let listed = canonical::on_a_small_stack(|| {
+        let mut chain = Vec::new();
+        for index in (0..canonical::DEEP_CHAIN).rev() {
+            let id = canonical::reply_chain_id(index);
+            chain = vec![ObservedCommentThread {
+                path: PathBuf::from(format!("{id}.md")),
+                id,
+                created_at: OffsetDateTime::UNIX_EPOCH,
+                replies: chain,
+            }];
+        }
+        let mut listed = Vec::new();
+        observed_comments(-1, &chain, &mut listed);
+        listed
+    });
+
+    assert_eq!(
+        listed,
+        (0..canonical::DEEP_CHAIN)
+            .map(|index| (-1, canonical::reply_chain_id(index).to_string()))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_closed_ticket_is_retire_pending_only_while_an_item_context_is_read() {
+    let active = |id: &str, kind, closed_at| StoredItem {
+        context: StoredContext {
+            kind: ItemContextKind::Active,
+            ..context("/r/.manyhands/worktrees/x")
+        },
+        ..stored(id, kind, closed_at)
+    };
+    let ticket = |closed_at| stored(CLOSED, ItemDtoKind::Ticket, closed_at);
+    let copy = |closed_at| active(CLOSED, ItemDtoKind::Ticket, closed_at);
+    let document = active(DOCUMENT, ItemDtoKind::Document, None);
+    // The primary closed it and the item's worktree still holds it open.
+    let rows = [ticket(Some(1)), copy(None)];
+    assert!(retire_pending(&rows[1], &rows));
+    // Reading the primary's own copy is current.
+    assert!(!retire_pending(&rows[0], &rows));
+    // Closed on the item's branch only: closing, not closed.
+    let rows = [ticket(None), copy(Some(1))];
+    assert!(!retire_pending(&rows[1], &rows));
+    // Open everywhere.
+    let rows = [ticket(None), copy(None)];
+    assert!(!retire_pending(&rows[1], &rows));
+    // Only tickets close.
+    assert!(!retire_pending(&document, std::slice::from_ref(&document)));
+}

@@ -174,7 +174,7 @@ pub(super) async fn journey(cx: &mut TestAppContext) {
     shell.run(cx);
     assert_eq!(read(ReadKind::ShareTitles), after_b, "found is done");
 
-    // A read that stays busy is read again at each notify, and after three
+    // A read that stays busy is read again at a notify once its interval has passed, and after three
     // tries the item is named by its ID and not read again. The notifies
     // while the first read is held used no try.
     let held = shell.backend.hold_read(ReadKind::ShareTitles);
@@ -198,10 +198,40 @@ pub(super) async fn journey(cx: &mut TestAppContext) {
     let per_job = read(ReadKind::ShareTitles) - before + 1;
     assert_eq!(per_job, 1, "the lease makes the resolve itself busy");
     let tries = |cx: &mut TestAppContext| {
+        // The interval since the last try has passed (the longest, 30 s).
+        clock.advance(Duration::from_secs(31));
         notify(&services, cx);
         settle(&shell, cx);
     };
-    tries(cx);
+    // Notifies inside the interval of the first busy answer use no try.
+    for _ in 0..4 {
+        notify(&services, cx);
+        settle(&shell, cx);
+    }
+    assert_eq!(
+        read(ReadKind::ShareTitles),
+        before - 1 + per_job,
+        "no try inside the interval"
+    );
+    // Wall time alone moving on (a clock correction) unlocks nothing.
+    clock.skew(time::Duration::seconds(3600), Duration::ZERO);
+    notify(&services, cx);
+    settle(&shell, cx);
+    assert_eq!(
+        read(ReadKind::ShareTitles),
+        before - 1 + per_job,
+        "a forward wall-clock jump is not a wait"
+    );
+    // The interval passing on the monotonic clock unlocks a try, whichever
+    // way wall time has moved.
+    clock.skew(time::Duration::seconds(-7200), Duration::from_secs(31));
+    notify(&services, cx);
+    settle(&shell, cx);
+    assert_eq!(
+        read(ReadKind::ShareTitles),
+        before - 1 + 2 * per_job,
+        "a backward wall-clock jump does not hold a retry back"
+    );
     tries(cx);
     assert_eq!(
         read(ReadKind::ShareTitles),

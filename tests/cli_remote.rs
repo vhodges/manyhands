@@ -6,6 +6,8 @@ mod cli_pair;
 mod collaboration;
 #[path = "cli_remote/conflicts.rs"]
 mod conflicts;
+#[path = "cli_remote/exits.rs"]
+mod exits;
 #[path = "cli_remote/history.rs"]
 mod history;
 #[path = "cli_remote/hosts.rs"]
@@ -109,6 +111,7 @@ fn main() {
         .chain(unlock::CASES)
         .chain(journeys::CASES)
         .chain(interruption::CASES)
+        .chain(exits::CASES)
         .chain(collaboration::CASES)
         .chain(conflicts::CASES)
         .chain(polling::CASES)

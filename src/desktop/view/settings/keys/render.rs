@@ -39,6 +39,20 @@ pub(super) fn text(
         .child(value)
 }
 
+/// A line of small print: `text`, at the size of its `text_xs` neighbours.
+pub(super) fn note(
+    id: impl Into<gpui_kit::ElementId>,
+    value: impl Into<String>,
+) -> impl IntoElement {
+    let value = value.into();
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(value.clone())
+        .text_xs()
+        .child(value)
+}
+
 pub(super) fn heading(id: &'static str, label: &'static str) -> impl IntoElement {
     div()
         .id(id)

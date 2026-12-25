@@ -732,7 +732,9 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
     let effects = "effects.schema.json";
     use manyhands::canonical::{ForgeKind, Integration};
     use manyhands::factory::{
-        Action, DefinitionProblemCode, GovernanceState, UnreadReason, WaitingChange,
+        Action, CheckState, ClearPart, ConfigProblemCode, DefinitionProblemCode, GovernanceState,
+        IdleReason, PauseReason, RepositoryState, SkipReason, StopKind, UnreadReason,
+        WaitingChange,
     };
     use manyhands::repository::{
         ApprovalByWrite, ContextCleanupMutationType, ContextCleanupPending,
@@ -742,9 +744,10 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
         LifecyclePlannedIntegration, LifecyclePlannedPublication,
         LifecyclePublicationPendingReason, LifecyclePublicationState, LifecycleRecording,
         LocalBranch, PollMadeReadyState, PollMutationCompletion, PollTargetDisposition,
-        Publication, PullRequestClosureAction, PullRequestClosureMutationType,
-        PullRequestClosurePreviewType, PullRequestClosurePublication, PullRequestClosureRecording,
-        PullRequestLinkDataType, PullRequestPromotionMutationType, PullRequestPromotionPreviewType,
+        PrimaryMergeConflictType, Publication, PullRequestClosureAction,
+        PullRequestClosureMutationType, PullRequestClosurePreviewType,
+        PullRequestClosurePublication, PullRequestClosureRecording, PullRequestLinkDataType,
+        PullRequestPromotionMutationType, PullRequestPromotionPreviewType,
         PullRequestPromotionPublication, PullRequestPromotionSituation, RemoteBranch,
         SetupCancelType, SetupPollOutcome, SetupPollType,
     };
@@ -772,6 +775,23 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
         (
             "pull_request.schema.json",
             "forge",
+            [
+                ForgeKind::BitbucketCloud,
+                ForgeKind::BitbucketDataCenter,
+                ForgeKind::Github,
+                ForgeKind::Gitlab,
+            ]
+            .map(ForgeKind::as_str)
+            .to_vec(),
+        ),
+        (
+            "repository_inspection.schema.json",
+            "pull_requests.items.kind",
+            ItemDtoKind::ALL.map(ItemDtoKind::as_str).to_vec(),
+        ),
+        (
+            "repository_inspection.schema.json",
+            "pull_requests.items.pull_request.forge",
             [
                 ForgeKind::BitbucketCloud,
                 ForgeKind::BitbucketDataCenter,
@@ -846,6 +866,72 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             "factory_approve.schema.json",
             "unread.items.reason",
             UnreadReason::ALL.map(UnreadReason::as_str).to_vec(),
+        ),
+        (
+            "factory_clear.schema.json",
+            "repositories.items.clears.items.part",
+            ClearPart::ALL.map(ClearPart::as_str).to_vec(),
+        ),
+        (
+            "factory_stop.schema.json",
+            "requested",
+            StopKind::ALL.map(StopKind::as_str).to_vec(),
+        ),
+        (
+            "factory_login.schema.json",
+            "kind",
+            vec!["token", "shared", "imported"],
+        ),
+        (
+            "factory_check.schema.json",
+            "checks.items.state",
+            CheckState::ALL.map(CheckState::as_str).to_vec(),
+        ),
+        (
+            "factory_run.schema.json",
+            "problems.items.code",
+            ConfigProblemCode::ALL
+                .map(ConfigProblemCode::as_str)
+                .to_vec(),
+        ),
+        (
+            "factory_setup.schema.json",
+            "repositories.items.state",
+            RepositoryState::ALL.map(RepositoryState::as_str).to_vec(),
+        ),
+        (
+            "factory_setup.schema.json",
+            "stop.problems.items.code",
+            ConfigProblemCode::ALL
+                .map(ConfigProblemCode::as_str)
+                .to_vec(),
+        ),
+        (
+            "factory_status.schema.json",
+            "problems.items.code",
+            ConfigProblemCode::ALL
+                .map(ConfigProblemCode::as_str)
+                .to_vec(),
+        ),
+        (
+            "factory_status.schema.json",
+            "repositories.items.state",
+            RepositoryState::ALL.map(RepositoryState::as_str).to_vec(),
+        ),
+        (
+            "factory_status.schema.json",
+            "repositories.items.skip",
+            SkipReason::ALL.map(SkipReason::as_str).to_vec(),
+        ),
+        (
+            "factory_status.schema.json",
+            "workers.items.idle",
+            IdleReason::ALL.map(IdleReason::as_str).to_vec(),
+        ),
+        (
+            "factory_status.schema.json",
+            "paused.items.reason",
+            PauseReason::ALL.map(PauseReason::as_str).to_vec(),
         ),
         (
             "factory_waiting_file.schema.json",
@@ -1129,10 +1215,24 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
                 .to_vec(),
         ),
         (
+            "primary_merge_conflict.schema.json",
+            "type",
+            PrimaryMergeConflictType::ALL
+                .map(PrimaryMergeConflictType::as_str)
+                .to_vec(),
+        ),
+        (
             "pull_request_link.schema.json",
             "type",
             PullRequestLinkDataType::ALL
                 .map(PullRequestLinkDataType::as_str)
+                .to_vec(),
+        ),
+        (
+            "skills.schema.json",
+            "skills.items.state",
+            manyhands::skills::State::ALL
+                .map(manyhands::skills::State::as_str)
                 .to_vec(),
         ),
         (
@@ -2972,6 +3072,45 @@ fn repo_inspect_matches_its_schema_and_golden() {
     golden::assert_contract(
         &ContractCase {
             name: "repo_inspect",
+            data_schema: Some("repository_inspection.schema.json"),
+            placeholders: &[(&root, "<repository>")],
+            sentinels: &[CREDENTIAL],
+        },
+        &envelope,
+    );
+    assert_git_transport_uninitialized();
+}
+
+/// The one golden of `pull_requests`: an open ticket the clone gave a link
+/// (as after a withdrawal, which keeps the row) is outstanding. The rule is
+/// pinned in `repo_inspect_lists_the_outstanding_links_show_gives`.
+#[test]
+fn repo_inspect_with_an_outstanding_link_matches_its_schema_and_golden() {
+    let (fixture, enabled) = items::contract_repository();
+    items::index(enabled.data_directory.path())
+        .execute(
+            "INSERT INTO pull_request_links
+                 (repository_id, kind, item_ulid, source, target, forge, url, given_at)
+             SELECT id, 'ticket', ?1, ?2, 'main', 'github', ?3, 1 FROM repositories",
+            rusqlite::params![
+                items::TICKET_A,
+                format!("manyhands/ticket/{}", items::TICKET_A),
+                format!(
+                    "https://github.com/example/repo/pull/new/manyhands/ticket/{}",
+                    items::TICKET_A
+                ),
+            ],
+        )
+        .unwrap();
+
+    let inspection = enabled.service.inspect_repository(&fixture.root).unwrap();
+    let root = inspection.root.clone();
+    assert_eq!(inspection.pull_requests.len(), 1);
+    let envelope = Envelope::read_success("repo inspect", repository_scope(&root), inspection);
+
+    golden::assert_contract(
+        &ContractCase {
+            name: "repo_inspect_pull_requests",
             data_schema: Some("repository_inspection.schema.json"),
             placeholders: &[(&root, "<repository>")],
             sentinels: &[CREDENTIAL],
