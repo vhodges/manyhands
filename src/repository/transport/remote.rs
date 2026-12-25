@@ -102,6 +102,8 @@ pub(crate) struct AuthenticatedSshRemote<'repo, 'a> {
     agent: Option<&'a super::agent::AgentSigner>,
     observed: HostKeyIdentity,
     trust: super::trust::HostTrustSnapshot,
+    /// Set when a download failed because the repository's lease is held.
+    lease_busy: std::cell::Cell<bool>,
 }
 impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
     #[allow(clippy::too_many_arguments)]
@@ -134,6 +136,7 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
             agent,
             observed,
             trust,
+            lease_busy: std::cell::Cell::new(false),
         }
     }
     /// Pin the actual authenticated handle to the action's original endpoint;
@@ -216,6 +219,12 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
             );
         }
         Ok(advertised)
+    }
+
+    /// Whether a download of this connection failed on a held repository
+    /// lease, which its error's kind doesn't tell from a protocol failure.
+    pub(crate) fn lease_was_busy(&self) -> bool {
+        self.lease_busy.get()
     }
 
     pub(crate) fn fetch_exact(
@@ -481,6 +490,7 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
             agent: self.agent,
             observed: self.observed.clone(),
             trust: self.trust.clone(),
+            lease_busy: std::cell::Cell::new(false),
         };
         let advertised = scoped.transfer(
             &[source.remote_ref()],
@@ -918,10 +928,11 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
                 crate::repository::RepositoryOperation::Inspect,
             )
             .map_err(|error| {
-                if let Some(poll) = poll.as_ref()
-                    && error.kind == crate::repository::RepositoryErrorKind::RepositoryBusy
-                {
-                    poll.lease_busy.set(true);
+                if error.kind == crate::repository::RepositoryErrorKind::RepositoryBusy {
+                    self.lease_busy.set(true);
+                    if let Some(poll) = poll.as_ref() {
+                        poll.lease_busy.set(true);
+                    }
                 }
                 self.context
                     .with_kind(SshTransportErrorKind::ProtocolFailure)

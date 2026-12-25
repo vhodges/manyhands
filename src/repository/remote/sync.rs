@@ -9219,14 +9219,29 @@ impl RepositoryService {
             direction,
             approval: request.approval.clone(),
         };
-        let before = self.with_synchronization_remote(
-            transport_request(SshDirection::Fetch),
-            session,
-            owner,
-            plan,
-            configuration,
-            |r| r.fetch_exact_advertised(plan, &request.target),
-        )?;
+        // A held lease is another's short local work, not a protocol failure
+        // of this fetch: the call is answered `busy`, to be repeated.
+        let lease_busy = std::cell::Cell::new(false);
+        let before = self
+            .with_synchronization_remote(
+                transport_request(SshDirection::Fetch),
+                session,
+                owner,
+                plan,
+                configuration,
+                |r| {
+                    let fetched = r.fetch_exact_advertised(plan, &request.target);
+                    lease_busy.set(fetched.is_err() && r.lease_was_busy());
+                    fetched
+                },
+            )
+            .map_err(|error| {
+                if lease_busy.get() {
+                    SynchronizationError::Busy
+                } else {
+                    error
+                }
+            })?;
         self.synchronization_boundary(root, owner)?;
         let after = self.with_synchronization_remote(
             transport_request(SshDirection::Fetch),

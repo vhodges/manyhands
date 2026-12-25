@@ -31,6 +31,10 @@ pub const CASES: &[ssh_harness::Case] = &[
     ("c4_collaboration_item_sync", c4_collaboration_item_sync),
     ("c4_collaboration_repo_sync", c4_collaboration_repo_sync),
     (
+        "c4_collaboration_sync_meets_a_held_lease",
+        c4_collaboration_sync_meets_a_held_lease,
+    ),
+    (
         "c4_collaboration_resume_publishes_a_stopped_comment",
         c4_collaboration_resume_publishes_a_stopped_comment,
     ),
@@ -721,6 +725,95 @@ fn c4_collaboration_item_sync() -> Result<(), FixtureError> {
 /// divergence, its golden, a replay and `request_mismatch`; then the
 /// fast-forward and already current. Each clone's commit on primary is
 /// history Git builds, as a person's own commit would be.
+/// A synchronization whose download meets the repository's lease, taken by
+/// another process while the transfer is held, answers `busy` (exit 5) with
+/// `request.retry`, as a poll's does (C5 decision 24), not `internal_error`.
+/// Each of `item sync` and `repo sync` has its row; the same request then
+/// runs once the lease is let go. A lifecycle's context child answers through
+/// the same call.
+fn c4_collaboration_sync_meets_a_held_lease() -> Result<(), FixtureError> {
+    use fs4::fs_std::FileExt;
+    let p = CliPair::new()?;
+    let (a, b) = (&p.a, &p.b);
+    add(a, R1, C1, None, "first root", "ok", 0);
+    save_the_ticket(b, R2);
+    remote_world::advance(&a.repo()?, PRIMARY, "clone-a-file")?;
+    repo_sync(a, R5, "ok", 0);
+    let lease = fixed(
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(b.repo()?.commondir().join("manyhands-operation.lock")),
+    )?;
+    let busy = |args: &[&str]| -> Result<Value, FixtureError> {
+        let hold = p.server.hold_transfer_after(1)?;
+        let mut argv: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        argv.push(OsStr::new("--json"));
+        let running = polling::Reaped(Some(fixed(
+            cli::cli_command(&argv, &b.env)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn(),
+        )?));
+        hold.wait_until_held()?;
+        assert!(fixed(FileExt::try_lock_exclusive(&lease))?);
+        hold.release()?;
+        let mut running = running;
+        let out = cli::collect_cli(running.0.take().ok_or(FixtureError)?);
+        fixed(FileExt::unlock(&lease))?;
+        scan_output(&out);
+        assert_eq!(out.status, 5, "{}", text(&out.stderr));
+        let value = cli::json(&out);
+        assert_eq!(value["code"], "busy", "{value}");
+        assert_eq!(value["recovery"][0]["action"], "request.retry", "{value}");
+        Ok(value)
+    };
+    busy(&[
+        "item",
+        "sync",
+        "--repo",
+        b.root(),
+        "--id",
+        ITEM,
+        "--request-id",
+        R3,
+    ])?;
+    // The request answered `busy` keeps its reservation and goes on when
+    // sent again; the repository's sync is then another's row.
+    item_sync(b, ITEM, R3, "ok", 0);
+    // The first row's download left its objects here: a second needs new ones.
+    remote_world::advance(&a.repo()?, PRIMARY, "clone-a-file-2")?;
+    repo_sync(a, R6, "ok", 0);
+    busy(&["repo", "sync", "--repo", b.root(), "--request-id", R4])?;
+    let again = run(
+        &b.env,
+        &[
+            "repo",
+            "sync",
+            "--repo",
+            b.root(),
+            "--request-id",
+            R4,
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(again.status, 0, "{}", text(&again.stderr));
+    // The control: a download the server cuts short, with the lease free, is
+    // a transport failure and keeps its own answer, not `busy` (the
+    // library's table pins `ProtocolFailure`'s `internal_error`).
+    remote_world::advance(&a.repo()?, PRIMARY, "clone-a-file-3")?;
+    repo_sync(a, "01ARZ3NDEKTSV4RRFFQ69G5FR7", "ok", 0);
+    p.server.disconnect_after_transfer_bytes(1);
+    let cut = repo_sync(b, "01ARZ3NDEKTSV4RRFFQ69G5FR8", "transport_unavailable", 5);
+    assert_ne!(cut["code"], "busy", "{cut}");
+    p.server.clear_fault();
+    Ok(())
+}
+
 fn c4_collaboration_repo_sync() -> Result<(), FixtureError> {
     let p = CliPair::new()?;
     let (a, b) = (&p.a, &p.b);
