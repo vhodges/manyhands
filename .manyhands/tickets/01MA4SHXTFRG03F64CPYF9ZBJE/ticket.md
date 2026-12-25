@@ -7,7 +7,7 @@ worker_since: 2026-12-25T22:35:07Z
 id: 01MA4SHXTFRG03F64CPYF9ZBJE
 title: 'no_c3_verb_echoes_a_sentinel can fail at random: the initials sentinel ''qx'' can occur in a temporary path'
 type: defect
-status: merge_approved
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
