@@ -7,7 +7,7 @@ worker_since: 2026-12-25T19:00:25Z
 id: 01M6K06PC2HDVPJQ496ZK2DCZX
 title: item sync answers recovery_required after a refused first publication
 type: defect
-status: review_ready
+status: review_passed
 project: manyhands
 team: core
 manyhands_managed: true
