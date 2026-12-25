@@ -2,10 +2,12 @@
 slug: vh-a7mda
 queue: implementation
 priority: 10
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-25T14:03:31Z
 id: 01MA3A0RRKZYFXHGP1ZRGN20EV
 title: 'Skills: two clarity points the e2e journeys showed'
 type: task
-status: open
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
