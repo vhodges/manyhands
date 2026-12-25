@@ -151,7 +151,8 @@ fn owner_root(worktree: &Repository, selected: &Path) -> Result<PathBuf, ReadErr
     let root = working_directory(&common)?;
     let owner = open_exactly(&root).map_err(git_failure)?;
     if owner.is_worktree()
-        || fs::canonicalize(owner.commondir()).map_err(inaccessible)? != common_directory
+        || !crate::repository::path_identity::is_at(owner.commondir(), &common_directory)
+            .map_err(inaccessible)?
     {
         return Err(ReadError::new(ResultCode::NotRepository));
     }
@@ -159,11 +160,9 @@ fn owner_root(worktree: &Repository, selected: &Path) -> Result<PathBuf, ReadErr
         .worktrees()
         .map_err(|error| ReadError::new(ResultCode::RepositoryInaccessible).with_source(error))?;
     let is_listed = listed.iter().flatten().any(|name| {
-        owner
-            .find_worktree(name)
-            .ok()
-            .and_then(|listed| fs::canonicalize(listed.path()).ok())
-            .is_some_and(|path| path == selected)
+        owner.find_worktree(name).ok().is_some_and(|listed| {
+            crate::repository::path_identity::same(listed.path(), selected).unwrap_or(false)
+        })
     });
     if !is_listed {
         return Err(ReadError::new(ResultCode::NotRepository));

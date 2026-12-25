@@ -14,8 +14,10 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::{Role, TestAppContext, test::TestWindowExt};
 
+#[cfg(unix)]
+use super::super::BROWSE_NOT_TEXT;
 use super::super::{
-    BROWSE_NOT_TEXT, BROWSE_PRIVATE, BROWSE_PROMPT, BROWSE_PUBLIC, BROWSE_UNAVAILABLE, CHOOSING,
+    BROWSE_PRIVATE, BROWSE_PROMPT, BROWSE_PUBLIC, BROWSE_UNAVAILABLE, CHOOSING,
     browse::public_sibling,
 };
 use super::{

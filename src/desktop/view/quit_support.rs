@@ -155,6 +155,7 @@ impl Rig {
     }
 
     /// Whether the scheduler's timer is armed.
+    #[cfg(unix)]
     pub(crate) fn armed(&self, cx: &mut TestAppContext) -> bool {
         self.services
             .scheduler()
@@ -179,6 +180,7 @@ impl Rig {
     /// Quitting is asked and not cancelled: the timer is gone, and however
     /// long the clock runs and the scheduler is woken, no poll reaches the
     /// library (R-33). `polls` is how many had before.
+    #[cfg(unix)]
     pub(crate) async fn assert_frozen(&self, polls: usize, cx: &mut TestAppContext) {
         assert!(!self.armed(cx), "no timer waits for the next poll");
         self.advance(Duration::from_secs(301));
@@ -188,6 +190,7 @@ impl Rig {
     }
 
     /// `action` cancels quitting: the poll that fell due meanwhile goes.
+    #[cfg(unix)]
     pub(crate) async fn assert_resumed(&self, polls: usize, cx: &mut TestAppContext) {
         self.shell
             .until_drawn(cx, "the poll to resume", |_, _| self.polls() == polls + 1)
