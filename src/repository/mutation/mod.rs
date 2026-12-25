@@ -85,6 +85,9 @@ pub(crate) use bind::conflict::attempt_for as conflict_resolve_attempt;
 pub(crate) use bind::poll::category_code;
 pub(in super::super) use bind::poll::merged_of as poll_merged;
 pub(in super::super) use bind::poll::poll_data as poll_report_data;
+/// Whether a resume takes up a comment's synchronization, for the
+/// operation list's offer of Resume.
+pub(super) use bind::resume::resumes_a_comment_publication;
 use bind::{
     Binding, Confirmed,
     abandon::OperationAbandonBinding,
