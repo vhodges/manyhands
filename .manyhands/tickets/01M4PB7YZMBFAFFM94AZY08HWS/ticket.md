@@ -1,5 +1,7 @@
 ---
 slug: vh-v4map
+queue: implementation
+priority: 20
 id: 01M4PB7YZMBFAFFM94AZY08HWS
 title: An interrupted save is closed as rejected although it wrote its file
 type: defect
