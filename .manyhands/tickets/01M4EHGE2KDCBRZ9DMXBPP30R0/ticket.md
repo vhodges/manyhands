@@ -3,8 +3,6 @@ wave: '03'
 slug: vh-ftvn7
 queue: implementation
 priority: 10
-worker: Dijkstra <noreply@manyhands.invalid>
-worker_since: 2026-12-25T18:47:33Z
 id: 01M4EHGE2KDCBRZ9DMXBPP30R0
 title: Registered repository accessibility is never updated
 type: defect
