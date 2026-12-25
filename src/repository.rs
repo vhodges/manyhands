@@ -3228,12 +3228,11 @@ impl RepositoryService {
                     return Err(materialize_intent_error(operation, &context.root));
                 }
                 (ContextIntent::Edit, Some(source)) => {
-                    let expected_source =
-                        if source_removed_by(record.completed_step) {
-                            Some(ExpectedPathObservation::Missing)
-                        } else {
-                            request.expected_source.clone()
-                        };
+                    let expected_source = if source_removed_by(record.completed_step) {
+                        Some(ExpectedPathObservation::Missing)
+                    } else {
+                        request.expected_source.clone()
+                    };
                     if let Some(expected_source) = &expected_source {
                         ensure_expected_owned_observation(
                             &context.worktree,
@@ -3392,12 +3391,11 @@ impl RepositoryService {
             if moving {
                 let source = source.as_ref().expect("move has a source");
                 if source_present {
-                    let expected_source =
-                        if source_removed_by(record.completed_step) {
-                            Some(ExpectedPathObservation::Missing)
-                        } else {
-                            request.expected_source.clone()
-                        };
+                    let expected_source = if source_removed_by(record.completed_step) {
+                        Some(ExpectedPathObservation::Missing)
+                    } else {
+                        request.expected_source.clone()
+                    };
                     if let Some(expected_source) = &expected_source {
                         ensure_expected_owned_observation(
                             &context.worktree,
