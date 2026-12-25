@@ -1181,7 +1181,7 @@ fn c5_polling_a_second_process_holds_the_lease() -> Result<(), FixtureError> {
 /// it answers `busy` and the first goes on. The same request then polls.
 /// A child process that is killed and reaped if the case stops before it is
 /// collected.
-struct Reaped(Option<std::process::Child>);
+pub(super) struct Reaped(pub(super) Option<std::process::Child>);
 
 impl Drop for Reaped {
     fn drop(&mut self) {
