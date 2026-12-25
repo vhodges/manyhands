@@ -1,6 +1,6 @@
 //! Worker completions, pending reads and explicit request/recovery actions.
 
-use super::{Region, Workspace};
+use super::{Region, Workspace, add_sheet::AddRoute};
 use crate::desktop::{
     model::{
         activity::rows::RowKey,
@@ -15,6 +15,7 @@ use crate::desktop::{
     view::{
         confirm::{confirm, prepare_again},
         item::ItemRoute,
+        settings::SettingsRoute,
     },
 };
 use gpui_kit::{
@@ -41,6 +42,7 @@ fn owned(route: &ItemRoute) -> ItemRoute {
             root: root.clone(),
             request: *request,
         },
+        ItemRoute::Resolve(opening) => ItemRoute::Resolve(opening.clone()),
     }
 }
 
@@ -129,6 +131,9 @@ impl Workspace {
         // Confirmation observers close their dialogs before a prompt opens.
         // The Kit closes the top dialog only.
         cx.defer_in(window, |this, window, cx| this.show_prompt(window, cx));
+        // Before the confirmations' observers close them; each add handled
+        // after they have (Wave 04 Cycle 05a R-25).
+        self.adds_changed(window, cx);
         self.stops_to_republish_answered(window, cx);
         self.quit_if_finished(cx);
         let changed = self
@@ -193,7 +198,8 @@ impl Workspace {
     /// Sharing & keys, the Keys page; Check host, the host named, or with
     /// none the repository's Hosts page (K-3); Set identity, its identity
     /// form; Show it, the entry of the request that may hold the
-    /// repository, or with none its pending operations.
+    /// repository, or with none its pending operations; the conflict
+    /// banner's Review changes, Resolve conflict (Wave 04 Cycle 05b B2).
     pub(in crate::desktop::view) fn open_route(
         &mut self,
         route: ItemRoute,
@@ -213,18 +219,22 @@ impl Workspace {
             } => self.open_hosts(root, window, cx),
             ItemRoute::SetIdentity(root) => self.identity_in_settings(root, window, cx),
             ItemRoute::Holder { root, request } => self.show_holder(root, request, window, cx),
+            ItemRoute::Resolve(opening) => {
+                self.show_resolve(*opening, window, cx);
+            }
         }
     }
 
     /// The Hosts page on the repository at `root`, naming no host to
-    /// check: a comment's host stop has no host data (K-3).
-    fn open_hosts(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.content.drafts.update(cx, |drafts, cx| drafts.hide(cx));
-        self.content.settings.update(cx, |settings, cx| {
-            settings.set_selection(Some(root));
-            settings.open(SettingsPage::Hosts, window, cx)
-        });
-        self.focus_region(Region::Content, window, cx);
+    /// check: a comment's host stop has no host data (K-3), nor has a host
+    /// answer that named none (R-23).
+    pub(in crate::desktop::view) fn open_hosts(
+        &mut self,
+        root: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_settings(SettingsRoute::Hosts(root), None, window, cx);
     }
 
     /// Show it, on `busy` (Busy repositories): reveals Activity and
@@ -276,7 +286,8 @@ impl Workspace {
     }
 
     /// Runs `f` on this workspace with its window, once the update under
-    /// way has ended: the window whose root view is this workspace.
+    /// way has ended: the window whose root view is this workspace. Root is
+    /// not updated around `f`, which may open a sheet or a dialog.
     fn in_window(
         &self,
         cx: &mut Context<Self>,
@@ -284,12 +295,11 @@ impl Workspace {
     ) {
         let id = cx.entity_id();
         let workspace = cx.entity().downgrade();
-        let Some(window) = cx.windows().into_iter().find_map(|window| {
-            let root = window.downcast::<Root>()?;
-            let ours = root
-                .read(cx)
-                .is_ok_and(|root| root.view().entity_id() == id);
-            ours.then_some(root)
+        let Some(window) = cx.windows().into_iter().find(|window| {
+            window.downcast::<Root>().is_some_and(|root| {
+                root.read(cx)
+                    .is_ok_and(|root| root.view().entity_id() == id)
+            })
         }) else {
             return;
         };
@@ -300,21 +310,15 @@ impl Workspace {
         });
     }
 
-    /// Settings › Remotes, on the repository at `root`, in place of the
-    /// tabs, focused as Settings opened from the sidebar are.
+    /// Settings › Remotes, on the repository at `root` even when the page
+    /// works on another repository (O-1).
     pub(in crate::desktop::view) fn open_remotes(
         &mut self,
         root: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.content.drafts.update(cx, |drafts, cx| drafts.hide(cx));
-        // On `root` even when the page works on another repository (O-1).
-        self.content.settings.update(cx, |settings, cx| {
-            settings.set_selection(Some(root.clone()));
-            settings.open_remotes_on(root, window, cx)
-        });
-        self.focus_region(Region::Content, window, cx);
+        self.show_settings(SettingsRoute::Remotes(root), None, window, cx);
     }
 
     /// Whether a share of the primary branch of `root` is queued, waiting
@@ -384,21 +388,53 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if window.has_active_dialog(cx) {
-            return;
-        }
-        // The dialog takes focus before the next frame: the fallback is the
-        // caller's region.
-        self.last_region = Some(self.region_of(&restore, window));
-        confirm(
+        self.confirm_for_repository(
             Intent::RepoRemove {
                 root: PathBuf::from(root),
             },
             restore,
-            &self.services,
             window,
             cx,
         );
+    }
+
+    /// Cancel setup… on `root` (Wave 06 Cycle 06, Part C item 3): the
+    /// generic confirmation of `Intent::RepoSetupCancel`, whose preview shows
+    /// the setup that will end. Its answer reads the list again like any
+    /// finished request.
+    pub(in crate::desktop::view) fn cancel_setup(
+        &mut self,
+        root: RepoKey,
+        restore: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm_for_repository(
+            Intent::RepoSetupCancel {
+                root: PathBuf::from(root),
+            },
+            restore,
+            window,
+            cx,
+        );
+    }
+
+    /// The generic confirmation of `intent`, one of a repository's own (its
+    /// removal, its setup's cancel): it refuses only under a dialog, and the
+    /// dialog takes focus before the next frame, so the fallback is the
+    /// caller's region.
+    fn confirm_for_repository(
+        &mut self,
+        intent: Intent,
+        restore: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.last_region = Some(self.region_of(&restore, window));
+        confirm(intent, restore, &self.services, window, cx);
     }
 
     pub(in crate::desktop::view) fn cancel_request(
@@ -599,7 +635,9 @@ impl Workspace {
             Some(RecoveryStep::Cancel(id)) => {
                 self.services.worker().cancel(id);
             }
-            Some(RecoveryStep::Inspect(root)) => self.inspect_in_settings(root, window, cx),
+            Some(RecoveryStep::Inspect(root)) => {
+                self.show_add_repository(AddRoute::Inspect(root), None, window, cx)
+            }
             Some(RecoveryStep::IdentitySet(root)) => self.identity_in_settings(root, window, cx),
             Some(RecoveryStep::CheckHost { root, authority }) => {
                 self.check_host_in_settings(root, authority, window, cx)

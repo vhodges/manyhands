@@ -528,7 +528,11 @@ async fn a_save_banners_resume_waits_while_locked(cx: &mut TestAppContext) {
     shell.until_ended(request, cx).await;
     shell.run(cx);
     shell.frame(cx, |_, _| ());
-    assert!(shell.present("item-save-resume", cx), "Resume is offered");
+    let held = pane(&shell, cx).read_with(cx, |pane, _| pane.save_diagnostic());
+    assert!(
+        shell.present("item-save-resume", cx),
+        "Resume is offered; the pane holds: {held}"
+    );
     let resumes = |shell: &Shell, cx: &mut TestAppContext| {
         shell
             .requests(cx, |r| matches!(r.intent, Intent::OperationResume { .. }))

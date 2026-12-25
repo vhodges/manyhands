@@ -6,9 +6,10 @@
 //! - **Steps** (handoff 2c, R-8): Save your latest edits; Share with the
 //!   remote, or "Keep on this computer (sharing pending)" when publication
 //!   is `pending_no_remote`; Mark as closed (closure only, "Closed by
-//!   {closed_by}" from the preview, or "Already marked closed"); Merge into
-//!   main, or "Already in main"; Share main (omitted when local-only); Tidy
-//!   up, naming what `cleanup` removes.
+//!   {name} · today" from the preview's `closed_by`, or "Closed by {name}"
+//!   for "Already marked closed"; A4); Merge into main, or "Already in
+//!   main"; Share main (omitted when local-only); Tidy up, naming what
+//!   `cleanup` removes.
 //! - **Paths.** One row per `changes[]` entry: its change, the path and a
 //!   tag from `item_path_kind`, else `code` (R-2). Any `code` row adds the
 //!   code note. No line counts (R-3).
@@ -25,28 +26,33 @@
 use std::path::Path;
 
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, TestSupportExt, Window,
+    AnyElement, App, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
     component::{ActiveTheme, Icon, h_flex, v_flex},
     div, px,
 };
 use manyhands::{
     canonical::{ItemKind, item_path_kind},
     repository::{
-        ItemDtoKind, LifecyclePathChangeKind, LifecyclePlannedCleanupDto,
+        ItemDtoKind, LifecyclePathChangeDto, LifecyclePathChangeKind, LifecyclePlannedCleanupDto,
         LifecyclePlannedIntegration, LifecyclePlannedPublication, LifecyclePreviewDto,
-        LifecycleRecording, PreviewDetailsDto, PreviewDto,
+        LifecycleRecording, PreviewDetailsDto, PreviewDto, PullRequestClosureAction,
     },
     results::ResultCode,
 };
 
 use super::{
-    LifecycleDialog, Phase,
-    outcome::{StepKey, stage_step},
+    LifecycleDialog, Phase, Plan, closed_by, closed_by_today,
+    outcome::{LifecyclePath, StepKey, lit},
+    rows::{Mark, Note, StepRow, step_rows},
     text,
 };
 use crate::desktop::{
     assets::icon_path,
+    model::activity::copy::{
+        LEAD_APPROVE, LEAD_CLEANUP, LEAD_WITHDRAW, THE_REMOTE, WITHDRAW_AND_SHARE, branch_line,
+        delete_and_remove_copy, old_copy_line, primary_lacks, remote_line, tip_line,
+    },
     services::requests::{Lane, RequestState},
     view::confirm::{NOT_QUEUED, local_time, offers_prepare_again},
 };
@@ -56,9 +62,26 @@ pub(crate) const STALE: &str = "Something changed since you confirmed.";
 pub(crate) const SAVE_STEP: &str = "Save your latest edits";
 /// Step 2 for a repository with no publication remote.
 pub(crate) const KEEP_LOCAL: &str = "Keep on this computer (sharing pending)";
+/// Step 2 for a repository whose publication remote is not named.
+pub(crate) const SHARE_WITH_THE_REMOTE: &str = "Share with the remote";
 pub(crate) const MARK_CLOSED: &str = "Mark as closed";
 pub(crate) const ALREADY_MARKED: &str = "Already marked closed";
 pub(crate) const TIDY_UP: &str = "Tidy up";
+/// A pull-request path's steps (Part F item 3), naming the primary branch
+/// and the remote; `THE_REMOTE` where the workspace knows none.
+const RECORD_CLOSURE: &str = "Record the closure";
+fn bring_in_and_share(primary: &str, remote: &str) -> String {
+    format!("Bring in {primary} and share with {remote}")
+}
+fn record_on_new_branch(primary: &str) -> String {
+    format!("Record the closure on a new branch from {primary}")
+}
+fn share_branch(remote: &str) -> String {
+    format!("Share the branch with {remote}")
+}
+fn bring_in_and_share_branch(primary: &str, remote: &str) -> String {
+    format!("Bring in {primary} and share the branch with {remote}")
+}
 /// The changed paths' list scrolls past this height.
 const PATHS_MAX_HEIGHT: f32 = 180.;
 
@@ -119,11 +142,16 @@ pub(crate) fn steps(details: &LifecyclePreviewDto) -> Vec<Step> {
             LifecycleRecording::Record => MARK_CLOSED,
             LifecycleRecording::Existing => ALREADY_MARKED,
         };
-        steps.push(Step::new(
-            StepKey::MarkClosed,
-            title,
-            format!("Closed by {}", closure.closed_by),
-        ));
+        // `closed_by` is "Name <email>": the name is what the note says.
+        let name = closure
+            .closed_by
+            .split_once(" <")
+            .map_or(closure.closed_by.as_str(), |(name, _)| name);
+        let note = match closure.recording {
+            LifecycleRecording::Record => closed_by_today(name),
+            LifecycleRecording::Existing => closed_by(name),
+        };
+        steps.push(Step::new(StepKey::MarkClosed, title, note));
     }
     steps.push(match details.integration {
         LifecyclePlannedIntegration::MergeCommit => Step::new(
@@ -152,6 +180,142 @@ pub(crate) fn steps(details: &LifecyclePreviewDto) -> Vec<Step> {
     steps
 }
 
+impl Plan {
+    /// The steps the plan shows (Part F item 3, Table F3): a direct
+    /// preview's own, or a pull-request path's.
+    pub(super) fn steps(&self) -> Vec<Step> {
+        match self {
+            Self::Direct(details) => steps(details),
+            Self::PullRequestClose(details) => pull_request_steps(
+                LifecyclePath::of_action(details.action),
+                &details.primary_branch,
+                details.remote.as_deref(),
+            ),
+            Self::PullRequestPromote(details) => pull_request_steps(
+                LifecyclePath::PullRequestPromote,
+                &details.primary_branch,
+                details.remote.as_deref(),
+            ),
+            Self::Cleanup(details) => {
+                cleanup_steps(Some(&details.branch), Some(details.remote.as_deref()))
+            }
+        }
+    }
+}
+
+/// What the Ask stage of a pull-request path says (Part F item 6, R-35),
+/// decided apart from its elements: the steps, the branch, the remote and
+/// the tip that is shared; for a new branch also what the old copy holds that
+/// the primary does not, and the old copy that goes. It lists no paths of a
+/// merge, because nothing is integrated.
+pub(super) struct Ask {
+    pub steps: Vec<Step>,
+    pub branch: String,
+    pub remote: String,
+    pub tip: Option<String>,
+    /// What the primary does not hold, and the heading that says so.
+    pub unheld: Vec<LifecyclePathChangeDto>,
+    pub unheld_heading: Option<String>,
+    pub old_copy: Option<String>,
+}
+
+impl Plan {
+    /// The Ask stage of this plan, a pull-request path's.
+    pub(super) fn ask(&self) -> Ask {
+        let (tip, unheld, retired) = match self {
+            // A new branch's `context_oid` is the old copy's tip, which its
+            // old-copy line names (F7-19).
+            Plan::PullRequestClose(details) => (
+                details
+                    .context_oid
+                    .as_deref()
+                    .filter(|_| details.action != PullRequestClosureAction::NewBranch),
+                details.unheld.as_slice(),
+                details.retired_context.as_deref(),
+            ),
+            Plan::PullRequestPromote(details) => {
+                (Some(details.context_oid.as_str()), &[][..], None)
+            }
+            // The remote branch's tip is what goes; what the primary does
+            // not hold is listed (F7-40).
+            Plan::Cleanup(details) => (
+                details.remote_context_oid.as_deref(),
+                details.unheld.as_slice(),
+                None,
+            ),
+            Plan::Direct(_) => (None, &[][..], None),
+        };
+        Ask {
+            steps: self.steps(),
+            branch: branch_line(self.branch()),
+            remote: remote_line(self.remote()),
+            tip: tip.map(tip_line),
+            unheld: unheld.to_vec(),
+            unheld_heading: (!unheld.is_empty()).then(|| primary_lacks(self.primary_branch())),
+            old_copy: retired.map(old_copy_line),
+        }
+    }
+}
+
+/// A cleanup's one step (Table F3): the branch on the remote deleted and the
+/// copy on this computer removed, naming `branch` where it is known. `remote`
+/// is `None` where the workspace knows none, and `Some(None)` where the
+/// repository has none.
+pub(crate) fn cleanup_steps(branch: Option<&str>, remote: Option<Option<&str>>) -> Vec<Step> {
+    vec![Step::new(
+        StepKey::TidyUp,
+        delete_and_remove_copy(branch, remote),
+        "",
+    )]
+}
+
+/// The steps of a pull-request path, naming the primary branch and the
+/// remote: none for the direct path, whose steps are the preview's, and for
+/// a cleanup, whose step is `cleanup_steps`.
+pub(crate) fn pull_request_steps(
+    path: LifecyclePath,
+    primary: &str,
+    remote: Option<&str>,
+) -> Vec<Step> {
+    let remote = remote.unwrap_or(THE_REMOTE);
+    let save = Step::new(StepKey::Save, SAVE_STEP, "");
+    let share_branch = Step::new(StepKey::ShareBranch, share_branch(remote), "");
+    match path {
+        LifecyclePath::PullRequestClose => vec![
+            save,
+            Step::new(
+                StepKey::ShareContext,
+                bring_in_and_share(primary, remote),
+                "",
+            ),
+            Step::new(StepKey::RecordClosure, RECORD_CLOSURE, ""),
+            share_branch,
+        ],
+        LifecyclePath::NewBranch => vec![
+            Step::new(StepKey::RecordClosure, record_on_new_branch(primary), ""),
+            share_branch,
+        ],
+        LifecyclePath::PullRequestPromote => vec![
+            save,
+            Step::new(
+                StepKey::ShareContext,
+                bring_in_and_share_branch(primary, remote),
+                "",
+            ),
+        ],
+        // No Save step: a withdraw offers its action on the item as it is.
+        LifecyclePath::Withdraw => vec![
+            Step::new(
+                StepKey::ShareContext,
+                bring_in_and_share(primary, remote),
+                "",
+            ),
+            Step::new(StepKey::ShareBranch, WITHDRAW_AND_SHARE, ""),
+        ],
+        LifecyclePath::Direct | LifecyclePath::Cleanup => Vec::new(),
+    }
+}
+
 /// What the tidy-up removes, in words: the remote branch by its remote's
 /// name, when the preview names one.
 pub(super) fn tidy_note(cleanup: &LifecyclePlannedCleanupDto, remote: Option<&str>) -> String {
@@ -172,6 +336,53 @@ pub(super) fn tidy_note(cleanup: &LifecyclePlannedCleanupDto, remote: Option<&st
         [one] => format!("Remove {one}."),
         [rest @ .., last] => format!("Remove {} and {last}.", rest.join(", ")),
     }
+}
+
+/// The changed paths `changes` list, one row each with its change and its tag
+/// (R-2), in a list of its own that scrolls, so Confirm and Cancel stay in
+/// view on a long branch.
+fn change_rows(
+    changes: &[LifecyclePathChangeDto],
+    mono: SharedString,
+    muted: Hsla,
+    info: Hsla,
+) -> impl IntoElement + use<> {
+    // Its own scroll, so Confirm and Cancel stay in view on
+    // a long branch.
+    v_flex()
+        .id("lifecycle-paths")
+        .gap_1()
+        .max_h(px(PATHS_MAX_HEIGHT))
+        .overflow_y_scroll()
+        .children(changes.iter().enumerate().map(|(ix, change)| {
+            let (words, icon) = change_words(change.change);
+            let tag = path_tag(&change.path);
+            h_flex()
+                .id(("lifecycle-path-row", ix))
+                .test_support()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .id(("lifecycle-path-change", ix))
+                        .test_support()
+                        .aria_label(words)
+                        .flex_none()
+                        .child(Icon::default().path(icon_path(icon)).w(px(14.)).h(px(14.))),
+                )
+                .child(
+                    text(("lifecycle-path", ix), change.path.clone())
+                        .min_w_0()
+                        .text_xs()
+                        .font_family(mono.clone()),
+                )
+                .child(
+                    text(("lifecycle-path-tag", ix), tag)
+                        .flex_none()
+                        .text_xs()
+                        .text_color(if tag == "code" { info } else { muted }),
+                )
+        }))
 }
 
 /// The Git line: what Git is asked to do, in its own terms.
@@ -201,6 +412,16 @@ pub(crate) fn git_line(details: &LifecyclePreviewDto) -> String {
         parts.push(format!("delete {}", deleted.join(", ")));
     }
     format!("Git: {}", parts.join(" \u{b7} "))
+}
+
+/// The Git line, as the dialog draws it at every stage that holds the
+/// preview (A4, A5, A6).
+pub(super) fn git_row(details: &LifecyclePreviewDto, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    text("lifecycle-git", git_line(details))
+        .text_xs()
+        .font_family(theme.mono_font_family.clone())
+        .text_color(theme.muted_foreground)
 }
 
 /// A changed path's tag, by its path alone (R-2).
@@ -242,10 +463,7 @@ impl LifecycleDialog {
             return;
         };
         let confirmation = *confirmation;
-        self.plan = match &preview.details {
-            PreviewDetailsDto::Lifecycle(details) => Some(details.clone()),
-            _ => None,
-        };
+        self.plan = Plan::of(&preview.details);
         self.following_anew();
         let worker = self.services.worker();
         let (request, attempt) = match self.confirmed {
@@ -315,11 +533,11 @@ impl LifecycleDialog {
         {
             Some(RequestState::Running {
                 stage: Some(stage), ..
-            }) => stage_step(*stage),
+            }) => self.path(None, cx).zip(Some(*stage)),
             _ => None,
         };
         // Stages come in order: the latest seen is the furthest.
-        self.reached = self.reached.max(stage);
+        self.reached = lit(self.reached, stage);
         self.read_made_ready(cx);
         cx.notify();
         let Some((request, attempt)) = self.confirmed else {
@@ -354,17 +572,23 @@ impl LifecycleDialog {
     /// and expiry.
     pub(super) fn confirm_body(&self, preview: &PreviewDto, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let (muted, border, mono, info) = (
+        let (muted, mono, info) = (
             theme.muted_foreground,
-            theme.border,
             theme.mono_font_family.clone(),
             theme.info,
         );
-        let lead = match self.heading.kind {
-            ItemDtoKind::Ticket => {
+        let lead = match (self.heading.kind, &preview.details) {
+            (_, PreviewDetailsDto::PullRequestPromotion(_)) => LEAD_APPROVE,
+            (_, PreviewDetailsDto::PullRequestClosure(details))
+                if details.action == PullRequestClosureAction::Withdraw =>
+            {
+                LEAD_WITHDRAW
+            }
+            (_, PreviewDetailsDto::ContextCleanup(_)) => LEAD_CLEANUP,
+            (ItemDtoKind::Ticket, _) => {
                 "Closing runs these steps in order. If one fails, it stops there and nothing after it happens."
             }
-            ItemDtoKind::Document => {
+            (ItemDtoKind::Document, _) => {
                 "Merging runs these steps in order. If one fails, it stops there and nothing after it happens."
             }
         };
@@ -372,45 +596,17 @@ impl LifecycleDialog {
             .gap_2()
             .child(text("lifecycle-lead", lead).text_sm());
         if let PreviewDetailsDto::Lifecycle(details) = &preview.details {
-            let list = v_flex()
-                .gap_2()
-                .p_2()
-                .border_1()
-                .border_color(border)
-                .rounded_md()
-                .children(steps(details).into_iter().enumerate().map(|(ix, step)| {
-                    h_flex()
-                        .gap_2()
-                        .items_start()
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(20.))
-                                .h(px(20.))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(border)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_xs()
-                                .child((ix + 1).to_string()),
-                        )
-                        .child(
-                            v_flex()
-                                .min_w_0()
-                                .child(
-                                    text(("lifecycle-step", ix), step.title)
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD),
-                                )
-                                .child(
-                                    text(("lifecycle-step-note", ix), step.note)
-                                        .text_xs()
-                                        .text_color(muted),
-                                ),
-                        )
-                }));
+            let list = step_rows(
+                steps(details)
+                    .iter()
+                    .map(|step| StepRow {
+                        title: &step.title,
+                        mark: Mark::Planned,
+                        note: Note::Words(step.note.clone()),
+                    })
+                    .collect(),
+                cx,
+            );
             let code = details
                 .changes
                 .iter()
@@ -429,61 +625,16 @@ impl LifecycleDialog {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD),
                 )
-                .child(
-                    // Its own scroll, so Confirm and Cancel stay in view on
-                    // a long branch.
-                    v_flex()
-                        .id("lifecycle-paths")
-                        .gap_1()
-                        .max_h(px(PATHS_MAX_HEIGHT))
-                        .overflow_y_scroll()
-                        .children(details.changes.iter().enumerate().map(|(ix, change)| {
-                            let (words, icon) = change_words(change.change);
-                            let tag = path_tag(&change.path);
-                            h_flex()
-                                .id(("lifecycle-path-row", ix))
-                                .test_support()
-                                .gap_2()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .id(("lifecycle-path-change", ix))
-                                        .test_support()
-                                        .aria_label(words)
-                                        .flex_none()
-                                        .child(
-                                            Icon::default()
-                                                .path(icon_path(icon))
-                                                .w(px(14.))
-                                                .h(px(14.)),
-                                        ),
-                                )
-                                .child(
-                                    text(("lifecycle-path", ix), change.path.clone())
-                                        .min_w_0()
-                                        .text_xs()
-                                        .font_family(mono.clone()),
-                                )
-                                .child(
-                                    text(("lifecycle-path-tag", ix), tag)
-                                        .flex_none()
-                                        .text_xs()
-                                        .text_color(if tag == "code" { info } else { muted }),
-                                )
-                        })),
-                );
+                .child(change_rows(&details.changes, mono.clone(), muted, info));
             body =
                 body.child(list)
                     .child(paths)
                     .children(code.then(|| {
                         text("lifecycle-code-note", code_note(self.heading.kind)).text_sm()
                     }))
-                    .child(
-                        text("lifecycle-git", git_line(details))
-                            .text_xs()
-                            .font_family(mono)
-                            .text_color(muted),
-                    );
+                    .child(git_row(details, cx));
+        } else if let Some(plan) = Plan::of(&preview.details) {
+            body = body.child(self.pull_request_ask(&plan, cx));
         }
         body.child(
             text(
@@ -494,6 +645,57 @@ impl LifecycleDialog {
             .text_color(muted),
         )
         .into_any_element()
+    }
+
+    /// The Ask stage of a pull-request path (Part F item 6, R-35): the steps,
+    /// the branch, the remote and the tip that is shared; for a new branch
+    /// also what the old copy holds that the primary does not, and the old
+    /// copy that goes. It lists no paths of a merge, because nothing is
+    /// integrated.
+    fn pull_request_ask(&self, plan: &Plan, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, mono, info) = (
+            theme.muted_foreground,
+            theme.mono_font_family.clone(),
+            theme.info,
+        );
+        let ask = plan.ask();
+        let list = step_rows(
+            ask.steps
+                .iter()
+                .map(|step| StepRow {
+                    title: &step.title,
+                    mark: Mark::Planned,
+                    note: Note::Words(step.note.clone()),
+                })
+                .collect(),
+            cx,
+        );
+        v_flex()
+            .gap_2()
+            .child(list)
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(text("lifecycle-branch", ask.branch).text_sm())
+                    .child(text("lifecycle-remote", ask.remote).text_sm())
+                    .children(ask.tip.map(|tip| text("lifecycle-tip", tip).text_sm())),
+            )
+            .children(ask.unheld_heading.map(|heading| {
+                v_flex()
+                    .gap_1()
+                    .child(
+                        text("lifecycle-unheld-heading", heading)
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(change_rows(&ask.unheld, mono, muted, info))
+            }))
+            .children(
+                ask.old_copy
+                    .map(|line| text("lifecycle-old-copy", line).text_sm()),
+            )
+            .into_any_element()
     }
 
     /// A refused consent: what changed, its message and code.

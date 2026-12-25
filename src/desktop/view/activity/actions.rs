@@ -6,21 +6,27 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::{Context, FocusHandle, Window};
+use gpui_kit::{Context, FocusHandle, Window, component::WindowExt};
 use manyhands::{canonical::ItemId, repository::AuthoringKind};
 
 use crate::desktop::{
     keys::ActivityMenuChoice,
     model::{
         activity::{
+            copy::scope_name,
             rows::{ActivityAction, RowKey},
-            states::dto_kind,
+            states::{authoring, dto_kind},
         },
         navigation::OpenTarget,
         operations::LifecycleRow,
+        polling::TargetKind,
     },
     services::requests::{Intent, Lane},
-    view::{operations::RetireSubject, workspace::Workspace},
+    view::{
+        lifecycle::{self, Heading, Opening, short_id},
+        operations::RetireSubject,
+        workspace::Workspace,
+    },
 };
 
 impl Workspace {
@@ -45,7 +51,11 @@ impl Workspace {
             return;
         }
         self.highlight_applied_row(&choice.key);
+        // A handler that opens Settings returns focus to `origin` when it
+        // closes (Wave 04 Cycle 04 design A2, "The origin"; R-43).
+        let pending = self.set_settings_origin(Some(origin.clone()));
         self.run_activity_action(&choice.action, origin, window, cx);
+        self.set_settings_origin(pending);
     }
 
     /// The handler `action` names (A1's table). `origin` is where focus goes
@@ -117,14 +127,18 @@ impl Workspace {
                 window,
                 cx,
             ),
+            ActivityAction::Cleanup { root, kind, item } => {
+                self.open_cleanup(root, *kind, item, origin, window, cx)
+            }
             ActivityAction::Resume { root, operation } => self.resume(root.clone(), operation, cx),
             ActivityAction::ResumeLifecycle {
                 root,
                 kind,
                 item,
                 operation,
+                verb,
             } => {
-                let row = LifecycleRow::new(*kind, item.clone(), operation.clone());
+                let row = LifecycleRow::new(*kind, item.clone(), operation.clone(), *verb);
                 self.resume_lifecycle(root, &row, origin, window, cx)
             }
             ActivityAction::ReviewPending { root, operation } => {
@@ -137,6 +151,47 @@ impl Workspace {
             ActivityAction::RetryFlush(draft) => self.retry_draft_flush(*draft, cx),
             ActivityAction::ReviewDrafts => self.open_drafts(None, window, cx),
         }
+    }
+
+    /// Clean up… or Review and clean up…, offered for an item a poll reported
+    /// merged or unheld (Part I item 4): the lifecycle dialog on a cleanup of
+    /// the item, which prepares it. Nothing is saved first, and no dialog
+    /// opens over another.
+    fn open_cleanup(
+        &mut self,
+        root: &str,
+        kind: TargetKind,
+        item: &ItemId,
+        origin: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let kind = dto_kind(authoring(kind));
+        let (primary, remote) = self.known(root);
+        let heading = Heading {
+            kind,
+            short: short_id(&item.to_string()),
+            title: self.share_title(root, item),
+            repository: scope_name(Some(Path::new(root))),
+            primary,
+            remote,
+        };
+        let opening = Opening {
+            intent: Intent::ContextCleanup {
+                root: PathBuf::from(root),
+                id: item.clone(),
+                kind,
+            },
+            heading,
+            origin,
+            saving: None,
+            following: None,
+            repaired: false,
+        };
+        lifecycle::open(opening, self.services(), window, cx);
     }
 
     /// Whether `share` is queued, waiting out `busy` or running: the

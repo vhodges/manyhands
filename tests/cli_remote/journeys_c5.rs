@@ -240,7 +240,11 @@ fn c5_journey_conflict_recovery() -> Result<(), FixtureError> {
     assert!(
         scope["worktree"]
             .as_str()
-            .is_some_and(|worktree| worktree.ends_with(&format!(".manyhands/worktrees/{ITEM}"))),
+            // The worktree is an absolute path, written with the platform's
+            // own separator: compared by components.
+            .is_some_and(|worktree| {
+                std::path::Path::new(worktree).ends_with(format!(".manyhands/worktrees/{ITEM}"))
+            }),
         "{stopped}"
     );
     let operation = stopped["data"]["conflict"]["operation_id"]

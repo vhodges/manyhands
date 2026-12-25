@@ -52,7 +52,7 @@ use crate::desktop::{
         operations::{CANCEL, DISMISS, STOP, STOPPING},
         repositories::tests::support::{choose, items_of, right_click},
         settings::Shown,
-        sidebar::{SHARE_MAIN, SHARE_MAIN_SET_UP, SHARING},
+        sidebar::SHARING,
     },
 };
 
@@ -214,6 +214,10 @@ fn share_without_a_remote_reads_share_and_opens_remotes(cx: &mut TestAppContext)
         .read_with(cx, |workspace, cx| workspace.settings_shown(cx));
     assert!(matches!(shown, Shown::Settings(SettingsPage::Remotes)));
     assert_eq!(item_syncs(&shell, &root, cx), 0, "nothing was sent");
+    assert!(
+        shell.holds_focus("remote-add-name", cx),
+        "W-11 lands on the add-remote Name (Part D)"
+    );
 }
 
 /// A remote selected for publication through the request path, as the
@@ -288,10 +292,10 @@ async fn share_main_in_the_repository_detail_submits_repo_sync(cx: &mut TestAppC
     cx.executor().allow_parking();
     let (shell, root) = shell(true, cx);
     shell.select(&root, cx);
-    assert!(offers(&shell, "a", SHARE_MAIN, cx));
+    assert!(offers(&shell, "a", &share_main(), cx));
 
     let held = shell.backend.hold_job(JobKind::SynchronizeRepo);
-    share_from_menu(&shell, "a", SHARE_MAIN, cx);
+    share_from_menu(&shell, "a", &share_main(), cx);
     held.wait_reached();
     assert_eq!(
         repo_syncs(&shell, &root, cx),
@@ -299,7 +303,7 @@ async fn share_main_in_the_repository_detail_submits_repo_sync(cx: &mut TestAppC
         "Share main sent repo sync"
     );
     assert!(offers(&shell, "a", SHARING, cx));
-    assert!(!offers(&shell, "a", SHARE_MAIN, cx));
+    assert!(!offers(&shell, "a", &share_main(), cx));
     // The item is disabled, so a choice of it does nothing: Share main's
     // own guard is asked directly, as a choice made before the frame is.
     let workspace = shell.workspace.clone();
@@ -321,7 +325,7 @@ async fn share_main_in_the_repository_detail_submits_repo_sync(cx: &mut TestAppC
     });
     held.release();
     shell.until_ended(sent[0], cx).await;
-    assert!(offers(&shell, "a", SHARE_MAIN, cx));
+    assert!(offers(&shell, "a", &share_main(), cx));
 }
 
 /// With no publication remote, the repository's menu reads Share main…,
@@ -330,14 +334,18 @@ async fn share_main_in_the_repository_detail_submits_repo_sync(cx: &mut TestAppC
 fn share_main_without_a_remote_reads_share_main_and_opens_remotes(cx: &mut TestAppContext) {
     let (shell, root) = shell(false, cx);
     shell.select(&root, cx);
-    assert!(offers(&shell, "a", SHARE_MAIN_SET_UP, cx));
+    assert!(offers(&shell, "a", &share_main_set_up(), cx));
 
-    share_from_menu(&shell, "a", SHARE_MAIN_SET_UP, cx);
+    share_from_menu(&shell, "a", &share_main_set_up(), cx);
     let shown = shell
         .workspace
         .read_with(cx, |workspace, cx| workspace.settings_shown(cx));
     assert!(matches!(shown, Shown::Settings(SettingsPage::Remotes)));
     assert_eq!(repo_syncs(&shell, &root, cx), 0, "nothing was sent");
+    assert!(
+        shell.holds_focus("remote-add-name", cx),
+        "W-10 lands on the add-remote Name (Part D)"
+    );
 }
 
 // Task 9: stages and Stop (design, Lane B, Stage text and Stop at a safe
@@ -380,6 +388,7 @@ fn running(shell: &Shell, n: u64, intent: Intent, cx: &mut TestAppContext) -> De
         lane: Lane::User,
         attempt: 1,
         state: RequestState::Queued,
+        registered_root: None,
     };
     let operations = shell.operations(cx);
     let queued = request.clone();
@@ -568,7 +577,7 @@ async fn an_accepted_share_offers_stop_and_stopping_signals_it(cx: &mut TestAppC
             let _ = released.recv_timeout(WAIT);
         });
     shell.select(&root, cx);
-    share_from_menu(&shell, "a", SHARE_MAIN, cx);
+    share_from_menu(&shell, "a", &share_main(), cx);
     reached.recv_timeout(WAIT).expect("the share was accepted");
     shell
         .until(cx, |operations| {
@@ -647,7 +656,7 @@ async fn a_stopped_share_says_what_completed_and_offers_share(cx: &mut TestAppCo
             .backend
             .hold_job_return_answering(JobKind::SynchronizeRepo, stopped);
         match seen.last() {
-            None => share_from_menu(&shell, "a", SHARE_MAIN, cx),
+            None => share_from_menu(&shell, "a", &share_main(), cx),
             Some(&previous) => act(&shell, &RowKey::Request(previous), SHARE, cx),
         }
         held.wait_reached();
@@ -824,14 +833,14 @@ fn share_opens_remotes_on_its_own_repository_after_another(cx: &mut TestAppConte
     let shell = Shell::open(fixture, cx);
 
     shell.select(&a, cx);
-    assert!(offers(&shell, "a", SHARE_MAIN_SET_UP, cx));
-    share_from_menu(&shell, "a", SHARE_MAIN_SET_UP, cx);
+    assert!(offers(&shell, "a", &share_main_set_up(), cx));
+    share_from_menu(&shell, "a", &share_main_set_up(), cx);
     assert!(shell.present("settings-remotes", cx));
     assert_eq!(
         shell.label("remotes-root", cx),
         Some(format!("Repository: {}", key(&a)))
     );
-    shell.click("settings-close", cx);
+    shell.keys("escape", cx);
 
     open_ticket(&shell, &b, cx);
     assert_eq!(shell.label(SHARE_BUTTON, cx).as_deref(), Some(SHARE_SET_UP));
@@ -841,6 +850,10 @@ fn share_opens_remotes_on_its_own_repository_after_another(cx: &mut TestAppConte
         shell.label("remotes-root", cx),
         Some(format!("Repository: {}", key(&b))),
         "the Remotes page works on the item's repository"
+    );
+    assert!(
+        shell.holds_focus("remote-add-name", cx),
+        "W-11 lands on the add-remote Name (Part D)"
     );
 }
 
@@ -990,4 +1003,40 @@ async fn sharing_private_work_shows_shared_until_the_item_reads_differently(
         .await;
     assert_eq!(shell.label("item-pill", cx).as_deref(), Some(private));
     says_shared(&shell, share, cx);
+}
+
+/// The repository action's words for a direct repository whose primary
+/// branch is `main`, as the fixture's repository has it.
+fn share_main() -> String {
+    use crate::desktop::model::repository_state::{PrimaryName, repo_sync_words};
+    repo_sync_words(PrimaryName::named("main"), false)
+}
+
+/// The same where there is no publication remote and it opens Settings.
+fn share_main_set_up() -> String {
+    format!("{}\u{2026}", share_main())
+}
+
+/// Wave 06 Cycle 06, Task 5 (Ruling 1-2): a share of the item answered
+/// `busy` names the repository action that may hold the repository in the
+/// words of the repository's mode, which the workspace tells the tab: "Share
+/// main" in a direct repository, "Update main" in a pull-request one.
+#[gpui_kit::test]
+fn an_item_share_names_its_holder_in_the_repositorys_words(cx: &mut TestAppContext) {
+    let (shell, root) = shell(true, cx);
+    open_ticket(&shell, &root, cx);
+    let holder = Intent::RepoSync { root: root.clone() };
+    let mut failures = Vec::new();
+    for (pull_request, words) in [(false, "Share main"), (true, "Update main")] {
+        shell.set_mode(pull_request, cx);
+        let pane = shell
+            .workspace
+            .read_with(cx, |workspace, _| workspace.item_pane())
+            .expect("an item tab is shown");
+        let named = pane.read_with(cx, |pane, _| pane.holder_label(&holder));
+        if named != words {
+            failures.push(format!("pull_request {pull_request}: {named}, not {words}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

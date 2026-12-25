@@ -51,19 +51,18 @@ use crate::desktop::{
         activity_support::{act, offered, refresh, row, until_offered, until_pending},
         harness::{Shell, key},
         item::OpenedFolders,
-        lifecycle::RESOLVE_CONFLICT,
         operations::{DISMISS, OPEN_LIFECYCLE, RESUME},
     },
 };
 
 /// The synchronization a canned conflict answer names.
-const SYNCHRONIZATION: &str = "01M4CC0VN1KTQFSVR99378TDHV";
+pub(in crate::desktop::view) const SYNCHRONIZATION: &str = "01M4CC0VN1KTQFSVR99378TDHV";
 /// Fabricated requests stand far above the worker's own numbering.
 const FABRICATED: u64 = 4_000_000;
 
 /// A ticket committed on main and saved once, so it has a work context of
 /// its own, in repository `a`, in an open window with its tab open.
-pub(super) fn ticket_shell(cx: &mut TestAppContext) -> (Shell, PathBuf) {
+pub(in crate::desktop::view) fn ticket_shell(cx: &mut TestAppContext) -> (Shell, PathBuf) {
     cx.executor().allow_parking();
     let fixture = Fixture::new();
     let root = fixture.create_repository("a");
@@ -104,6 +103,7 @@ pub(crate) fn fabricate(
         lane: Lane::User,
         attempt: 1,
         state: RequestState::Queued,
+        registered_root: None,
     };
     shell.operations(cx).update(cx, |operations, cx| {
         operations.apply(WorkerEvent::Queued(request));
@@ -143,7 +143,11 @@ pub(crate) fn share_conflict() -> Envelope<MutationDataDto> {
 /// `tests/mutation_remote/c5_child_conflict.rs` `shown_by_either_id`
 /// answers (its `ticket_close` way out is `way_out_tests.rs`'s
 /// `ResolveChildConflict` then `SendAgain`).
-fn child_conflict(root: &Path, parent: &str, request: RequestId) -> Envelope<MutationDataDto> {
+pub(in crate::desktop::view) fn child_conflict(
+    root: &Path,
+    parent: &str,
+    request: RequestId,
+) -> Envelope<MutationDataDto> {
     let mut envelope = Envelope::<MutationDataDto>::classified_mutation(
         "ticket close",
         Scope {
@@ -198,7 +202,7 @@ pub(super) fn opened_on(
 
 /// The pending row of `root` whose command is `command`, once listed: its
 /// key, for the seam.
-pub(super) async fn row_of(
+pub(in crate::desktop::view) async fn row_of(
     shell: &Shell,
     root: &Path,
     command: &str,
@@ -337,6 +341,7 @@ async fn a_local_synchronization_offers_resume(cx: &mut TestAppContext) {
         OperationAction::SynchronizePrimary,
     ] {
         let row = OperationDto {
+            owes_only_index_hand_off: false,
             operation_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FY1".to_owned()),
             family: OperationFamily::Local,
             owner: OperationOwner::Repository,
@@ -349,6 +354,7 @@ async fn a_local_synchronization_offers_resume(cx: &mut TestAppContext) {
             worktree: None,
             updated_at: None,
             failure_code: None,
+            attribution: Default::default(),
         };
         assert_eq!(resume_offer(&row), ResumeOffer::Offered, "{action:?}");
     }
@@ -404,7 +410,7 @@ async fn resolve_conflict_opens_the_childs_sheet(cx: &mut TestAppContext) {
     until_present(&shell, "lifecycle-resolve-conflict", cx).await;
     assert_eq!(
         shell.label("lifecycle-resolve-conflict", cx).as_deref(),
-        Some(RESOLVE_CONFLICT)
+        Some(REVIEW_CHANGES)
     );
     assert!(!shell.rows("lifecycle-way-out", cx).is_empty(), "guidance");
 
@@ -429,6 +435,91 @@ async fn resolve_conflict_opens_the_childs_sheet(cx: &mut TestAppContext) {
     assert_eq!(source, SheetSource::Close(Some(close)));
     assert_eq!(shown, operation);
     assert_eq!(folder, worktree);
+}
+
+/// K90c, canned: a promote stopped on its context child's conflict opens the
+/// sheet from the dialog's Resolve conflict… as the merge's in a direct
+/// repository, and as the approval's in a pull-request one, which merges
+/// nothing; a close's is the close's in both. The dialog knows the mode from
+/// the workspace's list, which the fixture's own gives as direct.
+#[gpui_kit::test]
+async fn a_pull_request_promotes_review_opens_the_approvals_sheet(cx: &mut TestAppContext) {
+    let (shell, root) = ticket_shell(cx);
+    let parent = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+    let operation = OperationId::parse(parent).unwrap();
+    let root_text = root.to_str().expect("a UTF-8 root").to_owned();
+    let rows = [
+        (
+            "a direct promote",
+            false,
+            Intent::DocumentPromote {
+                root: root.clone(),
+                id: item_id(TICKET),
+            },
+        ),
+        (
+            "a pull-request promote",
+            true,
+            Intent::DocumentPromote {
+                root: root.clone(),
+                id: item_id(TICKET),
+            },
+        ),
+        (
+            "a pull-request close",
+            true,
+            Intent::TicketClose {
+                root: root.clone(),
+                id: item_id(TICKET),
+            },
+        ),
+        // K60, K80: a withdraw's is the withdrawal's, which takes a closure
+        // back and closes nothing.
+        (
+            "a withdraw",
+            true,
+            Intent::TicketWithdrawClosure {
+                root: root.clone(),
+                id: item_id(TICKET),
+            },
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (n, (name, pull_request, intent)) in rows.into_iter().enumerate() {
+        let request = fabricate(
+            &shell,
+            10 + n as u64,
+            intent.clone(),
+            child_conflict(&root, parent, RequestId::new()),
+            cx,
+        );
+        // After the request's own refresh, which lists the repository as
+        // the fixture has it: direct.
+        shell.operations(cx).update(cx, |operations, _| {
+            operations.locks_mut().set_mode(&root_text, pull_request);
+        });
+        act(&shell, &RowKey::Request(request), OPEN_LIFECYCLE, cx);
+        until_present(&shell, "lifecycle-resolve-conflict", cx).await;
+        shell
+            .backend
+            .answer_next_conflict_read(canned(operation, vec![canned_path(TICKET, '1')]));
+        shell.click("lifecycle-resolve-conflict", cx);
+        until_present(&shell, "conflict-save", cx).await;
+        let sheet = opened(cx).expect("the sheet is open");
+        let (source, ..) = opened_on(&sheet, cx);
+        let want = match (&intent, pull_request) {
+            (Intent::TicketClose { .. }, _) => SheetSource::Close(Some(request)),
+            (Intent::TicketWithdrawClosure { .. }, _) => SheetSource::Withdraw(Some(request)),
+            (_, false) => SheetSource::Merge(Some(request)),
+            (_, true) => SheetSource::Approve(Some(request)),
+        };
+        if source != want {
+            failures.push(format!("{name}: found {source:?}, expected {want:?}"));
+        }
+        shell.keys("escape", cx);
+        shell.run(cx);
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
 /// Task 13: a local conflict's Open folder opens the item's work context,

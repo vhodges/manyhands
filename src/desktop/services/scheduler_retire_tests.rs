@@ -510,6 +510,7 @@ fn retire_record_state_reaches_the_answer() {
             lane: Lane::Background,
             attempt: 1,
             state: RequestState::Queued,
+            registered_root: None,
         }));
         let event = WorkerEvent::Finished(id, Box::new(refused()));
         note_record(&event, &mut operations, |asked| {
@@ -707,6 +708,7 @@ async fn retire_resume_resends_original(cx: &mut TestAppContext) {
                 conflict_waits: &|_, _| false,
                 title: &|_, _, _| None,
                 primary: &|_| None,
+                sharing: &|_| Default::default(),
                 unlock_target: &|_| false,
                 lifecycle_running: &|_, _| false,
             });

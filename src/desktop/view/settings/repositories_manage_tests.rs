@@ -165,6 +165,24 @@ fn the_page_lists_registrations_and_shows_the_chosen_ones_identity(cx: &mut Test
     assert!(!shell.present("identity-initials", cx));
 }
 
+/// A repository under a long path (F-10: a path wider than the sheet's
+/// content) still has its Manage button on screen, and clicking it
+/// chooses the repository.
+#[gpui_kit::test]
+fn manage_is_reachable_for_a_repository_under_a_long_path(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = fixture.create_repository(&"long-directory-name-".repeat(6));
+    assert!(key(&root).len() > 120, "{}", key(&root));
+    let shell = settings(fixture, cx);
+    assert_eq!(shell.rows("managed-row", cx), [key(&root)]);
+
+    let on_screen = shell.frame(cx, |window, _| {
+        window.find(("managed-choose", 0usize)).visible()
+    });
+    assert!(on_screen, "Manage is on screen beside the long path");
+    manage(&shell, &root, cx);
+}
+
 /// Set identity with initials: the preview shows what will be written and
 /// writes nothing; Confirm writes the name, email and initials to the
 /// repository's own configuration, and the page shows the identity a
@@ -629,6 +647,10 @@ fn the_identity_recovery_opens_the_form_for_its_root(cx: &mut TestAppContext) {
     assert!(shell.present("identity-submit", cx));
     let name = control_focus(&shell, "identity-name", cx);
     assert!(shell.frame(cx, |window, cx| name.contains_focused(window, cx)));
+    assert!(
+        shell.holds_focus("identity-name", cx),
+        "W-28 lands on the identity Name, after two draws (Part D)"
+    );
 }
 
 /// A repository Git finds no identity for says so.
@@ -914,6 +936,14 @@ async fn a_release_that_failed_during_removal_completes_once_retry_stores_the_te
     assert!(offered(&shell, &entry, RETRY, cx).is_some_and(|offer| offer.enabled));
 
     fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    // Settings is a sheet: it closes before Activity's Retry.
+    shell.keys("escape", cx);
+    assert_eq!(
+        shell
+            .workspace
+            .read_with(cx, |workspace, cx| workspace.settings_shown(cx)),
+        crate::desktop::view::settings::Shown::Tabs
+    );
     act(&shell, &entry, RETRY, cx);
     shell.run(cx);
     assert!(!session_live(&shell, draft, cx));

@@ -31,14 +31,15 @@ use super::{
         Accepted, Answer, Binding, CallContext, Confirmed, Entered, Place, Previewed, Ran, Standing,
     },
     command::Command,
-    dto::{MutationDataDto, PrepareDataDto, PreviewDto, PreviewEffectDto},
+    dto::{BlockedDto, MutationDataDto, PrepareDataDto, PreviewDto, PreviewEffectDto},
     identity::{ConfirmationId, DigestSalt, IntentDigest, ScopeKey},
     observe::ObservationDigest,
     outcome,
     progress::NoSession,
+    publication_gate,
     records::{ConfirmationRecord, NewConfirmation},
     reply::Reply,
-    stored_time,
+    setup_gate, stored_time,
 };
 
 /// How long a confirmation is there for a request to accept: ten minutes
@@ -91,7 +92,7 @@ fn without_preview(command: Command, scope: Scope, answer: Answer) -> Envelope<P
         code,
         effects,
         // What a request would report is not what `prepare` gives: a
-        // preview, or what one of the two refusals below is about.
+        // preview, or what one of the refusals below is about.
         data: _,
         // What the binding or a read suggested is kept, as `execute`
         // keeps it; `outcome::offered` decides.
@@ -100,7 +101,16 @@ fn without_preview(command: Command, scope: Scope, answer: Answer) -> Envelope<P
         offers_nothing,
         host_replacement,
         lifecycle_blocked,
+        blocker,
     } = answer;
+    // The operation a preview was refused for, as an execute names it: the
+    // data of a `busy` or `recovery_required` answer that names nothing
+    // else of its own, with `operation.show` offered for it.
+    let blocker = blocker.filter(|_| {
+        matches!(code, ResultCode::Busy | ResultCode::RecoveryRequired)
+            && host_replacement.is_none()
+            && lifecycle_blocked.is_none()
+    });
     // The host a refusal is about is named by its data, and the action
     // that replaces its pin takes the host.
     let authority = host_replacement.as_ref().map(|data| data.authority());
@@ -118,13 +128,20 @@ fn without_preview(command: Command, scope: Scope, answer: Answer) -> Envelope<P
         offers_nothing,
         authority.as_deref(),
     );
+    let recovery = match &blocker {
+        Some(blocker) => outcome::showing(recovery, &blocker.operation_id),
+        None => recovery,
+    };
     let envelope =
         Envelope::classified_mutation(command.name(), scope, false, code, effects, local_change)
             .with_recovery(recovery);
-    match (host_replacement, lifecycle_blocked) {
-        (Some(data), _) => envelope.with_data(PrepareDataDto::HostReplacement(*data)),
-        (None, Some(data)) => envelope.with_data(PrepareDataDto::LifecycleBlocked(data)),
-        (None, None) => envelope,
+    match (host_replacement, lifecycle_blocked, blocker) {
+        (Some(data), _, _) => envelope.with_data(PrepareDataDto::HostReplacement(*data)),
+        (None, Some(data), _) => envelope.with_data(PrepareDataDto::LifecycleBlocked(data)),
+        (None, None, Some(blocker)) => {
+            envelope.with_data(PrepareDataDto::Blocked(BlockedDto { blocker: *blocker }))
+        }
+        (None, None, None) => envelope,
     }
 }
 
@@ -179,7 +196,7 @@ pub(crate) enum Seen {
     },
 }
 
-/// The re-entry of a command that needs confirmation: every such
+/// The re-entry of a binding that needs confirmation: every such
 /// binding is entered again through here, with its three probes.
 ///
 /// In order:
@@ -320,8 +337,22 @@ impl RepositoryService {
             }
             (None, Place::Application) => None,
         };
-        let scope = binding.scope(repository, None);
+        let scope = binding.scope(repository.clone(), None);
         if let Some(answer) = failure {
+            return without_preview(command, scope, answer);
+        }
+        // A pending setup refuses the preview of a command that must wait
+        // for it: the envelope's own code, not an entry of the blockers.
+        if let Some(root) = setup_gate::root_of(binding.place())
+            && let Err(answer) = setup_gate::check(self, command, root)
+        {
+            return without_preview(command, scope, answer);
+        }
+        // So does a registration with publication off: the envelope's own
+        // code, as the setup gate's.
+        if let Some(root) = setup_gate::root_of(binding.place())
+            && let Err(answer) = publication_gate::check(self, command, root)
+        {
             return without_preview(command, scope, answer);
         }
         let call = CallContext {
@@ -329,11 +360,15 @@ impl RepositoryService {
             session: &NoSession,
             confirmation: None,
         };
+        let previewed = binding.preview(&call);
+        // The preview may have told the binding what its scope names: a branch
+        // record's names the ticket's branch.
+        let scope = binding.scope(repository, None);
         let Previewed {
             observation,
             effects,
             details,
-        } = match binding.preview(&call) {
+        } = match previewed {
             Ok(previewed) => previewed,
             Err(answer) => return without_preview(command, scope, answer),
         };
@@ -405,7 +440,7 @@ impl RepositoryService {
         presented: Option<ConfirmationId>,
     ) -> Result<Consent, Envelope<MutationDataDto>> {
         let binding = reply.binding;
-        let confirmation_id = match (binding.command().needs_confirmation(), presented) {
+        let confirmation_id = match (binding.needs_confirmation(), presented) {
             (false, None) => return Ok(Consent::NotNeeded),
             (false, Some(_)) => return Err(reply.stopped(ResultCode::NotConfirmable)),
             (true, None) => return Err(reply.stopped(ResultCode::ConfirmationRequired)),

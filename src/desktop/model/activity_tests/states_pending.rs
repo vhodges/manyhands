@@ -19,7 +19,7 @@ use crate::desktop::{
         operations::Entered,
         polling::TargetKind,
     },
-    services::requests::Intent,
+    services::requests::{Intent, LifecycleVerb},
 };
 
 fn item() -> ItemId {
@@ -85,6 +85,11 @@ fn lifecycle(kind: ItemDtoKind) -> Act {
         kind,
         item: ITEM.to_owned(),
         operation: OPERATION.to_owned(),
+        // E-13: the verb the row's action gives, with no command.
+        verb: match kind {
+            ItemDtoKind::Ticket => LifecycleVerb::Close,
+            ItemDtoKind::Document => LifecycleVerb::Promote,
+        },
     }
 }
 
@@ -171,7 +176,7 @@ pub(super) fn pending_rows() {
                     .desc("Resume finishes it.")
                     .repo("demo")
                     .button(resume(), "Resume", true)
-                    .then(review(), "Review changes", true)
+                    .then(review(), "Review changes…", true)
                     .then(abandon(), "Abandon", true)
                     .detail(&lines(&raw("refresh", "prepared", "resume")))
                     .group(pending_group(true, Some(OPERATION))),
@@ -194,7 +199,7 @@ pub(super) fn pending_rows() {
                     )
                     .desc("Review it again.")
                     .repo("demo")
-                    .button(review(), "Review changes", true)
+                    .button(review(), "Review changes…", true)
                     .then(abandon(), "Abandon", true)
                     .detail(&lines(&raw("refresh", "prepared", "review_deletion_again")))
                     .group(pending_group(true, Some(OPERATION))),

@@ -3,6 +3,7 @@
 pub(crate) mod activity;
 #[cfg(all(test, feature = "desktop-test-support"))]
 pub(crate) mod activity_support;
+pub(crate) mod add_repository;
 pub(crate) mod close_draft;
 pub(crate) mod confirm;
 pub(crate) mod conflict;
@@ -16,6 +17,7 @@ mod editing_privacy_tests;
 pub(crate) mod editor;
 pub(crate) mod find;
 pub(crate) mod footer;
+pub(crate) mod frame;
 #[cfg(all(test, feature = "desktop-test-support"))]
 pub(crate) mod harness;
 pub(crate) mod item;
@@ -28,7 +30,8 @@ pub(crate) mod needs_attention;
 pub(crate) mod new_folder;
 pub(crate) mod operations;
 pub(crate) mod passphrase;
-#[cfg(all(test, feature = "desktop-test-support"))]
+// Its unkept-text step needs a read-only drafts folder, a Unix mode.
+#[cfg(all(test, feature = "desktop-test-support", unix))]
 mod polling_privacy_tests;
 #[cfg(all(test, feature = "desktop-test-support"))]
 mod polling_window;
