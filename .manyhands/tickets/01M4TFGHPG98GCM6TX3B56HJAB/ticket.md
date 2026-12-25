@@ -7,7 +7,7 @@ worker_since: 2026-12-25T12:37:15Z
 id: 01M4TFGHPG98GCM6TX3B56HJAB
 title: A backslash in a file name under docs makes every refresh fail on Linux and macOS
 type: defect
-status: implementing
+status: review_ready
 project: manyhands
 team: core
 manyhands_managed: true
