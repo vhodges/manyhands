@@ -344,7 +344,7 @@ fn a_stop_the_same_request_continues_has_no_final_note() {
         "{}",
         stderr(&output)
     );
-    assert!(stderr(&output).contains("next: request.retry"));
+    assert!(stderr(&output).contains("hint: send request"));
 }
 
 #[test]
@@ -354,7 +354,7 @@ fn busy_hints_operation_list_and_then_operation_resume() {
     envelope.recovery = vec![retry()];
     let output = once_output(&envelope, false, ROOT);
     let said = stderr(&output);
-    let retried = said.find("next: request.retry").unwrap();
+    let retried = said.find("hint: send request").unwrap();
     let list = said
         .find("next: manyhands-cli operation list --repo '/repo'\n")
         .unwrap();
@@ -760,7 +760,7 @@ fn retirement_report_distinguishes_as_of_cut_from_current_child_actions() {
     );
     assert!(
         text.contains(&format!(
-            "next: request.retry request_id={CURRENT_REQUEST}\n"
+            "hint: send request {CURRENT_REQUEST} again with its original command and input\n"
         )),
         "{text}"
     );
@@ -774,11 +774,11 @@ fn retirement_report_distinguishes_as_of_cut_from_current_child_actions() {
             "next: manyhands-cli operation abandon --repo {} --operation-id '{CURRENT_OPERATION}' --prepare",
             quoted(ACTION_ROOT)
         ),
-        format!("next: request.retry request_id={CURRENT_REQUEST}"),
+        format!("hint: send request {CURRENT_REQUEST} again with its original command and input"),
     ];
     assert_eq!(
         text.lines()
-            .filter(|line| line.starts_with("next:"))
+            .filter(|line| line.starts_with("next:") || line.starts_with("hint: send request"))
             .collect::<Vec<_>>(),
         expected,
         "preserve the boundary's resume/inspect/abandon order, without grouping action kinds"
@@ -823,7 +823,7 @@ fn retirement_report_distinguishes_as_of_cut_from_current_child_actions() {
     );
     assert_eq!(
         text.lines()
-            .filter(|line| line.starts_with("next:"))
+            .filter(|line| line.starts_with("next:") || line.starts_with("hint: send request"))
             .collect::<Vec<_>>(),
         expected_retry,
         "leading retry and intervening host guidance keep their original positions and arguments"

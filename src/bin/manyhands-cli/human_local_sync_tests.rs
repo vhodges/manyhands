@@ -199,7 +199,7 @@ fn a_new_request_after_a_partial_resolution_names_the_original_one() {
     )
     .lines;
     assert!(
-        lines.starts_with(&format!("next: request.retry request_id={ORIGINAL}\n")),
+        lines.starts_with(&format!("hint: send request {ORIGINAL} again with its original command and input\n")),
         "{lines}"
     );
     assert!(lines.contains("same input"), "{lines}");
@@ -219,7 +219,7 @@ fn the_original_request_is_named_once() {
             [("request_id", ORIGINAL.into())],
         ));
     let lines = resolve_way_on(&envelope, ROOT, OPERATION, Some(ORIGINAL)).lines;
-    assert!(!lines.contains("next: request.retry"), "{lines}");
+    assert!(!lines.contains("hint: send request"), "{lines}");
     assert!(lines.contains("same input"), "{lines}");
 }
 

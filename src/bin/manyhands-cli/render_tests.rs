@@ -221,3 +221,44 @@ fn any_write_or_flush_error_stops_further_output() {
         }
     }
 }
+
+#[test]
+fn a_busy_result_names_its_holder_in_commands_that_run() {
+    let scope = Scope {
+        repository: Some("/a b".into()),
+        ..Scope::default()
+    };
+    let envelope = Envelope::<Value>::failure(
+        "item sync",
+        scope,
+        ResultCode::Busy,
+        vec![
+            RecoveryAction::new(
+                RecoveryActionKind::RequestRetry,
+                [("request_id", json!("01ARZ3NDEKTSV4RRFFQ69G5FX1"))],
+            ),
+            RecoveryAction::for_operation(RecoveryActionKind::OperationShow, "OPERATION", []),
+            RecoveryAction::new(
+                RecoveryActionKind::RequestCancel,
+                [("request_id", json!("HOLDER"))],
+            ),
+        ],
+    );
+    let output = failure_output(false, &envelope, None);
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        text.contains("next: manyhands-cli operation show --repo '/a b' --operation-id 'OPERATION'\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("next: manyhands-cli request cancel --request-id 'HOLDER'\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("hint: send request 01ARZ3NDEKTSV4RRFFQ69G5FX1 again with its original command and input\n"),
+        "{text}"
+    );
+    for line in text.lines().filter(|line| line.starts_with("next:")) {
+        assert!(line.starts_with("next: manyhands-cli "), "{text}");
+    }
+}

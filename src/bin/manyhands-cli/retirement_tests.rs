@@ -96,10 +96,10 @@ fn removal_flags_are_evidence_not_an_all_removed_claim() {
         let out = output(&leading_retry, false);
         let text = stderr(&out);
         let mut expected_retry = expected.clone();
-        expected_retry.insert(0, "next: request.retry request_id=current-request".into());
+        expected_retry.insert(0, "hint: send request current-request again with its original command and input".into());
         assert_eq!(
             text.lines()
-                .filter(|line| line.starts_with("next:"))
+                .filter(|line| line.starts_with("next:") || line.starts_with("hint: send request"))
                 .collect::<Vec<_>>(),
             expected_retry,
             "a leading request retry stays before inspection and preserving abandon"

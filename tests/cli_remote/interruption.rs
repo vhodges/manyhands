@@ -957,7 +957,7 @@ mod unix {
             format!(
                 "{}error: The key must be unlocked.\ncode: unlock_required\n\
                  request: {request}\noperation: {operation}\n\
-                 effects: publication=pending\nnext: request.retry request_id={request}\n",
+                 effects: publication=pending\nhint: send request {request} again with its original command and input\n",
                 collaboration::progress(&["accepted", "connecting", "fetching"])
             )
         );
@@ -979,7 +979,7 @@ mod unix {
             format!(
                 "{}error: The key could not be unlocked.\ncode: unlock_failed\n\
                  request: {request}\noperation: {operation}\n\
-                 effects: publication=pending\nnext: request.retry request_id={request}\n",
+                 effects: publication=pending\nhint: send request {request} again with its original command and input\n",
                 collaboration::progress(&["connecting", "fetching"])
             )
         );
@@ -1565,7 +1565,7 @@ mod pressed {
                 "{}error: The remote rejected the push.\ncode: push_rejected\n\
                  request: {R3}\noperation: {operation}\n\
                  effects: publication=pending integration=complete commit={merge}\n\
-                 next: request.retry request_id={R3}\n",
+                 hint: send request {R3} again with its original command and input\n",
                 progress(&["accepted", "connecting", "fetching", "observing", "pushing"])
             )
         );
@@ -1631,7 +1631,7 @@ mod pressed {
         let stderr = cancelled(pty);
         assert!(stderr.contains(CANCELLED), "{stderr}");
         assert!(
-            stderr.contains(&format!("next: request.retry request_id={request}\n")),
+            stderr.contains(&format!("hint: send request {request} again with its original command and input\n")),
             "{stderr}"
         );
         assert!(
@@ -1781,7 +1781,7 @@ mod pressed {
             stderr.contains("Cleanup pending: awaiting_publication\n"),
             "{stderr}"
         );
-        assert!(stderr.contains("next: request.retry"), "{stderr}");
+        assert!(stderr.contains("hint: send request"), "{stderr}");
         assert!(!stderr.contains("progress: retrying"), "{stderr}");
         let refused: Vec<_> = p.server.receive_updates()[updates..]
             .iter()

@@ -1131,7 +1131,7 @@ fn a_refused_checkpoint_merge_says_how_to_repair_it_after_retrying() {
         );
     }
     let repair = text.find("context resolve-local").unwrap();
-    let retry = text.find("next: request.retry").unwrap();
+    let retry = text.find("hint: send request").unwrap();
     assert!(repair < retry, "the repair comes before the retry: {text}");
     assert!(text.contains("Blockers: integration_conflict\n"), "{text}");
     text_golden(

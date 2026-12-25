@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 
 use crate::human_admin;
-use manyhands::results::{Envelope, FailureClass, RecoveryAction, ResultCode};
+use manyhands::results::{Envelope, FailureClass, RecoveryAction, RecoveryActionKind, ResultCode};
 use manyhands::{
     repository::{ItemDtoKind, MutationDataDto, PrepareDataDto},
     results::Outcome,
@@ -299,6 +299,60 @@ fn is_format(character: char) -> bool {
     )
 }
 
+/// The hint that says to send a request again, as its own command line
+/// cannot be named here.
+pub fn resend_hint(request: &str) -> String {
+    format!(
+        "hint: send request {} again with its original command and input\n",
+        field(request)
+    )
+}
+
+/// The line a recovery action is printed as. `request.retry` means "send the
+/// same command again with the same `--request-id`", which no command line
+/// says, so it is a hint. For a `busy` result the actions that name what
+/// holds the reservation are runnable `manyhands-cli` commands, when the
+/// result names its repository. Any other action is printed as it is.
+pub fn action_line(action: &RecoveryAction, root: Option<&str>, runnable: bool) -> String {
+    if action.action == RecoveryActionKind::RequestRetry
+        && let Some(request) = action.arguments.get("request_id").and_then(|v| v.as_str())
+    {
+        return resend_hint(request);
+    }
+    if runnable {
+        let request = action.arguments.get("request_id").and_then(|v| v.as_str());
+        let command = match (action.action, action.operation_id.as_deref(), request) {
+            (RecoveryActionKind::RequestCancel, _, Some(request)) => {
+                Some(format!("request cancel --request-id {}", quoted(request)))
+            }
+            (RecoveryActionKind::OperationShow, Some(operation), _) if root.is_some() => Some(format!(
+                "operation show --repo {} --operation-id {}",
+                quoted(root.unwrap_or_default()),
+                quoted(operation)
+            )),
+            (RecoveryActionKind::OperationResume, Some(operation), _) if root.is_some() => Some(format!(
+                "operation resume --repo {} --operation-id {}",
+                quoted(root.unwrap_or_default()),
+                quoted(operation)
+            )),
+            _ => None,
+        };
+        if let Some(command) = command {
+            return format!("next: manyhands-cli {command}\n");
+        }
+    }
+    let mut line = format!("next: {}", action.action.as_str());
+    for (key, value) in &action.arguments {
+        line.push_str(&format!(" {key}="));
+        match value.as_str() {
+            Some(text) => line.push_str(&field(text)),
+            None => line.push_str(&value.to_string()),
+        }
+    }
+    line.push('\n');
+    line
+}
+
 fn human_failure<T>(envelope: &Envelope<T>, extra: Option<&str>) -> Output {
     let mut stderr = format!(
         "error: {}\ncode: {}\n",
@@ -310,16 +364,11 @@ fn human_failure<T>(envelope: &Envelope<T>, extra: Option<&str>) -> Output {
         stderr.push('\n');
     }
     for recovery in &envelope.recovery {
-        stderr.push_str("next: ");
-        stderr.push_str(recovery.action.as_str());
-        for (key, value) in &recovery.arguments {
-            stderr.push_str(&format!(" {key}="));
-            match value.as_str() {
-                Some(text) => stderr.push_str(&field(text)),
-                None => stderr.push_str(&value.to_string()),
-            }
-        }
-        stderr.push('\n');
+        stderr.push_str(&action_line(
+            recovery,
+            envelope.scope.repository.as_deref(),
+            envelope.code == ResultCode::Busy,
+        ));
     }
     Output {
         stdout: Vec::new(),

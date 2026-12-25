@@ -2114,7 +2114,7 @@ fn conflict_route(a: &CliClone, (out, parent): &(cli::CliRun, String)) -> Vec<Ve
         .map(str::to_owned)
     );
     assert!(
-        text.contains(&format!("next: request.retry request_id={R4}\n")),
+        text.contains(&format!("hint: send request {R4} again with its original command and input\n")),
         "{text}"
     );
     assert!(text.contains("next: repo.inspect root="), "{text}");

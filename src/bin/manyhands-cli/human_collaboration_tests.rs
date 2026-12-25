@@ -297,7 +297,7 @@ fn a_conflict_prints_its_conflict_and_the_command_that_shows_it() {
          effects: publication=pending integration=pending\n\
          conflict: operation <operation> stopped on a conflict; next action: resolve\n\
          next: manyhands-cli conflict show --repo '/work/repo' --operation-id <operation>\n\
-         next: request.retry request_id=01ARZ3NDEKTSV4RRFFQ69G5FX1\n\
+         hint: send request 01ARZ3NDEKTSV4RRFFQ69G5FX1 again with its original command and input\n\
          next: repo.inspect root=<root>\n"
     );
 }
@@ -1096,7 +1096,7 @@ fn a_busy_republish_says_a_refused_sync_may_hold_the_reservation_before_the_retr
              code: busy\n\
              request: {R1}\n\
              {BUSY_REPUBLISH_NOTE}\
-             next: request.retry request_id={R1}\n"
+             hint: send request {R1} again with its original command and input\n"
         )
     );
 }
