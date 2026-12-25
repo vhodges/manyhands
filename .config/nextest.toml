@@ -71,7 +71,6 @@ test-group = "ssh-interruption"
 # Known load flakes (Cycle 03 design F-7, R-5); each passes alone. Retried
 # only with a ticket, which removes its entry once fixed (AGENTS.md).
 # Desktop scheduler and keyboard tests: ticket vh-ewntb.
-# Closure checkpoint test: ticket vh-tcnyx.
 [[profile.regression.overrides]]
 filter = """
   test(=desktop::services::scheduler::attention_answer_tests::check_now_failure_becomes_attention)
@@ -80,7 +79,6 @@ filter = """
   | test(=desktop::services::scheduler::loop_tests::user_job_waits_for_retirement)
   | test(=desktop::view::keyboard_tests::shell::polling_journey::polling_keyboard)
   | test(=desktop::view::keyboard_tests::editing::edit_the_mode_key_save_and_done_by_keyboard_alone)
-  | test(=repository::closure::checkpoint::tests::confirmed_identity_overridden_by_include_writes_no_checkpoint)
 """
 retries = 2
 
