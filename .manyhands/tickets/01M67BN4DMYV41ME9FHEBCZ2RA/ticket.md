@@ -2,10 +2,12 @@
 slug: vh-eq3b1
 queue: implementation
 priority: 10
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-25T12:42:43Z
 id: 01M67BN4DMYV41ME9FHEBCZ2RA
 title: Point a conflict resolve that failed after writing at conflict show
 type: task
-status: open
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
