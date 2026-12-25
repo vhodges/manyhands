@@ -1,12 +1,13 @@
 ---
+slug: vh-v4map
+id: 01M4PB7YZMBFAFFM94AZY08HWS
+title: An interrupted save is closed as rejected although it wrote its file
+type: defect
+status: open
+project: manyhands
+team: core
 manyhands_managed: true
 manyhands_kind: ticket
-id: "01M4PB7YZMBFAFFM94AZY08HWS"
-title: "An interrupted save is closed as rejected although it wrote its file"
-type: "defect"
-status: "open"
-project: "manyhands"
-team: "core"
 ---
 
 When an authoring save writes its file and the process dies before the step is
