@@ -977,13 +977,18 @@ async fn discovery_pending_offers_resume_in_a_banner(cx: &mut TestAppContext) {
         before + 1,
         "saved on this computer"
     );
+    // The messages carry the pane's save state, which tells a banner never
+    // raised from an answer cleared or a session ended.
+    let held = pane(&shell, cx).read_with(cx, |pane, _| pane.save_diagnostic());
     assert_eq!(
         shell.label("item-save-pending", cx).as_deref(),
-        Some("Saved on this computer, but the search index is not updated yet. Nothing is lost.")
+        Some("Saved on this computer, but the search index is not updated yet. Nothing is lost."),
+        "{held}"
     );
     assert_eq!(
         shell.label("item-save-resume", cx).as_deref(),
-        Some("Resume")
+        Some("Resume"),
+        "{held}"
     );
     assert!(!dirty(&host, cx));
     assert_eq!(pill(&shell, cx).as_deref(), Some(EDITING_SAVED));
@@ -1040,6 +1045,8 @@ async fn already_applied_reads_saved_and_retires(cx: &mut TestAppContext) {
                 deps: RelationshipWrite::Unchanged,
                 parent: RelationshipWrite::Unchanged,
                 observation: item.observation.clone().unwrap(),
+                metadata: Default::default(),
+                fields: Default::default(),
             }),
         },
         &mut SessionCredentials::new(NoPassphrase),

@@ -264,6 +264,8 @@ fn ticket_save(root: &Path, fields: &DraftFields, observation: &str) -> Mutation
         deps: RelationshipWrite::Unchanged,
         parent: RelationshipWrite::Unchanged,
         observation: observation.to_owned(),
+        metadata: Default::default(),
+        fields: Default::default(),
     })
 }
 
@@ -476,6 +478,7 @@ fn a_removed_item_worktree_is_a_changed_context() {
                 body: "# Guide, worked on\n".to_owned(),
             },
             observation: document.observation.clone(),
+            metadata: Default::default(),
         }),
     );
     assert_eq!(outcome, Outcome::Success);

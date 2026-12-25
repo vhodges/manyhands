@@ -3,6 +3,8 @@ use std::{
     io::{self, Read},
 };
 
+use manyhands::canonical::metadata::{MetadataChange, MetadataKind, MetadataVerb};
+
 use super::{InputError, InputObject, Tristate, parse, read, schema_name};
 
 const ALLOWED: &[&str] = &["passphrase", "none"];
@@ -237,6 +239,30 @@ fn optional_objects_allow_missing_but_refuse_null_and_check_nested_fields() {
 }
 
 #[test]
+fn nullable_objects_tell_absent_from_null_and_refuse_other_types() {
+    // Absent is `None`; null is `Some(None)`: the one removes nothing, the
+    // other removes the table.
+    assert!(ok(object("{}").nullable_object("forge")).is_none());
+    assert!(matches!(
+        ok(object(r#"{"forge":null}"#).nullable_object("forge")),
+        Some(None)
+    ));
+    let present = ok(object(r#"{"forge":{"kind":"github"}}"#).nullable_object("forge"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(ok(present.string("kind")), "github");
+    for value in ["true", "1", "[]", r#""VALUE-SENTINEL-41""#] {
+        assert!(matches!(
+            object(&format!("{{\"forge\":{value}}}")).nullable_object("forge"),
+            Err(InputError::WrongType {
+                field: "forge",
+                expected: "an object or null"
+            })
+        ));
+    }
+}
+
+#[test]
 fn enums_require_an_exact_allowed_string() {
     for value in ALLOWED {
         let input = object(&format!(r#"{{"protection":"{value}"}}"#));
@@ -461,4 +487,145 @@ fn list_readers_refuse_wrong_shapes_without_disclosing_values() {
             assert!(!detail.contains("1234567"));
         }
     }
+}
+
+#[test]
+fn object_lists_keep_their_order_and_the_objects_are_readable() {
+    let input = object(r#"{"items":[{"name":"b"},{"name":"a"},{"name":"b"}]}"#);
+    let names: Vec<_> = ok(input.object_list("items"))
+        .iter()
+        .map(|item| ok(item.string("name")))
+        .collect();
+    assert_eq!(names, ["b", "a", "b"]);
+    // An object of the list is closed like any other.
+    let items = ok(input.object_list("items"));
+    assert!(items[0].only(&["name"]).is_ok());
+    assert!(matches!(
+        items[0].only(&["other"]),
+        Err(InputError::UnknownField(field)) if field == "name"
+    ));
+}
+
+#[test]
+fn an_object_list_that_is_missing_empty_or_not_a_list_of_objects_is_refused() {
+    assert!(matches!(
+        error(object("{}").object_list("items")),
+        InputError::Missing("items")
+    ));
+    for value in [
+        "[]",
+        "null",
+        "true",
+        "1234567",
+        r#""VALUE-SENTINEL-41""#,
+        r#"{"VALUE-SENTINEL-41":{}}"#,
+        r#"["VALUE-SENTINEL-41"]"#,
+        "[1234567]",
+        "[null]",
+        "[[]]",
+        r#"[{"a":"b"},"VALUE-SENTINEL-41"]"#,
+        r#"[{"a":"b"},{"a":"b"},[{"a":"b"}]]"#,
+    ] {
+        let error = error(object(&format!("{{\"items\":{value}}}")).object_list("items"));
+        assert!(
+            matches!(error, InputError::WrongType { field: "items", .. }),
+            "{value}"
+        );
+        // The detail names the field and the shape, never a value.
+        let detail = error.detail();
+        assert_eq!(
+            detail,
+            "Input field items must be a non-empty array of objects."
+        );
+        assert!(!detail.contains(SENTINEL));
+    }
+}
+
+#[test]
+fn a_whole_number_is_required_and_is_nothing_else() {
+    let object = parse(br#"{"n":600}"#).ok().unwrap();
+    assert_eq!(object.whole_number("n").ok(), Some(600));
+    assert!(matches!(
+        object.whole_number("other"),
+        Err(InputError::Missing("other"))
+    ));
+    for text in [
+        &br#"{"n":"600"}"#[..],
+        br#"{"n":600.5}"#,
+        br#"{"n":600.0}"#,
+        br#"{"n":-1}"#,
+        br#"{"n":null}"#,
+        br#"{"n":[600]}"#,
+    ] {
+        let object = parse(text).ok().unwrap();
+        assert!(matches!(
+            object.whole_number("n"),
+            Err(InputError::WrongType {
+                field: "n",
+                expected: "a whole number"
+            })
+        ));
+    }
+}
+
+#[test]
+fn metadata_members_become_a_patch_in_key_order() {
+    use MetadataKind::Ticket;
+    use MetadataVerb::{Create, Save};
+
+    let input = object(r#"{"metadata": {"b": 1, "a": null}}"#);
+    let patch = ok(input.metadata(Ticket, Save));
+    assert_eq!(
+        patch.entries,
+        [
+            ("a".to_owned(), MetadataChange::Remove),
+            ("b".to_owned(), MetadataChange::Set(serde_json::json!(1))),
+        ]
+    );
+    // A create cannot remove a key, and the refusal names it.
+    match error(input.metadata(Ticket, Create)) {
+        InputError::Metadata { key, .. } => assert_eq!(key, "a"),
+        _ => panic!("expected a metadata refusal"),
+    }
+    // Nested values keep their kinds.
+    let nested = object(r#"{"metadata": {"k": {"z": [true, 1.5, "s", null], "y": {}}}}"#);
+    assert_eq!(
+        ok(nested.metadata(Ticket, Create)).entries,
+        [(
+            "k".to_owned(),
+            MetadataChange::Set(serde_json::json!({"z": [true, 1.5, "s", null], "y": {}}))
+        )]
+    );
+    // An empty object and an absent member are the same: no change.
+    assert!(ok(object(r#"{"metadata": {}}"#).metadata(Ticket, Save)).is_empty());
+    assert!(ok(object("{}").metadata(Ticket, Create)).is_empty());
+    // The whole field is an object or absent.
+    for text in [
+        r#"{"metadata": null}"#,
+        r#"{"metadata": [1]}"#,
+        r#"{"metadata": "x"}"#,
+    ] {
+        assert!(matches!(
+            error(object(text).metadata(MetadataKind::Document, Save)),
+            InputError::WrongType {
+                field: "metadata",
+                expected: "an object",
+            }
+        ));
+    }
+    // The kind decides which keys are owned, and the detail escapes the key
+    // and never holds the value.
+    let owned = object(r#"{"metadata": {"title": "VALUE-SENTINEL-41"}}"#);
+    assert!(owned.metadata(MetadataKind::Comment, Create).is_ok());
+    let refused = error(owned.metadata(Ticket, Save));
+    let detail = refused.detail();
+    assert!(detail.contains("metadata.title"), "{detail}");
+    assert!(!detail.contains(SENTINEL));
+    let control = error(object(r#"{"metadata": {"k\u009bz": 1}}"#).metadata(Ticket, Save));
+    let detail = control.detail();
+    assert!(
+        detail.contains(&crate::render::field("metadata.k\u{9b}z")),
+        "{detail}"
+    );
+    assert!(!detail.contains('\u{9b}'));
 }

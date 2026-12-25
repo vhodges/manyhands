@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 unreadable registration",
+  "description": "A registration a queue read could not read, with the result code it failed with. The other registrations are still given.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "root",
+    "code"
+  ],
+  "properties": {
+    "root": {
+      "description": "The registration's root.",
+      "type": "string"
+    },
+    "code": {
+      "description": "The result code the registration could not be read with.",
+      "type": "string"
+    }
+  }
+}

@@ -1761,13 +1761,19 @@ mod atomic {
 /// Where the lock is taken and what the write leaves beside the
 /// configuration file.
 mod placement {
+    #[cfg(unix)]
     use std::sync::{Arc, Mutex};
 
+    #[cfg(unix)]
     use manyhands::results::ResultCode;
 
+    #[cfg(unix)]
     use super::{
         super::support::{confirmation::Desk, mutation::REQUEST_1},
-        boundary::{EMAIL, NAME, assert_set, set},
+        boundary::{assert_set, set},
+    };
+    use super::{
+        boundary::{EMAIL, NAME},
         *,
     };
 

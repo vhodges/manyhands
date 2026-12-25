@@ -1,6 +1,7 @@
 use std::fs;
 
 use git2::{Config, Repository, Signature, Time, WorktreeAddOptions};
+use manyhands::canonical::metadata::{MetadataChange, MetadataPatch};
 #[cfg(unix)]
 use manyhands::repository::OwnedPathBoundary;
 use manyhands::repository::{
@@ -10,6 +11,9 @@ use manyhands::repository::{
     EnableRepositoryRequest, ExpectedPathObservation, ExternalChangeExpectation, FailurePoint,
     LocalCheckpoint, RepositoryErrorKind, RepositoryOperation, RepositoryService,
     SaveDocumentRequest, SaveOutcome, SaveTicketRequest, SubmitCommentRequest, TicketDraft,
+};
+use manyhands::repository::{
+    DocumentWriteOptions, RelationshipWrite, TicketFieldsWrite, TicketWriteOptions,
 };
 use manyhands::repository::{OperationNextAction, PendingStanding};
 
@@ -1133,15 +1137,40 @@ fn context_rejects_a_real_symlinked_worktree_base_with_existing_leaf_without_mut
     assert_eq!(error.kind, RepositoryErrorKind::MismatchedAuthoringContext);
 }
 
+/// Creates `entries` empty folders under `parent`, named `{prefix}-{n}`.
+fn create_entry_folders(parent: &std::path::Path, prefix: &str, entries: usize) {
+    for entry in 0..entries {
+        fs::create_dir_all(parent.join(format!("{prefix}-{entry}"))).unwrap();
+    }
+}
+
+/// 1,025 entries were once past the traversal's entry limit; they are not
+/// now, and a context is prepared.
+fn assert_context_prepared_with_entry_folders(subdirectory: &str, prefix: &str) {
+    let fixture = support::born_repository();
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+    create_entry_folders(&fixture.root.join(subdirectory), prefix, 1_025);
+
+    let result = enabled.service.prepare_context(target(
+        &fixture.root,
+        AuthoringKind::Document,
+        support::document_id(),
+        ContextIntent::Create,
+    ));
+
+    assert!(result.is_ok(), "{:?}", result.err());
+}
+
 #[test]
 fn context_rejects_ticket_directories_exceeding_the_traversal_entry_limit_without_mutation() {
+    assert_context_prepared_with_entry_folders(".manyhands/tickets", "ticket");
     let fixture = support::born_repository();
     let enabled = support::enabled_repository(&fixture);
     clean_configuration_index(&fixture);
     let tickets = fixture.root.join(".manyhands/tickets");
-    for entry in 0..1025 {
-        fs::create_dir_all(tickets.join(format!("ticket-{entry}"))).unwrap();
-    }
+    // 100,000 is the limit (MAX_MANAGED_DIRECTORY_ENTRIES).
+    create_entry_folders(&tickets, "ticket", 100_001);
     let sentinel = tickets.join("ticket-0/sentinel");
     fs::write(&sentinel, "sentinel\n").unwrap();
     let before = context_state(&fixture, &enabled.service, Some(&sentinel));
@@ -1180,13 +1209,13 @@ fn context_rejects_ticket_directories_exceeding_the_traversal_depth_without_muta
 
 #[test]
 fn context_rejects_comment_directories_exceeding_the_traversal_entry_limit_without_mutation() {
+    assert_context_prepared_with_entry_folders(".manyhands/comments", "item");
     let fixture = support::born_repository();
     let enabled = support::enabled_repository(&fixture);
     clean_configuration_index(&fixture);
     let comments = fixture.root.join(".manyhands/comments");
-    for entry in 0..1025 {
-        fs::create_dir_all(comments.join(format!("item-{entry}"))).unwrap();
-    }
+    // 100,000 is the limit (MAX_MANAGED_DIRECTORY_ENTRIES).
+    create_entry_folders(&comments, "item", 100_001);
     let sentinel = comments.join("item-0/sentinel");
     fs::write(&sentinel, "sentinel\n").unwrap();
     let before = context_state(&fixture, &enabled.service, Some(&sentinel));
@@ -2205,7 +2234,10 @@ fn document_exact_create_retry_checkpoints_once_then_is_a_no_op() {
         support::head_commit(&Repository::open(&context.worktree).unwrap()),
         Some(first)
     );
-    assert_eq!(registry_refresh_required(&enabled.service), 1);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        1
+    );
 }
 
 #[test]
@@ -2598,7 +2630,10 @@ fn document_completed_move_retry_retries_only_registry_invalidation() {
             ..
         } if pending == commit_oid
     ));
-    assert_eq!(registry_refresh_required(&enabled.service), 0);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        0
+    );
     assert_eq!(
         support::head_commit(&Repository::open(&context.worktree).unwrap()),
         Some(commit_oid)
@@ -2614,7 +2649,10 @@ fn document_completed_move_retry_retries_only_registry_invalidation() {
             ..
         }
     ));
-    assert_eq!(registry_refresh_required(&enabled.service), 1);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        1
+    );
     assert_eq!(
         support::head_commit(&Repository::open(&context.worktree).unwrap()),
         Some(commit_oid)
@@ -2991,7 +3029,10 @@ fn document_noop_registry_failure_returns_pending_then_invalidates_without_commi
     assert!(
         matches!(outcome, SaveOutcome::Saved { checkpoint: LocalCheckpoint::Checkpointed { commit_oid } , .. } if commit_oid == oid)
     );
-    assert_eq!(registry_refresh_required(&enabled.service), 0);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        0
+    );
     assert_eq!(
         support::head_commit(&Repository::open(&context.worktree).unwrap()),
         Some(oid)
@@ -3004,7 +3045,10 @@ fn document_noop_registry_failure_returns_pending_then_invalidates_without_commi
             ..
         }
     ));
-    assert_eq!(registry_refresh_required(&enabled.service), 1);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        1
+    );
     assert_eq!(
         support::head_commit(&Repository::open(context.worktree).unwrap()),
         Some(oid)
@@ -3216,6 +3260,8 @@ fn recovery_document_registry_failure_returns_refresh_pending_and_retry_does_not
     assert_eq!(checkpoint_retry, checkpoint_failure);
     assert_retry_only_updates_registry_state(&failure_state, &retry_state);
     assert_registry_refresh_is_the_only_row_change(
+        &enabled.service,
+        &context,
         &failure_state.registry_rows,
         &retry_state.registry_rows,
     );
@@ -4018,6 +4064,313 @@ fn ticket_edit_preserves_unknown_closure_and_exact_body() {
     );
 }
 
+/// A metadata change that sets `key` to `value`.
+fn metadata_set(key: &str, value: serde_json::Value) -> (String, MetadataChange) {
+    (key.to_owned(), MetadataChange::Set(value))
+}
+
+/// The ticket fixture with `extra` front matter lines before its known keys.
+fn ticket_with_front_matter(extra: &str) -> String {
+    support::ticket_source().replacen("---\n", &format!("---\n{extra}"), 1)
+}
+
+#[test]
+fn ticket_metadata_patch_sets_changes_and_removes_keys_in_place() {
+    let fixture = support::born_repository();
+    let mut source = ticket_with_front_matter("wave: 1\nx: gone\ncycle: c3\n");
+    source.push_str("Exact body\n");
+    commit_source(
+        &fixture,
+        &ticket_relative_path().display().to_string(),
+        &source,
+    );
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid) = saved_checkpoint(
+        enabled
+            .service
+            .save_ticket_with(
+                {
+                    let mut request = ticket_request(
+                        &fixture.root,
+                        ContextIntent::Edit,
+                        "Fixture ticket",
+                        "Exact body\n",
+                    );
+                    request.draft.ticket_type = "task".to_owned();
+                    request.draft.project = None;
+                    request.draft.team = None;
+                    request
+                },
+                TicketWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![
+                            metadata_set("wave", serde_json::json!(2)),
+                            ("x".to_owned(), MetadataChange::Remove),
+                            metadata_set("component", serde_json::json!("parser")),
+                        ],
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+    );
+
+    let expected = "---\nwave: 2\ncycle: c3\ncomponent: parser\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAW\ntitle: Fixture ticket\ntype: task\nstatus: open\nmanyhands_managed: true\nmanyhands_kind: ticket\n---\nExact body\n";
+    assert_eq!(fs::read_to_string(ticket_path(&context)).unwrap(), expected);
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, ticket_relative_path()),
+        Some(expected.as_bytes().to_vec())
+    );
+}
+
+#[test]
+fn ticket_fields_keep_their_place_and_new_ones_follow() {
+    // A save of the fixture ticket, whose file has the `extra` front matter
+    // lines, that writes `options`; the file as it is saved.
+    let save_from = |extra: &str, options: TicketWriteOptions| {
+        let fixture = support::born_repository();
+        let mut source = ticket_with_front_matter(extra);
+        source.push_str("Exact body\n");
+        commit_source(
+            &fixture,
+            &ticket_relative_path().display().to_string(),
+            &source,
+        );
+        let enabled = support::enabled_repository(&fixture);
+        clean_configuration_index(&fixture);
+        let (context, _) = saved_checkpoint(
+            enabled
+                .service
+                .save_ticket_with(
+                    {
+                        let mut request = ticket_request(
+                            &fixture.root,
+                            ContextIntent::Edit,
+                            "Fixture ticket",
+                            "Exact body\n",
+                        );
+                        request.draft.ticket_type = "task".to_owned();
+                        request.draft.project = None;
+                        request.draft.team = None;
+                        request
+                    },
+                    options,
+                )
+                .unwrap(),
+        );
+        fs::read_to_string(ticket_path(&context)).unwrap()
+    };
+    // The same, for the file that has `wave`, `priority` and `cycle`, and a
+    // request that writes only `fields`.
+    let save = |fields: TicketFieldsWrite| {
+        save_from(
+            "wave: '07'\npriority: 3\ncycle: '01'\n",
+            TicketWriteOptions {
+                fields,
+                ..Default::default()
+            },
+        )
+    };
+    let tail = "id: 01ARZ3NDEKTSV4RRFFQ69G5FAW\ntitle: Fixture ticket\ntype: task\nstatus: open\nmanyhands_managed: true\nmanyhands_kind: ticket\n---\nExact body\n";
+
+    // `priority` keeps its place, `queue` follows `cycle`, and a field that
+    // is not written stays out.
+    assert_eq!(
+        save(TicketFieldsWrite {
+            queue: RelationshipWrite::Set("implementation".to_owned()),
+            priority: RelationshipWrite::Set(1),
+            assignee: RelationshipWrite::Unchanged,
+        }),
+        format!("---\nwave: '07'\npriority: 1\ncycle: '01'\nqueue: implementation\n{tail}")
+    );
+    // A clear removes the line and leaves the rest.
+    assert_eq!(
+        save(TicketFieldsWrite {
+            priority: RelationshipWrite::Clear,
+            ..Default::default()
+        }),
+        format!("---\nwave: '07'\ncycle: '01'\n{tail}")
+    );
+    // Queue, priority and assignee follow one another, in that order.
+    assert_eq!(
+        save(TicketFieldsWrite {
+            queue: RelationshipWrite::Set("review".to_owned()),
+            priority: RelationshipWrite::Unchanged,
+            assignee: RelationshipWrite::Set("Ada Lovelace <ada@example.com>".to_owned()),
+        }),
+        format!(
+            "---\nwave: '07'\npriority: 3\ncycle: '01'\nqueue: review\nassignee: Ada Lovelace <ada@example.com>\n{tail}"
+        )
+    );
+    // A file with none of the three, saved setting all three and a new
+    // `metadata` key: the project-defined keys it has, then queue, priority
+    // and assignee, then the metadata key, all before Manyhands' own keys.
+    assert_eq!(
+        save_from(
+            "wave: '07'\ncycle: '01'\n",
+            TicketWriteOptions {
+                fields: TicketFieldsWrite {
+                    queue: RelationshipWrite::Set("review".to_owned()),
+                    priority: RelationshipWrite::Set(2),
+                    assignee: RelationshipWrite::Set("Ada Lovelace <ada@example.com>".to_owned()),
+                },
+                metadata: MetadataPatch {
+                    entries: vec![metadata_set("component", serde_json::json!("parser"))],
+                },
+                ..Default::default()
+            },
+        ),
+        format!(
+            "---\nwave: '07'\ncycle: '01'\nqueue: review\npriority: 2\nassignee: Ada Lovelace <ada@example.com>\ncomponent: parser\n{tail}"
+        )
+    );
+}
+
+#[test]
+fn a_metadata_value_64_deep_reads_back() {
+    let fixture = support::born_repository();
+    commit_source(
+        &fixture,
+        &ticket_relative_path().display().to_string(),
+        &support::ticket_source(),
+    );
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+    // A list nested 64 deep, counting the value itself as 1.
+    let mut deep = serde_json::json!("leaf");
+    for _ in 0..64 {
+        deep = serde_json::Value::Array(vec![deep]);
+    }
+
+    let mut request = ticket_request(&fixture.root, ContextIntent::Edit, "Fixture ticket", "");
+    request.draft.ticket_type = "task".to_owned();
+    request.draft.project = None;
+    request.draft.team = None;
+    saved_checkpoint(
+        enabled
+            .service
+            .save_ticket_with(
+                request,
+                TicketWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![metadata_set("deep", deep.clone())],
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+    );
+
+    let repo = enabled.service.resolve_repository(&fixture.root).unwrap();
+    let shown = enabled
+        .service
+        .show_item(&repo, &support::ticket_id())
+        .unwrap();
+    assert_eq!(shown.unknown_metadata.get("deep"), Some(&deep));
+    assert!(
+        shown.problems.iter().all(
+            |problem| problem.code != manyhands::results::ProblemCode::MetadataNotRepresentable
+        ),
+        "{:?}",
+        shown.problems
+    );
+}
+
+#[test]
+fn document_metadata_patch_sets_changes_and_removes_keys_in_place() {
+    let fixture = support::born_repository();
+    let mut source = support::document_source().replacen(
+        "---\n",
+        "---\ndate: 2026-01-01\nauthor: ada\nstatus: draft\n",
+        1,
+    );
+    source.push_str("Exact body\n");
+    commit_source(&fixture, "docs/edit.md", &source);
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid) = saved_checkpoint(
+        enabled
+            .service
+            .save_document_with(
+                document_request(
+                    &fixture.root,
+                    ContextIntent::Edit,
+                    Some("docs/edit.md"),
+                    "docs/edit.md",
+                    "Fixture document",
+                    "Exact body\n",
+                ),
+                DocumentWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![
+                            metadata_set("status", serde_json::json!("published")),
+                            ("author".to_owned(), MetadataChange::Remove),
+                            metadata_set("topic", serde_json::json!("api")),
+                        ],
+                    },
+                },
+            )
+            .unwrap(),
+    );
+
+    let expected = "---\ndate: 2026-01-01\nstatus: published\ntopic: api\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\ntitle: Fixture document\nmanyhands_managed: true\nmanyhands_kind: document\n---\nExact body\n";
+    assert_eq!(
+        fs::read_to_string(context.worktree.join("docs/edit.md")).unwrap(),
+        expected
+    );
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, "docs/edit.md"),
+        Some(expected.as_bytes().to_vec())
+    );
+}
+
+#[test]
+fn document_create_writes_its_metadata() {
+    let fixture = support::born_repository();
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid) = saved_checkpoint(
+        enabled
+            .service
+            .save_document_with(
+                document_request(
+                    &fixture.root,
+                    ContextIntent::Create,
+                    None,
+                    "docs/new.md",
+                    "New document",
+                    "Body\n",
+                ),
+                DocumentWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![
+                            metadata_set("status", serde_json::json!("draft")),
+                            metadata_set("tags", serde_json::json!(["a", "b"])),
+                        ],
+                    },
+                },
+            )
+            .unwrap(),
+    );
+
+    let expected = "---\nstatus: draft\ntags:\n- a\n- b\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\ntitle: New document\nmanyhands_managed: true\nmanyhands_kind: document\n---\nBody\n";
+    assert_eq!(
+        fs::read_to_string(context.worktree.join("docs/new.md")).unwrap(),
+        expected
+    );
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, "docs/new.md"),
+        Some(expected.as_bytes().to_vec())
+    );
+}
+
 #[test]
 fn ticket_exact_create_retry_checkpoints_pending_work_then_noops() {
     let fixture = support::born_repository();
@@ -4166,7 +4519,10 @@ fn recovery_ticket_registry_failure_returns_refresh_pending_then_invalidates_wit
         &context,
         commit_oid,
     );
-    assert_eq!(registry_refresh_required(&enabled.service), 0);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        0
+    );
 
     let outcome = enabled.service.save_ticket(request()).unwrap();
     assert!(matches!(
@@ -4176,7 +4532,10 @@ fn recovery_ticket_registry_failure_returns_refresh_pending_then_invalidates_wit
             ..
         }
     ));
-    assert_eq!(registry_refresh_required(&enabled.service), 1);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        1
+    );
     assert_eq!(
         support::head_commit(&Repository::open(&context.worktree).unwrap()),
         Some(commit_oid)
@@ -4186,6 +4545,8 @@ fn recovery_ticket_registry_failure_returns_refresh_pending_then_invalidates_wit
     assert_eq!(checkpoint_retry, checkpoint_failure);
     assert_retry_only_updates_registry_state(&failure_state, &retry_state);
     assert_registry_refresh_is_the_only_row_change(
+        &enabled.service,
+        &context,
         &failure_state.registry_rows,
         &retry_state.registry_rows,
     );
@@ -5640,8 +6001,14 @@ fn recovery_comment_checkpoint_failure_preserves_absent_parent_and_retries() {
     assert_eq!(after_retry.registry_rows, before_checkpoint.registry_rows);
 }
 
+/// Amended 2026-10-30 by C4 (dogfooding; the owner's decision). This test
+/// was `comment_rejects_any_existing_context_problem_without_mutation`,
+/// and pinned that any nonconforming file in the context refused a
+/// comment. A problem refuses a comment only when it concerns what the
+/// comment depends on: the comment itself, its item, or its parent chain.
+/// Another item's malformed comment file concerns none of them.
 #[test]
-fn comment_rejects_any_existing_context_problem_without_mutation() {
+fn comment_is_not_refused_by_another_item_s_nonconforming_comment() {
     let fixture = support::born_repository();
     commit_source(&fixture, "docs/fixture.md", &support::document_source());
     let enabled = support::enabled_repository(&fixture);
@@ -5662,10 +6029,8 @@ fn comment_rejects_any_existing_context_problem_without_mutation() {
         .join(".manyhands/comments/01ARZ3NDEKTSV4RRFFQ69G5FAW/bad.md");
     fs::create_dir_all(malformed.parent().unwrap()).unwrap();
     fs::write(&malformed, "not canonical markdown\n").unwrap();
-    let path = comment_path(&context, &support::root_comment_id());
-    let before = rejection_state(&fixture, &enabled.service, &context, &[&path]);
 
-    let error = comment_error(
+    let (context, commit_oid, _) = saved_comment(
         enabled
             .service
             .submit_comment_with_test_session(comment_request(
@@ -5676,14 +6041,198 @@ fn comment_rejects_any_existing_context_problem_without_mutation() {
                 support::root_comment_id(),
                 None,
                 "Body\n",
-            )),
+            ))
+            .unwrap(),
     );
-    assert_eq!(error.kind, RepositoryErrorKind::MissingAuthoringTarget);
-    assert!(!path.parent().unwrap().exists());
+    assert!(comment_path(&context, &support::root_comment_id()).exists());
+    // The malformed file is left as it was, and outside the checkpoint.
     assert_eq!(
-        rejection_state(&fixture, &enabled.service, &context, &[&path]),
-        before
+        fs::read(&malformed).unwrap(),
+        b"not canonical markdown\n".to_vec()
     );
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        support::commit_tree_path(
+            &repository,
+            commit_oid,
+            ".manyhands/comments/01ARZ3NDEKTSV4RRFFQ69G5FAW/bad.md"
+        ),
+        None
+    );
+}
+
+/// Dogfooding (2026-10-30): an ordinary Markdown file under `docs/`, with
+/// no Manyhands front matter, is no problem of a comment's. Main holds
+/// such files, and `comment add` refused every comment beside them.
+#[test]
+fn comment_is_written_beside_a_plain_document_without_front_matter() {
+    let fixture = support::born_repository();
+    commit_source(
+        &fixture,
+        &ticket_relative_path().display().to_string(),
+        &support::ticket_source(),
+    );
+    let plain = "# Notes\n\nAn ordinary project document.\n";
+    commit_source(&fixture, "docs/notes.md", plain);
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid, publication) = saved_comment(
+        enabled
+            .service
+            .submit_comment_with_test_session(comment_request(
+                &fixture.root,
+                AuthoringKind::Ticket,
+                support::ticket_id(),
+                ContextIntent::Edit,
+                support::root_comment_id(),
+                None,
+                "Beside the notes\n",
+            ))
+            .unwrap(),
+    );
+    let relative = comment_relative_path(&support::ticket_id(), &support::root_comment_id());
+    let source = fs::read_to_string(comment_path(&context, &support::root_comment_id())).unwrap();
+    assert!(matches!(
+        manyhands::canonical::parse_item(&relative, &source),
+        Ok(manyhands::canonical::CanonicalItem::Comment(comment))
+            if comment.id == support::root_comment_id()
+                && comment.item_id == support::ticket_id()
+                && comment.parent_id.is_none()
+                && comment.body == "Beside the notes\n"
+    ));
+    // Checkpointed, with the plain document untouched beside it.
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        repository.find_commit(commit_oid).unwrap().message(),
+        Some("Checkpoint comment 01ARZ3NDEKTSV4RRFFQ69G5FAX")
+    );
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, &relative),
+        Some(source.into_bytes())
+    );
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, "docs/notes.md"),
+        Some(plain.as_bytes().to_vec())
+    );
+    // With no publication remote, the publication is pending: `ok`.
+    assert!(matches!(
+        publication,
+        CommentPublicationState::Pending {
+            reason: manyhands::repository::CommentPublicationPendingReason::NoPublicationRemote
+        }
+    ));
+
+    // A reply goes through the parent check beside the same file.
+    let (_, _, _) = saved_comment(
+        enabled
+            .service
+            .submit_comment_with_test_session(comment_request(
+                &fixture.root,
+                AuthoringKind::Ticket,
+                support::ticket_id(),
+                ContextIntent::Edit,
+                support::reply_id(),
+                Some(support::root_comment_id()),
+                "Reply\n",
+            ))
+            .unwrap(),
+    );
+}
+
+/// The other half of the dogfooding rule: with the same plain document
+/// beside it, a comment is still refused for a problem of its own item or
+/// its parent chain, with nothing changed.
+#[test]
+fn comment_beside_a_plain_document_is_still_refused_for_its_item_or_parent() {
+    let new_comment: manyhands::canonical::ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FAZ".parse().unwrap();
+    for case in [
+        "missing-parent",
+        "nonconforming-parent",
+        "cycle",
+        "nonconforming-item",
+    ] {
+        let fixture = support::born_repository();
+        commit_source(
+            &fixture,
+            &ticket_relative_path().display().to_string(),
+            &support::ticket_source(),
+        );
+        commit_source(&fixture, "docs/notes.md", "# Notes\n");
+        let enabled = support::enabled_repository(&fixture);
+        clean_configuration_index(&fixture);
+        let context = context_from(
+            enabled
+                .service
+                .prepare_context(target(
+                    &fixture.root,
+                    AuthoringKind::Ticket,
+                    support::ticket_id(),
+                    ContextIntent::Edit,
+                ))
+                .unwrap(),
+        );
+        // A reply of the ticket's whose own parent, the root comment, is
+        // not there.
+        let orphan = || {
+            let path = comment_path(&context, &support::reply_id());
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                &path,
+                support::reply_source().replace(
+                    &support::document_id().to_string(),
+                    &support::ticket_id().to_string(),
+                ),
+            )
+            .unwrap();
+        };
+        let (comment_id, parent) = match case {
+            "missing-parent" => (new_comment.clone(), Some(support::reply_id())),
+            "nonconforming-parent" => {
+                orphan();
+                (new_comment.clone(), Some(support::reply_id()))
+            }
+            // The orphan's missing parent is the new comment, which would
+            // close a cycle through itself. The earlier parent checks
+            // refuse it, because the orphan is already nonconforming
+            // before the new comment exists, so no cycle forms at the
+            // narrowed context check.
+            "cycle" => {
+                orphan();
+                (support::root_comment_id(), Some(support::reply_id()))
+            }
+            "nonconforming-item" => {
+                fs::write(ticket_path(&context), "# Not a ticket any more\n").unwrap();
+                (new_comment.clone(), None)
+            }
+            _ => unreachable!(),
+        };
+        let path = comment_path(&context, &comment_id);
+        let before = rejection_state(&fixture, &enabled.service, &context, &[&path]);
+        let error = comment_error(enabled.service.submit_comment_with_test_session(
+            comment_request(
+                &fixture.root,
+                AuthoringKind::Ticket,
+                support::ticket_id(),
+                ContextIntent::Edit,
+                comment_id,
+                parent,
+                "Body\n",
+            ),
+        ));
+        // The context's preparation refuses a worktree whose item is not
+        // conforming before the comment's own checks run.
+        let expected = match case {
+            "nonconforming-item" => RepositoryErrorKind::MismatchedAuthoringContext,
+            _ => RepositoryErrorKind::MissingAuthoringTarget,
+        };
+        assert_eq!(error.kind, expected, "{case}");
+        assert_eq!(
+            rejection_state(&fixture, &enabled.service, &context, &[&path]),
+            before,
+            "{case} must not mutate state"
+        );
+    }
 }
 
 #[test]
@@ -6185,7 +6734,14 @@ fn reference_state(repository: &Repository) -> Vec<(String, bool, Option<git2::O
     references
 }
 
-fn assert_registry_refresh_is_the_only_row_change(before: &[RegistryRow], after: &[RegistryRow]) {
+/// A retry's only change to the registry is the dirty mark of the context it
+/// checkpointed: the repository's own row is as it was.
+fn assert_registry_refresh_is_the_only_row_change(
+    service: &RepositoryService,
+    context: &manyhands::repository::ItemContext,
+    before: &[RegistryRow],
+    after: &[RegistryRow],
+) {
     assert_eq!(after.len(), before.len());
     for (before, after) in before.iter().zip(after) {
         assert_eq!(after.id, before.id);
@@ -6194,8 +6750,9 @@ fn assert_registry_refresh_is_the_only_row_change(before: &[RegistryRow], after:
         assert_eq!(after.accessibility, before.accessibility);
         assert_eq!(after.config_blob_oid, before.config_blob_oid);
         assert_eq!(before.refresh_required, 0);
-        assert_eq!(after.refresh_required, 1);
+        assert_eq!(after.refresh_required, 0);
     }
+    assert_eq!(registry_context_dirty(service, &context.worktree), 1);
 }
 
 fn index_entries_excluding(repository: &Repository, owned: &[&std::path::Path]) -> Vec<String> {
@@ -6832,6 +7389,21 @@ fn registry_rows(service: &RepositoryService) -> Vec<RegistryRow> {
                 .unwrap()
                 .map(Result::unwrap)
                 .collect()
+        })
+        .unwrap()
+}
+
+/// The dirty mark of the context whose worktree is `worktree`.
+fn registry_context_dirty(service: &RepositoryService, worktree: &std::path::Path) -> i64 {
+    service
+        .with_registry_connection_for_testing(|connection| {
+            connection
+                .query_row(
+                    "SELECT dirty FROM contexts WHERE worktree_path = ?1",
+                    [worktree.to_str().unwrap()],
+                    |row| row.get(0),
+                )
+                .unwrap()
         })
         .unwrap()
 }
@@ -7919,20 +8491,34 @@ fn context_git_failure_after_branch_creation_stays_pending_until_exact_retry() {
         RepositoryErrorKind::Git
     );
     let fresh = RepositoryService::open_at(enabled.data_directory.path()).unwrap();
+    // The pending row holds its own item: a preparation of the item under
+    // another operation ID is refused for it.
     assert_eq!(
         context_error(fresh.prepare_context(target(
             &fixture.root,
-            AuthoringKind::Ticket,
-            support::ticket_id(),
+            AuthoringKind::Document,
+            support::document_id(),
             ContextIntent::Create,
         )))
         .kind,
         RepositoryErrorKind::RecoveryRequired,
     );
+    // It holds no other item: another item's preparation goes on.
+    assert!(matches!(
+        fresh.prepare_context(target(
+            &fixture.root,
+            AuthoringKind::Ticket,
+            support::ticket_id(),
+            ContextIntent::Create,
+        )),
+        Ok(ContextProvisionOutcome::Created(_))
+    ));
+    // The exact retry finishes the row.
     assert!(matches!(
         fresh.prepare_context(request()),
         Ok(ContextProvisionOutcome::Created(_))
     ));
+    assert!(fresh.recovery_inspection(&fixture.root).unwrap().is_empty());
 }
 
 const FIXTURE_AUTHOR: &str = "Manyhands Test <manyhands-test@example.invalid>";

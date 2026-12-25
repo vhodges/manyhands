@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 factory follow",
+  "description": "The data of factory follow: the run followed and one new part of its log. With --json each new part of the log is one envelope with ended false; when the run ends, a last envelope with an empty text and ended true; when no dispatcher runs and the log has not grown for 10 seconds, a last one with an empty text and ended false. With no factory store or no run of the factory's workers, one envelope with run and worker null, an empty text and ended true.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "run",
+    "worker",
+    "text",
+    "ended"
+  ],
+  "properties": {
+    "run": {
+      "description": "The run's number; null when there is no run to follow.",
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "worker": {
+      "description": "The run's worker; null when there is no run to follow.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "text": {
+      "description": "What the log gained since the last envelope, as the log has it: its bytes decoded as UTF-8 with invalid bytes replaced. It is not cleared of control or format characters; human output is.",
+      "type": "string"
+    },
+    "ended": {
+      "description": "The run had ended and the log was read to the end; false in every envelope but the last, and in the last when the follow gave up on a run that had not ended.",
+      "type": "boolean"
+    }
+  }
+}
