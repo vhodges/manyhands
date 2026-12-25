@@ -1,5 +1,7 @@
 ---
 slug: vh-eq3b1
+queue: implementation
+priority: 10
 id: 01M67BN4DMYV41ME9FHEBCZ2RA
 title: Point a conflict resolve that failed after writing at conflict show
 type: task
