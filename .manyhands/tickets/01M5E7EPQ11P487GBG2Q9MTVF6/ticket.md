@@ -2,10 +2,12 @@
 slug: vh-q1dac
 queue: implementation
 priority: 20
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2026-12-25T22:25:59Z
 id: 01M5E7EPQ11P487GBG2Q9MTVF6
 title: Registering an enabled repository must not require a Git identity
 type: defect
-status: changes_requested
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
