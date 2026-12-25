@@ -2,6 +2,8 @@
 slug: vh-rv7wd
 queue: implementation
 priority: 10
+worker: Lovelace <noreply@manyhands.invalid>
+worker_since: 2026-12-25T22:48:16Z
 id: 01M6GHWZ5CXXFC7YB3EVJ6Q4A7
 title: Pending comment publications are listed without Resume
 type: gap
