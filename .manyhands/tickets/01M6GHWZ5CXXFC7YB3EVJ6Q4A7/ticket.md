@@ -7,7 +7,7 @@ worker_since: 2026-12-25T18:54:05Z
 id: 01M6GHWZ5CXXFC7YB3EVJ6Q4A7
 title: Pending comment publications are listed without Resume
 type: gap
-status: review_ready
+status: changes_requested
 project: manyhands
 team: core
 manyhands_managed: true
