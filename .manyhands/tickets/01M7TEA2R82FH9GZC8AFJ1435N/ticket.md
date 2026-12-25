@@ -1,5 +1,7 @@
 ---
 slug: vh-cvej3
+queue: implementation
+priority: 20
 id: 01M7TEA2R82FH9GZC8AFJ1435N
 title: Stable installation id for operation liveness (hostname is not stable)
 type: defect
