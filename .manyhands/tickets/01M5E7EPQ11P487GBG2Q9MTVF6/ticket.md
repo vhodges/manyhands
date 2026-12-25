@@ -1,12 +1,13 @@
 ---
+slug: vh-q1dac
+id: 01M5E7EPQ11P487GBG2Q9MTVF6
+title: Registering an enabled repository must not require a Git identity
+type: defect
+status: open
+project: manyhands
+team: core
 manyhands_managed: true
 manyhands_kind: ticket
-id: "01M5E7EPQ11P487GBG2Q9MTVF6"
-title: "Registering an enabled repository must not require a Git identity"
-type: "defect"
-status: "open"
-project: "manyhands"
-team: "core"
 ---
 
 Ticket `01M5CVB2DTK8EQKG3FMYMWNTMX` made `RepoEnable` register a repository
