@@ -1,5 +1,7 @@
 ---
 slug: vh-raffy
+queue: implementation
+priority: 10
 id: 01M4TFGHPG98GCM6TX3B56HJAB
 title: A backslash in a file name under docs makes every refresh fail on Linux and macOS
 type: defect
