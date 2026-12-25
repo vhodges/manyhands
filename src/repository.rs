@@ -9825,7 +9825,7 @@ fn stored_relative_path(value: &str, root: &Path) -> Result<PathBuf, RepositoryE
     let path = PathBuf::from(value);
     if !path.as_os_str().is_empty()
         && !path.is_absolute()
-        && !value.contains('\\')
+        && !(cfg!(windows) && value.contains('\\'))
         && !value
             .split('/')
             .any(|component| component.is_empty() || component == "." || component == "..")
