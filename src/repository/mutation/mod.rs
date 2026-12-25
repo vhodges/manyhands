@@ -78,6 +78,9 @@ mod way_out;
 /// The synchronization a comment's operation publishes it by, for the
 /// conflict read (R-5).
 pub(super) use bind::comment::comment_synchronization;
+/// Whether a resume takes up a comment's synchronization, for the
+/// operation list's offer of Resume.
+pub(super) use bind::resume::resumes_a_comment_publication;
 /// The attempt ID `conflict resolve` derives (R-14), for the
 /// source-included test target that plants a row under it.
 #[cfg(test)]
