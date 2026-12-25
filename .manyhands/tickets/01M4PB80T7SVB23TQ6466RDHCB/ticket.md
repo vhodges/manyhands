@@ -5,7 +5,7 @@ priority: 10
 id: 01M4PB80T7SVB23TQ6466RDHCB
 title: Repeating a document move that already committed is refused
 type: defect
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
