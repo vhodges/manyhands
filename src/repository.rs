@@ -3375,14 +3375,15 @@ impl RepositoryService {
                     &context.root,
                 )?;
                 self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
-                self.record_write_intent(&context.root, operation, record)?;
-                write_owned_document(
-                    &context.worktree,
-                    &destination,
-                    serialized.as_bytes(),
-                    operation,
-                    &context.root,
-                )?;
+                self.with_write_intent(&context.root, operation, record, || {
+                    write_owned_document(
+                        &context.worktree,
+                        &destination,
+                        serialized.as_bytes(),
+                        operation,
+                        &context.root,
+                    )
+                })?;
                 self.advance_lifecycle(
                     &context.root,
                     operation,
@@ -3410,8 +3411,9 @@ impl RepositoryService {
                     }
                     effects.begin();
                     self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
-                    self.record_write_intent(&context.root, operation, record)?;
-                    remove_owned_file(&context.worktree, source, operation, &context.root)?;
+                    self.with_write_intent(&context.root, operation, record, || {
+                        remove_owned_file(&context.worktree, source, operation, &context.root)
+                    })?;
                     self.advance_lifecycle(
                         &context.root,
                         operation,
@@ -3782,14 +3784,15 @@ impl RepositoryService {
                 effects.begin();
                 ensure_safe_owned_parent(&context.worktree, &path, operation, &context.root)?;
                 self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
-                self.record_write_intent(&context.root, operation, record)?;
-                write_owned_document(
-                    &context.worktree,
-                    &path,
-                    serialized.as_bytes(),
-                    operation,
-                    &context.root,
-                )?;
+                self.with_write_intent(&context.root, operation, record, || {
+                    write_owned_document(
+                        &context.worktree,
+                        &path,
+                        serialized.as_bytes(),
+                        operation,
+                        &context.root,
+                    )
+                })?;
                 self.advance_lifecycle(
                     &context.root,
                     operation,
@@ -4810,25 +4813,43 @@ impl RepositoryService {
         Ok(matches!(step, Some(None)))
     }
 
-    /// Records, before an owned file is changed, that the call is about to
-    /// change it, so that a row whose file may have been written is never
-    /// step-less. A refusal of the repeat then leaves it pending instead of
-    /// closing it as rejected.
-    fn record_write_intent(
+    /// Runs `change`, a write or removal of an owned file, after recording
+    /// that it is about to change the file, so that a row whose file may
+    /// have been written is never step-less. A refusal of the repeat then
+    /// leaves the row pending instead of closing it as rejected. When the
+    /// change is refused for its path before it touches anything, the
+    /// intent is taken back and the row is as it was.
+    fn with_write_intent(
         &self,
         root: &Path,
         operation: RepositoryOperation,
         record: RecoveryRecord,
+        change: impl FnOnce() -> Result<(), RepositoryError>,
     ) -> Result<(), RepositoryError> {
         if record.id == 0 {
-            return Ok(());
+            return change();
         }
         let _cache_guard = cache_write_guard(&self.registry_path, root, operation)?;
         let connection = self
             .open_migrated_registry(operation)
             .map_err(|error| error.for_operation(operation, root))?;
-        recovery::record_write_intent(&connection, record.id)
-            .map_err(|error| error.for_operation(operation, root))
+        let recorded = recovery::record_write_intent(&connection, record.id)
+            .map_err(|error| error.for_operation(operation, root))?;
+        // The registry's lock is not held while the file system is.
+        drop(_cache_guard);
+        let result = change();
+        if recorded
+            && let Err(error) = &result
+            && matches!(
+                error.kind,
+                RepositoryErrorKind::InvalidPath | RepositoryErrorKind::ExternalChange
+            )
+        {
+            let _cache_guard = cache_write_guard(&self.registry_path, root, operation)?;
+            recovery::withdraw_write_intent(&connection, record.id)
+                .map_err(|error| error.for_operation(operation, root))?;
+        }
+        result
     }
 
     fn advance_lifecycle(

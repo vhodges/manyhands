@@ -571,8 +571,9 @@ impl RepositoryService {
                 effects.begin();
                 ensure_safe_owned_parent(&context.worktree, &path, OPERATION, &root)?;
                 self.check_failure(FailurePoint::BeforeItemWrite, OPERATION, &root)?;
-                self.record_write_intent(&root, OPERATION, record)?;
-                write_owned_document(&context.worktree, &path, intended, OPERATION, &root)?;
+                self.with_write_intent(&root, OPERATION, record, || {
+                    write_owned_document(&context.worktree, &path, intended, OPERATION, &root)
+                })?;
                 self.advance_lifecycle(
                     &root,
                     OPERATION,

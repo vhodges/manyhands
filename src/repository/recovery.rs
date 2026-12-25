@@ -3498,18 +3498,19 @@ pub(super) fn advance_after_observation(
 /// Records on the row `record_id` that its call is about to change an
 /// owned file, unless the row holds a step already: a later step is never
 /// moved back. A row with a step is not closed as rejected, as one with
-/// none is, when its operation is refused.
+/// none is, when its operation is refused. Answers whether the intent was
+/// recorded, which only a step-less row in its beginning state takes.
 pub(super) fn record_write_intent(
     connection: &Connection,
     record_id: i64,
-) -> Result<(), RepositoryError> {
+) -> Result<bool, RepositoryError> {
     let step = LocalStep::AuthoringWriteIntent.as_str();
     let recorded = connection
         .execute(
             &format!(
                 "UPDATE operation_records
                     SET state = ?2, completed_step = ?2, observed_at = ?3
-                  WHERE id = ?1 AND completed_step IS NULL AND state != 'completed'
+                  WHERE id = ?1 AND completed_step IS NULL AND state = 'created'
                     AND {NOT_ABANDONED}"
             ),
             params![record_id, step, now()],
@@ -3518,6 +3519,26 @@ pub(super) fn record_write_intent(
     if recorded == 0 {
         refuse_abandoned(connection, record_id)?;
     }
+    Ok(recorded == 1)
+}
+
+/// Takes back the intent `record_write_intent` recorded, for a write that
+/// the file system refused before it changed anything: the row is as it
+/// was begun. A row that has moved on from the intent is left as it is.
+pub(super) fn withdraw_write_intent(
+    connection: &Connection,
+    record_id: i64,
+) -> Result<(), RepositoryError> {
+    connection
+        .execute(
+            &format!(
+                "UPDATE operation_records
+                    SET state = 'created', completed_step = NULL, observed_at = ?3
+                  WHERE id = ?1 AND completed_step = ?2 AND {NOT_ABANDONED}"
+            ),
+            params![record_id, LocalStep::AuthoringWriteIntent.as_str(), now()],
+        )
+        .map_err(RepositoryError::sqlite)?;
     Ok(())
 }
 
@@ -4332,8 +4353,13 @@ mod abandoned_row_tests {
     fn a_write_intent_is_recorded_on_a_step_less_pending_row_only() {
         let step = |connection: &Connection| row(connection).1;
         let connection = journal("save_ticket", "created", None, 7);
-        record_write_intent(&connection, 1).unwrap();
+        assert!(record_write_intent(&connection, 1).unwrap());
         assert_eq!(step(&connection).as_deref(), Some("authoring_write_intent"));
+        // Taken back, the row is as it was begun.
+        withdraw_write_intent(&connection, 1).unwrap();
+        assert_eq!(row(&connection).0, "created");
+        assert_eq!(step(&connection), None);
+        assert!(record_write_intent(&connection, 1).unwrap());
         // A later step is not moved back.
         connection
             .execute(
@@ -4341,7 +4367,8 @@ mod abandoned_row_tests {
                 [],
             )
             .unwrap();
-        record_write_intent(&connection, 1).unwrap();
+        assert!(!record_write_intent(&connection, 1).unwrap());
+        withdraw_write_intent(&connection, 1).unwrap();
         assert_eq!(
             step(&connection).as_deref(),
             Some("authoring_destination_observed")
