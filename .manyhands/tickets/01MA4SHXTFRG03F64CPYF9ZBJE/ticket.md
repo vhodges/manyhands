@@ -8,6 +8,8 @@ type: defect
 status: done
 project: manyhands
 team: core
+closed_at: 2026-12-25T22:45:38Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
