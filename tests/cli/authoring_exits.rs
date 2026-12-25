@@ -1152,6 +1152,23 @@ fn prepare_input(f: &Fixture, case: &Example, input: &mut Value, private: bool) 
     }
 }
 
+// A diagnostic may name a temporary directory (`.tmpXXXXXX`), whose random
+// letters can spell the two-letter initials sentinel by chance.
+fn without_temp_names(text: &str) -> String {
+    let mut parts = text.split(".tmp");
+    let mut kept = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let random = part
+            .char_indices()
+            .take_while(|(_, c)| c.is_ascii_alphanumeric())
+            .take(6)
+            .last()
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        kept.push_str(&part[random..]);
+    }
+    kept
+}
+
 fn assert_private(out: &cli::CliRun, json: bool, refusal: bool) {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1162,6 +1179,7 @@ fn assert_private(out: &cli::CliRun, json: bool, refusal: bool) {
     } else {
         stderr.to_string()
     };
+    let diagnostic = without_temp_names(&diagnostic);
     for sentinel in [
         TITLE_SENTINEL,
         PATH_SENTINEL,
