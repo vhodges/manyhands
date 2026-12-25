@@ -1152,11 +1152,29 @@ fn prepare_input(f: &Fixture, case: &Example, input: &mut Value, private: bool) 
     }
 }
 
-// A diagnostic may name a temporary directory (`.tmpXXXXXX`), whose random
-// letters can spell the two-letter initials sentinel by chance.
-fn without_temp_names(text: &str) -> String {
-    let mut parts = text.split(".tmp");
-    let mut kept = parts.next().unwrap_or_default().to_owned();
+// Output may name the fixture's own paths, whose random letters (or a
+// `TMPDIR` that holds them) can spell the two-letter initials sentinel by
+// chance. Remove those paths, and any `.tmpXXXXXX` name, before looking for a
+// sentinel.
+fn without_fixture_paths(text: &str, roots: &[&Path]) -> String {
+    let mut kept = text.to_owned();
+    let mut roots: Vec<String> = roots
+        .iter()
+        .flat_map(|root| {
+            let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+            [
+                root.to_string_lossy().into_owned(),
+                canonical.to_string_lossy().into_owned(),
+            ]
+        })
+        .collect();
+    // Longest first, so a root inside another is removed whole.
+    roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
+    for root in roots.iter().filter(|root| !root.is_empty()) {
+        kept = kept.replace(root.as_str(), "<fixture>");
+    }
+    let mut parts = kept.split(".tmp");
+    let mut result = parts.next().unwrap_or_default().to_owned();
     for part in parts {
         let random = part
             .char_indices()
@@ -1164,43 +1182,61 @@ fn without_temp_names(text: &str) -> String {
             .take(6)
             .last()
             .map_or(0, |(i, c)| i + c.len_utf8());
-        kept.push_str(&part[random..]);
+        result.push_str(&part[random..]);
     }
-    kept
+    result
 }
 
-fn assert_private(out: &cli::CliRun, json: bool, refusal: bool) {
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
+fn assert_private(f: &Fixture, out: &cli::CliRun, json: bool, refusal: bool) {
+    let roots = [f.repo.root.as_path(), f.data.path()];
+    let stdout = without_fixture_paths(&String::from_utf8_lossy(&out.stdout), &roots);
+    let stderr = without_fixture_paths(&String::from_utf8_lossy(&out.stderr), &roots);
     assert!(!stdout.contains(CONTENT_SENTINEL));
     assert!(!stderr.contains(CONTENT_SENTINEL));
     let diagnostic = if json {
-        cli::json(out)["message"].as_str().unwrap().to_owned()
+        without_fixture_paths(cli::json(out)["message"].as_str().unwrap(), &roots)
     } else {
-        stderr.to_string()
+        stderr.clone()
     };
-    let diagnostic = without_temp_names(&diagnostic);
-    for sentinel in [
-        TITLE_SENTINEL,
-        PATH_SENTINEL,
-        TICKET_PATH_SENTINEL,
-        INITIALS_SENTINEL,
-        DEPS_SENTINEL,
+    for (name, sentinel) in [
+        ("title", TITLE_SENTINEL),
+        ("path", PATH_SENTINEL),
+        ("ticket path", TICKET_PATH_SENTINEL),
+        ("initials", INITIALS_SENTINEL),
+        ("deps", DEPS_SENTINEL),
     ] {
         assert!(
             !diagnostic.contains(sentinel),
-            "diagnostic leaked {sentinel}"
+            "diagnostic leaked the {name} sentinel {sentinel}: {diagnostic}"
         );
         if refusal {
-            assert!(!stdout.contains(sentinel));
+            assert!(
+                !stdout.contains(sentinel),
+                "stdout leaked the {name} sentinel {sentinel}: {stdout}"
+            );
         }
     }
+}
+
+#[test]
+fn fixture_paths_that_spell_the_initials_sentinel_are_not_leaks() {
+    let root = Path::new("/tmp/reviewer-qx/.tmpAqxB12/repo");
+    let text = format!(
+        "repository {} and {}/x failed",
+        root.display(),
+        "/tmp/other-qx"
+    );
+    let kept = without_fixture_paths(&text, &[root, Path::new("/tmp/other-qx")]);
+    assert!(!kept.contains(INITIALS_SENTINEL), "{kept}");
+    // A sentinel outside the fixture's paths is still found.
+    let leaked = without_fixture_paths(&format!("{text} qx"), &[root, Path::new("/tmp/other-qx")]);
+    assert!(leaked.contains(INITIALS_SENTINEL));
 }
 
 fn execute_input(f: &Fixture, case: &Example, input: &Value, json: bool) -> cli::CliRun {
     let confirmation = if REPAIRS.contains(&case.command) {
         let out = input_call(f, case, input, true, &["--prepare"]);
-        assert_private(&out, true, false);
+        assert_private(f, &out, true, false);
         let preview = assert_json_result(&out, case.command, 0, "ok");
         Some(
             preview["data"]["confirmation_id"]
@@ -1277,7 +1313,7 @@ fn no_c3_verb_echoes_a_sentinel() {
             let before = support::repository_and_worktree_snapshot(&f.repo);
             let out = input_call(&f, case, &refused, json, &["--request-id", REQUEST]);
             assert_eq!(out.status, 2);
-            assert_private(&out, json, true);
+            assert_private(&f, &out, json, true);
             assert_eq!(support::repository_and_worktree_snapshot(&f.repo), before);
             assert_no_request(&f);
 
@@ -1289,7 +1325,7 @@ fn no_c3_verb_echoes_a_sentinel() {
                 case.command,
                 String::from_utf8_lossy(&out.stderr)
             );
-            assert_private(&out, json, false);
+            assert_private(&f, &out, json, false);
             if json {
                 assert_json_result(&out, case.command, 0, "ok");
             } else {
@@ -1333,7 +1369,7 @@ fn no_c3_verb_echoes_a_sentinel() {
         let before = support::repository_and_worktree_snapshot(&f.repo);
         let out = input_call(&f, &case, &input, json, &["--request-id", REQUEST]);
         assert_eq!(out.status, 2);
-        assert_private(&out, json, true);
+        assert_private(&f, &out, json, true);
         if json {
             let value = assert_json_result(&out, "ticket save", 2, "item_not_found");
             assert_eq!(value["scope"]["item_id"], items::DOCUMENT_A);
