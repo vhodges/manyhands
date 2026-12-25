@@ -2,8 +2,6 @@
 slug: vh-3m4xe
 queue: implementation
 priority: 10
-worker: Hamilton <noreply@manyhands.invalid>
-worker_since: 2026-12-25T13:57:53Z
 id: 01M6K071HJAMBZ5NZ7T14Y3ZAA
 title: A synchronization meeting a held lease answers internal_error, not busy
 type: defect
