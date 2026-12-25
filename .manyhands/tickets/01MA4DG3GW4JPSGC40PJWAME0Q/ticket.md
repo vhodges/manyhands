@@ -1,5 +1,7 @@
 ---
 slug: vh-tcnyx
+queue: implementation
+priority: 10
 id: 01MA4DG3GW4JPSGC40PJWAME0Q
 title: 'Closure checkpoint test fails under load: confirmed_record returns the unsaved record'
 type: defect
