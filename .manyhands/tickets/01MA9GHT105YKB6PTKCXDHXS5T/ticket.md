@@ -1,6 +1,7 @@
 ---
 slug: vh-tpds8
 priority: 10
+queue: implementation
 id: 01MA9GHT105YKB6PTKCXDHXS5T
 title: 'Desktop: a save''s discovery-pending answer is sometimes dropped, so its banner and Resume do not show'
 type: defect
