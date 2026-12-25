@@ -2,10 +2,12 @@
 slug: vh-tpds8
 priority: 10
 queue: implementation
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-25T15:00:32Z
 id: 01MA9GHT105YKB6PTKCXDHXS5T
 title: 'Desktop: a save''s discovery-pending answer is sometimes dropped, so its banner and Resume do not show'
 type: defect
-status: open
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
