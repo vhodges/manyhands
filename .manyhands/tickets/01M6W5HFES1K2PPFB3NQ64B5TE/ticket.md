@@ -1,5 +1,7 @@
 ---
 slug: vh-vsfbp
+queue: implementation
+priority: 20
 id: 01M6W5HFES1K2PPFB3NQ64B5TE
 title: 'busy names what holds the reservation, and next: lines are runnable commands'
 type: defect
