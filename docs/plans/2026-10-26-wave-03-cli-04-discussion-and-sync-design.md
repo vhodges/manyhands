@@ -2405,8 +2405,10 @@ Each ruling is listed with its cost if wrong.
   it supersedes or is `recovery_required`, and `conflict show` names no
   `request_id` for the attempt. No data is lost.
 - A file system refusal after `conflict resolve` has written a path answers
-  `internal_error`, partial, 4, with no recovery action and no `next:`
-  line. Amended 2026-10-30 by C4 (final review, the CLI review's verdict on
+  `internal_error`, partial, 4, with no recovery action and, until
+  2026-12-25, no `next:` line (amended that day by vh-eq3b1: human output
+  prints `next: manyhands-cli conflict show` for the operation the request
+  named; the JSON envelope is unchanged). Amended 2026-10-30 by C4 (final review, the CLI review's verdict on
   Task 12b's concern 2: a Known Limit, with a follow-up offered to the
   owner). The effects say the write happened, and `conflict show` names
   `retry_resolution`, which is the way on.
