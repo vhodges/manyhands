@@ -7,7 +7,7 @@ worker_since: 2026-12-25T13:25:17Z
 id: 01M67BN4DMYV41ME9FHEBCZ2RA
 title: Point a conflict resolve that failed after writing at conflict show
 type: task
-status: review_ready
+status: review_passed
 project: manyhands
 team: core
 manyhands_managed: true
