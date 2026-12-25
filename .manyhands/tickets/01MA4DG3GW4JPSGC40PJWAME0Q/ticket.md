@@ -2,10 +2,12 @@
 slug: vh-tcnyx
 queue: implementation
 priority: 10
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-25T14:14:29Z
 id: 01MA4DG3GW4JPSGC40PJWAME0Q
 title: 'Closure checkpoint test fails under load: confirmed_record returns the unsaved record'
 type: defect
-status: open
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
