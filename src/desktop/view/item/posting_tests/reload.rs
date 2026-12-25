@@ -62,6 +62,7 @@ fn index_pending(comment: &ItemId) -> Envelope<MutationDataDto> {
         publication: PublicationEffect::NotRequested,
         pending_reason: Some(CommentPendingReason::NoPublicationRemote),
         conflict: None,
+        primary_merge_conflict: None,
     }))
 }
 

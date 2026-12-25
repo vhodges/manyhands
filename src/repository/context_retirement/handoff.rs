@@ -29,7 +29,7 @@ thread_local! {
     static AFTER_CHILD: std::cell::RefCell<Option<ChildHook>> = const {std::cell::RefCell::new(None)};
 }
 #[cfg(test)]
-pub(super) fn observe_eligible(f: impl FnOnce(&RepositoryService) + 'static) {
+pub(in super::super) fn observe_eligible(f: impl FnOnce(&RepositoryService) + 'static) {
     AFTER_ELIGIBLE.with(|s| assert!(s.borrow_mut().replace(Box::new(f)).is_none()));
 }
 #[cfg(test)]
@@ -526,13 +526,7 @@ pub(in super::super) fn replay_report(
         let plan = repository::RemoteRefPlan::from_configuration(&remote, &primary)
             .map_err(|_| recovery_required())?;
         let report = RemotePollReport::decode_frozen(&json, &plan)?;
-        let pending = tx
-            .query_row(
-                "SELECT refresh_required FROM repositories WHERE id=?1",
-                [id],
-                |r| r.get(0),
-            )
-            .map_err(|_| recovery_required())?;
+        let pending = crate::repository::index_behind(tx, id).map_err(|_| recovery_required())?;
         Ok(Some((report, pending)))
     })
 }

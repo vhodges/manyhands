@@ -57,7 +57,7 @@ pub(super) async fn rows(table: &mut Table, cx: &mut TestAppContext) {
 
 /// A plain repository `name` Git has an identity for, not set up, with the
 /// SSH remote `origin`.
-fn with_origin(shell: &Shell, name: &str) -> PathBuf {
+pub(super) fn with_origin(shell: &Shell, name: &str) -> PathBuf {
     let root = shell.fixture.plain_repository(name, Some(identity()));
     shell.fixture.add_remote(&root, "origin", SSH);
     root
@@ -85,9 +85,10 @@ fn remote(name: &str, location: &str, eligible: bool) -> RemoteDto {
 /// A canned check of `root`: `main` checked out, not registered, Git
 /// having an identity, the SSH remote `origin` and the HTTPS remote
 /// `backup`; set up on `main` sharing through `configured` when given.
-fn canned(root: &Path, configured: Option<&str>) -> RepositoryInspectionDto {
+pub(super) fn canned(root: &Path, configured: Option<&str>) -> RepositoryInspectionDto {
     let set_up = configured.is_some();
     RepositoryInspectionDto {
+        setup: None,
         selected_path: key(root),
         root: key(root),
         registered: false,
@@ -102,15 +103,20 @@ fn canned(root: &Path, configured: Option<&str>) -> RepositoryInspectionDto {
             primary_branch: set_up.then(|| "main".to_owned()),
             publication_remote: configured.map(str::to_owned),
             problems: Vec::new(),
+            integration: set_up.then(|| "direct".to_owned()),
+            forge: None,
         },
         identity_state: IdentityAvailability::Available,
         remotes: vec![remote("origin", SSH, true), remote("backup", HTTPS, false)],
+        operations: Vec::new(),
+        pull_requests: vec![],
+        publication: Some(manyhands::repository::Publication::On),
     }
 }
 
 /// `root`'s text typed in the folder field, and `check` landed for it as
 /// the read lands one. False when the sheet is not made.
-fn land(
+pub(super) fn land(
     shell: &Shell,
     root: &Path,
     check: RepositoryInspectionDto,
@@ -194,6 +200,17 @@ fn selections_run(shell: &Shell) -> usize {
         .count()
 }
 
+/// `path` without the verbatim prefix of a drive (`\\?\C:\x` is `C:\x`): onto a
+/// verbatim path `join` resolves a `..` it is given, so that the path is the
+/// same one and not another way of writing it. Other paths as they are.
+fn without_verbatim_prefix(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_owned(),
+    }
+}
+
 /// The row `row`: the worker was sent `wanted` for `root`, each on the
 /// user lane, as Settings sends it.
 pub(super) fn expect(
@@ -264,9 +281,7 @@ async fn choices(table: &mut Table, cx: &mut TestAppContext) {
 
     // R-29: the root the library registered, not the one typed.
     let registered = with_origin(&shell, "registered");
-    let typed = shell
-        .fixture
-        .empty_directory("sub")
+    let typed = without_verbatim_prefix(&shell.fixture.empty_directory("sub"))
         .join("..")
         .join("registered");
     press_plus(&shell, cx);

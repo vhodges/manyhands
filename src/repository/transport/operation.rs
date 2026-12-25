@@ -7,9 +7,11 @@ use super::{
     *,
 };
 use crate::repository::{
-    ConfigurationInspection, RepositoryOperation, RepositoryService, canonical_repository_root,
-    keys::*, read_configuration,
+    CallRegistry, ConfigurationInspection, RepositoryError, RepositoryOperation, RepositoryService,
+    canonical_repository_root, keys::*, read_configuration,
+    remote::observation::endpoint_digest_of, setup::record as setup_record,
 };
+use rusqlite::OptionalExtension;
 
 impl RepositoryService {
     pub fn verify_ssh_transport<P: SessionCredentialProvider>(
@@ -73,6 +75,62 @@ impl RepositoryService {
         expectation: Option<&SshScopeExpectation>,
         use_remote: impl FnOnce(&mut AuthenticatedSshRemote<'_, '_>) -> Result<T, SshTransportError>,
     ) -> Result<T, SshTransportError> {
+        self.with_authenticated_remote_from(
+            request,
+            session,
+            automatic,
+            expectation,
+            RemoteSource::Configured,
+            use_remote,
+        )
+    }
+
+    /// `verify_ssh_transport`, for the remote of a pending setup: the host
+    /// observation and approval of a remote that no configuration file names
+    /// yet. The scope is the record's, read by the caller; every recheck
+    /// holds the call to it.
+    pub(crate) fn verify_setup_transport<P: SessionCredentialProvider>(
+        &self,
+        request: VerifySshTransportRequest,
+        scope: &SetupScope,
+        session: &mut SessionCredentials<P>,
+    ) -> Result<SshTransportVerified, SshTransportError> {
+        self.with_setup_remote(request, scope, false, session, |remote| {
+            remote.advertisement()?;
+            Ok(remote.verified())
+        })
+    }
+
+    /// One connection, in `request.direction`, to the remote of a pending
+    /// setup, with today's `automatic` policy for a background call. The
+    /// call can use only the four setup methods of the connection.
+    pub(crate) fn with_setup_remote<P: SessionCredentialProvider, T>(
+        &self,
+        request: VerifySshTransportRequest,
+        scope: &SetupScope,
+        automatic: bool,
+        session: &mut SessionCredentials<P>,
+        use_remote: impl FnOnce(&mut AuthenticatedSshRemote<'_, '_>) -> Result<T, SshTransportError>,
+    ) -> Result<T, SshTransportError> {
+        self.with_authenticated_remote_from(
+            request,
+            session,
+            automatic,
+            None,
+            RemoteSource::Setup(scope.clone()),
+            use_remote,
+        )
+    }
+
+    fn with_authenticated_remote_from<P: SessionCredentialProvider, T>(
+        &self,
+        request: VerifySshTransportRequest,
+        session: &mut SessionCredentials<P>,
+        automatic: bool,
+        expectation: Option<&SshScopeExpectation>,
+        source: RemoteSource,
+        use_remote: impl FnOnce(&mut AuthenticatedSshRemote<'_, '_>) -> Result<T, SshTransportError>,
+    ) -> Result<T, SshTransportError> {
         let mut context = SshTransportError {
             root: request.root.clone(),
             remote_name: String::new(),
@@ -84,7 +142,7 @@ impl RepositoryService {
         if !crate::runtime::git_transport_initialized() {
             return Err(context.with_kind(SshTransportErrorKind::RuntimeUninitialized));
         }
-        let prepared = match self.prepare_ssh(request, &mut context) {
+        let prepared = match self.prepare_ssh_from(request, &mut context, source) {
             Ok(prepared) => prepared,
             Err(kind) => {
                 invalidate_preflight_session(session, &kind);
@@ -153,7 +211,9 @@ impl RepositoryService {
                 Err(error) => return Err(error),
             }
         }
-        // The first connection and all callback/Git/registry handles have dropped.
+        // The first connection and all its callback and Git handles have
+        // dropped. The call's registry connection stays open, idle: it holds
+        // no guard and no read transaction (design decision 36).
         // An Err here prevents newly supplied material from entering the cache.
         if automatic && let Some(failure) = session.blocked_unlock(&unlock) {
             return Err(context.with_kind(match failure {
@@ -213,18 +273,36 @@ impl RepositoryService {
         }
     }
 
+    #[cfg(test)]
     fn prepare_ssh(
         &self,
         request: VerifySshTransportRequest,
         context: &mut SshTransportError,
     ) -> Result<PreparedSshAttempt, SshTransportErrorKind> {
+        self.prepare_ssh_from(request, context, RemoteSource::Configured)
+    }
+
+    /// `prepare_ssh`, for a remote taken from `source`: the file's
+    /// publication remote, exactly as every call takes it, or the setup's.
+    pub(super) fn prepare_ssh_from(
+        &self,
+        request: VerifySshTransportRequest,
+        context: &mut SshTransportError,
+        remote_source: RemoteSource,
+    ) -> Result<PreparedSshAttempt, SshTransportErrorKind> {
         let (repository, root) =
             canonical_repository_root(&request.root, RepositoryOperation::Inspect)
                 .map_err(|_| SshTransportErrorKind::ConfigurationInvalid)?;
         context.root = root;
-        context.remote_name = publication_remote(&context.root)?;
+        context.remote_name = match &remote_source {
+            RemoteSource::Configured => publication_remote(&context.root)?,
+            RemoteSource::Setup(scope) => scope.remote_name.clone(),
+        };
+        // The call's key reads, this one and its rechecks', go through one
+        // registry connection, which the call holds until it ends.
+        let registry = CallRegistry::new();
         let registration = self
-            .list_shared_keys()
+            .list_shared_keys_in(&registry)
             .map_err(|_| SshTransportErrorKind::RegistryUnavailable)?
             .into_iter()
             .find(|registration| registration.selected)
@@ -233,6 +311,9 @@ impl RepositoryService {
         repository
             .find_remote(&context.remote_name)
             .map_err(|_| SshTransportErrorKind::PublicationRemoteMissing)?;
+        if let RemoteSource::Setup(scope) = &remote_source {
+            self.check_setup_source(&registry, &context.root, scope, &repository)?;
+        }
         let endpoint =
             configured_remote_endpoint(&repository, &context.remote_name, context.direction)?;
         context.authority = Some(endpoint.authority.clone());
@@ -248,6 +329,8 @@ impl RepositoryService {
             endpoint,
             trust,
             approval: request.approval,
+            registry,
+            remote_source,
         })
     }
 
@@ -256,8 +339,9 @@ impl RepositoryService {
         prepared: &PreparedSshAttempt,
         context: &SshTransportError,
     ) -> Result<(), SshTransportErrorKind> {
+        // The current rows, read afresh on the call's registry connection.
         let selected = self
-            .list_shared_keys()
+            .list_shared_keys_in(&prepared.registry)
             .map_err(|_| SshTransportErrorKind::RegistryUnavailable)?
             .into_iter()
             .find(|registration| registration.selected);
@@ -273,14 +357,69 @@ impl RepositoryService {
         {
             return Err(SshTransportErrorKind::KeySourceChanged);
         }
-        if publication_remote(&context.root).as_ref() != Ok(&context.remote_name) {
-            return Err(SshTransportErrorKind::EndpointChanged);
+        match &prepared.remote_source {
+            RemoteSource::Configured => {
+                if publication_remote(&context.root).as_ref() != Ok(&context.remote_name) {
+                    return Err(SshTransportErrorKind::EndpointChanged);
+                }
+            }
+            RemoteSource::Setup(scope) => {
+                if scope.remote_name != context.remote_name {
+                    return Err(SshTransportErrorKind::EndpointChanged);
+                }
+            }
         }
         let repository = git2::Repository::open(&context.root)
             .map_err(|_| SshTransportErrorKind::EndpointChanged)?;
+        if let RemoteSource::Setup(scope) = &prepared.remote_source {
+            self.check_setup_source(&prepared.registry, &context.root, scope, &repository)?;
+        }
         if configured_remote_endpoint(&repository, &context.remote_name, context.direction).as_ref()
             != Ok(&prepared.endpoint)
         {
+            return Err(SshTransportErrorKind::EndpointChanged);
+        }
+        Ok(())
+    }
+
+    /// Whether the setup's record still holds the scope's setup, remote and
+    /// primary, and the remote's endpoints still digest to the scope's
+    /// digest. Anything else is `EndpointChanged`: the setup this call was
+    /// made for is not the one there is, or its remote is not where it was.
+    /// The record is read on the call's registry connection, as its key
+    /// reads are.
+    fn check_setup_source(
+        &self,
+        registry: &CallRegistry,
+        root: &std::path::Path,
+        scope: &SetupScope,
+        repository: &git2::Repository,
+    ) -> Result<(), SshTransportErrorKind> {
+        let current = self
+            .read_key_registry(Some(registry), RepositoryOperation::Inspect, |connection| {
+                let Some(key) = root.to_str() else {
+                    return Ok(None);
+                };
+                let id = connection
+                    .query_row(
+                        "SELECT id FROM repositories WHERE root_path = ?1",
+                        [key],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .optional()
+                    .map_err(RepositoryError::sqlite)?;
+                id.map(|id| setup_record::read(connection, id))
+                    .transpose()
+                    .map(Option::flatten)
+            })
+            .and_then(|read| read)
+            .map_err(|_| SshTransportErrorKind::RegistryUnavailable)?;
+        let holds = current.as_ref().is_some_and(|record| {
+            record.setup_id == scope.setup_id
+                && record.remote_name == scope.remote_name
+                && record.primary_branch == scope.primary_branch
+        });
+        if !holds || endpoint_digest_of(repository, &scope.remote_name) != scope.endpoint_digest {
             return Err(SshTransportErrorKind::EndpointChanged);
         }
         Ok(())
@@ -301,8 +440,15 @@ impl RepositoryService {
             .map_err(|kind| context.with_kind(kind))?;
         let repository = git2::Repository::open(&context.root)
             .map_err(|_| context.with_kind(SshTransportErrorKind::ConfigurationInvalid))?;
+        // Test seam (R-1, place 1): a bare repository stands in for the remote.
+        #[cfg(test)]
+        let (opened, redirected) = super::local_remote::open_url(&prepared.endpoint.connection_url);
+        #[cfg(test)]
+        let open_url = opened.as_str();
+        #[cfg(not(test))]
+        let open_url = prepared.endpoint.connection_url.as_str();
         let mut remote = repository
-            .remote_anonymous(&prepared.endpoint.connection_url)
+            .remote_anonymous(open_url)
             .map_err(|_| context.with_kind(SshTransportErrorKind::ConfigurationInvalid))?;
         // Normalization can itself make a URL match a rewrite that did not
         // match the raw configured spelling. Validate this actual handle too.
@@ -310,11 +456,14 @@ impl RepositoryService {
             SshDirection::Fetch => remote.url(),
             SshDirection::Push | SshDirection::Delete => remote.pushurl().or_else(|| remote.url()),
         };
-        if effective
+        let handle_is_prepared = effective
             .and_then(|url| super::endpoint::parse_ssh_endpoint(url).ok())
             .as_ref()
-            != Some(&prepared.endpoint)
-        {
+            == Some(&prepared.endpoint);
+        // Place 2: the handle holds the bare repository's path, not the URL.
+        #[cfg(test)]
+        let handle_is_prepared = handle_is_prepared || redirected;
+        if !handle_is_prepared {
             return Err(context.with_kind(SshTransportErrorKind::ConfigurationInvalid));
         }
         let attempt = CallbackAttempt::default();
@@ -338,27 +487,46 @@ impl RepositoryService {
                             && error.class() == git2::ErrorClass::Ssh));
                 context.with_kind(kind)
             })?;
-        let observed = attempt
-            .observed_host()
+        let observed = attempt.observed_host();
+        let key_submissions = attempt.key_submissions();
+        // Places 3 and 4: a local path has no host and takes no key.
+        #[cfg(test)]
+        let observed = if redirected {
+            Some(super::local_remote::synthetic_host())
+        } else {
+            observed
+        };
+        #[cfg(test)]
+        let key_submissions = if redirected { 1 } else { key_submissions };
+        let observed = observed
             .ok_or_else(|| context.with_kind(SshTransportErrorKind::HostVerificationUnavailable))?;
-        if attempt.key_submissions() != 1 {
+        if key_submissions != 1 {
             return Err(context.with_kind(SshTransportErrorKind::KeyRejected));
         }
         #[cfg(test)]
         super::operation_tests::checkpoint(super::operation_tests::Checkpoint::Authenticated);
         self.recheck_ssh(prepared, context)
             .map_err(|kind| context.with_kind(kind))?;
-        self.finalize_host_trust(
-            &prepared.endpoint.authority,
-            &prepared.trust,
-            &observed,
-            prepared.approval.as_ref(),
-        )
-        .map_err(|kind| context.with_kind(kind))?;
+        // The seam writes no trust: the synthetic host is never pinned.
+        #[cfg(test)]
+        let finalize_trust = !redirected;
+        #[cfg(not(test))]
+        let finalize_trust = true;
+        if finalize_trust {
+            self.finalize_host_trust(
+                &prepared.endpoint.authority,
+                &prepared.trust,
+                &observed,
+                prepared.approval.as_ref(),
+            )
+            .map_err(|kind| context.with_kind(kind))?;
+        }
         #[cfg(test)]
         super::operation_tests::checkpoint(super::operation_tests::Checkpoint::HostTrustFinalized);
+        // The call lists and transfers on this connection, under this attempt.
         let mut adapter = AuthenticatedSshRemote::new(
             connection.remote(),
+            &attempt,
             self,
             prepared,
             context,
@@ -450,6 +618,9 @@ fn blame_for_cached(cached: bool, error: SshTransportError) -> SshTransportError
 #[cfg(test)]
 #[path = "operation_passphrase_tests.rs"]
 mod passphrase_tests;
+#[cfg(test)]
+#[path = "operation_registry_tests.rs"]
+mod registry_tests;
 impl SshTransportError {
     pub(super) fn with_kind(&self, kind: SshTransportErrorKind) -> Self {
         Self {

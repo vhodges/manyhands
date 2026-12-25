@@ -1061,11 +1061,10 @@ fn in_flight_twin(
             },
             Intent::OperationResume { root, operation_id },
         ) => held == root && held_operation == operation_id,
-        (
-            Intent::TicketClose { .. } | Intent::DocumentPromote { .. },
-            Intent::TicketClose { .. } | Intent::DocumentPromote { .. },
-        )
-        | (Intent::ContextRetire { .. }, Intent::ContextRetire { .. }) => {
+        (held, new) if held.lifecycle_verb().is_some() && new.lifecycle_verb().is_some() => {
+            submitted.request_id == request_id
+        }
+        (Intent::ContextRetire { .. }, Intent::ContextRetire { .. }) => {
             submitted.request_id == request_id
         }
         _ => false,

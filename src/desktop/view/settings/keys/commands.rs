@@ -175,6 +175,7 @@ impl KeysPage {
             return;
         }
         self.import_message = None;
+        self.end_browse();
         self.clear(
             &[IMPORT_LABEL_FIELD, PRIVATE_FIELD, PUBLIC_FIELD],
             window,

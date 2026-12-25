@@ -183,6 +183,7 @@ fn concerns(intent: &Intent) -> bool {
         Intent::RepoCreate { .. }
             | Intent::RepoEnable { .. }
             | Intent::RepoRemove { .. }
+            | Intent::RepoSetupCancel { .. }
             | Intent::RepoIdentitySet { .. }
     )
 }
@@ -537,8 +538,22 @@ impl RepositoriesPage {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(text(("managed-row", ix), root))
-                    .children(managing.then(|| text(("managed-managing", ix), MANAGING)))
+                    // The path shrinks and loses its start, so the Manage
+                    // button beside it stays on screen (F-10, R-12).
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_start()
+                            .child(text(("managed-row", ix), root)),
+                    )
+                    .children(managing.then(|| {
+                        div()
+                            .flex_none()
+                            .child(text(("managed-managing", ix), MANAGING))
+                    }))
                     .child(wrapped(
                         ("managed-choose", ix),
                         MANAGE,

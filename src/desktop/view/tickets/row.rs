@@ -21,9 +21,9 @@ use crate::desktop::{
     model::{
         status::{Tint, tint},
         ticket_view::{
-            CANT_BE_READ_PILL, CANT_BE_READ_TYPE, CLOSED_LINE, CONFLICT_MARKER, NEEDS_FIXING_PILL,
-            NEEDS_FIXING_TYPE, NO_SHORT_CODE, TYPE_PREFIX, UNSAVED_MARKER, UPDATED_PREFIX,
-            age_label, ticket_tooltip,
+            CANT_BE_READ_PILL, CANT_BE_READ_TYPE, CLOSED_LINE, CLOSING_LINE, CONFLICT_MARKER,
+            NEEDS_FIXING_PILL, NEEDS_FIXING_TYPE, NO_SHORT_CODE, TYPE_PREFIX, UNSAVED_MARKER,
+            UPDATED_PREFIX, age_label, ticket_tooltip, worked_line,
         },
         tickets::{Lifecycle, TicketRow},
     },
@@ -148,7 +148,11 @@ pub(super) fn ticket_row(
             )
         });
 
+    let worked = worked_line(row);
     let markers = [
+        worked
+            .as_deref()
+            .map(|line| ("ticket-worked", "loader-circle", colors.accent, line)),
         (shown.markers.unsaved).then_some((
             "ticket-unsaved",
             "pencil",
@@ -160,6 +164,12 @@ pub(super) fn ticket_row(
             "circle-alert",
             colors.red,
             CONFLICT_MARKER,
+        )),
+        (shown.markers.closing).then_some((
+            "ticket-closing",
+            "git-merge",
+            colors.secondary,
+            CLOSING_LINE,
         )),
         (shown.markers.closed).then_some((
             "ticket-closed",

@@ -9,8 +9,12 @@ use manyhands::results::RecoveryAction;
 
 use super::Workspace;
 use crate::desktop::{
-    model::{activity::requests::RequestFacts, operations::recovery_control},
-    services::requests::{DesktopRequestId, RequestState},
+    model::{
+        activity::requests::RequestFacts,
+        operations::recovery_control,
+        repository_state::{is_pull_request, primary_words},
+    },
+    services::requests::{DesktopRequestId, Intent, RequestState},
     view::{
         lifecycle,
         operations::{already_finished, dialog_owns, facts_words, shown_offers},
@@ -18,6 +22,21 @@ use crate::desktop::{
 };
 
 impl Workspace {
+    /// What the command `intent` is called where its repository is known:
+    /// a `repo sync` names the repository's primary branch and says Update
+    /// in a pull-request repository, Share in a direct one (Part A).
+    pub(crate) fn intent_label(&self, intent: &Intent) -> String {
+        let summary = intent
+            .root()
+            .and_then(|root| root.to_str())
+            .and_then(|root| self.navigation().entry(root))
+            .map(|entry| &entry.summary);
+        intent.label_in(
+            summary.and_then(|summary| primary_words(summary).known()),
+            summary.is_some_and(is_pull_request),
+        )
+    }
+
     /// The facts of request `id`.
     pub(super) fn request_facts(&self, id: DesktopRequestId, cx: &App) -> RequestFacts {
         let services = &self.services;
@@ -53,7 +72,15 @@ impl Workspace {
             shown_offers: result
                 .map(|result| shown_offers(services, id, result, cx))
                 .unwrap_or_default(),
-            share_words: result.and_then(|result| facts_words(services, id, result, cx)),
+            share_words: result.and_then(|result| {
+                facts_words(
+                    services,
+                    id,
+                    result,
+                    &|intent| self.intent_label(intent),
+                    cx,
+                )
+            }),
             already_finished: finished && already_finished(services, id),
             review: finished && self.entry_of(id, cx).is_some(),
             recoveries,

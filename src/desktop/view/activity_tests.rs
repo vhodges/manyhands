@@ -36,6 +36,7 @@ const OPERATION: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 /// A pending operation waiting to be resumed.
 fn waiting() -> OperationDto {
     OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(OPERATION.to_owned()),
         family: OperationFamily::Local,
         owner: OperationOwner::Repository,
@@ -48,6 +49,7 @@ fn waiting() -> OperationDto {
         worktree: None,
         updated_at: None,
         failure_code: None,
+        attribution: Default::default(),
     }
 }
 
