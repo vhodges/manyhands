@@ -567,10 +567,58 @@ fn run_observed<L: Lifecycle>(
                 r.set_step(Step::Integrated);
                 let _ = save::<L>(service, &root, &r);
             }
+            integrate::IntegrationState::RecoveryRequired
+                if recorded_primary(&root, &r).is_ok_and(|primary| {
+                    reset_stale_integration::<L>(service, &root, &repo, &primary, &mut r, None)
+                }) =>
+            {
+                index_children_owed(service, &root, &r);
+                return Err(L::Error::primary_advanced());
+            }
             _ => (),
         }
     }
     Ok(recovery::<L>(service, &root, &mut r))
+}
+/// A record at `integrating` whose recorded candidate merge the primary never
+/// took, while the primary moved past the base the candidate was built on (or
+/// the base a fresh preparation takes did), holds a stale candidate. Its
+/// integration is prepared again from before the candidate: the record steps
+/// back and `true` says so, with `r` the stepped-back record. Any other
+/// divergence is not this and changes nothing.
+fn reset_stale_integration<L: Lifecycle>(
+    service: &RepositoryService,
+    root: &Path,
+    repo: &git2::Repository,
+    primary: &str,
+    r: &mut L::Record,
+    fresh_base: Option<Oid>,
+) -> bool {
+    let (Some(candidate), Some(base), Ok(tip)) = (
+        r.integration_oid(),
+        r.base_oid(),
+        repo.refname_to_id(&format!("refs/heads/{primary}")),
+    ) else {
+        return false;
+    };
+    let past_base = |oid: Oid| oid != base && repo.graph_descendant_of(oid, base).unwrap_or(false);
+    if r.step() != Step::Integrating
+        || r.integration_kind() != Some(IntegrationKind::Merged)
+        || tip == candidate
+        || repo.graph_descendant_of(tip, candidate).unwrap_or(true)
+        || !(past_base(tip) || fresh_base.is_some_and(past_base))
+    {
+        return false;
+    }
+    match state::with_transaction(service, root, |tx, id| {
+        L::reset_integration_after_primary_advance(tx, id, r.operation_id())
+    }) {
+        Ok(reset) => {
+            *r = reset;
+            true
+        }
+        Err(_) => false,
+    }
 }
 fn recorded_primary<R: LifecycleRecord>(root: &Path, r: &R) -> Result<String, RepositoryError> {
     Ok(recorded_config(root, r)?.primary_branch)
@@ -856,7 +904,12 @@ fn promote_inner<L: Lifecycle>(
             }
             integrate::IntegrationState::NotIntegrated => (),
             integrate::IntegrationState::RecoveryRequired => {
+                let stale =
+                    reset_stale_integration::<L>(service, &root, &repo, &bound_primary, &mut r, None);
                 drop(_lease);
+                if stale {
+                    return Err(L::Error::primary_advanced());
+                }
                 return Ok(recovery::<L>(service, &root, &mut r));
             }
         }
@@ -1030,7 +1083,23 @@ fn promote_inner<L: Lifecycle>(
     }
     let evidence = prepared.evidence();
     if r.step() == Step::Integrating && r.base_oid() != Some(evidence.base) {
+        let fresh_base = evidence.base;
+        let stale = canonical_repository_root(&root, RepositoryOperation::RepositorySnapshot)
+            .ok()
+            .is_some_and(|(repo, _)| {
+                reset_stale_integration::<L>(
+                    service,
+                    &root,
+                    &repo,
+                    &bound_primary,
+                    &mut r,
+                    Some(fresh_base),
+                )
+            });
         drop(prepared);
+        if stale {
+            return Err(L::Error::primary_advanced());
+        }
         return Ok(recovery::<L>(service, &root, &mut r));
     }
     r.set_base_oid(Some(evidence.base));
