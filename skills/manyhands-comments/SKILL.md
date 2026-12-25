@@ -91,9 +91,9 @@ Send it with the `comment add` command above.
 
 ## What the answer tells you
 
-Read `outcome`, `code` and `effects` first. `data` holds `comment_id`, `parent_id`, `created_by`, `publication` and `pending_reason`.
+Read `outcome`, `code` and `effects` first. The first column of the table lists the `outcome` first, then the `code` (for example `partial`, `unlock_required`: outcome `partial`, code `unlock_required`), then the exit. `data` holds `comment_id`, `parent_id`, `created_by`, `publication` and `pending_reason`.
 
-| You see | It means | What to do |
+| `outcome`, `code`, exit | It means | What to do |
 | --- | --- | --- |
 | `success`, `ok`, `effects.publication` `published` | The comment is saved on the item's branch and the branch is pushed. | Done. If main had moved, `effects.integration` is `complete`: Manyhands saved the comment, then merged main into the item's branch before the push (a "Merge primary into ..." commit) and pushed that too. |
 | `success`, `ok`, `publication` `pending`, `pending_reason` `no_publication_remote`, exit 0 | The comment is saved. The repository has no publication remote, so nothing was pushed. | Say so. The comment is shared later by `item sync`, but only once a publication remote has been added and selected, and the person chooses its SSH URL ([repositories](../manyhands-repositories/SKILL.md)). Do not add it again. |
