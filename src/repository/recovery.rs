@@ -1880,6 +1880,10 @@ local_steps! {
     /// and its index hand-off waits for the registration. The row is
     /// completed and still owes that hand-off.
     CommentRegistrationPending => "comment_registration_pending";
+    /// An authoring write is about to reach its destination file or remove
+    /// a move's source: from here the file may have changed, and a row
+    /// with this step is never closed as rejected.
+    AuthoringWriteIntent => "authoring_write_intent";
     /// An authoring write reached its destination file.
     AuthoringDestinationObserved => "authoring_destination_observed";
     /// A document write reached its destination file.
@@ -1970,6 +1974,7 @@ impl LocalStep {
             | Self::ContextRetirementAbsent
             | Self::ContextRetirementPreserved
             | Self::CommentDestinationPrepared
+            | Self::AuthoringWriteIntent
             | Self::AuthoringDestinationObserved
             | Self::DocumentDestinationObserved
             | Self::DocumentMoveObserved
@@ -2043,6 +2048,9 @@ impl LocalStep {
             Self::BranchObserved
             | Self::LocalSyncPrepared
             | Self::WorktreeObserved
+            // A retry is told no step, as before the intent was recorded: it
+            // goes on from the file it finds.
+            | Self::AuthoringWriteIntent
             | Self::PublicationConfigurationWritten
             | Self::RepositoryInitialized
             | Self::Retry
@@ -3487,6 +3495,32 @@ pub(super) fn advance_after_observation(
     Ok(())
 }
 
+/// Records on the row `record_id` that its call is about to change an
+/// owned file, unless the row holds a step already: a later step is never
+/// moved back. A row with a step is not closed as rejected, as one with
+/// none is, when its operation is refused.
+pub(super) fn record_write_intent(
+    connection: &Connection,
+    record_id: i64,
+) -> Result<(), RepositoryError> {
+    let step = LocalStep::AuthoringWriteIntent.as_str();
+    let recorded = connection
+        .execute(
+            &format!(
+                "UPDATE operation_records
+                    SET state = ?2, completed_step = ?2, observed_at = ?3
+                  WHERE id = ?1 AND completed_step IS NULL AND state != 'completed'
+                    AND {NOT_ABANDONED}"
+            ),
+            params![record_id, step, now()],
+        )
+        .map_err(RepositoryError::sqlite)?;
+    if recorded == 0 {
+        refuse_abandoned(connection, record_id)?;
+    }
+    Ok(())
+}
+
 /// Completes the row `record_id` at `step` in the caller's transaction, as a
 /// setup's recording does: the step and the completion are written with the
 /// record they belong to, or not at all. A row that is not there, or was
@@ -4250,6 +4284,7 @@ mod abandoned_row_tests {
                 "comment_destination_prepared",
                 "comment_checkpoint_intent",
                 "comment_registration_pending",
+                "authoring_write_intent",
                 "authoring_destination_observed",
                 "document_destination_observed",
                 "document_move_observed",
@@ -4291,6 +4326,31 @@ mod abandoned_row_tests {
         assert_eq!(LocalStep::parse("some_other_step"), None);
         assert_eq!(RecordedStep::of("some_other_step"), RecordedStep::Unlisted);
         assert!(!RecordedStep::Unlisted.is_checkpoint());
+    }
+
+    #[test]
+    fn a_write_intent_is_recorded_on_a_step_less_pending_row_only() {
+        let step = |connection: &Connection| row(connection).1;
+        let connection = journal("save_ticket", "created", None, 7);
+        record_write_intent(&connection, 1).unwrap();
+        assert_eq!(step(&connection).as_deref(), Some("authoring_write_intent"));
+        // A later step is not moved back.
+        connection
+            .execute(
+                "UPDATE operation_records SET state = 'authoring_destination_observed', completed_step = 'authoring_destination_observed'",
+                [],
+            )
+            .unwrap();
+        record_write_intent(&connection, 1).unwrap();
+        assert_eq!(
+            step(&connection).as_deref(),
+            Some("authoring_destination_observed")
+        );
+        // An abandoned row is refused and left as it was.
+        let abandoned = abandoned_journal();
+        let refused = record_write_intent(&abandoned, 1).unwrap_err();
+        assert_eq!(refused.kind, RepositoryErrorKind::OperationAbandoned);
+        assert_eq!(row(&abandoned), abandoned_row());
     }
 
     #[test]

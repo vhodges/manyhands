@@ -3375,6 +3375,7 @@ impl RepositoryService {
                     &context.root,
                 )?;
                 self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
+                self.record_write_intent(&context.root, operation, record)?;
                 write_owned_document(
                     &context.worktree,
                     &destination,
@@ -3409,6 +3410,7 @@ impl RepositoryService {
                     }
                     effects.begin();
                     self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
+                    self.record_write_intent(&context.root, operation, record)?;
                     remove_owned_file(&context.worktree, source, operation, &context.root)?;
                     self.advance_lifecycle(
                         &context.root,
@@ -3780,6 +3782,7 @@ impl RepositoryService {
                 effects.begin();
                 ensure_safe_owned_parent(&context.worktree, &path, operation, &context.root)?;
                 self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
+                self.record_write_intent(&context.root, operation, record)?;
                 write_owned_document(
                     &context.worktree,
                     &path,
@@ -4807,6 +4810,27 @@ impl RepositoryService {
         Ok(matches!(step, Some(None)))
     }
 
+    /// Records, before an owned file is changed, that the call is about to
+    /// change it, so that a row whose file may have been written is never
+    /// step-less. A refusal of the repeat then leaves it pending instead of
+    /// closing it as rejected.
+    fn record_write_intent(
+        &self,
+        root: &Path,
+        operation: RepositoryOperation,
+        record: RecoveryRecord,
+    ) -> Result<(), RepositoryError> {
+        if record.id == 0 {
+            return Ok(());
+        }
+        let _cache_guard = cache_write_guard(&self.registry_path, root, operation)?;
+        let connection = self
+            .open_migrated_registry(operation)
+            .map_err(|error| error.for_operation(operation, root))?;
+        recovery::record_write_intent(&connection, record.id)
+            .map_err(|error| error.for_operation(operation, root))
+    }
+
     fn advance_lifecycle(
         &self,
         root: &Path,
@@ -4823,8 +4847,9 @@ impl RepositoryService {
             | LocalStep::DocumentMoveObserved
             | LocalStep::AuthoringCheckpointObserved => true,
             // Each of a comment's own steps is recorded before the write
-            // it names, or with no write.
-            LocalStep::CommentDestinationPrepared
+            // it names, or with no write. So is an authoring write's intent.
+            LocalStep::AuthoringWriteIntent
+            | LocalStep::CommentDestinationPrepared
             | LocalStep::CommentCheckpointIntent
             | LocalStep::CommentRegistrationPending
             | LocalStep::BranchObserved
