@@ -7,7 +7,7 @@ worker_since: 2026-12-25T22:27:03Z
 id: 01M6K071HJAMBZ5NZ7T14Y3ZAA
 title: A synchronization meeting a held lease answers internal_error, not busy
 type: defect
-status: review_ready
+status: review_passed
 project: manyhands
 team: core
 manyhands_managed: true
