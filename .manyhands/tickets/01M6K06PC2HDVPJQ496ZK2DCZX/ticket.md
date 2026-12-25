@@ -2,6 +2,8 @@
 slug: vh-30s0x
 queue: implementation
 priority: 10
+worker: Dijkstra <noreply@manyhands.invalid>
+worker_since: 2026-12-25T19:00:25Z
 id: 01M6K06PC2HDVPJQ496ZK2DCZX
 title: item sync answers recovery_required after a refused first publication
 type: defect
