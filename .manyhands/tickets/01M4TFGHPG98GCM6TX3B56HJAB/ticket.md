@@ -1,12 +1,13 @@
 ---
+slug: vh-raffy
+id: 01M4TFGHPG98GCM6TX3B56HJAB
+title: A backslash in a file name under docs makes every refresh fail on Linux and macOS
+type: defect
+status: open
+project: manyhands
+team: core
 manyhands_managed: true
 manyhands_kind: ticket
-id: "01M4TFGHPG98GCM6TX3B56HJAB"
-title: "A backslash in a file name under docs makes every refresh fail on Linux and macOS"
-type: "defect"
-status: "open"
-project: "manyhands"
-team: "core"
 ---
 
 Priority: low (product owner, 2026-10-13).
