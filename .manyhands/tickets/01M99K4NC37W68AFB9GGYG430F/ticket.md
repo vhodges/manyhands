@@ -1,5 +1,7 @@
 ---
 slug: vh-0r6wv
+queue: implementation
+priority: 30
 id: 01M99K4NC37W68AFB9GGYG430F
 title: Prune finished request records
 type: task
