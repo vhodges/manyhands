@@ -74,7 +74,7 @@ pub struct Forge {
 }
 
 /// A setting names the forge (its kind may be none); otherwise a remote on
-/// one of the three cloud hosts does.
+/// one of the three cloud hosts, or on one of their alternate SSH hosts, does.
 pub fn recognise(remote_url: Option<&str>, setting: Option<&ForgeSetting>) -> Option<Forge> {
     let location = remote_url.and_then(parse);
     if let Some(setting) = setting {
@@ -86,9 +86,9 @@ pub fn recognise(remote_url: Option<&str>, setting: Option<&ForgeSetting>) -> Op
         });
     }
     let kind = match location.as_ref()?.host.as_str() {
-        "bitbucket.org" => ForgeKind::BitbucketCloud,
-        "github.com" => ForgeKind::Github,
-        "gitlab.com" => ForgeKind::Gitlab,
+        "bitbucket.org" | "ssh.bitbucket.org" | "altssh.bitbucket.org" => ForgeKind::BitbucketCloud,
+        "github.com" | "ssh.github.com" => ForgeKind::Github,
+        "gitlab.com" | "altssh.gitlab.com" => ForgeKind::Gitlab,
         _ => return None,
     };
     Some(Forge {
@@ -262,6 +262,13 @@ mod tests {
             ("git@bitbucket.org:a/b.git", ForgeKind::BitbucketCloud),
             ("git@GitHub.com:a/b.git", ForgeKind::Github),
             ("ssh://git@GITLAB.COM:22/a/b.git", ForgeKind::Gitlab),
+            ("git@ssh.bitbucket.org:a/b.git", ForgeKind::BitbucketCloud),
+            (
+                "ssh://git@altssh.bitbucket.org:443/a/b.git",
+                ForgeKind::BitbucketCloud,
+            ),
+            ("ssh://git@ssh.github.com:443/a/b.git", ForgeKind::Github),
+            ("ssh://git@altssh.gitlab.com:443/a/b.git", ForgeKind::Gitlab),
         ];
         for (remote, kind) in cases {
             let forge = recognise(Some(remote), None).expect(remote);
@@ -322,6 +329,33 @@ mod tests {
             ))
         );
         assert_eq!(url(link("git@bitbucket.org:a/b/c.git", None, SOURCE)), None);
+
+        for (remote, expected) in [
+            (
+                "git@ssh.bitbucket.org:ws/repo.git",
+                format!(
+                    "https://bitbucket.org/ws/repo/pull-requests/new?source={SOURCE}&dest=main"
+                ),
+            ),
+            (
+                "ssh://git@altssh.bitbucket.org:443/ws/repo.git",
+                format!(
+                    "https://bitbucket.org/ws/repo/pull-requests/new?source={SOURCE}&dest=main"
+                ),
+            ),
+            (
+                "ssh://git@ssh.github.com:443/o/r.git",
+                format!("https://github.com/o/r/compare/main...{SOURCE}?expand=1"),
+            ),
+            (
+                "ssh://git@altssh.gitlab.com:443/g/sub/r.git",
+                format!(
+                    "https://gitlab.com/g/sub/r/-/merge_requests/new?merge_request[source_branch]={SOURCE}&merge_request[target_branch]=main"
+                ),
+            ),
+        ] {
+            assert_eq!(url(link(remote, None, SOURCE)), Some(expected), "{remote}");
+        }
 
         let data_center = setting(
             Some(ForgeKind::BitbucketDataCenter),

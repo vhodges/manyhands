@@ -50,15 +50,24 @@ impl SessionCredentialProvider for NoPrompt {
         panic!("unexpected prompt")
     }
 }
+/// `path` without the verbatim prefix of a drive (`\\?\C:\x` is `C:\x`), so that
+/// a `..` joined onto it stays in the path; other paths as they are.
+fn without_verbatim_prefix(path: &Path) -> PathBuf {
+    crate::repository::path_identity::test_support::plain_drive(path.to_owned())
+}
+
 fn fixture_tempdir() -> tempfile::TempDir {
     fixture_tempdir_in(&std::env::temp_dir())
 }
 
 fn fixture_tempdir_in(parent: &Path) -> tempfile::TempDir {
-    // macOS temporary parents may be spelled /var rather than /private/var.
-    // Canonicalize only fixture setup, keeping roots and lexical hook keys aligned
-    // with libgit2 without relaxing production descriptor no-follow traversal.
-    #[cfg(unix)]
+    // macOS temporary parents may be spelled /var rather than /private/var,
+    // and Windows' as the 8.3 short form `C:\Users\RUNNER~1\...`. Canonicalize
+    // only fixture setup, keeping roots and lexical hook keys aligned with the
+    // library's canonical form (what the registry stores, and what internal
+    // functions compare a root with: on Windows the verbatim `\\?\C:\...`,
+    // as the other library fixtures' roots are) without relaxing production
+    // descriptor no-follow traversal.
     let parent = parent.canonicalize().unwrap();
     tempfile::tempdir_in(parent).unwrap()
 }
@@ -626,6 +635,7 @@ fn divergence_recheck_refuses_configuration_and_tracking_changes_before_mutation
                 selected_tracking: Some(incoming),
                 context: None,
                 primary: incoming,
+                publish_past_primary_conflict: false,
             },
         );
         assert!(
@@ -1336,6 +1346,69 @@ fn materialized_context_uses_existing_authoring_identity_and_checks_its_own_work
         fs::read(context.worktree.join("fixture.txt")).unwrap(),
         b"context dirty"
     );
+}
+/// A worktree beyond the canonical source traversal's bound is the bound's
+/// own `invalid_path`, not an item that is not materialized; any other
+/// refusal of the worktree check stays `TargetNotMaterialized`.
+#[test]
+fn a_worktree_beyond_the_traversal_bound_is_reported_as_invalid_path() {
+    let (root, _data, service) = fixture();
+    let item_id: crate::repository::canonical::ItemId =
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    let saved = service.save_ticket(SaveTicketRequest {
+        target: AuthoringTarget {
+            root: root.path().into(),
+            kind: AuthoringKind::Ticket,
+            item_id: item_id.clone(),
+            intent: ContextIntent::Create,
+            operation_id: OperationId::new(),
+        },
+        draft: TicketDraft {
+            title: "Fixture".into(),
+            body: "fixture".into(),
+            ticket_type: "task".into(),
+            status: "open".into(),
+            project: None,
+            team: None,
+        },
+        expected_path: ExpectedPathObservation::Missing,
+    });
+    let context = match saved.unwrap() {
+        SaveOutcome::Saved { context, .. } | SaveOutcome::IndexPending { context, .. } => context,
+        _ => panic!("missing context"),
+    };
+    let target = SynchronizationTarget::Context {
+        kind: AuthoringKind::Ticket,
+        item_id,
+    };
+    // The check passes on the materialized context as it is, and with
+    // 1,025 entries, which were once past the bound.
+    inspected_target(&service, root.path(), "main", &target).unwrap();
+    let comments = context.worktree.join(".manyhands/comments");
+    for entry in 0..1_025 {
+        fs::create_dir_all(comments.join(format!("entry-{entry}"))).unwrap();
+    }
+    inspected_target(&service, root.path(), "main", &target).unwrap();
+    // A folder inside a comment folder breaks MAX_MANAGED_DIRECTORY_DEPTH.
+    fs::create_dir_all(comments.join("entry-0/nested")).unwrap();
+    let Err(SynchronizationError::Repository(error)) =
+        inspected_target(&service, root.path(), "main", &target)
+    else {
+        panic!("the traversal bound's own error");
+    };
+    assert_eq!(error.kind, RepositoryErrorKind::InvalidPath);
+    // The error is of the repository, not of the worktree it walked.
+    assert_eq!(error.root.as_deref(), Some(root.path()));
+    // Another refusal of the worktree check, reached through the check
+    // itself, is still an item that is not materialized: the ticket the
+    // worktree is for is not in it.
+    fs::remove_dir_all(&comments).unwrap();
+    let tickets = context.worktree.join(".manyhands/tickets");
+    fs::remove_dir_all(&tickets).unwrap();
+    assert!(matches!(
+        inspected_target(&service, root.path(), "main", &target),
+        Err(SynchronizationError::TargetNotMaterialized)
+    ));
 }
 /// R-SDD-52: a context tree the service accepted is not walked again for
 /// the same item. Another item, another kind or another tree is walked; a
@@ -5069,8 +5142,10 @@ impl PassFixture {
                 selected_tracking: Some(incoming),
                 context: None,
                 primary: incoming,
+                publish_past_primary_conflict: false,
             },
         )
+        .map(|integrated| integrated.local)
     }
 
     fn reconcile(
@@ -6102,10 +6177,11 @@ fn released_checkpoint_descendant_after_old_push_intent_opens_a_continuation_att
             selected_tracking: None,
             context: None,
             primary: incoming,
+            publish_past_primary_conflict: false,
         },
     )
     .unwrap();
-    assert_eq!(integrated, descendant);
+    assert_eq!(integrated.local, descendant);
     let mut working = record().sync_evidence;
     working.local_oid = Some(descendant);
     service
@@ -7547,11 +7623,12 @@ fn new_refs_append_window_immutable_evidence() {
                 selected_tracking: Some(incoming),
                 context: None,
                 primary: incoming,
+                publish_past_primary_conflict: false,
             },
         )
         .unwrap();
-        assert_eq!(merged, incoming);
-        evidence.local_oid = Some(merged);
+        assert_eq!(merged.local, incoming);
+        evidence.local_oid = Some(merged.local);
         service
             .checkpoint_synchronization_merge_applied(root.path(), &owner, &evidence)
             .unwrap();
@@ -8320,7 +8397,9 @@ fn alias_registered_install_hook_panics_only_in_its_own_worktree() {
 fn represented_root_hooks_all_fire_at_real_resolution_boundaries() {
     type Register = fn(PathBuf, Box<dyn FnOnce() + Send>);
     let (root, _data, service, request) = protocol_resolution_fixture();
-    let marker = root.path().join("hook-spelling");
+    // Built on the base without the verbatim prefix: `join("..")` on a
+    // verbatim path resolves the `..`, and the spelling would be the root's.
+    let marker = without_verbatim_prefix(root.path()).join("hook-spelling");
     fs::create_dir(&marker).unwrap();
     let represented = marker.join("..");
     let registrations: [(&str, Register); 7] = [
@@ -8400,8 +8479,10 @@ fn own_authoring_registered_path_spelling_is_not_another_worktree() {
     // Exercise literal Unix backslashes through the real metadata parser too.
     #[cfg(unix)]
     let marker = root.path().join(r"registered\spelling");
+    // Without the verbatim prefix: `join("..")` on a verbatim path resolves the
+    // `..`, and the recorded spelling would differ only by the prefix.
     #[cfg(not(unix))]
-    let marker = root.path().join("registered-spelling");
+    let marker = without_verbatim_prefix(root.path()).join("registered-spelling");
     fs::create_dir(&marker).unwrap();
     // Existing, real directory components give libgit2 a noncanonical spelling
     // of the very same deterministic worktree (no symlink authorization).
@@ -14230,6 +14311,13 @@ impl ContextPass {
 
     /// The production ordered pass: fetched context first, then primary.
     fn integrate(&self) -> Result<git2::Oid, SynchronizationError> {
+        self.integrate_with(false)
+            .map(|integrated| integrated.local)
+    }
+
+    /// `integrate`, as a synchronization that publishes past a primary
+    /// conflict (`publish`) or not.
+    fn integrate_with(&self, publish: bool) -> Result<Integrated, SynchronizationError> {
         let configuration = self
             .service
             .observation_configuration(self.root.path(), &self.plan)
@@ -14252,6 +14340,7 @@ impl ContextPass {
                 selected_tracking: Some(self.context_incoming),
                 context: Some(self.context_incoming),
                 primary: self.primary_incoming,
+                publish_past_primary_conflict: publish,
             },
         )
     }
@@ -19822,6 +19911,141 @@ fn o11_o12_o13_the_mode_is_inserted_once_and_read_back() {
             .is_err()
     );
     assert_eq!(stored_pull_only(data.path(), poll), 0);
+}
+
+/// Publishing past a conflict with the primary: merging the primary into a
+/// context's branch conflicts, and a synchronization that publishes anyway
+/// goes on without the merge.
+mod publishing_past_a_primary_conflict {
+    use super::*;
+
+    const CODE: &str = "src/code.rs";
+
+    /// The branch changed `CODE` from its base, and so did the fetched
+    /// primary; the fetched context is already integrated.
+    fn primary_conflict() -> ContextPass {
+        ContextPass::with_base(
+            (CODE, b"base\n"),
+            (CODE, b"primary\n"),
+            None,
+            (CODE, b"branch\n"),
+        )
+    }
+
+    #[test]
+    fn a_primary_conflict_is_passed_over_only_when_asked() {
+        // Without the setting the conflict stops the pass, as it always did.
+        let pass = primary_conflict();
+        assert!(matches!(
+            pass.integrate(),
+            Err(SynchronizationError::ConflictPending {
+                stage: SynchronizationStage::Primary,
+                ..
+            })
+        ));
+        assert_eq!(pass.repository.state(), git2::RepositoryState::Merge);
+
+        // With it, the branch stays as it was: no merge, no conflict state,
+        // and a step recorded as applied with no change.
+        let pass = primary_conflict();
+        let integrated = pass.integrate_with(true).unwrap();
+        assert_eq!(integrated.local, pass.local);
+        assert_eq!(integrated.skipped_primary, Some(vec![CODE.to_owned()]));
+        assert_eq!(pass.head(), pass.local);
+        assert_eq!(pass.repository.state(), git2::RepositoryState::Clean);
+        assert!(!pass.repository.index().unwrap().has_conflicts());
+        let stage = pass.stage(1).unwrap();
+        assert_eq!(stage.intent.stage, merge::IntegrationStage::Primary);
+        assert_eq!(stage.phase, state::IntegrationStepPhase::Applied);
+        assert_eq!(stage.result_oid, Some(pass.local));
+        // The synchronization can go on to publish the unmerged head.
+        let mut evidence = state::SynchronizationEvidence {
+            expected_oid: Some(pass.local),
+            local_oid: Some(pass.local),
+            ..Default::default()
+        };
+        evidence.tracking_oid = Some(pass.context_incoming);
+        evidence.primary_tracking_oid = Some(pass.primary_incoming);
+        pass.service
+            .checkpoint_synchronization_merge_applied(pass.root.path(), &pass.owner, &evidence)
+            .unwrap();
+    }
+
+    /// What a finish that never integrates again (a recorded push verified
+    /// on a retry or a resume) tells of a primary merge passed over: read
+    /// back from the recorded steps, and only for a conflict.
+    #[test]
+    fn the_skipped_merge_is_read_back_from_the_recorded_steps() {
+        struct Told(Option<Vec<String>>);
+        impl SynchronizationObserver for Told {
+            fn safe_point(&mut self, _: RemoteOperationSafePoint) -> SafePointRequest {
+                SafePointRequest::Continue
+            }
+            fn primary_merge_skipped(&mut self, paths: Vec<String>) {
+                self.0 = Some(paths);
+            }
+        }
+        let told = |pass: &ContextPass| {
+            let mut observer = Told(None);
+            pass.service
+                .recorded_primary_skip(
+                    pass.root.path(),
+                    &pass.owner,
+                    "main",
+                    &pass.target,
+                    &mut observer,
+                )
+                .unwrap();
+            observer.0
+        };
+
+        let pass = primary_conflict();
+        pass.integrate_with(true).unwrap();
+        assert_eq!(told(&pass), Some(vec![CODE.to_owned()]));
+
+        // A clean merge made a commit: nothing was passed over.
+        let pass = ContextPass::with_base(
+            (CODE, b"base\n"),
+            ("other.txt", b"primary\n"),
+            None,
+            (CODE, b"branch\n"),
+        );
+        pass.integrate_with(true).unwrap();
+        assert_eq!(told(&pass), None);
+    }
+
+    #[test]
+    fn a_clean_merge_and_a_context_conflict_are_as_they_were() {
+        // A clean primary merge is made and nothing is reported.
+        let pass = ContextPass::with_base(
+            (CODE, b"base\n"),
+            ("other.txt", b"primary\n"),
+            None,
+            (CODE, b"branch\n"),
+        );
+        let integrated = pass.integrate_with(true).unwrap();
+        assert_eq!(integrated.skipped_primary, None);
+        assert_eq!(
+            pass.parents(integrated.local),
+            [pass.local, pass.primary_incoming]
+        );
+
+        // A conflict with the remote copy of the branch still stops: pushing
+        // past it would not fast-forward.
+        let pass = ContextPass::with_files(
+            ("remote-primary.txt", b"primary\n"),
+            (CODE, b"theirs\n"),
+            Some((CODE, b"ours\n")),
+        );
+        assert!(matches!(
+            pass.integrate_with(true),
+            Err(SynchronizationError::ConflictPending {
+                stage: SynchronizationStage::Context,
+                ..
+            })
+        ));
+        assert_eq!(pass.repository.state(), git2::RepositoryState::Merge);
+    }
 }
 
 /// R-30 and Part G in a ticket context's remote synchronization: the closure

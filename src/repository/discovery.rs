@@ -426,6 +426,17 @@ pub(super) struct ObservedCommentThread {
     pub(super) replies: Vec<ObservedCommentThread>,
 }
 
+impl Drop for ObservedCommentThread {
+    /// Drops the replies without recursion, however long a chain of them
+    /// is: the drop glue would use a stack frame for each level.
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.replies);
+        while let Some(mut thread) = pending.pop() {
+            pending.append(&mut thread.replies);
+        }
+    }
+}
+
 #[cfg(test)]
 type ScanHook = Box<dyn FnMut()>;
 #[cfg(test)]
@@ -727,7 +738,7 @@ fn list_item_contexts(
         let Some(file_type) = entry.file_type() else {
             problems.push(context_problem(
                 path,
-                "the worktree entry type cannot be read",
+                format!("the worktree entry type {CANNOT_BE_READ}"),
             ));
             continue;
         };
@@ -1068,8 +1079,17 @@ fn configuration_blob_oid(
     live_source: Option<&[u8]>,
 ) -> Option<git2::Oid> {
     let id = head_configuration_blob(repository)?;
-    let blob = repository.find_blob(id).ok()?;
-    (live_source == Some(blob.content())).then_some(id)
+    // The file as Git leaves it: a checkout through `core.autocrlf` holds
+    // other bytes than the blob's.
+    let head = repository.head().ok()?.peel_to_commit().ok()?.id();
+    super::integration::filtered::disk_holds_blob(
+        repository,
+        head,
+        id,
+        canonical::CONFIG_PATH,
+        live_source?,
+    )
+    .then_some(id)
 }
 
 /// The item context whose worktree is `worktree`, the directory named for
@@ -1121,30 +1141,29 @@ fn read_item_context(
             "the worktree is not registered by the repository root",
         );
     };
-    let Ok(registered_path) = registered_worktree.path().canonicalize() else {
+    let Ok(registered_at_expected) =
+        super::path_identity::same(registered_worktree.path(), &expected_path)
+    else {
         return invalid(
             unobserved(),
             "the registered worktree path cannot be canonicalized",
         );
     };
-    if registered_path != expected_path {
+    if !registered_at_expected {
         return invalid(
             unobserved(),
             "the registered worktree path does not match the deterministic path",
         );
     }
-    let Ok(repository) = Repository::open(&registered_path) else {
+    let Ok(repository) = Repository::open(&expected_path) else {
         return invalid(
             unobserved(),
             "the registered worktree repository cannot be opened",
         );
     };
-    if repository
-        .workdir()
-        .and_then(|workdir| workdir.canonicalize().ok())
-        .as_deref()
-        != Some(expected_path.as_path())
-    {
+    if !repository.workdir().is_some_and(|workdir| {
+        super::path_identity::is_at(workdir, &expected_path).unwrap_or(false)
+    }) {
         return invalid(
             unobserved(),
             "the registered worktree has an unexpected canonical workdir",
@@ -1336,27 +1355,74 @@ fn canonical_item_id(item: &canonical::CanonicalItem) -> &canonical::ItemId {
     }
 }
 
+/// A comment with a file whose replies are being observed: those done, and
+/// those still to observe.
+struct ObservedInProgress {
+    id: canonical::ItemId,
+    path: PathBuf,
+    created_at: OffsetDateTime,
+    replies: Vec<ObservedCommentThread>,
+    pending: std::vec::IntoIter<canonical::CommentThread>,
+}
+
+/// Opens `thread` for observation: `None`, and so the whole thread left out,
+/// when its comment has no file among `paths`.
+fn open_comment_thread(
+    mut thread: canonical::CommentThread,
+    paths: &BTreeMap<canonical::ItemId, PathBuf>,
+) -> Option<ObservedInProgress> {
+    let path = paths.get(&thread.comment.id)?.clone();
+    Some(ObservedInProgress {
+        id: thread.comment.id.clone(),
+        path,
+        created_at: thread.comment.created_at,
+        replies: Vec::new(),
+        pending: std::mem::take(&mut thread.replies).into_iter(),
+    })
+}
+
+/// The thread's comments that have a file, each with its replies that have
+/// one, depth first. The threads still to observe are kept on a stack of
+/// their own, so that no depth of replies uses the call stack.
 fn observe_comment_thread(
     thread: canonical::CommentThread,
     paths: &BTreeMap<canonical::ItemId, PathBuf>,
 ) -> Option<ObservedCommentThread> {
-    let path = paths.get(&thread.comment.id)?.clone();
-    Some(ObservedCommentThread {
-        id: thread.comment.id,
-        path,
-        created_at: thread.comment.created_at,
-        replies: thread
-            .replies
-            .into_iter()
-            .filter_map(|reply| observe_comment_thread(reply, paths))
-            .collect(),
-    })
+    let mut open = vec![open_comment_thread(thread, paths)?];
+    loop {
+        let top = open.last_mut()?;
+        match top.pending.next() {
+            Some(reply) => open.extend(open_comment_thread(reply, paths)),
+            None => {
+                let done = open.pop()?;
+                let observed = ObservedCommentThread {
+                    id: done.id,
+                    path: done.path,
+                    created_at: done.created_at,
+                    replies: done.replies,
+                };
+                match open.last_mut() {
+                    Some(parent) => parent.replies.push(observed),
+                    None => return Some(observed),
+                }
+            }
+        }
+    }
 }
 
 fn collect_comment_paths(comments: &[ObservedCommentThread], paths: &mut Vec<PathBuf>) {
-    for comment in comments {
-        paths.push(comment.path.clone());
-        collect_comment_paths(&comment.replies, paths);
+    // The comments still to collect at each depth, the deepest last.
+    let mut pending = vec![comments.iter()];
+    while let Some(level) = pending.last_mut() {
+        match level.next() {
+            Some(comment) => {
+                paths.push(comment.path.clone());
+                pending.push(comment.replies.iter());
+            }
+            None => {
+                pending.pop();
+            }
+        }
     }
 }
 
@@ -1801,7 +1867,7 @@ fn collect_managed_out_of_path_sources(
                 recording.keep(&entry);
                 problems.push(source_problem(
                     path,
-                    "the directory entry type cannot be read",
+                    format!("the directory entry type {CANNOT_BE_READ}"),
                 ));
                 continue;
             };
@@ -1948,7 +2014,7 @@ fn collect_documents(
                 recording.keep(&entry);
                 problems.push(source_problem(
                     path,
-                    "the directory entry type cannot be read",
+                    format!("the directory entry type {CANNOT_BE_READ}"),
                 ));
                 continue;
             };
@@ -2070,7 +2136,7 @@ fn collect_tickets(
             recording.keep(&entry);
             problems.push(source_problem(
                 path,
-                "the directory entry type cannot be read",
+                format!("the directory entry type {CANNOT_BE_READ}"),
             ));
             continue;
         };
@@ -2119,7 +2185,7 @@ fn collect_comments(
             recording.keep(&entry);
             problems.push(source_problem(
                 path,
-                "the directory entry type cannot be read",
+                format!("the directory entry type {CANNOT_BE_READ}"),
             ));
             continue;
         };
@@ -2168,7 +2234,7 @@ fn collect_comment_directory(
             recording.keep(&entry);
             problems.push(source_problem(
                 path,
-                "the directory entry type cannot be read",
+                format!("the directory entry type {CANNOT_BE_READ}"),
             ));
             continue;
         };
@@ -2275,7 +2341,7 @@ fn read_managed_directory(
     recording: &mut Recording,
 ) -> Vec<Entry> {
     let budget = MAX_MANAGED_DIRECTORY_ENTRIES.saturating_sub(*entries);
-    let mut directory = match recording.list(path, budget) {
+    let directory = match recording.list(path, budget) {
         Ok(Listing::Read(directory)) => directory,
         Ok(Listing::Carried {
             entries: carried,
@@ -2287,7 +2353,7 @@ fn read_managed_directory(
         Err(error) => {
             problems.push(source_problem(
                 path,
-                format!("the directory cannot be read: {error}"),
+                format!("the directory {CANNOT_BE_READ}: {error}"),
             ));
             return Vec::new();
         }
@@ -2296,10 +2362,7 @@ fn read_managed_directory(
     let mut counted = 0;
     let mut ended = true;
     let mut empty = true;
-    loop {
-        let Some(entry) = directory.next() else {
-            break;
-        };
+    for entry in directory {
         empty = false;
         if *entries >= MAX_MANAGED_DIRECTORY_ENTRIES {
             problems.push(source_problem(
@@ -2319,7 +2382,7 @@ fn read_managed_directory(
                 ended = false;
                 problems.push(source_problem(
                     path,
-                    format!("a directory entry cannot be read: {error}"),
+                    format!("a directory entry {CANNOT_BE_READ}: {error}"),
                 ));
             }
         }
@@ -2354,7 +2417,7 @@ fn directory_exists(
         Err(error) => {
             problems.push(source_problem(
                 path,
-                format!("the directory cannot be read: {error}"),
+                format!("the directory {CANNOT_BE_READ}: {error}"),
             ));
             false
         }
@@ -2381,7 +2444,7 @@ fn read_document_directory(
     recording: &mut Recording,
 ) -> DirectoryListing {
     let budget = MAX_DOCUMENT_DIRECTORY_ENTRIES.saturating_sub(*entries);
-    let mut directory = match recording.list(path, budget) {
+    let directory = match recording.list(path, budget) {
         Ok(Listing::Read(directory)) => directory,
         Ok(Listing::Carried {
             entries: carried,
@@ -2399,7 +2462,7 @@ fn read_document_directory(
         Err(error) => {
             problems.push(source_problem(
                 path,
-                format!("the directory cannot be read: {error}"),
+                format!("the directory {CANNOT_BE_READ}: {error}"),
             ));
             return DirectoryListing {
                 entries: Vec::new(),
@@ -2415,10 +2478,7 @@ fn read_document_directory(
     // An entry that could not be read, or that met the limit, is an
     // entry all the same.
     let mut empty = true;
-    loop {
-        let Some(entry) = directory.next() else {
-            break;
-        };
+    for entry in directory {
         empty = false;
         if *entries >= MAX_DOCUMENT_DIRECTORY_ENTRIES {
             problems.push(source_problem(
@@ -2437,7 +2497,7 @@ fn read_document_directory(
                 ended = false;
                 problems.push(source_problem(
                     path,
-                    format!("a directory entry cannot be read: {error}"),
+                    format!("a directory entry {CANNOT_BE_READ}: {error}"),
                 ));
             }
         }
@@ -2480,7 +2540,7 @@ fn collect_source(
         Err(error) => {
             problems.push(source_problem(
                 path,
-                format!("the source cannot be inspected: {error}"),
+                format!("the source {CANNOT_BE_INSPECTED}: {error}"),
             ));
             return;
         }
@@ -2503,11 +2563,19 @@ fn collect_source(
         Some(Ok(source)) => sources.push((relative, source)),
         Some(Err(error)) => problems.push(source_problem(
             path,
-            format!("the canonical source cannot be read as UTF-8: {error}"),
+            format!("the canonical source {CANNOT_BE_READ} as UTF-8: {error}"),
         )),
         None => {}
     }
 }
+
+/// The wording of a problem that a read may meet again and not stand: the
+/// text `TRANSIENT_PROBLEM_SQL` matches in the guidance of a `source` or
+/// `context` problem. Every site below that records an I/O failure of
+/// reading builds its message from these, so rewording one cannot drift
+/// from the match.
+pub(super) const CANNOT_BE_READ: &str = "cannot be read";
+pub(super) const CANNOT_BE_INSPECTED: &str = "cannot be inspected";
 
 fn source_problem(path: impl Into<PathBuf>, message: impl Into<String>) -> RootObservationProblem {
     RootObservationProblem::Source {
@@ -4543,9 +4611,25 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
 
     #[test]
     fn the_invalid_context_kind_round_trips_through_every_kind_reader() {
-        let root = Path::new("/repository");
+        // An absolute path of the platform: `/repository` has no drive on Windows.
+        let root_text = if cfg!(windows) {
+            r"C:\repository"
+        } else {
+            "/repository"
+        };
+        let root = Path::new(root_text);
         let item_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-        let worktree = format!("/repository/.manyhands/worktrees/{item_id}");
+        let worktree = root
+            .join(".manyhands/worktrees")
+            .join(item_id)
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let other_worktree = root
+            .join(".manyhands/worktrees/other")
+            .to_str()
+            .unwrap()
+            .to_owned();
         assert_eq!(
             crate::repository::context_kind_name(DiscoveryContextKind::Invalid),
             "invalid"
@@ -4572,13 +4656,14 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
         let mut connection = Connection::open_in_memory().unwrap();
         migrate_registry(&mut connection).unwrap();
         connection
-            .execute_batch(
+            .execute(
                 "INSERT INTO repositories (id, root_path, enabled_at, accessibility, refresh_required)
-                 VALUES (1, '/repository', 1, 'accessible', 0);",
+                 VALUES (1, ?1, 1, 'accessible', 0)",
+                [root_text],
             )
             .unwrap();
         let snapshot = |connection: &Connection| {
-            crate::repository::read_repository_snapshot(connection, root, "/repository")
+            crate::repository::read_repository_snapshot(connection, root, root_text)
         };
         for branch in [
             None,
@@ -4607,8 +4692,8 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
         }
         for (item, path) in [
             (None, worktree.as_str()),
-            (Some(item_id), "/repository"),
-            (Some(item_id), "/repository/.manyhands/worktrees/other"),
+            (Some(item_id), root_text),
+            (Some(item_id), other_worktree.as_str()),
         ] {
             connection.execute("DELETE FROM contexts", []).unwrap();
             connection
@@ -4833,6 +4918,80 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
             .iter()
             .find(|item| item.id.to_string() == "01ARZ3NDEKTSV4RRFFQ69G5FAV")
             .unwrap()
+    }
+
+    /// The readers of a comment thread that discovery and the index use
+    /// recursed once per level of replies. On a stack this small that
+    /// aborts the process, so a red run is a crash, not a failed assertion.
+    #[test]
+    fn a_reply_chain_twenty_thousand_deep_is_observed_stored_and_read_on_a_small_stack() {
+        let (stored, paths, unique, count) = canonical::on_a_small_stack(|| {
+            let context = canonical::reply_chain_context(canonical::DEEP_CHAIN);
+            let comment_paths = (0..canonical::DEEP_CHAIN)
+                .map(|index| {
+                    let id = canonical::reply_chain_id(index);
+                    let path = PathBuf::from(format!(".manyhands/comments/item/{id}.md"));
+                    (id, path)
+                })
+                .collect::<BTreeMap<_, _>>();
+            let observed = canonical::ordered_comment_threads(&context)
+                .into_iter()
+                .filter_map(|thread| observe_comment_thread(thread, &comment_paths))
+                .collect::<Vec<_>>();
+            let mut collected = Vec::new();
+            collect_comment_paths(&observed, &mut collected);
+
+            let connection = rusqlite::Connection::open_in_memory().unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE discovered_comments (
+                        id INTEGER PRIMARY KEY,
+                        item_id INTEGER NOT NULL,
+                        comment_id TEXT NOT NULL,
+                        parent_comment_id TEXT,
+                        canonical_path TEXT NOT NULL,
+                        created_at INTEGER NOT NULL
+                    );",
+                )
+                .unwrap();
+            let transaction = connection.unchecked_transaction().unwrap();
+            let root = Path::new("/repository");
+            crate::repository::persist_comments(&transaction, 1, &observed, None, root).unwrap();
+            transaction.commit().unwrap();
+            let stored = crate::repository::read_stored_comments(&connection, root, 1).unwrap();
+
+            let mut ids = BTreeSet::new();
+            let unique = crate::repository::insert_comment_ids(&stored, &mut ids);
+            let count = ids.len();
+            (stored_ids(&stored), collected, unique, count)
+        });
+
+        let ids = (0..canonical::DEEP_CHAIN)
+            .map(canonical::reply_chain_id)
+            .collect::<Vec<_>>();
+        assert_eq!(stored, ids);
+        assert_eq!(
+            paths,
+            ids.iter()
+                .map(|id| PathBuf::from(format!(".manyhands/comments/item/{id}.md")))
+                .collect::<Vec<_>>()
+        );
+        assert!(unique);
+        assert_eq!(count, canonical::DEEP_CHAIN);
+    }
+
+    /// The IDs of a single chain of stored threads, the root first.
+    fn stored_ids(
+        threads: &[crate::repository::DiscoveredCommentThread],
+    ) -> Vec<canonical::ItemId> {
+        let mut ids = Vec::new();
+        let mut level = threads;
+        while let Some(thread) = level.first() {
+            assert_eq!(level.len(), 1);
+            ids.push(thread.id.clone());
+            level = &thread.replies;
+        }
+        ids
     }
 
     #[test]

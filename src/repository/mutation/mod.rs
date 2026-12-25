@@ -64,7 +64,7 @@ mod execute;
 mod identity;
 pub(super) mod local_control;
 mod observe;
-mod outcome;
+pub(super) mod outcome;
 mod progress;
 mod publication_gate;
 mod records;
@@ -175,14 +175,15 @@ pub use dto::{
     PollRetirementItemState, PollRetirementMutationDto, PollRetirementMutationType,
     PollTargetDisposition, PollTargetDto, PrepareDataDto, PreviewDetailsDto, PreviewDto,
     PreviewEffect, PreviewEffectDto, PreviewIdentityDto, PreviewIdentitySource,
-    PrimaryLocalCommitsDto, PrimaryLocalCommitsType, PullRequestClosureAction,
-    PullRequestClosureDto, PullRequestClosureMutationDto, PullRequestClosureMutationType,
-    PullRequestClosurePreviewDto, PullRequestClosurePreviewType, PullRequestClosurePublication,
-    PullRequestClosureRecording, PullRequestLinkDataDto, PullRequestLinkDataType,
-    PullRequestPromotionMutationDto, PullRequestPromotionMutationType,
-    PullRequestPromotionPreviewDto, PullRequestPromotionPreviewType,
-    PullRequestPromotionPublication, PullRequestPromotionSituation, RemoteHistoryChoicesDto,
-    RemoteHistoryDto, RemoteHistoryEntryDto, RemoteMutationDto, RemoteRemovalPreviewDto,
+    PrimaryLocalCommitsDto, PrimaryLocalCommitsType, PrimaryMergeConflictDto,
+    PrimaryMergeConflictType, PullRequestClosureAction, PullRequestClosureDto,
+    PullRequestClosureMutationDto, PullRequestClosureMutationType, PullRequestClosurePreviewDto,
+    PullRequestClosurePreviewType, PullRequestClosurePublication, PullRequestClosureRecording,
+    PullRequestLinkDataDto, PullRequestLinkDataType, PullRequestPromotionMutationDto,
+    PullRequestPromotionMutationType, PullRequestPromotionPreviewDto,
+    PullRequestPromotionPreviewType, PullRequestPromotionPublication,
+    PullRequestPromotionSituation, RemoteHistoryChoicesDto, RemoteHistoryDto,
+    RemoteHistoryEntryDto, RemoteMutationDto, RemoteRemovalPreviewDto,
     RemoteResolveHistoryPreviewDto, RepairMutationDto, RepairPreviewDto, RepositoryPreviewDto,
     RepositoryRemovalPreviewDto, RequestDto, RequestOperationDto, RequestResultDto, RequestState,
     SetupCancelDto, SetupCancelPreviewDto, SetupCancelType, SetupForgeDto, SetupMutationDto,

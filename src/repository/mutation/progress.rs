@@ -28,11 +28,11 @@ use crate::results::{Effects, Envelope, ResultCode, Scope, contract_enum};
 
 use super::{
     super::{
-        CloseTicketRequest, DocumentPromotionError, DocumentPromotionResult, OperationFamily,
-        PollPublicationRemoteRequest, PromoteDocumentRequest, ReadError, RemotePollError,
-        RemotePollResult, RepositoryError, RepositoryService, SynchronizationError,
-        SynchronizationObserver, SynchronizationResult, SynchronizationSettings,
-        SynchronizeRemoteRequest, TicketClosureError, TicketClosureResult,
+        CloseTicketRequest, ClosureTips, DocumentPromotionError, DocumentPromotionResult,
+        OperationFamily, PollPublicationRemoteRequest, PromoteDocumentRequest, ReadError,
+        RemotePollError, RemotePollResult, RepositoryError, RepositoryService,
+        SynchronizationError, SynchronizationObserver, SynchronizationResult,
+        SynchronizationSettings, SynchronizeRemoteRequest, TicketClosureError, TicketClosureResult,
         keys::{SessionCredentialProvider, SessionCredentials},
         promotion::{
             cleanup_run::{CleanupContextRequest, ContextCleanupError, ContextCleanupResult},
@@ -252,6 +252,20 @@ pub(crate) trait Session {
         observer: &mut dyn SynchronizationObserver,
     ) -> Option<Result<SynchronizationResult, SynchronizationError>>;
 
+    /// Whether the publication remote's primary shows the ticket `item`
+    /// closed, as of a fetch of that ref made with the session's
+    /// credentials; see `RepositoryService::remote_primary_closes_ticket`.
+    /// `false` when it could not tell: no credentials, or in use, or the
+    /// fetch failed. A later synchronization still refuses a closed ticket.
+    fn remote_closes_ticket(
+        &self,
+        _service: &RepositoryService,
+        _root: &std::path::Path,
+        _item: &crate::canonical::ItemId,
+    ) -> bool {
+        false
+    }
+
     /// Pushes a remotely deleted item branch again, at the commit its
     /// owner consented to, with the session's credentials (R-18); see
     /// `RepositoryService::republish_context`. `None` when the session has
@@ -289,6 +303,22 @@ pub(crate) trait Session {
         asked_of: RequestId,
         progress: &mut dyn RunObserver,
     ) -> Option<Result<TicketClosureResult, TicketClosureError>>;
+
+    /// The factory's close (Cycle 06c): `close_ticket`, closing against `tips`
+    /// and no other commits; see `RepositoryService::close_ticket_expecting`.
+    /// `None` when the session has no credentials, or they are in use. Only
+    /// the two production sessions are the factory's: any other session
+    /// panics, since no binding but the factory's asks it.
+    fn close_ticket_expecting(
+        &self,
+        _service: &RepositoryService,
+        _request: CloseTicketRequest,
+        _tips: ClosureTips,
+        _asked_of: RequestId,
+        _progress: &mut dyn RunObserver,
+    ) -> Option<Result<TicketClosureResult, TicketClosureError>> {
+        panic!("not a factory session")
+    }
 
     /// Withdraws a ticket's provisional closure with the session's
     /// credentials, as `close_ticket` closes it; see
@@ -496,6 +526,20 @@ impl<P: SessionCredentialProvider> Session for CallSession<'_, P> {
         Some(service.synchronize_remote_observed(request, &mut credentials, settings, observer))
     }
 
+    fn remote_closes_ticket(
+        &self,
+        service: &RepositoryService,
+        root: &std::path::Path,
+        item: &crate::canonical::ItemId,
+    ) -> bool {
+        let Ok(mut credentials) = self.credentials.try_borrow_mut() else {
+            return false;
+        };
+        service
+            .remote_primary_closes_ticket(root, item, &mut credentials)
+            .unwrap_or(false)
+    }
+
     fn republish(
         &self,
         service: &RepositoryService,
@@ -530,6 +574,26 @@ impl<P: SessionCredentialProvider> Session for CallSession<'_, P> {
         let probe = CancellationProbe::new(self.cancel.clone(), asked_of);
         Some(service.close_ticket_observed(
             request,
+            &mut credentials,
+            probe,
+            progress,
+            time::OffsetDateTime::now_utc,
+        ))
+    }
+
+    fn close_ticket_expecting(
+        &self,
+        service: &RepositoryService,
+        request: CloseTicketRequest,
+        tips: ClosureTips,
+        asked_of: RequestId,
+        progress: &mut dyn RunObserver,
+    ) -> Option<Result<TicketClosureResult, TicketClosureError>> {
+        let mut credentials = self.credentials.try_borrow_mut().ok()?;
+        let probe = CancellationProbe::new(self.cancel.clone(), asked_of);
+        Some(service.close_ticket_expecting(
+            request,
+            tips,
             &mut credentials,
             probe,
             progress,
@@ -709,6 +773,17 @@ impl Session for NoSession {
         &self,
         _service: &RepositoryService,
         _request: CloseTicketRequest,
+        _asked_of: RequestId,
+        _progress: &mut dyn RunObserver,
+    ) -> Option<Result<TicketClosureResult, TicketClosureError>> {
+        None
+    }
+
+    fn close_ticket_expecting(
+        &self,
+        _service: &RepositoryService,
+        _request: CloseTicketRequest,
+        _tips: ClosureTips,
         _asked_of: RequestId,
         _progress: &mut dyn RunObserver,
     ) -> Option<Result<TicketClosureResult, TicketClosureError>> {

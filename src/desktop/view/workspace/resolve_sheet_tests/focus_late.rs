@@ -14,12 +14,14 @@ use manyhands::{
     repository::{OperationId, RequestId},
 };
 
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+use super::support::on;
 use super::{
     focus::resolutions_end,
     support::{
         Rig, Table, all_closed, canonical, close_everything, focus, focused_id, has_dialog,
-        in_context, into_the_editor, on, on_handle, on_own, open_probe, opening, owner,
-        resolve_open, route, settings_open, shown, with_body,
+        in_context, into_the_editor, on_handle, on_own, open_probe, opening, owner, resolve_open,
+        route, settings_open, shown, with_body,
     },
 };
 use crate::desktop::{

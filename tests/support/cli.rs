@@ -25,6 +25,8 @@ pub struct CliEnv {
     /// The factory directory a test gives the CLI. None: a path that is not
     /// there, so that no run reaches a real factory directory.
     factory: Option<PathBuf>,
+    /// The `PATH` a test gives the CLI. None: the test process's own.
+    path: Option<std::ffi::OsString>,
 }
 
 impl CliEnv {
@@ -36,6 +38,7 @@ impl CliEnv {
             use_data_dir: true,
             columns: None,
             factory: None,
+            path: None,
         }
     }
 
@@ -57,6 +60,13 @@ impl CliEnv {
     /// The directory the CLI keeps the factory's approvals in.
     pub fn with_factory_dir(mut self, directory: PathBuf) -> Self {
         self.factory = Some(directory);
+        self
+    }
+
+    /// The `PATH` the CLI is run with, where a test gives it tools of its own.
+    #[allow(dead_code)]
+    pub fn with_path(mut self, path: std::ffi::OsString) -> Self {
+        self.path = Some(path);
         self
     }
 }
@@ -110,6 +120,9 @@ pub fn cli_environment(command: &mut Command, env: &CliEnv) {
     );
     if let Some(columns) = env.columns {
         command.env("COLUMNS", columns.to_string());
+    }
+    if let Some(path) = &env.path {
+        command.env("PATH", path);
     }
     for (name, _) in std::env::vars_os() {
         let text = name.to_string_lossy().to_ascii_uppercase();
@@ -183,7 +196,10 @@ pub fn collect_cli(mut child: std::process::Child) -> CliRun {
     })
     .collect();
     drop(sender);
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // A hang bound, not a speed check: 120 s, where it was 30 s, which
+    // Windows' free runners outran under the regression profile's load
+    // (vh-qvz7e; the whole golden path took 50 s there).
+    let deadline = Instant::now() + Duration::from_secs(120);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
@@ -191,7 +207,7 @@ pub fn collect_cli(mut child: std::process::Child) -> CliRun {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("CLI exceeded 30 seconds");
+            panic!("CLI exceeded 120 seconds");
         }
         thread::sleep(Duration::from_millis(5));
     };
@@ -462,6 +478,16 @@ pub const CLI_CASES: &[&str] = &[
     "queue_show",
     "factory_approve_list",
     "factory_approve",
+    "factory_check",
+    "factory_clear",
+    "factory_follow",
+    "factory_login",
+    "factory_run",
+    "factory_run_sandbox_unavailable",
+    "factory_setup",
+    "factory_status",
+    "factory_stop",
+    "skills_install_preview",
 ];
 pub const CLI_TEXT_CASES: &[&str] = &[
     "factory_approve_list_text",
@@ -618,7 +644,7 @@ pub fn text_golden_scrubbed(
 ) {
     let mut text = run_text(run);
     for (value, label) in replaced {
-        text = text.replace(value, label);
+        text = replace_path_prefix(&text, value, label);
     }
     assert_cli_text_golden(name, &scrub_text(&text, joining, word), &[]);
 }
@@ -644,9 +670,33 @@ pub fn assert_cli_text_golden(name: &str, text: &str, placeholders: &[(&str, &st
             &[(value, replacement)],
         ))
         .unwrap();
-        actual = actual.replace(value, &normalized);
+        actual = replace_path_prefix(&actual, value, &normalized);
     }
     assert_fixture(name, "txt", &actual);
+}
+
+/// `text` with each `value` replaced by `replacement`. What follows a value
+/// as the rest of an absolute path (up to whitespace) is written with `/`, as
+/// `golden::render` writes the rest of a path in a JSON string: the platform
+/// writes it with its own separator, and the fixtures are one for all.
+fn replace_path_prefix(text: &str, value: &str, replacement: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(value) {
+        out.push_str(&rest[..at]);
+        out.push_str(replacement);
+        rest = &rest[at + value.len()..];
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let (tail, after) = rest.split_at(end);
+        if std::path::MAIN_SEPARATOR == '\\' && tail.starts_with(['/', '\\']) {
+            out.push_str(&tail.replace('\\', "/"));
+        } else {
+            out.push_str(tail);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn assert_fixture(name: &str, extension: &str, actual: &str) {
@@ -675,7 +725,9 @@ fn assert_fixture(name: &str, extension: &str, actual: &str) {
 }
 
 pub fn born_repository_in(parent: &Path, name: &str) -> TestRepository {
-    let tempdir = tempfile::tempdir_in(parent).unwrap();
+    // The root is made under the parent in its canonical form: the library
+    // stores the canonical root, and a test compares what it stored.
+    let tempdir = tempfile::tempdir_in(super::canonical_path(parent)).unwrap();
     let root = tempdir.path().join(name);
     let mut options = RepositoryInitOptions::new();
     options.initial_head("main");

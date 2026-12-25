@@ -1921,7 +1921,7 @@ fn c5_lifecycle_walk_context_missing_close() -> Result<(), FixtureError> {
 /// close: `confirmation_used`, its spent consent under a new request; then
 /// `key_rejected` from `poll once` at a server that lets the client in without
 /// its key; then `poll_yielding` from `poll once` while a poll holds the
-/// reservation, staged as C4's `c4_interruption_poll_holds_the_reservation`.
+/// reservation, staged as C4's `c4_exits_poll_holds_the_reservation`.
 /// The staged reservation has no owner to finish it, so it comes last.
 fn c5_lifecycle_exit_evidence_close() -> Result<(), FixtureError> {
     use repository::{

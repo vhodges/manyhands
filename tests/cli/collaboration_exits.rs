@@ -213,18 +213,14 @@ const ROWS: &[Row] = &[
         3,
         "repo_sync_refuses_a_remote_or_key_it_cannot_use_before_connecting",
     ),
-    remote(
-        "host_approval_required",
-        3,
-        "c4_interruption_transport_refusals",
-    ),
+    remote("host_approval_required", 3, "c4_exits_transport_refusals"),
     remote(
         "host_replacement_required",
         3,
-        "c4_interruption_transport_refusals",
+        "c4_exits_transport_refusals",
     ),
-    remote("unlock_required", 3, "c4_interruption_transport_refusals"),
-    remote("key_rejected", 3, "c4_interruption_transport_refusals"),
+    remote("unlock_required", 3, "c4_exits_transport_refusals"),
+    remote("key_rejected", 3, "c4_exits_transport_refusals"),
     binary(
         "index_unavailable",
         3,
@@ -240,18 +236,11 @@ const ROWS: &[Row] = &[
         "remote_branch_deleted",
         "c4_collaboration_comment_meets_a_deleted_branch",
     ),
-    partial(
-        "discovery_pending",
-        "c4_interruption_index_hand_off_refused",
-    ),
+    partial("discovery_pending", "c4_exits_index_hand_off_refused"),
     // Task 12b: a `busy` republish carries the `operation_id` of its last
     // attempt in its envelope, yet keeps no request record.
     remote("busy", 5, "c4_conflicts_republish_busy_then_confirmed"),
-    remote(
-        "poll_yielding",
-        5,
-        "c4_interruption_poll_holds_the_reservation",
-    ),
+    remote("poll_yielding", 5, "c4_exits_poll_holds_the_reservation"),
     remote(
         "transport_unavailable",
         5,
@@ -1014,7 +1003,8 @@ fn c5_poll_once_with_an_unopenable_data_directory_is_internal_error() {
 
 /// The CLI's own codes beside C5's library union: `usage_error` and
 /// `invalid_id`, which the union does not hold, and `command_unavailable`,
-/// which no verb reaches once nothing is planned (R-8).
+/// which only a planned verb or flag reaches, and none of the catalog is
+/// planned now (`factory run --once` and `--until-idle` were, until Cycle 07).
 const C5_CLI_ONLY: &[&str] = &["usage_error", "invalid_id", "command_unavailable"];
 
 /// C5's library union, expanded from the audit's C5 result-set table
@@ -1306,7 +1296,7 @@ const C5_REASONS: &[Row] = &[
     reason(
         "command_unavailable",
         2,
-        "No verb stays planned once poll once is bound (R-8, E-21); startup_tests.rs pins its answer on a test-only planned spec.",
+        "Only a planned verb or flag reaches it, and none of the catalog is planned now (`factory run --once` and `--until-idle` were, until Cycle 07); startup_tests.rs pins its answer on a test-only planned spec.",
     ),
     #[cfg(not(unix))]
     reason(

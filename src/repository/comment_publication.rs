@@ -335,6 +335,23 @@ impl RepositoryService {
         )
     }
 
+    /// Whether the request already has its checkpoint, so it is past the
+    /// point where the remote's closure is checked. A binding alone does
+    /// not show one: an interruption between the file write and the commit
+    /// leaves a binding that a retry still checkpoints. A binding that
+    /// cannot be read, or whose checkpoint is recorded, is the submission's
+    /// own to answer.
+    pub(crate) fn comment_has_checkpoint(&self, root: &Path, id: OperationId) -> bool {
+        match self.read_comment_binding(root, id) {
+            Ok(None) => false,
+            Ok(Some(binding)) => {
+                binding.checkpoint_oid.is_some()
+                    || self.prove_comment_receipt(root, &binding, None).is_ok()
+            }
+            Err(_) => true,
+        }
+    }
+
     #[doc(hidden)]
     pub fn submit_comment_with_identity_config_for_testing<P: SessionCredentialProvider>(
         &self,
@@ -709,8 +726,14 @@ impl RepositoryService {
         let terminal = child == Some(true);
         // This check permits unrelated dirty work but refuses a moved context or
         // missing/replaced canonical blob, including local-only pending replay.
-        if !terminal && !receipt.contained_at_context() {
-            return pending(SynchronizationError::RecoveryRequired);
+        if !terminal {
+            match receipt.contained_at_context() {
+                Ok(true) => {}
+                Ok(false) => return pending(SynchronizationError::RecoveryRequired),
+                // A worktree beyond the traversal's bound is the bound's own
+                // error, not a context that needs recovery.
+                Err(error) => return pending(SynchronizationError::Repository(error)),
+            }
         }
         if child.is_none() {
             match read_configuration_for(&receipt.root, RepositoryOperation::SubmitComment) {
@@ -1021,36 +1044,36 @@ impl CommentReceipt {
                 .join(self.item_id.to_string()),
         }
     }
-    fn contained_at_context(&self) -> bool {
+    /// Whether the context is where the comment was saved. An error is only
+    /// of a worktree beyond the canonical source traversal's bound, told of
+    /// the repository's root.
+    fn contained_at_context(&self) -> Result<bool, RepositoryError> {
         let context = self.context();
         let Ok(repository) = Repository::open(&self.root) else {
-            return false;
+            return Ok(false);
         };
-        if validate_context_worktree(
+        if let Err(error) = validate_context_worktree(
             &repository,
             &context,
             false,
             RepositoryOperation::SubmitComment,
-        )
-        .is_err()
-        {
-            return false;
+        ) {
+            return match traversal_limit_error_at(error, &self.root) {
+                Some(error) => Err(error),
+                None => Ok(false),
+            };
         }
         let Ok(linked) = Repository::open(&context.worktree) else {
-            return false;
+            return Ok(false);
         };
-        let (Ok(root_common), Ok(linked_common)) = (
-            std::fs::canonicalize(repository.commondir()),
-            std::fs::canonicalize(linked.commondir()),
-        ) else {
-            return false;
-        };
-        if root_common != linked_common {
-            return false;
+        // Both are reported: a common directory that cannot be resolved is
+        // not this repository's.
+        if !path_identity::same(repository.commondir(), linked.commondir()).unwrap_or(false) {
+            return Ok(false);
         }
-        repository
+        Ok(repository
             .refname_to_id(&format!("refs/heads/{}", self.context_branch))
-            .is_ok_and(|oid| self.contained_at(oid))
+            .is_ok_and(|oid| self.contained_at(oid)))
     }
     fn contained_at(&self, oid: git2::Oid) -> bool {
         let check = || -> Result<bool, git2::Error> {

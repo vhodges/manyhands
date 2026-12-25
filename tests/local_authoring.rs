@@ -1137,15 +1137,40 @@ fn context_rejects_a_real_symlinked_worktree_base_with_existing_leaf_without_mut
     assert_eq!(error.kind, RepositoryErrorKind::MismatchedAuthoringContext);
 }
 
+/// Creates `entries` empty folders under `parent`, named `{prefix}-{n}`.
+fn create_entry_folders(parent: &std::path::Path, prefix: &str, entries: usize) {
+    for entry in 0..entries {
+        fs::create_dir_all(parent.join(format!("{prefix}-{entry}"))).unwrap();
+    }
+}
+
+/// 1,025 entries were once past the traversal's entry limit; they are not
+/// now, and a context is prepared.
+fn assert_context_prepared_with_entry_folders(subdirectory: &str, prefix: &str) {
+    let fixture = support::born_repository();
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+    create_entry_folders(&fixture.root.join(subdirectory), prefix, 1_025);
+
+    let result = enabled.service.prepare_context(target(
+        &fixture.root,
+        AuthoringKind::Document,
+        support::document_id(),
+        ContextIntent::Create,
+    ));
+
+    assert!(result.is_ok(), "{:?}", result.err());
+}
+
 #[test]
 fn context_rejects_ticket_directories_exceeding_the_traversal_entry_limit_without_mutation() {
+    assert_context_prepared_with_entry_folders(".manyhands/tickets", "ticket");
     let fixture = support::born_repository();
     let enabled = support::enabled_repository(&fixture);
     clean_configuration_index(&fixture);
     let tickets = fixture.root.join(".manyhands/tickets");
-    for entry in 0..1025 {
-        fs::create_dir_all(tickets.join(format!("ticket-{entry}"))).unwrap();
-    }
+    // 100,000 is the limit (MAX_MANAGED_DIRECTORY_ENTRIES).
+    create_entry_folders(&tickets, "ticket", 100_001);
     let sentinel = tickets.join("ticket-0/sentinel");
     fs::write(&sentinel, "sentinel\n").unwrap();
     let before = context_state(&fixture, &enabled.service, Some(&sentinel));
@@ -1184,13 +1209,13 @@ fn context_rejects_ticket_directories_exceeding_the_traversal_depth_without_muta
 
 #[test]
 fn context_rejects_comment_directories_exceeding_the_traversal_entry_limit_without_mutation() {
+    assert_context_prepared_with_entry_folders(".manyhands/comments", "item");
     let fixture = support::born_repository();
     let enabled = support::enabled_repository(&fixture);
     clean_configuration_index(&fixture);
     let comments = fixture.root.join(".manyhands/comments");
-    for entry in 0..1025 {
-        fs::create_dir_all(comments.join(format!("item-{entry}"))).unwrap();
-    }
+    // 100,000 is the limit (MAX_MANAGED_DIRECTORY_ENTRIES).
+    create_entry_folders(&comments, "item", 100_001);
     let sentinel = comments.join("item-0/sentinel");
     fs::write(&sentinel, "sentinel\n").unwrap();
     let before = context_state(&fixture, &enabled.service, Some(&sentinel));

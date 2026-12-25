@@ -260,6 +260,12 @@ impl Scheduler {
         self.clock.utc()
     }
 
+    /// The monotonic instant by the scheduler's clock, for a wait inside
+    /// the process that a wall-clock jump must not change.
+    pub(crate) fn mono(&self) -> Instant {
+        self.clock.mono()
+    }
+
     #[cfg(test)]
     pub(crate) fn use_clock(&mut self, clock: Arc<dyn Clock>) {
         self.clock = clock;
