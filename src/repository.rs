@@ -3228,11 +3228,12 @@ impl RepositoryService {
                     return Err(materialize_intent_error(operation, &context.root));
                 }
                 (ContextIntent::Edit, Some(source)) => {
-                    let expected_source = if source_removed_by(record.completed_step) {
-                        Some(ExpectedPathObservation::Missing)
-                    } else {
-                        request.expected_source.clone()
-                    };
+                    let expected_source =
+                        if *source != destination && source_removed_by(record.completed_step) {
+                            Some(ExpectedPathObservation::Missing)
+                        } else {
+                            request.expected_source.clone()
+                        };
                     if let Some(expected_source) = &expected_source {
                         ensure_expected_owned_observation(
                             &context.worktree,
@@ -10941,9 +10942,9 @@ fn ensure_expected_owned_observation(
     Ok(())
 }
 
-/// Whether a document save that recorded `step` had removed its move's
-/// source by then, so that a repeat expects the source missing whatever it
-/// observed at first.
+/// Whether a document move that recorded `step` had removed its source by
+/// then, so that a repeat expects the source missing whatever it observed at
+/// first. The caller checks that the save moves.
 fn source_removed_by(step: Option<LocalStep>) -> bool {
     matches!(
         step,
