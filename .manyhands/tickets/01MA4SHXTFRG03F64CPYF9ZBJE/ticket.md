@@ -5,7 +5,7 @@ priority: 10
 id: 01MA4SHXTFRG03F64CPYF9ZBJE
 title: 'no_c3_verb_echoes_a_sentinel can fail at random: the initials sentinel ''qx'' can occur in a temporary path'
 type: defect
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
