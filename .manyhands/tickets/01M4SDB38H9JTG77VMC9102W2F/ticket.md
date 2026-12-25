@@ -1,12 +1,13 @@
 ---
+slug: vh-3nh36
+id: 01M4SDB38H9JTG77VMC9102W2F
+title: Enabling a repository can erase another process's Git configuration change
+type: defect
+status: open
+project: manyhands
+team: core
 manyhands_managed: true
 manyhands_kind: ticket
-id: "01M4SDB38H9JTG77VMC9102W2F"
-title: "Enabling a repository can erase another process's Git configuration change"
-type: "defect"
-status: "open"
-project: "manyhands"
-team: "core"
 ---
 
 When a repository is enabled with an identity supplied by the caller, Manyhands
