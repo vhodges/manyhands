@@ -584,21 +584,21 @@ async fn the_tree_says_each_list_state_and_acts_on_it(cx: &mut TestAppContext) {
         .unwrap();
         let stale_rows = registry
             .execute(
-                "UPDATE repositories SET refresh_required = 1 WHERE root_path LIKE '%/s'",
-                [],
+                "UPDATE repositories SET refresh_required = 1 WHERE root_path LIKE ?1",
+                [format!("%{}s", std::path::MAIN_SEPARATOR)],
             )
             .unwrap();
         let never_rows = registry
             .execute(
-                "UPDATE repositories SET refreshed_at = NULL WHERE root_path LIKE '%/n'",
-                [],
+                "UPDATE repositories SET refreshed_at = NULL WHERE root_path LIKE ?1",
+                [format!("%{}n", std::path::MAIN_SEPARATOR)],
             )
             .unwrap();
         registry
             .execute(
                 "DELETE FROM contexts WHERE repository_id IN \
-                 (SELECT id FROM repositories WHERE root_path LIKE '%/n')",
-                [],
+                 (SELECT id FROM repositories WHERE root_path LIKE ?1)",
+                [format!("%{}n", std::path::MAIN_SEPARATOR)],
             )
             .unwrap();
         assert_eq!((stale_rows, never_rows), (1, 1));

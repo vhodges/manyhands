@@ -1540,7 +1540,15 @@ fn a_branch_record_s_answers_name_the_ticket_s_branch_and_a_direct_one_s_name_pr
         let scope = binding.scope(Some(root.to_owned()), Some(&position));
         let (named_branch, worktree) = if branch { &ticket } else { &main };
         assert_eq!(&scope.branch, named_branch, "{name}");
-        assert_eq!(&scope.worktree, worktree, "{name}");
+        // As paths: the product names the worktree with one `/`-joined
+        // segment (`.manyhands/worktrees`), the expectation with separate
+        // joins, and on Windows `Path` equality treats both separators alike
+        // (the spelling itself is vh-fzd2g's).
+        assert_eq!(
+            scope.worktree.as_deref().map(Path::new),
+            worktree.as_deref().map(Path::new),
+            "{name}"
+        );
         assert_eq!(scope.item_id.as_deref(), Some(ITEM), "{name}");
         assert_eq!(scope.repository.as_deref(), Some(root), "{name}");
     }
@@ -1556,7 +1564,10 @@ fn a_branch_record_s_answers_name_the_ticket_s_branch_and_a_direct_one_s_name_pr
     };
     let scope = binding.scope(Some(root.to_owned()), None);
     assert_eq!(scope.branch, ticket.0);
-    assert_eq!(scope.worktree, ticket.1);
+    assert_eq!(
+        scope.worktree.as_deref().map(Path::new),
+        ticket.1.as_deref().map(Path::new)
+    );
 }
 
 /// A pull-request close's preview (design Part H): the effects of each

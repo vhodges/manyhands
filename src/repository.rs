@@ -87,6 +87,7 @@ mod native_resolution;
 #[cfg(windows)]
 #[path = "repository/native_resolution/windows.rs"]
 mod native_resolution;
+pub(crate) mod path_identity;
 mod promotion;
 pub(crate) use promotion::run::transient_code;
 mod publication;
@@ -12337,11 +12338,9 @@ fn validate_context_worktree_identity(
                 error,
             )
         })?;
-    let actual = std::fs::canonicalize(worktree.path())
+    let at_expected = path_identity::same(worktree.path(), &context.worktree)
         .map_err(|error| RepositoryError::io(operation, Some(context.root.clone()), error))?;
-    let expected = std::fs::canonicalize(&context.worktree)
-        .map_err(|error| RepositoryError::io(operation, Some(context.root.clone()), error))?;
-    if actual != expected {
+    if !at_expected {
         return Err(RepositoryError::new(
             operation,
             Some(context.root.clone()),
@@ -12427,7 +12426,7 @@ fn branch_checked_out_in_another_worktree(
     operation: RepositoryOperation,
     root: &Path,
 ) -> Result<bool, RepositoryError> {
-    let expected = expected_path.canonicalize().ok();
+    let expected = path_identity::canonical(expected_path).ok();
     let names = repository
         .worktrees()
         .map_err(|error| RepositoryError::git(operation, Some(root.to_owned()), error))?;
@@ -12447,7 +12446,13 @@ fn branch_checked_out_in_another_worktree(
         // libgit2 can register a plain native path while the validated intended
         // location is canonical (verbatim on Windows). Only an existing path
         // resolving to that location is ours; absent/unavailable paths refuse.
-        let registered = path.canonicalize().map_err(|error| {
+        // `registered_at` answers "not ours" for an alias that is not a plain
+        // spelling, where this guard refuses it, so the two steps stay apart.
+        let ours = match &expected {
+            Some(expected) => path_identity::is_at(path, expected),
+            None => path_identity::canonical(path).map(|_| false),
+        }
+        .map_err(|error| {
             RepositoryError::new(
                 operation,
                 Some(root.to_owned()),
@@ -12455,33 +12460,25 @@ fn branch_checked_out_in_another_worktree(
                 error,
             )
         })?;
-        if expected.as_deref() == Some(registered.as_path()) {
+        if ours {
             // Representation equivalence cannot make an untrusted root alias
             // ours. Check the registered spelling too before exempting it from
             // the other-worktree guard; later context validation stays intact.
-            for ancestor in path.ancestors() {
-                let metadata = std::fs::symlink_metadata(ancestor).map_err(|error| {
-                    RepositoryError::new(
-                        operation,
-                        Some(root.to_owned()),
-                        RepositoryErrorKind::MismatchedAuthoringContext,
-                        error,
-                    )
-                })?;
-                let redirected = metadata.file_type().is_symlink();
-                #[cfg(windows)]
-                let redirected = {
-                    use std::os::windows::fs::MetadataExt;
-                    redirected || metadata.file_attributes() & 0x400 != 0
-                };
-                if redirected || !metadata.is_dir() {
-                    return Err(RepositoryError::new(
-                        operation,
-                        Some(root.to_owned()),
-                        RepositoryErrorKind::MismatchedAuthoringContext,
-                        "the registered authoring worktree path must contain only real directories",
-                    ));
-                }
+            let plain = path_identity::plain_spelling(path).map_err(|error| {
+                RepositoryError::new(
+                    operation,
+                    Some(root.to_owned()),
+                    RepositoryErrorKind::MismatchedAuthoringContext,
+                    error,
+                )
+            })?;
+            if !plain {
+                return Err(RepositoryError::new(
+                    operation,
+                    Some(root.to_owned()),
+                    RepositoryErrorKind::MismatchedAuthoringContext,
+                    "the registered authoring worktree path must contain only real directories",
+                ));
             }
             continue;
         }
@@ -12599,9 +12596,13 @@ fn canonical_repository_root(
             "repository has no working directory",
         )
     })?;
-    let root = std::fs::canonicalize(root)
+    // Both sides are resolved paths: `selected` was canonicalized above and
+    // libgit2 reports the working directory in its own spelling.
+    let at_root = path_identity::same(root, &selected)
         .map_err(|error| RepositoryError::io(operation, Some(selected.clone()), error))?;
-    if selected != root {
+    if !at_root {
+        let root = path_identity::canonical(root)
+            .map_err(|error| RepositoryError::io(operation, Some(selected.clone()), error))?;
         return Err(RepositoryError::new(
             operation,
             Some(root),
@@ -12610,7 +12611,7 @@ fn canonical_repository_root(
         ));
     }
 
-    Ok((repository, root))
+    Ok((repository, selected))
 }
 
 fn canonicalization_error(
@@ -12725,16 +12726,24 @@ fn committed_configuration_matches_worktree(
     repository: &Repository,
     root: &Path,
 ) -> Result<bool, ()> {
-    let tree = repository
+    let head = repository
         .head()
-        .and_then(|head| head.peel_to_tree())
+        .and_then(|head| head.peel_to_commit())
         .map_err(|_| ())?;
-    let entry = tree
-        .get_path(Path::new(canonical::CONFIG_PATH))
+    let entry = head
+        .tree()
+        .and_then(|tree| tree.get_path(Path::new(canonical::CONFIG_PATH)))
         .map_err(|_| ())?;
-    let blob = repository.find_blob(entry.id()).map_err(|_| ())?;
     let source = std::fs::read(root.join(canonical::CONFIG_PATH)).map_err(|_| ())?;
-    Ok(blob.content() == source)
+    // As Git reads it: a checkout through `core.autocrlf` leaves other bytes
+    // than the blob's.
+    Ok(integration::filtered::disk_holds_blob(
+        repository,
+        head.id(),
+        entry.id(),
+        canonical::CONFIG_PATH,
+        &source,
+    ))
 }
 
 fn read_configuration(root: &Path) -> Result<ConfigurationInspection, RepositoryError> {
@@ -12952,9 +12961,10 @@ fn validate_creation_target(root: &Path) -> Result<(), RepositoryError> {
             "the selected target is no longer a real directory",
         ));
     }
-    let canonical = std::fs::canonicalize(root)
+    // Whether `root` is already its own canonical spelling.
+    let canonical = path_identity::is_at(root, root)
         .map_err(|error| canonicalization_error(RepositoryOperation::CreateAndEnable, error))?;
-    if canonical != root {
+    if !canonical {
         return Err(RepositoryError::new(
             RepositoryOperation::CreateAndEnable,
             Some(root.to_owned()),
@@ -13006,7 +13016,7 @@ impl OwnedTarget {
                 "the operation-created target was replaced before cleanup",
             ));
         }
-        if std::fs::canonicalize(&self.root)? != self.root {
+        if !path_identity::is_at(&self.root, &self.root)? {
             return Err(std::io::Error::other(
                 "the operation-created target no longer resolves to its original path",
             ));
@@ -13670,13 +13680,18 @@ fn ensure_configuration_path_clean(
         std::fs::symlink_metadata(root.join(canonical::CONFIG_PATH))
             .ok()
             .filter(regular_nonexecutable_file)
-            .and_then(|_| repository.find_blob(oid).ok())
-            .and_then(|blob| {
-                std::fs::read(root.join(canonical::CONFIG_PATH))
-                    .ok()
-                    .map(|bytes| bytes == blob.content())
+            .and_then(|_| std::fs::read(root.join(canonical::CONFIG_PATH)).ok())
+            .is_some_and(|bytes| {
+                // As Git reads it: a checkout through `core.autocrlf` leaves
+                // other bytes than the blob's.
+                integration::filtered::disk_holds_blob(
+                    repository,
+                    head.id(),
+                    oid,
+                    canonical::CONFIG_PATH,
+                    &bytes,
+                )
             })
-            .unwrap_or(false)
     });
     let index = repository
         .index()
@@ -14657,7 +14672,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn guarded_missing_file_install_rejects_a_renamed_temp_source() {
-        let root = tempfile::tempdir().unwrap();
+        // The guarded writer opens every component without following links,
+        // so the root is the canonical one.
+        let root = path_identity::test_support::canonical_tempdir();
         std::fs::create_dir(root.path().join("docs")).unwrap();
         let data = tempfile::tempdir().unwrap();
         let service = RepositoryService::open_at(data.path()).unwrap();
