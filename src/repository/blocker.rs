@@ -20,7 +20,9 @@
 //! `repo sync` or a republish, waits the same way, under the same
 //! `WaitPolicy`, for another operation that is in the way of the
 //! repository's remote reservation while that operation's holder is live;
-//! see `RepositoryService::reserving`. Two
+//! see `RepositoryService::reserving`. So do a close's and a promotion's
+//! new children and the new reservation of their cleanup, behind their own
+//! item's or the primary's sync hand-off (decision 34). Two
 //! things are waited for there:
 //!
 //! - the holder of the reservation (another synchronization's row, family
@@ -207,6 +209,15 @@ impl RepositoryService {
     #[doc(hidden)]
     pub fn with_wait_policy_for_testing(mut self, policy: WaitPolicy) -> Self {
         self.wait_policy = policy;
+        self
+    }
+
+    /// The same service, waiting `wait` for the repository lease before a
+    /// lifecycle is `busy`, so that a test of the busy answer spends no real
+    /// time.
+    #[doc(hidden)]
+    pub fn with_lease_wait_for_testing(mut self, wait: Duration) -> Self {
+        self.lease_wait = wait;
         self
     }
 
@@ -437,6 +448,7 @@ mod tests {
     /// A row as a look that found its holder live read it.
     fn seen() -> Box<super::super::OperationDto> {
         Box::new(super::super::OperationDto {
+            owes_only_index_hand_off: false,
             operation_id: None,
             family: OperationFamily::Local,
             owner: super::super::OperationOwner::Repository,

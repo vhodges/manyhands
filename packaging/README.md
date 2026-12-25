@@ -341,8 +341,9 @@ stable/prerelease upgrade, rejected downgrade, interrupted-upgrade repair,
 uninstall, readable installed disclosures, and retention of user data and
 pre-existing PATH entries. Include a redirected profile/AppData ancestor and
 normal versus recovered-panic dialogs. Verify the installed uninstaller's
-signature too. The native Build workflow includes a Windows release build,
-but compilation alone does not replace these installer/dialog checks.
+signature too. The Build workflow tests on Windows but builds no release
+binaries; Release does, and compilation alone does not replace these
+installer/dialog checks.
 Also run the opt-in engine suite natively with `INNO_COMPILER` pointing to the
 verified 7.1.1 compiler. Its root/descendant link-rejection fixtures need
 permission to create directory links; this is a fixture requirement, not an

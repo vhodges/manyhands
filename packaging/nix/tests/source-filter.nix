@@ -10,6 +10,8 @@ let
     { path = "tests/cli.rs"; type = "regular"; cli = true; desktop = true; }
     { path = "src/desktop"; type = "directory"; cli = false; desktop = true; }
     { path = "src/desktop/fonts.rs"; type = "regular"; cli = false; desktop = true; }
+    { path = "src/repository/context_retirement/historical_catalogs.json"; type = "regular"; cli = true; desktop = true; }
+    { path = "src/desktop/brand/manyhands.png"; type = "regular"; cli = false; desktop = true; }
     { path = "assets/fonts/IBMPlexSans-Regular.ttf"; type = "regular"; cli = false; desktop = true; }
     { path = "packaging/licenses/about.toml"; type = "regular"; cli = true; desktop = true; }
     { path = "packaging/licenses/README-cli.md"; type = "regular"; cli = true; desktop = true; }

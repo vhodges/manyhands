@@ -18,10 +18,7 @@ use super::{
 };
 use crate::desktop::{
     model::{
-        activity::{
-            copy::SHARE_MAIN,
-            rows::{RowKey, Target},
-        },
+        activity::rows::{RowKey, Target},
         polling::{
             Answer, AttemptTarget, Clock, Disposition, PollAttempt, Reason, TransportFailure,
             attention::{APPROVE_HOST, Action},
@@ -280,7 +277,7 @@ fn share_main(table: &mut Table, rig: &Rig, cx: &mut TestAppContext) {
         root: rig.key(1),
         target: Target::Main,
     };
-    act(shell, &main, SHARE_MAIN, cx);
+    act(shell, &main, &main_share_words(), cx);
     let row = "W-36 Activity's Share main, no publication remote at the press";
     lands(
         table,
@@ -298,4 +295,11 @@ fn share_main(table: &mut Table, rig: &Rig, cx: &mut TestAppContext) {
         "Activity's list, the origin",
         cx,
     );
+}
+
+/// The repository action's words for a direct repository whose primary
+/// branch is `main`, as the fixture's repository has it.
+fn main_share_words() -> String {
+    use crate::desktop::model::repository_state::{PrimaryName, repo_sync_words};
+    repo_sync_words(PrimaryName::named("main"), false)
 }

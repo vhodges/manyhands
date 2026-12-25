@@ -9,8 +9,8 @@ use super::super::{
     AuthoringKind, OperationId, RefreshOutcome, RefreshRepositoryRequest, RepositoryError,
     RepositoryErrorKind, RepositoryOperation, RepositoryService, authoring_kind_segment,
     cache_write_guard, canonical_repository_root,
-    discovery::{migrate_registry, open_registry},
-    item_context, local_sync, recovery,
+    discovery::{ContextKey, open_registry},
+    item_context, local_sync, mark_registered_contexts_dirty, path_identity, recovery,
     remote::state::recovery_required,
     repository_lease,
 };
@@ -106,14 +106,74 @@ pub(super) fn plain_registration_path(path: &Path, directory: bool) -> Result<()
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {static REGISTRATION_HOOK:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const { std::cell::RefCell::new(None) };}
+#[cfg(all(test, unix))]
+impl RepositoryService {
+    /// Runs once, in the next `common_path`, right after its `is_at` check of
+    /// the common directory and before any later check.
+    pub(crate) fn set_retirement_registration_hook_for_testing(hook: impl FnOnce() + 'static) {
+        REGISTRATION_HOOK.with(|slot| {
+            assert!(slot.borrow().is_none());
+            *slot.borrow_mut() = Some(Box::new(hook));
+        });
+    }
+}
+#[cfg(test)]
+fn registration_hook() {
+    let hook = REGISTRATION_HOOK.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+/// A path under the common directory, built on `root.join(".git")` (`root` is
+/// the canonical request root) and only while the repository's reported common
+/// directory is that directory. A linked-worktree handle, a separate or
+/// redirected common directory, a `.git` the volume stores in another case and
+/// an error resolving it all refuse with `recovery_required()`. The common
+/// directory is never resolved into a base: every `absent_path` walk from the
+/// root therefore passes `.git` and each tail component.
+pub(super) fn common_path(
+    git: &git2::Repository,
+    root: &Path,
+    tail: &Path,
+) -> Result<PathBuf, RepositoryError> {
+    let common = root.join(".git");
+    if git.is_worktree() || !path_identity::is_at(git.commondir(), &common).unwrap_or(false) {
+        return Err(recovery_required());
+    }
+    #[cfg(test)]
+    registration_hook();
+    path_identity::under(&common, tail).map_err(|_| recovery_required())
+}
+
+/// `absent_path` of a path under the common directory.
+pub(super) fn common_absent(
+    git: &git2::Repository,
+    root: &Path,
+    tail: &Path,
+) -> Result<bool, RepositoryError> {
+    absent_path(root, &common_path(git, root, tail)?)
+}
+
+/// `ref_file_absent` of a path under the common directory.
+pub(super) fn common_ref_file_absent(
+    git: &git2::Repository,
+    root: &Path,
+    tail: &Path,
+) -> Result<bool, RepositoryError> {
+    ref_file_absent(root, &common_path(git, root, tail)?)
+}
+
 /// Retirement-only identity-chain proof before cleanup's HEAD inventory reads
 /// any registration links. Canonical equality alone follows redirected targets;
 /// require every traversed component plain before resolving either direction.
-pub(super) fn require_registration_identity(git: &git2::Repository) -> Result<(), ()> {
-    plain_registration_path(git.commondir(), true)?;
-    let common = git.commondir().canonicalize().map_err(|_| ())?;
-    let inventory = common.join("worktrees");
-    if absent_path(&common, &inventory).map_err(|_| ())? {
+pub(super) fn require_registration_identity(git: &git2::Repository, root: &Path) -> Result<(), ()> {
+    let common = common_path(git, root, Path::new("")).map_err(|_| ())?;
+    plain_registration_path(&common, true)?;
+    let inventory = common_path(git, root, Path::new("worktrees")).map_err(|_| ())?;
+    if absent_path(root, &inventory).map_err(|_| ())? {
         return Ok(());
     }
     plain_registration_path(&inventory, true)?;
@@ -126,7 +186,7 @@ pub(super) fn require_registration_identity(git: &git2::Repository) -> Result<()
         let link = std::fs::read_to_string(admin.join("commondir")).map_err(|_| ())?;
         let linked_common = admin.join(metadata_line(&link)?);
         plain_registration_path(&linked_common, true)?;
-        if linked_common.canonicalize().map_err(|_| ())? != common {
+        if !path_identity::is_at(&linked_common, &common).map_err(|_| ())? {
             return Err(());
         }
         let link = std::fs::read_to_string(admin.join("gitdir")).map_err(|_| ())?;
@@ -143,7 +203,7 @@ pub(super) fn require_registration_identity(git: &git2::Repository) -> Result<()
         }
         let linked_admin = gitfile.parent().ok_or(())?.join(target);
         plain_registration_path(&linked_admin, true)?;
-        if linked_admin.canonicalize().map_err(|_| ())? != admin.canonicalize().map_err(|_| ())? {
+        if !path_identity::same(&linked_admin, &admin).map_err(|_| ())? {
             return Err(());
         }
         // Both directions bind this exact admin, whose commondir target was
@@ -166,21 +226,18 @@ pub(super) fn initial_inventory(
 ) -> Inventory {
     let context = item_context(root, request.kind, request.item_id.clone());
     // Check the file stores BEFORE asking libgit2 to read/follow a ref slot.
-    let loose_absent = match ref_file_absent(
-        root,
-        &git.commondir()
-            .join(format!("refs/heads/{}", context.branch)),
-    ) {
+    let branch_ref = format!("refs/heads/{}", context.branch);
+    let loose_absent = match common_ref_file_absent(git, root, Path::new(&branch_ref)) {
         Ok(absent) => absent,
         Err(_) => return Inventory::Invalid,
     };
-    if ref_file_absent(root, &git.commondir().join("packed-refs")).is_err() {
+    if common_ref_file_absent(git, root, Path::new("packed-refs")).is_err() {
         return Inventory::Invalid;
     }
     // Shared invalid-shape routing must agree with branch admission: a packed
     // store lock (including a redirected slot) is not a fresh eligible lifetime.
     if !matches!(
-        absent_path(root, &git.commondir().join("packed-refs.lock")),
+        common_absent(git, root, Path::new("packed-refs.lock")),
         Ok(true)
     ) {
         return Inventory::Invalid;
@@ -209,17 +266,12 @@ pub(super) fn initial_inventory(
     }
     let parts = (
         absent_path(root, &context.worktree),
-        absent_path(
+        common_absent(
+            git,
             root,
-            &git.commondir()
-                .join("worktrees")
-                .join(request.item_id.to_string()),
+            &Path::new("worktrees").join(request.item_id.to_string()),
         ),
-        absent_path(
-            root,
-            &git.commondir()
-                .join(format!("refs/heads/{}.lock", context.branch)),
-        ),
+        common_absent(git, root, Path::new(&format!("{branch_ref}.lock"))),
     );
     match parts {
         (Ok(true), Ok(true), Ok(true)) if branch_absent => {
@@ -269,8 +321,7 @@ impl RepositoryService {
         let origin = recovery::RowOrigin::here(&root, self.clock.now().unix_timestamp());
         {
             let _guard = cache_write_guard(&self.registry_path, &root, OP)?;
-            let mut db = open_registry(&self.registry_path, &mut |_| {})?;
-            migrate_registry(&mut db)?;
+            let mut db = self.open_migrated_registry(OP)?;
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(RepositoryError::sqlite)?;
@@ -327,11 +378,38 @@ impl RepositoryService {
                 {
                     return Err(recovery_required());
                 }
-                recovery::require_no_pending_local(&tx, repository_id)?;
+                let call = recovery::CallScope::retirement(&request.item_id);
+                recovery::require_no_pending_local(&tx, repository_id, &call)?;
+                // An unfinished pull-request promotion of the document owns its
+                // context (Cycle 04 decision 13): nothing is written, as the
+                // other early returns here leave it.
+                if let Some(holder) =
+                    crate::repository::promotion::record::pull_request_promotion_holder(
+                        &tx,
+                        repository_id,
+                        &request.item_id,
+                    )?
+                {
+                    return Err(crate::repository::closure::record::hold_refusal(holder));
+                }
+                // So does an unfinished context cleanup of either kind (CC28).
+                if let Some(holder) =
+                    crate::repository::promotion::lifecycle_record::cleanup_holder(
+                        &tx,
+                        repository_id,
+                        crate::repository::promotion::cleanup_observe::lifecycle_kind(request.kind),
+                        &request.item_id,
+                    )?
+                {
+                    return Err(crate::repository::closure::record::hold_refusal(holder));
+                }
                 // A terminal remote row may still own discovery/reconciliation
                 // before a local handoff row exists. Its released reservation
                 // is not permission for a new retirement to settle that debt.
-                let blocked: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM remote_operation_records WHERE repository_id=?1 AND (phase IN ('reserved','advertising','persisting','fetch_prepared','fetch_observed','local_prepared','local_fast_forwarded','push_prepared','push_returned','push_verified','reconciling') OR index_pending!=0 OR reconciliation_required!=0))", [repository_id], |r| r.get(0)).map_err(RepositoryError::sqlite)?;
+                // An index debt holds the retirement as a local row owing its
+                // hand-off would (`holds`): a synchronization's of this item,
+                // or a whole-repository operation's.
+                let blocked: bool = tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM remote_operation_records WHERE repository_id=?1 AND (phase IN ('reserved','advertising','persisting','fetch_prepared','fetch_observed','local_prepared','local_fast_forwarded','push_prepared','push_returned','push_verified','reconciling') OR {} OR reconciliation_required!=0))", recovery::holds_remote_index_debt_sql(&call, "")), [repository_id], |r| r.get(0)).map_err(RepositoryError::sqlite)?;
                 if blocked {
                     return Err(recovery_required());
                 }
@@ -355,7 +433,7 @@ impl RepositoryService {
                     && materialization
                         .as_ref()
                         .is_none_or(|(_, _, step)| step == "complete");
-                tx.execute("INSERT INTO operation_records(repository_id,root_path,operation_ulid,action,target,state,observed_at) VALUES(?1,?2,?3,'retire_context',?4,'created',?5)", params![repository_id,root.to_str(),id,target,self.clock.now().unix_timestamp()]).map_err(RepositoryError::sqlite)?;
+                tx.execute("INSERT INTO operation_records(repository_id,root_path,operation_ulid,action,target,state,observed_at,owed_contexts) VALUES(?1,?2,?3,'retire_context',?4,'created',?5,?6)", params![repository_id,root.to_str(),id,target,self.clock.now().unix_timestamp(),crate::repository::encode_owed_contexts(&[ContextKey::Item(request.item_id.clone())])]).map_err(RepositoryError::sqlite)?;
                 let local_id = tx.last_insert_rowid();
                 recovery::attribute_local_row(&tx, local_id, &origin)
                     .map_err(RepositoryError::sqlite)?;
@@ -388,24 +466,32 @@ impl RepositoryService {
                 }
                 tx.execute("UPDATE context_retirement_records SET phase='index_pending',absence_basis='initial',materialization_settled=1 WHERE operation_ulid=?1", [&id]).map_err(RepositoryError::sqlite)?;
                 tx.execute("UPDATE operation_records SET state='authoritative_observed',completed_step='context_retirement_absent' WHERE id=?1", [local_id]).map_err(RepositoryError::sqlite)?;
-                tx.execute(
-                    "UPDATE repositories SET refresh_required=1 WHERE id=?1",
-                    [repository_id],
-                )
-                .map_err(RepositoryError::sqlite)?;
+                // The retired context's rows, if any, stay marked until the
+                // index step deletes them.
+                mark_registered_contexts_dirty(
+                    &tx,
+                    repository_id,
+                    &[ContextKey::Item(request.item_id.clone())],
+                )?;
             }
             tx.commit().map_err(RepositoryError::sqlite)?;
         }
         drop(lease);
-        // Full discovery is local and outside the lease, under this SAME local
+        // The index step is local and outside the lease, under this SAME local
         // operation's separate index epoch. It cannot invoke cleanup/transport.
+        // It deletes the retired context's rows; see `index_retirement_claimed`.
         let refreshed = if let Some(fence) = scope.fence() {
             self.refresh_retirement_request(&request, fence)
         } else {
-            self.refresh_repository(RefreshRepositoryRequest {
-                root: root.clone(),
-                operation_id: request.operation_id,
-            })
+            self.refresh_repository_as(
+                RefreshRepositoryRequest {
+                    root: root.clone(),
+                    operation_id: request.operation_id,
+                },
+                "",
+                true,
+                crate::repository::RefreshScope::Recorded,
+            )
         };
         match refreshed {
             Ok(RefreshOutcome::Refreshed { .. }) => {

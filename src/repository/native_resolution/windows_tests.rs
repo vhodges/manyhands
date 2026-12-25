@@ -348,16 +348,15 @@ fn readonly_target_replacement_is_an_honest_native_refusal() {
     let output = staging.create_image("install", b"resolved").unwrap();
     parent.create_image("target", b"baseline").unwrap();
     let path = root.path().join("target");
-    let mut permissions = std::fs::metadata(&path).unwrap().permissions();
-    permissions.set_readonly(true);
-    std::fs::set_permissions(&path, permissions).unwrap();
+    let writable = std::fs::metadata(&path).unwrap().permissions();
+    let mut readonly = writable.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&path, readonly).unwrap();
     let original = parent.image("target").unwrap().unwrap();
     let result = staging.install_anchor("install", &parent, "target", &output, &original);
     // Restore fixture permissions before assertions so an unexpected success
     // does not leave a read-only remnant that prevents TempDir cleanup.
-    let mut permissions = std::fs::metadata(&path).unwrap().permissions();
-    permissions.set_readonly(false);
-    std::fs::set_permissions(&path, permissions).unwrap();
+    std::fs::set_permissions(&path, writable).unwrap();
     assert_eq!(
         result.unwrap_err().raw_os_error(),
         Some(ERROR_ACCESS_DENIED as i32)
@@ -435,15 +434,14 @@ fn readonly_git_storage_has_a_best_effort_flush_without_functional_refusal() {
     let parent = Directory::open(root.path()).unwrap();
     parent.create_image("object", b"immutable object").unwrap();
     let path = root.path().join("object");
-    let mut permissions = std::fs::metadata(&path).unwrap().permissions();
-    permissions.set_readonly(true);
-    std::fs::set_permissions(&path, permissions).unwrap();
+    let writable = std::fs::metadata(&path).unwrap().permissions();
+    let mut readonly = writable.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&path, readonly).unwrap();
     parent.flush("object").unwrap();
     assert_eq!(
         parent.image("object").unwrap().unwrap().bytes,
         b"immutable object"
     );
-    let mut permissions = std::fs::metadata(&path).unwrap().permissions();
-    permissions.set_readonly(false);
-    std::fs::set_permissions(&path, permissions).unwrap();
+    std::fs::set_permissions(&path, writable).unwrap();
 }

@@ -4,7 +4,10 @@
 //! (else its short code), a remote by its name and a host by its host name;
 //! never a path, a draft's own title or an address (decision 21).
 
-use manyhands::{canonical::ItemId, repository::AuthoringKind};
+use manyhands::{
+    canonical::ItemId,
+    repository::{AuthoringKind, ItemDtoKind},
+};
 
 use crate::desktop::services::requests::Intent;
 
@@ -12,8 +15,13 @@ use crate::desktop::services::requests::Intent;
 pub(super) struct Names {
     /// The repository: its folder name, or "Application" for a key command.
     pub repo: String,
-    /// The repository's main branch when known, else "main".
+    /// The repository's main branch when known, else "the primary branch".
     pub primary: String,
+    /// The repository is in pull-request mode: its action on the primary
+    /// branch is an update, not a share (R-2).
+    pub pull_request: bool,
+    /// The repository's publication remote, when it has one.
+    pub remote: Option<String>,
     /// The item as `copy::item_name` words it, for an item intent.
     pub item: Option<String>,
 }
@@ -33,14 +41,19 @@ pub(super) struct Words {
 /// The item an intent is about, by its kind.
 pub(super) fn item_of(intent: &Intent) -> Option<(AuthoringKind, &ItemId)> {
     use AuthoringKind::{Document, Ticket};
+    // A lifecycle request is about its own item, whatever its verb (LP2).
+    if let Some((_, kind, id)) = intent.lifecycle_item() {
+        let kind = match kind {
+            ItemDtoKind::Ticket => Ticket,
+            ItemDtoKind::Document => Document,
+        };
+        return Some((kind, id));
+    }
     match intent {
         Intent::DocumentSave { id, .. }
         | Intent::DocumentCreate { id, .. }
-        | Intent::DocumentMove { id, .. }
-        | Intent::DocumentPromote { id, .. } => Some((Document, id)),
-        Intent::TicketSave { id, .. }
-        | Intent::TicketCreate { id, .. }
-        | Intent::TicketClose { id, .. } => Some((Ticket, id)),
+        | Intent::DocumentMove { id, .. } => Some((Document, id)),
+        Intent::TicketSave { id, .. } | Intent::TicketCreate { id, .. } => Some((Ticket, id)),
         Intent::ContextPrepare { kind, id, .. }
         | Intent::ContextRelease { kind, id, .. }
         | Intent::ContextRetire { kind, id, .. }
@@ -88,6 +101,11 @@ pub(super) fn intent_words(intent: &Intent, names: &Names) -> Words {
                 &format!("remove {repo} from Manyhands"),
             )
         },
+        Intent::RepoSetupCancel { .. } => both(
+            &format!("Cancelling the setup of {repo}"),
+            &format!("Cancelled the setup of {repo}"),
+            &format!("cancel the setup of {repo}"),
+        ),
         Intent::RepoIdentitySet { .. } => both(
             &format!("Setting your name for {repo}"),
             &format!("Set your name for {repo}"),
@@ -141,6 +159,12 @@ pub(super) fn intent_words(intent: &Intent, names: &Names) -> Words {
             &format!("Resumed checking {repo} for updates"),
             &format!("resume checking {repo}"),
         ),
+        Intent::RepoSync { .. } if names.pull_request => Words {
+            doing: format!("Updating {primary}"),
+            done: None,
+            verb: format!("update {primary}"),
+            note: None,
+        },
         Intent::RepoSync { .. } => Words {
             doing: format!("Sharing {primary}"),
             done: None,
@@ -222,15 +246,43 @@ pub(super) fn intent_words(intent: &Intent, names: &Names) -> Words {
             &format!("Moved {item}"),
             &format!("move {item}"),
         ),
+        // A pull-request repository's promote shares the document's branch
+        // for a pull request, and merges nothing (Part F item 4).
+        Intent::DocumentPromote { .. } if names.pull_request => both(
+            &format!("Approving {item}"),
+            &format!("Approved {item}"),
+            &format!("approve {item}"),
+        ),
         Intent::DocumentPromote { .. } => both(
             &format!("Approving and merging {item}"),
             &format!("Approved and merged {item}"),
             &format!("approve and merge {item}"),
         ),
+        // A pull-request repository's close records the closure on the
+        // ticket's branch (Part F item 4).
+        Intent::TicketClose { .. } if names.pull_request => both(
+            &format!("Recording the closure of {item}"),
+            &format!("Recorded the closure of {item}"),
+            &format!("record the closure of {item}"),
+        ),
         Intent::TicketClose { .. } => both(
             &format!("Closing {item}"),
             &format!("Closed {item}"),
             &format!("close {item}"),
+        ),
+        // A withdraw takes a recorded closure back and shares the branch; it
+        // exists in a pull-request repository only (Part F item 4).
+        Intent::TicketWithdrawClosure { .. } => both(
+            &format!("Withdrawing the closure of {item}"),
+            &format!("Withdrew the closure of {item}"),
+            &format!("withdraw the closure of {item}"),
+        ),
+        // A cleanup takes a merged item's branch and copy away (Part F item
+        // 4).
+        Intent::ContextCleanup { .. } => both(
+            &format!("Cleaning up {item}"),
+            &format!("Cleaned up {item}"),
+            &format!("clean up {item}"),
         ),
         Intent::ContextPrepare { .. } => both(
             &format!("Getting a private copy of {item} ready"),

@@ -37,6 +37,8 @@ mod behind;
 mod closes;
 #[path = "add_sheet_tests/late.rs"]
 mod late;
+#[path = "add_sheet_tests/pull_request.rs"]
+mod pull_request;
 #[path = "add_sheet_tests/returns.rs"]
 mod returns;
 #[path = "add_sheet_tests/settings.rs"]
