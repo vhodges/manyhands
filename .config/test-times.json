@@ -1,0 +1,440 @@
+{
+  "source": {
+    "run": "50615081947",
+    "job": "x86_64-unknown-linux-gnu",
+    "commit": "a0f5b1fa",
+    "date": "2026-12-20"
+  },
+  "budget": 1.25,
+  "slowest_speed": 1.8,
+  "ssh_targets": [
+    "manyhands::cli_remote",
+    "manyhands::comment_publication",
+    "manyhands::document_promotion",
+    "manyhands::mutation_remote",
+    "manyhands::remote_merge_recovery",
+    "manyhands::remote_observation",
+    "manyhands::remote_polling",
+    "manyhands::remote_synchronization",
+    "manyhands::ssh_fixture",
+    "manyhands::ssh_transport",
+    "manyhands::ticket_closure"
+  ],
+  "totals": {
+    "tests": 9030,
+    "seconds": 22890.69
+  },
+  "binaries": {
+    "manyhands": {
+      "tests": 2556,
+      "seconds": 5118.035
+    },
+    "manyhands::bin/manyhands": {
+      "tests": 2112,
+      "seconds": 7418.762
+    },
+    "manyhands::bin/manyhands-cli": {
+      "tests": 414,
+      "seconds": 33.76
+    },
+    "manyhands::canonical_foundation": {
+      "tests": 69,
+      "seconds": 3.837
+    },
+    "manyhands::cli": {
+      "tests": 557,
+      "seconds": 727.521
+    },
+    "manyhands::cli_remote": {
+      "tests": 167,
+      "seconds": 1030.361
+    },
+    "manyhands::comment_publication": {
+      "tests": 41,
+      "seconds": 202.526
+    },
+    "manyhands::discovery_rebuild": {
+      "tests": 80,
+      "seconds": 59.314
+    },
+    "manyhands::document_promotion": {
+      "tests": 78,
+      "seconds": 601.541
+    },
+    "manyhands::drafts": {
+      "tests": 51,
+      "seconds": 7.395
+    },
+    "manyhands::e2e": {
+      "tests": 5,
+      "seconds": 47.404
+    },
+    "manyhands::editor_feasibility": {
+      "tests": 9,
+      "seconds": 0.046
+    },
+    "manyhands::journal_rejection": {
+      "tests": 26,
+      "seconds": 13.537
+    },
+    "manyhands::key_material": {
+      "tests": 39,
+      "seconds": 31.431
+    },
+    "manyhands::key_storage": {
+      "tests": 2,
+      "seconds": 0.012
+    },
+    "manyhands::local_authoring": {
+      "tests": 147,
+      "seconds": 145.301
+    },
+    "manyhands::mutation_bridges": {
+      "tests": 168,
+      "seconds": 149.721
+    },
+    "manyhands::mutation_confirmation": {
+      "tests": 192,
+      "seconds": 164.286
+    },
+    "manyhands::mutation_contract": {
+      "tests": 53,
+      "seconds": 45.363
+    },
+    "manyhands::mutation_relationships": {
+      "tests": 28,
+      "seconds": 12.138
+    },
+    "manyhands::mutation_remote": {
+      "tests": 812,
+      "seconds": 4104.194
+    },
+    "manyhands::mutation_replay": {
+      "tests": 433,
+      "seconds": 672.043
+    },
+    "manyhands::read_boundary": {
+      "tests": 20,
+      "seconds": 19.84
+    },
+    "manyhands::read_comments": {
+      "tests": 24,
+      "seconds": 16.7
+    },
+    "manyhands::read_contract": {
+      "tests": 75,
+      "seconds": 23.688
+    },
+    "manyhands::read_credentials": {
+      "tests": 25,
+      "seconds": 16.725
+    },
+    "manyhands::read_items": {
+      "tests": 96,
+      "seconds": 138.352
+    },
+    "manyhands::read_relationships": {
+      "tests": 19,
+      "seconds": 15.762
+    },
+    "manyhands::read_repository": {
+      "tests": 38,
+      "seconds": 18.178
+    },
+    "manyhands::read_status": {
+      "tests": 30,
+      "seconds": 16.439
+    },
+    "manyhands::recovery_foundation_gate": {
+      "tests": 52,
+      "seconds": 25.694
+    },
+    "manyhands::remote_merge_recovery": {
+      "tests": 29,
+      "seconds": 240.103
+    },
+    "manyhands::remote_observation": {
+      "tests": 15,
+      "seconds": 11.484
+    },
+    "manyhands::remote_polling": {
+      "tests": 88,
+      "seconds": 359.708
+    },
+    "manyhands::remote_reservation": {
+      "tests": 13,
+      "seconds": 10.815
+    },
+    "manyhands::remote_synchronization": {
+      "tests": 70,
+      "seconds": 413.854
+    },
+    "manyhands::repository_enablement": {
+      "tests": 110,
+      "seconds": 50.443
+    },
+    "manyhands::session_credentials": {
+      "tests": 12,
+      "seconds": 0.07
+    },
+    "manyhands::shared_key_registry": {
+      "tests": 39,
+      "seconds": 7.795
+    },
+    "manyhands::ssh_fixture": {
+      "tests": 35,
+      "seconds": 218.13
+    },
+    "manyhands::ssh_transport": {
+      "tests": 124,
+      "seconds": 153.706
+    },
+    "manyhands::ticket_closure": {
+      "tests": 77,
+      "seconds": 544.676
+    }
+  },
+  "sample": {
+    "manyhands factory::host_tests::the_design_checkpoint": 15.782,
+    "manyhands factory::merge_tests::the_file_by_file_merge": 5.274,
+    "manyhands factory::setup_tests::setup_stops_asking_once_cancelled": 1.002,
+    "manyhands repository::closure::run_tests::pull_request::d9_a_rejected_publication_is_replaced_and_keeps_the_published_closure": 1.179,
+    "manyhands repository::closure::run_tests::pull_request::f10_a_crash_after_the_commit_is_recorded_reuses_it": 1.986,
+    "manyhands repository::closure::run_tests::pull_request::f16_a_refused_removal_stops_unfinished_holding_nothing_remote": 2.169,
+    "manyhands repository::closure::run_tests::pull_request::f2_unheld_entries_are_listed_and_the_old_commits_are_unreferenced": 1.94,
+    "manyhands repository::closure::run_tests::pull_request::lifecycles::lifecycle_ends_closed_and_retired_for_each_merge_style": 7.475,
+    "manyhands repository::closure::run_tests::pull_request::w1_a_withdraw_publishes_and_reopens_in_either_mode": 3.361,
+    "manyhands repository::context_retirement::execution_tests::index_claim_tests::refresh_reservation_tests::retirement_f2_qualityfix_ordinary_and_other_request_refreshes_remain_supported": 1.044,
+    "manyhands repository::context_retirement::execution_tests::mutation_tests::ordinary_retirement_cancellation_after_acceptance_stops_before_auth_and_is_final": 1.068,
+    "manyhands repository::context_retirement::execution_tests::mutation_tests::retirement_batch_live_fences_rejoin_at_each_ordinary_effect": 16.749,
+    "manyhands repository::context_retirement::instance::tests::retirement_b2_a_common_directory_other_than_root_dot_git_is_refused": 2.172,
+    "manyhands repository::context_retirement::instance::tests::retirement_instance_corrupt_collision_is_never_repaired": 1.415,
+    "manyhands repository::context_retirement::record::authority::tests::retirement_reentry_explicit_replacement_fences_all_old_write_boundaries": 2.105,
+    "manyhands repository::context_retirement::store_tests::retirement_audit_checks_reverse_handoff_and_domain_request_correlations": 1.259,
+    "manyhands repository::context_retirement::store_tests::retirement_quality_q2_partial_worktree_step_requires_correlated_effect": 1.884,
+    "manyhands repository::discovery::tests::repository_publication_migration_adds_the_column_once": 1.032,
+    "manyhands repository::local_sync::admission_tests::table_b_a_context_sync_local_admission_behind_each_pending_row": 5.926,
+    "manyhands repository::local_sync::control_tests::cancellation_before_effects_is_terminal_and_conflict_cancellation_retains_owner": 1.714,
+    "manyhands repository::local_sync::run_tests::checkout_write_tests::spec_mode_only_no_drop_is_partial_and_requires_complete_image_proof": 3.222,
+    "manyhands repository::local_sync::run_tests::local_sync_required_outcomes_stale_and_frozen_parent_retry": 2.684,
+    "manyhands repository::local_sync::run_tests::spec_execution_authority_upgrade_preserves_store_only_and_executor_records": 1.811,
+    "manyhands repository::local_sync::run_tests::spec_journal_access_loss_preserves_known_effects_and_original_drive_error": 12.309,
+    "manyhands repository::local_sync::spec_tests::quality::quality_metadata_retirement_rechecks_remaining_evidence_before_each_unlink": 15.514,
+    "manyhands repository::mutation::bind::poll::tests::a_setup_poll_rerun_takes_the_setup_path": 2.059,
+    "manyhands repository::mutation::bind::repo::tests::repo_enable_local_only": 6.645,
+    "manyhands repository::mutation::bind::sync::tests::a_branch_that_conflicts_with_the_primary_is_published_with_a_warning": 4.874,
+    "manyhands repository::mutation::bind::sync::tests::item_sync_gives_the_link_of_a_closing_ticket": 1.81,
+    "manyhands repository::promotion::record::tests::spec_p2_create_folder_authoritative_child_keeps_exact_refresh_handoff": 1.149,
+    "manyhands repository::promotion::run_tests::spec3_reappeared_local_branch_after_tracking_delete_stops_final_sql": 1.06,
+    "manyhands repository::remote::poll::tests::table_b_a_poll_s_guard_behind_each_pending_row": 2.525,
+    "manyhands repository::remote::poll::tests::task6_missing_remote_and_explicit_bypass_have_no_credentials_or_policy_reset": 1.461,
+    "manyhands repository::remote::reservation::tests::table_b_a_new_reservation_behind_each_pending_row": 16.611,
+    "manyhands repository::remote::state::persistence_tests::history_per_context_migration": 1.083,
+    "manyhands repository::remote::sync::tests::an_own_id_resume_of_a_lifecycle_child_indexes_its_own_context": 2.736,
+    "manyhands repository::remote::sync::tests::clean_merge_integration_fault_matrix_resumes_each_durable_transition_once": 1.839,
+    "manyhands repository::remote::sync::tests::uncertain_ref_effect_matrix_preserves_log_images_after_operator_lock_handling": 10.366,
+    "manyhands repository::setup::cancel::tests::cancel_outcomes": 6.038,
+    "manyhands repository::setup::poll::tests::g1_to_g7_the_setup_poll_decides_on_the_base": 6.109,
+    "manyhands repository::setup::publish::tests::s2_to_s4_a_refused_setup_is_ended": 1.834,
+    "manyhands::bin/manyhands desktop::services::links::tests::a_title_link_resolves_closest_first": 1.403,
+    "manyhands::bin/manyhands desktop::services::scheduler::attention_tests::unlock_clears_for_all_repos": 5.357,
+    "manyhands::bin/manyhands desktop::services::scheduler::entity_tests::a_published_setup_on_another_remote_is_polled_on_the_setup_path": 18.01,
+    "manyhands::bin/manyhands desktop::services::scheduler::loop_tests::a_second_instance_runs_no_loop": 2.421,
+    "manyhands::bin/manyhands desktop::services::scheduler::tests::restart_schedule_same_op": 1.242,
+    "manyhands::bin/manyhands desktop::view::activity::tests::follow::activity_hidden_keeps_the_log": 2.094,
+    "manyhands::bin/manyhands desktop::view::activity::tests::layers::navigation_sends_nothing": 2.678,
+    "manyhands::bin/manyhands desktop::view::activity::tests::narrow::rows_fit_a_narrow_activity": 6.879,
+    "manyhands::bin/manyhands desktop::view::add_repository::tests::create::create_leaves_no_message_behind": 1.271,
+    "manyhands::bin/manyhands desktop::view::add_repository::tests::create_in_a_non_empty_directory_shows_its_typed_failure": 1.256,
+    "manyhands::bin/manyhands desktop::view::conflict::answer_tests::a_lifecycle_child_resolution_sends_the_lifecycle_again": 2.363,
+    "manyhands::bin/manyhands desktop::view::conflict::followup_tests::an_answer_before_the_keep_returns_is_still_taken": 1.654,
+    "manyhands::bin/manyhands desktop::view::conflict::tests::a_local_resolution_uses_the_inspections_observation": 4.662,
+    "manyhands::bin/manyhands desktop::view::create::tests::create_without_a_draft_store_says_why_and_stays_open": 2.121,
+    "manyhands::bin/manyhands desktop::view::create::tests::the_new_tab_opens_editing_with_its_header_from_the_draft": 6.883,
+    "manyhands::bin/manyhands desktop::view::documents::tests::the_tree_shows_what_the_library_reads_give": 2.748,
+    "manyhands::bin/manyhands desktop::view::drafts::actions_tests::discard_of_a_draft_restored_here_ends_its_session": 2.325,
+    "manyhands::bin/manyhands desktop::view::drafts::tests::a_draft_restored_here_offers_show_which_focuses_its_tab": 2.76,
+    "manyhands::bin/manyhands desktop::view::editor::toolbar::tests::a_host_edit_is_one_undo_step": 3.403,
+    "manyhands::bin/manyhands desktop::view::find::tests::blank_text_opens_nothing": 3.003,
+    "manyhands::bin/manyhands desktop::view::find::tests::nothing_found_says_so_and_opens_nothing": 2.824,
+    "manyhands::bin/manyhands desktop::view::footer::tests::needs_attention_counts_and_opens_the_popover": 1.315,
+    "manyhands::bin/manyhands desktop::view::item::discussion_tests::reply_on_a_reply_targets_its_root_and_names_the_comment": 2.529,
+    "manyhands::bin/manyhands desktop::view::item::draft::tests::a_restored_draft_brings_back_the_three_as_typed": 4.908,
+    "manyhands::bin/manyhands desktop::view::item::edit_tests::edit_of_an_uncommitted_primary_file_is_refused_and_nothing_is_made": 2.157,
+    "manyhands::bin/manyhands desktop::view::item::edit_tests::release::a_release_is_not_retried_once_the_item_is_prepared_again": 3.465,
+    "manyhands::bin/manyhands desktop::view::item::edit_tests::restored::a_restored_save_whose_check_finds_a_cycle_is_not_sent": 3.084,
+    "manyhands::bin/manyhands desktop::view::item::edit_tests::restored::continue_editing_opens_the_review_when_the_source_differs": 2.582,
+    "manyhands::bin/manyhands desktop::view::item::edit_tests::restored::the_drafts_pages_restore_is_disabled_over_a_live_edit_session": 2.261,
+    "manyhands::bin/manyhands desktop::view::item::edit_tests::review::a_body_reloaded_after_a_save_reads_clean_and_the_next_save_reviews": 6.424,
+    "manyhands::bin/manyhands desktop::view::item::edit_tests::review::a_stale_save_opens_the_review_and_leaves_the_draft_file_unchanged": 5.338,
+    "manyhands::bin/manyhands desktop::view::item::edit_tests::review::taking_theirs_for_the_title_and_mine_for_the_body_saves_exactly_that": 5.74,
+    "manyhands::bin/manyhands desktop::view::item::edit_tests::save::save_waits_while_d2_finishes_the_last_save": 5.438,
+    "manyhands::bin/manyhands desktop::view::item::header_tests::the_closing_ticket_s_pill_and_facts": 3.383,
+    "manyhands::bin/manyhands desktop::view::item::header_tests::the_pill_adds_a_kept_draft_to_closed_and_needs_attention": 1.154,
+    "manyhands::bin/manyhands desktop::view::item::page_tests::a_clean_reload_keeps_the_cursor": 1.656,
+    "manyhands::bin/manyhands desktop::view::item::page_tests::tab_moves_focus_out_of_the_read_editor": 1.547,
+    "manyhands::bin/manyhands desktop::view::item::posting::tests::changes::a_saved_posts_draft_is_retired_once": 3.156,
+    "manyhands::bin/manyhands desktop::view::item::posting::tests::outside::an_unsaved_posts_operation_entry_offers_no_resume_or_prepare": 3.27,
+    "manyhands::bin/manyhands desktop::view::item::posting::tests::review::a_listed_comment_of_other_text_is_a_mismatch": 5.15,
+    "manyhands::bin/manyhands desktop::view::item::repair::tests::adopt_again_on_the_same_read_shows_the_same_id": 1.94,
+    "manyhands::bin/manyhands desktop::view::item::share::tests::a_kept_draft_after_a_shared_outcome_reads_draft_kept": 1.779,
+    "manyhands::bin/manyhands desktop::view::item::share::tests::each_stage_shows_its_text_for_share_and_post": 3.645,
+    "manyhands::bin/manyhands desktop::view::item::sheet_tests::the_sheet_names_the_private_copy_of_an_item_with_a_context": 2.118,
+    "manyhands::bin/manyhands desktop::view::item::tests::a_reload_after_the_item_is_deleted_shows_item_not_found_with_refresh": 1.39,
+    "manyhands::bin/manyhands desktop::view::keyboard_tests::actions::remove_an_unavailable_repository_by_keyboard": 1.791,
+    "manyhands::bin/manyhands desktop::view::keyboard_tests::settings::check_a_host_by_keyboard": 2.941,
+    "manyhands::bin/manyhands desktop::view::keyboard_tests::shell::each_side_is_reached_by_the_dock_menu_keys": 1.399,
+    "manyhands::bin/manyhands desktop::view::lifecycle::after_tests::the_closure_display_stays_apart_from_status": 6.349,
+    "manyhands::bin/manyhands desktop::view::lifecycle::confirm_tests::a_remote_preview_shares_with_origin": 4.494,
+    "manyhands::bin/manyhands desktop::view::lifecycle::credential_tests::a_resend_without_a_secret_takes_the_unlock_path": 8.571,
+    "manyhands::bin/manyhands desktop::view::lifecycle::interruption_tests::p4_a_stopped_close_retries_with_one_checkpoint_and_one_merge": 9.121,
+    "manyhands::bin/manyhands desktop::view::lifecycle::outcome_model_tests::a_stop_at_a_safe_point_names_the_completed_steps": 1.214,
+    "manyhands::bin/manyhands desktop::view::lifecycle::outcome_model_tests::the_stops_of_a_run_with_no_outcome_of_its_own": 1.354,
+    "manyhands::bin/manyhands desktop::view::lifecycle::stale_tests::expired_consent_offers_prepare_again": 6.927,
+    "manyhands::bin/manyhands desktop::view::move_document::tests::a_destination_taken_while_the_move_waits_is_explained_and_the_dialog_stays": 5.451,
+    "manyhands::bin/manyhands desktop::view::needs_attention::tests::states::popover_actions_problem": 1.51,
+    "manyhands::bin/manyhands desktop::view::needs_attention::tests::states::popover_actions_states": 6.297,
+    "manyhands::bin/manyhands desktop::view::new_folder::tests::a_folder_made_with_its_index_owed_closes_the_dialog": 2.421,
+    "manyhands::bin/manyhands desktop::view::new_folder::tests::a_folder_retry_reads_folder_exists": 3.517,
+    "manyhands::bin/manyhands desktop::view::operations::outcomes::give_up_tests::a_stopped_resume_that_then_fails_the_transport_reports_the_reservation": 3.565,
+    "manyhands::bin/manyhands desktop::view::operations::outcomes::give_up_tests::give_up_is_offered_exactly_when_the_record_is_accepted": 2.812,
+    "manyhands::bin/manyhands desktop::view::operations::outcomes::route_tests::a_host_code_checks_the_host_with_its_authority": 1.907,
+    "manyhands::bin/manyhands desktop::view::operations::outcomes::route_tests::busy_without_a_known_holder_points_to_pending_operations": 1.134,
+    "manyhands::bin/manyhands desktop::view::operations::republish::stop_tests::a_stop_that_cannot_be_queued_says_so": 2.918,
+    "manyhands::bin/manyhands desktop::view::operations::tests::a_failed_refresh_and_rebuild_stay_until_dismissed_and_retry_succeeds": 3.703,
+    "manyhands::bin/manyhands desktop::view::passphrase::tests::a_prompt_above_the_confirmation_dialog_is_answered_by_its_own_dialog": 2.063,
+    "manyhands::bin/manyhands desktop::view::relationships::tests::an_empty_group_says_none": 1.582,
+    "manyhands::bin/manyhands desktop::view::scroll::tests::the_page_and_end_keys_scroll_the_content_region": 1.734,
+    "manyhands::bin/manyhands desktop::view::settings::hosts::tests::an_unavailable_check_host_is_no_tab_stop": 2.587,
+    "manyhands::bin/manyhands desktop::view::settings::hosts::tests::shift_tab_from_check_host_goes_back": 2.187,
+    "manyhands::bin/manyhands desktop::view::settings::hosts::tests::the_host_recovery_checks_the_named_host_on_the_hosts_page": 1.694,
+    "manyhands::bin/manyhands desktop::view::settings::keys::tests::browse::browse_fills_a_key_file_field_and_a_dismissal_leaves_it": 2.184,
+    "manyhands::bin/manyhands desktop::view::settings::keys::tests::deleting_a_generated_key_removes_its_files_after_confirmation": 1.606,
+    "manyhands::bin/manyhands desktop::view::settings::repositories::manage_tests::clearing_initials_takes_them_out_of_the_configuration": 3.133,
+    "manyhands::bin/manyhands desktop::view::settings::repositories::manage_tests::removing_a_root_that_is_now_a_file_shows_the_typed_failure": 2.396,
+    "manyhands::bin/manyhands desktop::view::settings::repositories::manage_tests::the_identity_recovery_opens_the_form_for_its_root": 1.259,
+    "manyhands::bin/manyhands desktop::view::settings::tests::settings_has_three_pages": 2.325,
+    "manyhands::bin/manyhands desktop::view::tabs::tests::closing_the_shown_tab_shows_its_neighbor_and_the_last_empties_the_content": 3.2,
+    "manyhands::bin/manyhands desktop::view::tabs::tests::the_strip_does_not_wrap": 1.721,
+    "manyhands::bin/manyhands desktop::view::tickets::tests::the_queue_and_assignee_menus_choose_and_reset": 6.117,
+    "manyhands::bin/manyhands desktop::view::workspace::add_sheet::tests::add_from_settings_returns_to_settings": 35.921,
+    "manyhands::bin/manyhands desktop::view::workspace::settings_sheet::tests::settings_is_a_sheet_the_workspace_keeps": 2.431,
+    "manyhands::bin/manyhands desktop::view::workspace::tests::saving_drafts::a_draft_that_cannot_be_saved_asks_before_quitting": 1.318,
+    "manyhands::bin/manyhands-cli dispatcher::tests::follow_without_a_run_answers_ok_with_none": 1.223,
+    "manyhands::cli content::lists_filter_by_metadata_and_refuse_keys_they_never_hold": 1.929,
+    "manyhands::cli discussion::input_that_is_not_valid_is_refused_with_nothing_done": 2.274,
+    "manyhands::cli documents::a_body_only_save_keeps_every_other_value": 1.269,
+    "manyhands::cli human::c2_repository_human_results_split_streams_and_retain_public_ids": 2.74,
+    "manyhands::cli lifecycle::a_dirty_primary_blocks_naming_the_blocker": 1.604,
+    "manyhands::cli lifecycle::a_primary_moved_after_the_preview_is_external_change": 1.676,
+    "manyhands::cli local_sync::a_listed_unreadable_token_is_the_librarys_answer": 1.869,
+    "manyhands::cli local_sync::an_eligible_conflict_stops_with_its_operation_and_the_way_on": 1.958,
+    "manyhands::cli mutation::every_mutation_verbs_confirmed_flag_matches_prepare": 4.405,
+    "manyhands::cli mutation::human_progress_lines_and_empty_json_stderr": 1.035,
+    "manyhands::cli mutation::initials_missing_null_and_set": 1.557,
+    "manyhands::cli relationships::dependency_directions_and_depth_limits_match_f1_including_defaults": 1.599,
+    "manyhands::cli repair::each_repair_has_a_fresh_request_noop_with_its_own_confirmation": 2.724,
+    "manyhands::cli repair::repair_confirmations_refuse_changed_input_and_another_request": 1.259,
+    "manyhands::cli repair::repair_inputs_are_closed_typed_and_private": 6.341,
+    "manyhands::cli repository::remote_select_follows_create_and_enable_without_worktree_not_clean": 2.054,
+    "manyhands::cli_remote approve_by_prepare_and_confirm": 1.629,
+    "manyhands::cli_remote approving_the_pinned_key_is_a_no_op": 1.473,
+    "manyhands::cli_remote c4_collaboration_comment_meets_a_deleted_branch": 6.886,
+    "manyhands::cli_remote c4_interruption_lost_stdout": 4.526,
+    "manyhands::cli_remote c5_interruption_lost_stdout_of_sync_local": 3.92,
+    "manyhands::cli_remote c5_journey_background_update_and_discovery": 5.368,
+    "manyhands::cli_remote c5_journey_close_with_retryable_failure": 7.742,
+    "manyhands::cli_remote c5_lifecycle_stale_consent_context_moved_close": 6.823,
+    "manyhands::cli_remote c5_polling_malformed_ref_names_nothing": 4.107,
+    "manyhands::comment_publication distinct_push_endpoint_proves_comment_publication": 3.033,
+    "manyhands::comment_publication observed_remote_context_deletion_is_saved_pending": 3.637,
+    "manyhands::document_promotion cache_loss_fresh_edit_remains_unknown_across_reopen": 9.785,
+    "manyhands::document_promotion f7_cache_loss_new_confirmed_cleanup_earns_retirement": 10.447,
+    "manyhands::document_promotion offline_before_context_is_preintegration_error": 8.332,
+    "manyhands::document_promotion preserve_untracked_then_supersede": 9.773,
+    "manyhands::document_promotion remote_rename_after_integration_is_pending": 5.757,
+    "manyhands::key_material generated_unlock_round_trip_reuses_session": 1.931,
+    "manyhands::key_material generated_unlock_wrong_passphrase_preserves_registration": 1.523,
+    "manyhands::key_material key_source_changes_during_prompt": 1.287,
+    "manyhands::local_authoring document_rejections_preserve_all_observed_local_state": 3.546,
+    "manyhands::local_authoring recovery_ticket_write_and_checkpoint_failures_preserve_retryable_state": 1.235,
+    "manyhands::mutation_bridges context::release_then_an_edit_of_the_item_makes_its_context_again": 1.02,
+    "manyhands::mutation_confirmation a_deletion_interrupted_after_the_private_file_is_removed_is_partial_and_its_retry_completes": 2.671,
+    "manyhands::mutation_confirmation a_remote_under_another_s_name_whose_references_are_its_alone_is_removed": 1.06,
+    "manyhands::mutation_remote a_call_of_the_owning_request_fenced_by_a_resume_that_was_cancelled_settles_nothing": 4.272,
+    "manyhands::mutation_remote a_resume_that_cannot_unlock_the_key_leaves_the_synchronization_to_its_request": 6.011,
+    "manyhands::mutation_remote a_resume_whose_answer_was_lost_says_what_the_synchronization_it_took_up_published": 5.944,
+    "manyhands::mutation_remote a_synchronization_retried_after_the_cache_is_lost_is_blocked_until_each_piece_is_restored": 7.464,
+    "manyhands::mutation_remote a_token_cancelled_from_the_sink_stops_at_the_first_safe_point": 4.619,
+    "manyhands::mutation_remote c4_comment_comment_id_occupied": 3.605,
+    "manyhands::mutation_remote c4_comment_retried_after_the_refusal": 10.404,
+    "manyhands::mutation_remote c4_conflict_read_merge_aborted": 4.227,
+    "manyhands::mutation_remote c4_conformance_item_sync": 15.389,
+    "manyhands::mutation_remote c4_merging_identity_set_during_the_stopped_merge": 11.341,
+    "manyhands::mutation_remote c4_merging_push_rejected_with_no_merge": 10.251,
+    "manyhands::mutation_remote c4_republish_local_moved": 8.684,
+    "manyhands::mutation_remote c4_resolution_continuation_meets_a_deleted_branch": 9.706,
+    "manyhands::mutation_remote c4_resolution_new_request_supersedes_written_paths": 9.8,
+    "manyhands::mutation_remote c4_resolution_resume_after_publication": 9.556,
+    "manyhands::mutation_remote c5_cancel_child_merged_then_refused_push_close": 4.346,
+    "manyhands::mutation_remote c5_cancel_cleanup_pending_by_token_promote": 9.452,
+    "manyhands::mutation_remote c5_cancel_killed_after_acknowledging_promote": 4.552,
+    "manyhands::mutation_remote c5_cancel_no_parent_yet_close": 4.525,
+    "manyhands::mutation_remote c5_cancel_publication_pending_cancelled_promote": 10.153,
+    "manyhands::mutation_remote c5_cancel_request_during_failed_child_close": 6.579,
+    "manyhands::mutation_remote c5_cancel_stage_after_publication_promote": 4.659,
+    "manyhands::mutation_remote c5_lifecycle_child_conflict_stale_token_close": 7.551,
+    "manyhands::mutation_remote c5_lifecycle_deletion_rejected_promote": 5.57,
+    "manyhands::mutation_remote c5_lifecycle_kept_record_past_ten_minutes_close": 4.613,
+    "manyhands::mutation_remote c5_lifecycle_parent_unreadable_after_stop_close": 1.074,
+    "manyhands::mutation_remote c5_lifecycle_push_rejected_continues_close": 6.124,
+    "manyhands::mutation_remote c5_lifecycle_refused_checkpoint_merge_close": 4.166,
+    "manyhands::mutation_remote c5_lifecycle_stopped_past_integration_promote": 4.719,
+    "manyhands::mutation_remote c5_lifecycle_superseded_close": 6.091,
+    "manyhands::mutation_remote c5_lifecycle_tracking_ambiguous_push": 2.405,
+    "manyhands::mutation_remote c5_lifecycle_tracking_repo_sync": 3.017,
+    "manyhands::mutation_remote c5_made_ready_index_pending_then_retry": 1.128,
+    "manyhands::mutation_remote c5_made_ready_status_text_is_no_closure": 1.049,
+    "manyhands::mutation_remote c5_poll_once_a_branch_primary_lacks_still_materializes": 3.871,
+    "manyhands::mutation_remote c5_poll_once_cancelled_at_the_last_safe_point": 2.965,
+    "manyhands::mutation_remote c5_resume_walk_remote_branch_deleted_promote": 6.971,
+    "manyhands::mutation_remote retirement_present_dirty_worktree_refuses_before_marker": 1.144,
+    "manyhands::mutation_remote retirement_present_fresh_prunes_then_retires_and_replay_preserves_recreation": 2.115,
+    "manyhands::mutation_remote retirement_present_p1_final_git_locks_are_no_effect": 12.202,
+    "manyhands::mutation_remote retirement_present_p2_namespace_final_masked_alias_is_no_effect": 6.848,
+    "manyhands::mutation_remote retirement_quality_unicode_initial_head_is_unsupported": 1.351,
+    "manyhands::mutation_remote retirement_reentry_active_observer_return_cannot_write_after_replacement": 2.293,
+    "manyhands::mutation_remote retirement_reentry_intact_prior_worktree_intent_uses_new_proof_and_preserves_history": 2.421,
+    "manyhands::mutation_remote retirement_spec_s4_plain_packed_primary_remains_eligible": 1.89,
+    "manyhands::mutation_remote the_output_privacy_scan_passes_what_a_host_approval_emits_and_fails_the_key_path": 8.173,
+    "manyhands::mutation_remote the_same_request_id_for_another_target_is_a_mismatch": 6.037,
+    "manyhands::mutation_replay key_generation::the_digest_holds_the_label_and_whether_the_key_is_protected_and_no_passphrase": 2.243,
+    "manyhands::mutation_replay local_sync::local_sync_missing_resume_control_refuses_atomic_handover": 1.041,
+    "manyhands::mutation_replay local_sync::local_sync_public_frozen_pair_with_unreachable_configured_remote": 2.972,
+    "manyhands::mutation_replay local_sync::spec::spec_actual_conflict_path_permission_denial_is_repository_inaccessible": 1.067,
+    "manyhands::mutation_replay publication_wait::a_publication_whose_reservation_holder_finishes_inside_the_wait_goes_on": 3.679,
+    "manyhands::remote_polling factory_setup_approves_the_host_and_the_first_poll_records": 2.861,
+    "manyhands::remote_polling poll_fast_forward_before_disposition_failure_restart": 3.492,
+    "manyhands::remote_polling poll_local_save_requests_automatic_yield": 2.473,
+    "manyhands::remote_polling poll_locked_blocked_session_no_automatic_prompt": 2.694,
+    "manyhands::remote_polling poll_tracked_dirty": 2.601,
+    "manyhands::remote_polling poll_whole_review_disposition_fault_cancel_keeps_index_pending": 4.733,
+    "manyhands::remote_synchronization c5_identity_configured_bracketed": 8.157,
+    "manyhands::remote_synchronization c5_identity_confirmed_unusable": 6.177,
+    "manyhands::remote_synchronization post_accept_disconnect_exact_restart": 6.314,
+    "manyhands::remote_synchronization primary_current_fast_forward_local_ahead": 7.545,
+    "manyhands::remote_synchronization receiver_rejection_and_exact_restart": 6.037,
+    "manyhands::remote_synchronization worktree_symlink_is_never_followed_during_conflict_side_read": 3.481,
+    "manyhands::repository_enablement registry_open_waits_for_a_gated_slow_wal_phase_after_lock_release": 1.366,
+    "manyhands::ssh_transport observe_block_reset": 4.3,
+    "manyhands::ssh_transport synchronization_after_push_return_endpoint_changed": 1.372,
+    "manyhands::ssh_transport synchronization_context_inherited_absent_push": 2.499,
+    "manyhands::ssh_transport verify_encrypted": 1.349,
+    "manyhands::ssh_transport wrong_passphrase_retry": 1.088,
+    "manyhands::ticket_closure blocker_conflict_pending": 8.218,
+    "manyhands::ticket_closure blocker_not_a_ticket": 4.984,
+    "manyhands::ticket_closure blocker_ticket_invalid_after_closure": 3.56,
+    "manyhands::ticket_closure guard_spares_own_checkpoint_and_refuses_later_writes": 6.466,
+    "manyhands::ticket_closure offline_before_integration_identical_retry": 7.723
+  }
+}

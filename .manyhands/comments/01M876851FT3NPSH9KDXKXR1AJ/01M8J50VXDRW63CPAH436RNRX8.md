@@ -1,0 +1,19 @@
+---
+id: 01M8J50VXDRW63CPAH436RNRX8
+item_id: 01M876851FT3NPSH9KDXKXR1AJ
+created_at: 2026-11-28T22:39:49.149288524Z
+created_by: Vince Hodges <vince@imbas.ca>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Checkpoint after Tasks 7 to 10, 2026-11-28 (details in the execution ledger on this branch). The new verb context cleanup is complete in the library, the CLI and the abandon.
+
+Task 7, the cleanup records (98d83225, 77544e62), built to the design checkpoint posted earlier (revision 3, approved): ticket_closures and document_promotions rebuilt once under wave_06_closure_cleanup_v1 and wave_06_promotion_cleanup_v1, with the action cleanup, the step remote_deleting, RecordPath::Cleanup and the consent's immutables; one shared definition of what a cleanup record permits. Review (Opus): one fix round, then clean.
+
+Task 8, the prepare, the preview and a cleanup with no remote (661c36a7, d4e86043, 5a0e624b): Command::ContextCleanup over CleanupTicket and CleanupDocument, the preview with unheld and its consent digest, the schemas, goldens, help, taxonomy row and autonomy cell, and operation list and resume naming context cleanup. Rulings 8-1 (the answer's pending and configuration fields, amendment D-7) and 8-7 (unheld also lists a deleted remote branch's entries when the branch was deleted at a tip other than the local one, amendment D-8) are for the owner to confirm at review. Review (Opus): one fix round, then clean.
+
+Task 9, the confirm with a remote (4f3e2b7b, 7aadcd0c, 704291ef, e5f8325b): the remote branch is deleted only at the tip consented to, through a hook that saves remote_deleting before the send; the local retirement is at the consented L; refusals end the record and its reservation together; busy and poll_yielding answer as item sync does; a configuration fence answers recovery_required naming operation abandon before the delete was observed, and finishes the local retirement after it; K-22 (decision 16) is checked at the retirement's start and inside its transaction; the cleanup holds its item's lifecycle prepares, every retirement path and the repository while it holds its reservation. remote/reservation.rs changed only in finish_parent's join; no new remote action, and no change to the transport or to the conflict or key verbs. Every row red first against a recorded stub (34, plus the fix rounds'). Rulings 9-1 and 9-3: a cleanup stopped busy or poll_yielding carries pending busy or poll_yielding (extends D-7), and a busy answer that names its holder has the blocker as its data, as every verb's does. Review (Opus): 3 Important, all untested requirements (the endpoint rule at remote_deleting, the poll's skip, the pull-request setup refusal), fixed in two rounds and re-reviewed clean.
+
+Task 10, the abandon (29bb6759): operation abandon reaches a cleanup record at confirmed or remote_deleting, with or without its reservation row, active or fenced; busy while a live process holds it; the record abandoned, its row ended as supersession ends one, the context and branches kept, and the request finished, so sending it again answers external_change; at remote_deleted or later it refuses, naming the same request; every other lifecycle record is refused as before. reservation::abandonable unchanged. Review (Opus): clean, 10 Minor parked.
+
+Tests: all by exact name, library tables in both kinds, no new SSH case. Static gates clean on every commit. The fast tier and the SSH tier run once, at Task 15. Minor findings parked for the final review; two recommended before merge: a liveness row that depends on pid 1 (Windows), and the abandon's refusal pinned only at remote_deleted. Next: Task 11, the owner's lifecycles.
