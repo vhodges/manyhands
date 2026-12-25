@@ -4,7 +4,7 @@
 //! new item's stand-in, read from nowhere, has none.
 //!
 //! While viewing, the pill reads the item: a context that needs recovery,
-//! a closed ticket, a kept or stored draft, then the copy it was read
+//! a closed or closing ticket, a kept or stored draft, then the copy it was read
 //! from. While a session is made ready or lives, the pill reads its phase
 //! (`edit_state`). While a share or a post of the item runs, the pill
 //! reads its stage instead (`progress_pill`): "Sharing · …" or
@@ -61,6 +61,11 @@ pub(crate) enum PillState {
     Closed,
     /// A closed ticket, with a kept or stored draft.
     ClosedDraftKept,
+    /// A ticket whose closure is on its branch and not yet on the primary
+    /// (Part E).
+    Closing,
+    /// A closing ticket, with a kept or stored draft.
+    ClosingDraftKept,
     /// The item's context needs recovery.
     NeedsAttention,
     /// Recovery needed, with a kept or stored draft.
@@ -83,6 +88,8 @@ pub(crate) fn pill_words(state: PillState) -> &'static str {
         }
         PillState::Closed => "Closed",
         PillState::ClosedDraftKept => "Closed · unsaved changes kept",
+        PillState::Closing => "Closing",
+        PillState::ClosingDraftKept => "Closing · unsaved changes kept",
         PillState::NeedsAttention => "Needs attention",
         PillState::NeedsAttentionDraftKept => "Needs attention · unsaved changes kept",
     }
@@ -107,6 +114,16 @@ pub(crate) fn viewing_state(item: &ItemDto, draft_kept: bool) -> PillState {
             PillState::ClosedDraftKept
         } else {
             PillState::Closed
+        }
+    } else if item
+        .closure
+        .as_ref()
+        .is_some_and(|closure| closure.state == ClosureState::Closing)
+    {
+        if draft_kept {
+            PillState::ClosingDraftKept
+        } else {
+            PillState::Closing
         }
     } else if draft_kept {
         PillState::ViewingDraftKept
@@ -173,6 +190,9 @@ fn look(state: PillState, cx: &App) -> (Mark, Hsla) {
         PillState::Preparing | PillState::Saving => (Mark::Spinner, theme.info),
         PillState::Closed | PillState::ClosedDraftKept => {
             (Mark::Icon("archive"), theme.secondary_foreground)
+        }
+        PillState::Closing | PillState::ClosingDraftKept => {
+            (Mark::Icon("git-merge"), theme.warning)
         }
         PillState::NeedsAttention | PillState::NeedsAttentionDraftKept => {
             (Mark::Icon("circle-alert"), theme.danger)

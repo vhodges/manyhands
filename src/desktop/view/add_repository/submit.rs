@@ -36,9 +36,14 @@ impl AddRepositorySheet {
             Form::Create => self.create_intent(cx),
         };
         if let Some(intent) = intent {
+            // The last add's refusal is no longer news.
+            self.set_notice(None, cx);
             // What the add sends once it succeeds, decided now (C2); a new
             // repository has no remotes.
             let share = match form {
+                // A pull-request add sends its remote with the enable, and
+                // no remote select after it (R-6).
+                Form::Add if self.pull_request(cx) => None,
                 Form::Add => self.share(),
                 Form::Create => None,
             };
@@ -79,11 +84,15 @@ impl AddRepositorySheet {
         // (R-31): none is drawn, so none is sent.
         let prefix = Some(self.text(Form::Add.prefix(), cx))
             .filter(|prefix| !prefix.is_empty() && !self.inspection.set_up());
+        let (publication_remote, integration, forge) = self.enable_fields(cx);
         Some(Intent::RepoEnable {
             root: PathBuf::from(path),
             primary_branch,
             identity: asks_identity.then_some((name, email)),
             slug_prefix: prefix,
+            publication_remote,
+            integration,
+            forge,
         })
     }
 

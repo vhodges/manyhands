@@ -81,6 +81,55 @@ fn a_file_is_committed_when_it_is_the_blob_at_the_head_of_its_worktree() {
     assert!(is_committed(&directory.path().join("absent"), "a.md", b"one\n").is_err());
 }
 
+/// Owner decision 19 (2026-12-19): a file Git checked out under
+/// `core.autocrlf=true` holds CRLF bytes for an LF blob, and is the committed
+/// file all the same, as `git status` judges it. The configuration is the
+/// clone's own, set before the checkout, so no global setting is needed.
+#[test]
+fn a_file_checked_out_with_crlf_under_autocrlf_is_committed() {
+    let directory = tempfile::tempdir().unwrap();
+    let repository = Repository::init(directory.path()).unwrap();
+    let file = directory.path().join("a.md");
+    fs::write(&file, "one\n").unwrap();
+    commit(&repository, "a.md");
+    assert_eq!(
+        repository
+            .find_blob(
+                repository
+                    .head()
+                    .unwrap()
+                    .peel_to_tree()
+                    .unwrap()
+                    .get_path(Path::new("a.md"))
+                    .unwrap()
+                    .id()
+            )
+            .unwrap()
+            .content(),
+        b"one\n",
+        "the blob holds LF"
+    );
+
+    repository
+        .config()
+        .unwrap()
+        .set_bool("core.autocrlf", true)
+        .unwrap();
+    fs::remove_file(&file).unwrap();
+    repository
+        .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .unwrap();
+    let on_disk = fs::read(&file).unwrap();
+    assert_eq!(on_disk, b"one\r\n", "the checkout wrote CRLF");
+
+    assert!(is_committed(directory.path(), "a.md", &on_disk).unwrap());
+    // The blob's own LF bytes are accepted too, as `local_sync`'s proof does.
+    assert!(is_committed(directory.path(), "a.md", b"one\n").unwrap());
+    // An edit is still an edit, with either line ending.
+    assert!(!is_committed(directory.path(), "a.md", b"two\r\n").unwrap());
+    assert!(!is_committed(directory.path(), "a.md", b"two\n").unwrap());
+}
+
 #[test]
 fn a_stale_token_is_already_applied_only_for_the_intended_content_committed() {
     assert_eq!(stale_token_code(true, true), ResultCode::AlreadyApplied);

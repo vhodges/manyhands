@@ -7,7 +7,7 @@ use crate::repository::context_retirement::{
 
 #[test]
 fn consumer_envelope_is_versioned_and_preserves_published_receipts() {
-    let data = tempfile::tempdir().unwrap();
+    let data = canonical_tempdir();
     drop(RepositoryService::open_at(data.path()).unwrap());
     let db = Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
     assert_eq!(
@@ -24,7 +24,7 @@ fn consumer_envelope_is_versioned_and_preserves_published_receipts() {
 
 #[test]
 fn retirement_d15_fresh_registry_never_installs_gap_authority() {
-    let data = tempfile::tempdir().unwrap();
+    let data = canonical_tempdir();
     drop(RepositoryService::open_at(data.path()).unwrap());
     let db = Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
     assert_eq!(db.query_row("SELECT count(*) FROM sqlite_master WHERE name='retirement_batch_gap_attempts' OR name LIKE 'retirement_gap_%'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
@@ -151,7 +151,7 @@ fn install_published_preserving_fixture(db: &Connection) {
 fn consumer_envelope_preserves_receipt_ids_and_rolls_back_dependency_closure() {
     for history in ["pinned", "possible", "released", "branch_complete"] {
         for fault in [None, Some(20), Some(21), Some(22), Some(23)] {
-            let data = tempfile::tempdir().unwrap();
+            let data = canonical_tempdir();
             let (mut db, _) = legacy(data.path(), history);
             record::migrate(&mut db).unwrap();
             install_published_preserving_fixture(&db);
@@ -217,7 +217,7 @@ fn consumer_envelope_unknown_dependencies_and_reserved_catalog_refuse_unchanged(
             "unknown_marker",
             "missing_marker",
         ] {
-            let data = tempfile::tempdir().unwrap();
+            let data = canonical_tempdir();
             let (mut db, _) = legacy(data.path(), "released");
             record::migrate(&mut db).unwrap();
             if !current {
@@ -303,7 +303,7 @@ fn retirement_preserving_catalog_upgrade_rolls_back_and_rejects_unknown_closure(
         "incoming",
         "missing_marker",
     ] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         let (mut db, _) = legacy(data.path(), "released");
         record::migrate(&mut db).unwrap();
         if !matches!(
@@ -414,7 +414,7 @@ fn retirement_d15_empty_gap_unwiring_is_atomic_and_unknown_or_nonempty_is_unchan
         "nonempty",
         "unknown_marker",
     ] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         let (mut db, _) = legacy(data.path(), "released");
         record::migrate(&mut db).unwrap();
         remove_preserving_adapter(&db);
@@ -505,7 +505,7 @@ fn retirement_d15_empty_gap_unwiring_is_atomic_and_unknown_or_nonempty_is_unchan
 
 #[test]
 fn retirement_f2_index_migration_is_additive_preserves_v2_history_and_reopens() {
-    let data = tempfile::tempdir().unwrap();
+    let data = canonical_tempdir();
     let mut db = index_v2(data.path());
     let mut before = specfix_r1_full_image(&db);
     before.remove("sqlite_master");
@@ -543,7 +543,7 @@ fn retirement_f2_index_migration_is_additive_preserves_v2_history_and_reopens() 
 #[test]
 fn retirement_f2_index_migration_each_new_boundary_rolls_back_exact_v2() {
     for point in 8..=11 {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         let mut db = index_v2(data.path());
         let before = specfix_r1_full_image(&db);
         record::fail_migration_at(point);
@@ -572,7 +572,7 @@ fn retirement_f2_index_migration_unknown_partial_and_dependency_envelopes_preser
         "missing_marker",
         "substituted_trigger",
     ] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         let mut db = index_v2(data.path());
         if matches!(
             case,
@@ -648,8 +648,11 @@ fn legacy(data: &std::path::Path, case: &str) -> (Connection, OperationId) {
     .unwrap();
     let operation = OperationId::new();
     let item = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-    db.execute("INSERT INTO repositories(id,root_path,enabled_at,accessibility,refresh_required) VALUES(1,?1,1,'accessible',1)",[data.to_str()]).unwrap();
-    db.execute("INSERT INTO operation_records(id,repository_id,root_path,operation_ulid,action,target,state,observed_at) VALUES(17,1,?1,?2,'retire_context',?3,'created',123)",params![data.to_str(),operation.to_string(),format!("authoring-context-v1/ticket/{item}/Retire")]).unwrap();
+    // The root the library stores for it, which `retire_context` canonicalizes
+    // its request's root to: on Windows `data` is not that form byte for byte.
+    let root = std::fs::canonicalize(data).unwrap();
+    db.execute("INSERT INTO repositories(id,root_path,enabled_at,accessibility,refresh_required) VALUES(1,?1,1,'accessible',1)",[root.to_str()]).unwrap();
+    db.execute("INSERT INTO operation_records(id,repository_id,root_path,operation_ulid,action,target,state,observed_at) VALUES(17,1,?1,?2,'retire_context',?3,'created',123)",params![root.to_str(),operation.to_string(),format!("authoring-context-v1/ticket/{item}/Retire")]).unwrap();
     let observing = matches!(case, "pinned" | "possible" | "branch_complete" | "released");
     db.execute("INSERT INTO context_retirement_records(operation_ulid,local_record_id,repository_id,format_version,kind,item_id,initial_resources,expected_tip,remote_name,primary_branch,configuration_generation,endpoint_digest,selection_epoch,instance_verified,materialization_capture,materialization_settled,owner_epoch,phase,worktree_removal,branch_removal,absence_basis) VALUES(?1,17,1,1,'ticket',?2,CASE WHEN ?3 THEN 'branch_only' ELSE 'absent' END,?4,CASE WHEN ?3 THEN 'origin' END,CASE WHEN ?3 THEN 'main' END,CASE WHEN ?3 THEN 0 END,CASE WHEN ?3 THEN zeroblob(32) END,1,0,'absent',0,1,'selected','none','none','none')",params![operation.to_string(),item,observing,observing.then(||"f".repeat(40))]).unwrap();
     db.execute("INSERT INTO context_retirement_attempts(operation_ulid,owner_epoch,repository_id,phase) VALUES(?1,1,1,'active')",[operation.to_string()]).unwrap();
@@ -717,7 +720,7 @@ fn retirement_migration_published_v1_histories_upgrade_once_without_rewriting_ro
         "branch_complete",
         "released",
     ] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         let (db, operation) = legacy(data.path(), case);
         let mut before = registry_image(&db);
         before.remove("sqlite_master");
@@ -802,7 +805,7 @@ fn retirement_migration_rejects_mixed_partial_substituted_and_laundered_old_rele
         "forged_release",
         "bad_row",
     ] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         let (db, _) = legacy(data.path(), "released");
         match case {
             "new_marker_old_schema" => {
@@ -875,7 +878,7 @@ fn retirement_migration_rejects_mixed_partial_substituted_and_laundered_old_rele
 #[test]
 fn retirement_migration_each_upgrade_boundary_rolls_back_schema_rows_and_rowids() {
     for point in 1..=7 {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         let (mut db, _) = legacy(data.path(), "released");
         let before = registry_image(&db);
         record::fail_migration_at(point);
@@ -895,7 +898,7 @@ fn retirement_migration_each_upgrade_boundary_rolls_back_schema_rows_and_rowids(
 #[test]
 fn retirement_migration_current_envelope_missing_marker_is_not_legacy_authority() {
     for marker in ["context_retirement_v1", "context_retirement_v2"] {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         drop(RepositoryService::open_at(data.path()).unwrap());
         let db = Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
         db.execute("DELETE FROM registry_migrations WHERE name=?1", [marker])
@@ -912,7 +915,7 @@ fn retirement_specfix_r1_rejects_unknown_release_attachments_without_evidence_lo
     let mut violations = Vec::new();
     for current in [false, true] {
         for case in ["trigger", "index", "both", "case_trigger", "case_index"] {
-            let data = tempfile::tempdir().unwrap();
+            let data = canonical_tempdir();
             let (db, _) = legacy(data.path(), "released");
             if current {
                 drop(RepositoryService::open_at(data.path()).unwrap());
@@ -952,7 +955,7 @@ fn retirement_specfix_r1_rejects_unknown_incoming_release_fks_before_cascade() {
     for current in [false, true] {
         for action in ["CASCADE", "NO ACTION", "RESTRICT"] {
             for populated in [false, true] {
-                let data = tempfile::tempdir().unwrap();
+                let data = canonical_tempdir();
                 let (db, _) = legacy(data.path(), "released");
                 if current {
                     drop(RepositoryService::open_at(data.path()).unwrap());
@@ -1006,7 +1009,7 @@ fn specfix_r1_full_image(
 
 #[test]
 fn retirement_specfix_r1_unrelated_schema_is_not_part_of_release_closure() {
-    let data = tempfile::tempdir().unwrap();
+    let data = canonical_tempdir();
     let (db, _) = legacy(data.path(), "released");
     db.execute_batch("CREATE TABLE unrelated_history(id INTEGER PRIMARY KEY,payload TEXT); INSERT INTO unrelated_history VALUES(91,'keep'); CREATE INDEX unrelated_index ON unrelated_history(payload); CREATE TRIGGER unrelated_guard BEFORE DELETE ON unrelated_history BEGIN SELECT RAISE(ABORT,'keep'); END;").unwrap();
     drop(RepositoryService::open_at(data.path()).unwrap());

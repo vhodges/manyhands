@@ -1,20 +1,21 @@
 //! Part B's words: every user-visible string Activity's rows say, as a
 //! constant, or a formatting function for a string with values. The pure
 //! text helpers the old operation area built (`outcome_label`,
-//! `effects_text`, `scope_name`, `SHARE_MAIN`) live here too, so the model
+//! `effects_text`, `scope_name`) live here too, so the model
 //! reads no view module (R-41); each is re-exported from its old path.
 
+mod lifecycle;
 mod states;
 
 use std::path::Path;
 
 use manyhands::{
-    canonical::ItemId,
+    canonical::{Integration, ItemId},
     repository::AuthoringKind,
-    results::{Effects, Outcome},
+    results::{Effects, Outcome, ResultCode},
 };
 
-pub(crate) use self::states::*;
+pub(crate) use self::{lifecycle::*, states::*};
 use super::rows::Derived;
 use crate::desktop::model::{
     item::SHARE,
@@ -23,6 +24,7 @@ use crate::desktop::model::{
     polling::entry::short_code,
     publication::{ShareTarget, SyncOffer, SyncOutcome},
 };
+use crate::desktop::services::requests::Intent;
 
 /// A control a request row offers (B2).
 pub(crate) const CANCEL: &str = "Cancel";
@@ -77,10 +79,6 @@ const WORK_IS_SAFE: &str = "Your work is safe on this computer.";
 /// What a request or operation is about when it names no repository: a
 /// key command's scope.
 pub(crate) const APPLICATION: &str = "Application";
-
-/// The repository menu's Share main: `repo sync` (design, Lane B, Share
-/// controls).
-pub(crate) const SHARE_MAIN: &str = "Share main";
 
 /// Share, naming the primary branch `primary` (R-35): the lifecycle's button
 /// and its step, and what Activity calls a repository's share.
@@ -210,6 +208,34 @@ pub(crate) fn failure_description(message: &str) -> String {
     format!("{message} {WORK_IS_SAFE}")
 }
 
+/// What a pull-request add whose setup the remote refused says (Wave 06
+/// Cycle 06 design Part B item 6; R-41), in the Add sheet's notice and in
+/// Activity's row: `None` for any other intent or answer. Each refusal ends
+/// the setup unregistered, so nothing was added.
+pub(crate) fn add_refusal(intent: &Intent, code: ResultCode) -> Option<String> {
+    let Intent::RepoEnable {
+        primary_branch: primary,
+        publication_remote: Some(remote),
+        integration: Some(Integration::PullRequest),
+        ..
+    } = intent
+    else {
+        return None;
+    };
+    match code {
+        ResultCode::RemotePrimaryMissing => Some(format!(
+            "The remote {remote} has no {primary} branch yet. Create it on the forge, or add the repository again and choose to change {primary} directly."
+        )),
+        ResultCode::PrimaryHasLocalCommits => Some(format!(
+            "This folder's {primary} has commits the remote {remote} doesn't have. Move them to a branch first, then add the repository again."
+        )),
+        ResultCode::RemoteAlreadySetUp => Some(format!(
+            "The remote {remote} already holds a Manyhands setup on {primary}. Bring it in, then add the folder again."
+        )),
+        _ => None,
+    }
+}
+
 /// The lines of a lifecycle's outcome as a description: one sentence each,
 /// joined, ending with a full stop (B2).
 pub(crate) fn lines_description(lines: &[String]) -> String {
@@ -241,9 +267,43 @@ pub(crate) struct ShareWords {
     pub description: Option<String>,
 }
 
+/// What a refused update of the primary branch `primary` says (R-3): it has
+/// commits the remote `remote` (else the shared copy) does not, listed by
+/// their first lines, "and more" when `complete` is false, and where they
+/// go. The first lines are the person's own words, shown back to them.
+pub(crate) fn primary_ahead_words(
+    primary: &str,
+    remote: Option<&str>,
+    commits: &[String],
+    complete: bool,
+) -> ShareWords {
+    let remote = remote.unwrap_or("the shared copy");
+    let listed: Vec<String> = commits
+        .iter()
+        .map(|summary| format!("\u{201c}{summary}\u{201d}"))
+        .collect();
+    let mut description = String::new();
+    if !listed.is_empty() {
+        let more = if complete { "" } else { " and more" };
+        description = format!("{}{more}. ", listed.join(", "));
+    }
+    description.push_str(MOVE_THEM);
+    ShareWords {
+        kind: super::rows::Kind::Failure,
+        title: format!("Couldn't update {primary}: it has commits {remote} doesn't have"),
+        description: Some(description),
+    }
+}
+
+/// Where the commits a refused update names go.
+const MOVE_THEM: &str = "Move them to a branch for a pull request, then update again.";
+
 /// B3's table. `subject` is “{title}” for an item, or the main branch for
 /// main; `repo` the repository's name; `holder` the Busy holder's words the
 /// Workspace worked out (R-9); `failure` the failed answer's description.
+/// `pull_request`: the repository is in pull-request mode, where an action on
+/// its primary branch is an update (ruling 1-1): a failure, a stop or a locked
+/// key of it says "update" where a direct repository's says "share".
 pub(crate) fn share_words(
     outcome: &SyncOutcome,
     target: ShareTarget,
@@ -251,8 +311,15 @@ pub(crate) fn share_words(
     repo: &str,
     holder: Option<&str>,
     failure: &str,
+    pull_request: bool,
 ) -> ShareWords {
     use super::rows::Kind::{Failure, Info, Locked, Sharing, Success};
+    let update = pull_request && target == ShareTarget::Main;
+    let (share, sharing) = if update {
+        ("update", "updating")
+    } else {
+        ("share", "sharing")
+    };
     let (kind, title, description) = match outcome {
         SyncOutcome::Published => (Sharing, format!("Shared {subject}"), None),
         SyncOutcome::Current => (
@@ -269,7 +336,7 @@ pub(crate) fn share_words(
         ),
         SyncOutcome::Stopped { completed } => (
             Info,
-            format!("Stopped sharing {subject}"),
+            format!("Stopped {sharing} {subject}"),
             Some(stopped_text(*completed).to_owned()),
         ),
         SyncOutcome::Conflict { .. } => (
@@ -289,30 +356,30 @@ pub(crate) fn share_words(
         ),
         SyncOutcome::NeedsUnlock => (
             Locked,
-            format!("Couldn't share {subject}: your key is locked"),
-            Some("Unlock it, then share again.".to_owned()),
+            format!("Couldn't {share} {subject}: your key is locked"),
+            Some(format!("Unlock it, then {share} again.")),
         ),
         SyncOutcome::NeedsKey => (
             Failure,
-            format!("Couldn't share {subject}: choose a key to share with"),
+            format!("Couldn't {share} {subject}: choose a key to share with"),
             None,
         ),
         SyncOutcome::NeedsHost { authority } => {
             let host = authority.as_ref().map_or("the host", |a| a.host.as_str());
             (
                 Failure,
-                format!("Couldn't share {subject}: check {host} before sharing"),
+                format!("Couldn't {share} {subject}: check {host} before sharing"),
                 None,
             )
         }
         SyncOutcome::NeedsIdentity => (
             Failure,
-            format!("Couldn't share {subject}: set your name first"),
+            format!("Couldn't {share} {subject}: set your name first"),
             None,
         ),
         SyncOutcome::Busy => (
             Failure,
-            format!("Couldn't share {subject} yet"),
+            format!("Couldn't {share} {subject} yet"),
             Some(sentence(holder.unwrap_or(ANOTHER_SHARE_HOLDS))),
         ),
         SyncOutcome::NoRemote => (
@@ -325,9 +392,16 @@ pub(crate) fn share_words(
             format!("Nothing to share in {subject} yet"),
             Some("It has no saved changes.".to_owned()),
         ),
+        // Neither caller reaches this: Activity's words it with the remote's
+        // name (`Said::share_said`), and an item's share is never one. It
+        // keeps the match whole, with the words' own fallback where no remote
+        // is named.
+        SyncOutcome::PrimaryAhead { commits, complete } => {
+            return primary_ahead_words(subject, None, commits, *complete);
+        }
         SyncOutcome::Failed { .. } => (
             Failure,
-            format!("Couldn't share {subject}"),
+            format!("Couldn't {share} {subject}"),
             Some(failure.to_owned()),
         ),
     };
