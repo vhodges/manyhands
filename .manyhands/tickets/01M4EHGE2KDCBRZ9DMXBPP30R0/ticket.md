@@ -6,7 +6,7 @@ priority: 10
 id: 01M4EHGE2KDCBRZ9DMXBPP30R0
 title: Registered repository accessibility is never updated
 type: defect
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
