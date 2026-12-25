@@ -26,17 +26,21 @@ use manyhands::{
 };
 use zorite_editor::EditorState;
 
+#[cfg(unix)]
+use super::edit::{CONTINUE, recovery_off_message};
 use super::{
     ItemPane,
     chips::ChipField,
-    edit::{CONTINUE, PREPARE_PENDING, PREPARE_REFUSED, RESUME, recovery_off_message},
+    edit::{PREPARE_PENDING, PREPARE_REFUSED, RESUME},
     pill::{PillState, edit_state, pill_words},
 };
+#[cfg(unix)]
+use crate::desktop::model::edit::{DRAFT_NOT_KEPT, RECOVERY_OFF};
 use crate::desktop::{
     keys::ITEM_PAGE_CONTEXT,
     model::{
         drafts::IDLE,
-        edit::{CONTINUE_EDITING, DRAFT_NOT_KEPT, DraftState, Phase, RECOVERY_OFF, base_for_edit},
+        edit::{CONTINUE_EDITING, DraftState, Phase, base_for_edit},
         editor_text::load,
         navigation::OpenTarget,
         tabs::TabKey,
@@ -771,6 +775,35 @@ async fn loading_reloads_the_read_editor_when_the_texts_differ(cx: &mut TestAppC
     assert!(text(&read, cx) == load(newer), "the read editor reloaded");
 }
 
+/// E4 step 4, decision 19: an item whose local copy is being retired ends a
+/// clean edit session of its tab, as a lifecycle run of it does (R-23): the
+/// loop never retires an item with a session, and Retire… marks one only
+/// after it checked that no text is unkept.
+#[gpui_kit::test]
+async fn a_retirement_ends_a_clean_edit_session(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(root, TICKET, "Clean", "");
+    });
+    open(&shell, ticket(&root, TICKET), cx);
+    let _host = edit(&shell, cx).await;
+    let pane = pane(&shell, cx);
+    assert!(pane.read_with(cx, |pane, _| pane.edit_host()).is_some());
+
+    let item = (key(&root), ItemDtoKind::Ticket, TICKET.to_owned());
+    let operations = shell.operations(cx);
+    operations.update(cx, |operations, cx| {
+        operations.mark_retiring(item);
+        cx.notify();
+    });
+    shell.run(cx);
+    shell.frame(cx, |_, _| ());
+    assert!(
+        pane.read_with(cx, |pane, _| pane.edit_host()).is_none(),
+        "the clean session ended"
+    );
+}
+
 /// Edit shows the toolbar under the header, outside the item's scroll
 /// region, with its hint, and moves focus into the edit editor.
 #[gpui_kit::test]
@@ -1432,6 +1465,7 @@ async fn undo_back_past_a_mode_switch_leaves_the_tab_clean(cx: &mut TestAppConte
 /// Draws frames and lets the reads run until `done` holds, waiting on the
 /// worker in real time only, so the test clock stands still: a timer armed
 /// before, such as the Kit's deferred focus restore, is still pending.
+#[cfg(unix)]
 fn until_with_the_clock_still(
     shell: &Shell,
     what: &str,
@@ -1453,6 +1487,7 @@ fn until_with_the_clock_still(
 
 /// The time the Kit's deferred close waits before it gives focus back
 /// (`ANIMATION_DURATION`, 0.25 s), and a little more.
+#[cfg(unix)]
 const PAST_THE_RESTORE: Duration = Duration::from_millis(300);
 
 /// Task 27 fix 1, D3: the recovery-off dialog's Enter, its Continue, closes
@@ -1514,6 +1549,11 @@ mod review;
 #[path = "edit_quit_tests.rs"]
 mod quit;
 
+/// The scheduler is frozen while the unkept ask is open (D6 Task 10, R-33).
+#[cfg(unix)]
+#[path = "edit_quit_freeze_tests.rs"]
+mod quit_freeze;
+
 /// The details sheet's named controls (Task 20).
 #[path = "sheet/fields_tests.rs"]
 mod sheet_fields;
@@ -1521,3 +1561,7 @@ mod sheet_fields;
 /// A ticket's dependencies and parent in the details sheet (Task 21).
 #[path = "relations_edit_tests.rs"]
 mod relations_edit;
+
+/// Unsaved work across a bring-in (D6 Task 9, A14).
+#[path = "edit_bring_in_tests.rs"]
+mod bring_in;

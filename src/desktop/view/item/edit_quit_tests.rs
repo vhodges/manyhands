@@ -17,15 +17,18 @@
 use super::*;
 #[cfg(unix)]
 use crate::desktop::test_support::drafts::{FolderMode, superuser};
+use crate::desktop::view::{
+    confirm::CONFIRM,
+    quit::{EditsNotKept, QuitPhase},
+};
+#[cfg(unix)]
 use crate::desktop::{
     test_support::drafts::{Actor, second_actor},
-    view::{
-        confirm::{CONFIRM, SUBMITTED},
-        quit::{EditsNotKept, QuitPhase},
-    },
+    view::confirm::SUBMITTED,
 };
 
 const UNKEPT_ONE: &str = "1 tab has unsaved changes that are not kept as a draft";
+#[cfg(unix)]
 const REMOVING_CLOSES_IT: &str =
     "1 tab has unsaved changes that are not kept as a draft. Removing closes it.";
 
@@ -39,6 +42,7 @@ fn phase(shell: &Shell, cx: &mut TestAppContext) -> QuitPhase {
         .read_with(cx, |workspace, _| workspace.quit_phase())
 }
 
+#[cfg(unix)]
 fn tab_keys(shell: &Shell, cx: &mut TestAppContext) -> Vec<TabKey> {
     shell
         .workspace
@@ -92,6 +96,7 @@ async fn unkept_edit(
 }
 
 /// The `repo remove` requests of this session, newest first.
+#[cfg(unix)]
 fn removals(shell: &Shell, cx: &mut TestAppContext) -> Vec<DesktopRequestId> {
     shell.requests(cx, |request| {
         matches!(request.intent, Intent::RepoRemove { .. })
@@ -103,7 +108,8 @@ fn removals(shell: &Shell, cx: &mut TestAppContext) -> Vec<DesktopRequestId> {
 async fn ask_to_remove(shell: &Shell, root: &Path, cx: &mut TestAppContext) {
     shell.frame(cx, |window, cx| {
         shell.workspace.update(cx, |workspace, cx| {
-            workspace.remove_repository(key(root), window, cx)
+            let restore = workspace.repositories_list_focus(cx);
+            workspace.remove_repository(key(root), restore, window, cx)
         })
     });
     let deadline = Instant::now() + WAIT;
@@ -402,7 +408,8 @@ async fn a_removal_found_already_applied_keeps_an_unkept_tab(cx: &mut TestAppCon
     second_actor(&shell.fixture, Actor::Unregister(&root));
     shell.frame(cx, |window, cx| {
         shell.workspace.update(cx, |workspace, cx| {
-            workspace.remove_repository(key(&root), window, cx)
+            let restore = workspace.repositories_list_focus(cx);
+            workspace.remove_repository(key(&root), restore, window, cx)
         })
     });
     let deadline = Instant::now() + WAIT;

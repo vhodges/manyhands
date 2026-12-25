@@ -101,3 +101,26 @@ pub(in super::super) fn checkout_bytes(
         Ok(std::slice::from_raw_parts(image.buffer.ptr.cast::<u8>(), image.buffer.size).to_vec())
     }
 }
+
+/// Whether `disk`, the bytes of the file at `path` in a working tree of
+/// `git`, are what the blob `blob` of `commit`'s tree says: its bytes as they
+/// are, or the image a checkout of it leaves there through `core.autocrlf`
+/// and the attributes. Git judges a literal LF blob clean under
+/// `core.autocrlf=true` too, so both are accepted, as `local_sync`'s proof
+/// accepts them. A blob that cannot be read, or whose image cannot be made,
+/// holds nothing.
+pub(in super::super) fn disk_holds_blob(
+    git: &git2::Repository,
+    commit: git2::Oid,
+    blob: git2::Oid,
+    path: &str,
+    disk: &[u8],
+) -> bool {
+    if git
+        .find_blob(blob)
+        .is_ok_and(|found| found.content() == disk)
+    {
+        return true;
+    }
+    checkout_bytes(git, commit, blob, path).is_ok_and(|image| image == disk)
+}
