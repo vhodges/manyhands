@@ -1,0 +1,210 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 agent list",
+  "description": "The factory's definition set at the root's local primary branch, read from Git objects whatever is checked out: each file with its digest and whether it is published, the workflow's summary when it parses, each agent's summary, the repository's governance and the registrations the set governs or contests.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "files",
+    "workflow",
+    "agents",
+    "governance",
+    "covers"
+  ],
+  "properties": {
+    "files": {
+      "description": "Every definition file, by path.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "digest",
+          "published",
+          "problems"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "digest": {
+            "description": "The BLAKE3 digest of the file's bytes as 64 lowercase hexadecimal digits; null for a file that was not read (not regular, too large or not UTF-8).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "published": {
+            "description": "True when the file's blob at the local primary equals its blob at the published primary (refs/remotes/<publication remote>/<primary>); false when it differs or is absent there; null when the registration has publication off, no publication remote, or no tracking ref.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "definition_problem.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "workflow": {
+      "description": "The workflow's summary; null when there is none or it does not parse.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "statuses",
+        "approval",
+        "reserved_statuses",
+        "reserved_fields",
+        "serves",
+        "queues",
+        "actions"
+      ],
+      "properties": {
+        "statuses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "approval": {
+          "type": "string"
+        },
+        "reserved_statuses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reserved_fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "serves": {
+          "description": "The URLs the workflow serves, normalised.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "queues": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "owner"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "owner": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "actions": {
+          "description": "What each status with an action does, by status.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "action"
+            ],
+            "properties": {
+              "status": {
+                "type": "string"
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "close",
+                  "notify"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "agents": {
+      "description": "Every agent file, by path.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "harness",
+          "model",
+          "valid"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "harness": {
+            "description": "Null for an agent that did not parse.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "Null for an agent that names none, or did not parse.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid": {
+            "description": "Whether the file parsed and was checked against a workflow that parses.",
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "governance": {
+      "$ref": "governance.schema.json"
+    },
+    "covers": {
+      "description": "The registrations the root's set governs or contests, by root. Empty when the root has no set.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "root",
+          "state"
+        ],
+        "properties": {
+          "root": {
+            "type": "string"
+          },
+          "state": {
+            "description": "governed: only this set covers it. conflict: another set does too.",
+            "type": "string",
+            "enum": [
+              "governed",
+              "conflict"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

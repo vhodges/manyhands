@@ -1,14 +1,18 @@
 //! How an intent becomes a library command, one attempt at a time.
 
 use manyhands::repository::{
-    CommentAddInput, CommitIdentity, ContextPrepareInput, ContextReleaseInput, DocumentCreateInput,
-    DocumentDraft, DocumentMoveInput, DocumentRepairInput, DocumentSaveInput, FolderCreateInput,
-    HostApproveInput, HostReplaceInput, IndexRebuildInput, IndexRefreshInput, ItemSyncInput,
-    KeyClearInput, KeyDeleteInput, KeyGenerateInput, KeyImportInput, KeyRemoveInput,
-    KeySelectInput, Mutation, OperationAbandonInput, OperationResumeInput, RemoteAddInput,
-    RemoteRemoveInput, RemoteSelectInput, RepoCreateInput, RepoEnableInput, RepoIdentitySetInput,
-    RepoRemoveInput, RepoSyncInput, TicketCreateInput, TicketDraft, TicketRepairInput,
-    TicketSaveInput,
+    CommentAddInput, CommitIdentity, ConflictResolutionInput, ConflictResolveInput,
+    ContextCleanupInput, ContextPrepareInput, ContextReleaseInput, ContextRetireInput,
+    DocumentCreateInput, DocumentDraft, DocumentMoveInput, DocumentPromoteInput,
+    DocumentRepairInput, DocumentSaveInput, FolderCreateInput, HostApproveInput, HostReplaceInput,
+    IndexRebuildInput, IndexRefreshInput, ItemRepublishInput, ItemSyncInput, KeyClearInput,
+    KeyDeleteInput, KeyGenerateInput, KeyImportInput, KeyRemoveInput, KeySelectInput,
+    LocalConflictResolutionInput, LocalContextResolveInput, LocalContextSyncInput, Mutation,
+    OperationAbandonInput, OperationResumeInput, PollConfigureInput, PollOnceInput, PollPauseInput,
+    PollResumeInput, RemoteAddInput, RemoteRemoveInput, RemoteSelectInput, RepoCreateInput,
+    RepoEnableInput, RepoIdentitySetInput, RepoRemoveInput, RepoSetupCancelInput, RepoSyncInput,
+    TicketCloseInput, TicketCreateInput, TicketDraft, TicketRepairInput, TicketSaveInput,
+    TicketWithdrawClosureInput,
     keys::{KeyProtection, KeyStore, SecretPassphrase},
 };
 
@@ -65,14 +69,24 @@ impl Intent {
                 primary_branch,
                 identity: id,
                 slug_prefix,
+                publication_remote,
+                integration,
+                forge,
             } => Mutation::RepoEnable(RepoEnableInput {
                 root: root.clone(),
                 primary_branch: primary_branch.clone(),
                 identity: identity(id),
                 slug_prefix: slug_prefix.clone(),
+                publication_remote: publication_remote.clone(),
+                integration: *integration,
+                forge: forge.clone(),
+                local_only: false,
             }),
             Self::RepoRemove { root } => {
                 Mutation::RepoRemove(RepoRemoveInput { root: root.clone() })
+            }
+            Self::RepoSetupCancel { root } => {
+                Mutation::RepoSetupCancel(RepoSetupCancelInput { root: root.clone() })
             }
             Self::RepoIdentitySet {
                 root,
@@ -97,12 +111,26 @@ impl Intent {
             Self::RemoteSelect { root, name } => Mutation::RemoteSelect(RemoteSelectInput {
                 root: root.clone(),
                 name: name.clone(),
+                integration: None,
+                forge: None,
             }),
             Self::IndexRefresh { root } => {
                 Mutation::IndexRefresh(IndexRefreshInput { root: root.clone() })
             }
             Self::IndexRebuild { root } => {
                 Mutation::IndexRebuild(IndexRebuildInput { root: root.clone() })
+            }
+            Self::PollOnce { root } => Mutation::PollOnce(PollOnceInput { root: root.clone() }),
+            Self::PollConfigure {
+                root,
+                interval_seconds,
+            } => Mutation::PollConfigure(PollConfigureInput {
+                root: root.clone(),
+                interval_seconds: *interval_seconds,
+            }),
+            Self::PollPause { root } => Mutation::PollPause(PollPauseInput { root: root.clone() }),
+            Self::PollResume { root } => {
+                Mutation::PollResume(PollResumeInput { root: root.clone() })
             }
             Self::KeyGenerate { label, protected } => {
                 let protection = if *protected {
@@ -182,6 +210,7 @@ impl Intent {
                     body: body.clone(),
                 },
                 observation: observation.clone(),
+                metadata: Default::default(),
             }),
             Self::TicketSave {
                 root,
@@ -194,6 +223,7 @@ impl Intent {
                 body,
                 deps,
                 parent,
+                fields,
                 observation,
             } => Mutation::TicketSave(TicketSaveInput {
                 root: root.clone(),
@@ -209,6 +239,8 @@ impl Intent {
                 deps: deps.clone(),
                 parent: parent.clone(),
                 observation: observation.clone(),
+                metadata: Default::default(),
+                fields: fields.clone(),
             }),
             Self::ContextPrepare {
                 root,
@@ -228,6 +260,11 @@ impl Intent {
                     id: id.clone(),
                 })
             }
+            Self::ContextRetire { root, kind, id } => Mutation::ContextRetire(ContextRetireInput {
+                root: root.clone(),
+                kind: *kind,
+                id: id.clone(),
+            }),
             Self::DocumentCreate {
                 root,
                 id,
@@ -242,6 +279,7 @@ impl Intent {
                     title: title.clone(),
                     body: body.clone(),
                 },
+                metadata: Default::default(),
             }),
             Self::TicketCreate {
                 root,
@@ -254,6 +292,7 @@ impl Intent {
                 body,
                 deps,
                 parent,
+                fields,
             } => Mutation::TicketCreate(TicketCreateInput {
                 root: root.clone(),
                 id: id.clone(),
@@ -268,6 +307,8 @@ impl Intent {
                 deps: deps.clone(),
                 parent: parent.clone(),
                 initials: None,
+                metadata: Default::default(),
+                fields: fields.clone(),
             }),
             Self::DocumentMove {
                 root,
@@ -323,6 +364,7 @@ impl Intent {
                 parent_id: parent_id.clone(),
                 body: body.0.clone(),
                 created_by: None,
+                metadata: Default::default(),
             }),
             Self::ItemSync { root, kind, id } => Mutation::ItemSync(ItemSyncInput {
                 root: root.clone(),
@@ -330,6 +372,77 @@ impl Intent {
                 id: id.clone(),
             }),
             Self::RepoSync { root } => Mutation::RepoSync(RepoSyncInput { root: root.clone() }),
+            Self::ItemRepublish { root, kind, id } => Mutation::ItemRepublish(ItemRepublishInput {
+                root: root.clone(),
+                kind: *kind,
+                id: id.clone(),
+            }),
+            Self::DocumentPromote { root, id } => Mutation::DocumentPromote(DocumentPromoteInput {
+                root: root.clone(),
+                id: id.clone(),
+            }),
+            Self::TicketClose { root, id } => Mutation::TicketClose(TicketCloseInput {
+                root: root.clone(),
+                id: id.clone(),
+            }),
+            Self::TicketWithdrawClosure { root, id } => {
+                Mutation::TicketWithdrawClosure(TicketWithdrawClosureInput {
+                    root: root.clone(),
+                    id: id.clone(),
+                })
+            }
+            // The item's kind is the dialog's; the mutation finds its own.
+            Self::ContextCleanup { root, id, .. } => {
+                Mutation::ContextCleanup(ContextCleanupInput {
+                    root: root.clone(),
+                    id: id.clone(),
+                })
+            }
+            Self::ConflictResolve {
+                root,
+                operation_id,
+                observation,
+                resolutions,
+            } => Mutation::ConflictResolve(ConflictResolveInput {
+                root: root.clone(),
+                operation_id: *operation_id,
+                observation: observation.clone(),
+                resolutions: resolutions
+                    .iter()
+                    .map(|path| ConflictResolutionInput {
+                        token: path.token.clone(),
+                        source: path.source.clone(),
+                    })
+                    .collect(),
+            }),
+            Self::LocalContextSync {
+                root,
+                kind,
+                id,
+                observation,
+            } => Mutation::LocalContextSync(LocalContextSyncInput {
+                root: root.clone(),
+                kind: *kind,
+                id: id.clone(),
+                observation: observation.clone(),
+            }),
+            Self::LocalContextResolve {
+                root,
+                operation_id,
+                observation,
+                resolutions,
+            } => Mutation::LocalContextResolve(LocalContextResolveInput {
+                root: root.clone(),
+                operation_id: *operation_id,
+                observation: observation.clone(),
+                resolutions: resolutions
+                    .iter()
+                    .map(|path| LocalConflictResolutionInput {
+                        token: path.token.clone(),
+                        source: path.source.clone(),
+                    })
+                    .collect(),
+            }),
         })
     }
 }

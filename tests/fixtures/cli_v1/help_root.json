@@ -127,6 +127,12 @@
             "required": true,
             "summary": "Repository path, relative to the invocation directory.",
             "value": "path"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           }
         ],
         "repository": "required",
@@ -194,26 +200,68 @@
           {
             "name": "--status",
             "required": false,
-            "summary": "Filter by exact status text.",
+            "summary": "Filter by exact status text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--type",
             "required": false,
-            "summary": "Filter by exact type text.",
+            "summary": "Filter by exact type text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--project",
             "required": false,
-            "summary": "Filter by exact project text.",
+            "summary": "Filter by exact project text; repeatable; any of.",
             "value": "text"
+          },
+          {
+            "name": "--team",
+            "required": false,
+            "summary": "Filter by exact team text; repeatable; any of.",
+            "value": "text"
+          },
+          {
+            "name": "--queue",
+            "required": false,
+            "summary": "Filter by exact queue text; repeatable; any of; conflicts with --no-queue.",
+            "value": "text"
+          },
+          {
+            "name": "--no-queue",
+            "required": false,
+            "summary": "Only tickets with no queue; conflicts with --queue.",
+            "value": null
+          },
+          {
+            "name": "--assignee",
+            "required": false,
+            "summary": "Filter by exact assignee text; repeatable; any of; conflicts with --no-assignee.",
+            "value": "text"
+          },
+          {
+            "name": "--no-assignee",
+            "required": false,
+            "summary": "Only tickets with no assignee; conflicts with --assignee.",
+            "value": null
+          },
+          {
+            "name": "--priority",
+            "required": false,
+            "summary": "Filter by priority, a whole number from 0 to 2147483647; repeatable; any of.",
+            "value": "number"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           },
           {
             "name": "--closure",
             "required": false,
             "summary": "Filter by closure state (default: all).",
-            "value": "open|closed|all"
+            "value": "open|closed|closing|all"
           },
           {
             "name": "--slug",
@@ -232,6 +280,12 @@
             "required": false,
             "summary": "Only blocked tickets; conflicts with --ready.",
             "value": null
+          },
+          {
+            "name": "--order",
+            "required": false,
+            "summary": "Order the list by latest change, or by priority and then ID (default: changed).",
+            "value": "changed|priority"
           }
         ],
         "repository": "required",
@@ -284,20 +338,62 @@
           {
             "name": "--status",
             "required": false,
-            "summary": "Filter by exact status text.",
+            "summary": "Filter by exact status text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--type",
             "required": false,
-            "summary": "Filter by exact type text.",
+            "summary": "Filter by exact type text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--project",
             "required": false,
-            "summary": "Filter by exact project text.",
+            "summary": "Filter by exact project text; repeatable; any of.",
             "value": "text"
+          },
+          {
+            "name": "--team",
+            "required": false,
+            "summary": "Filter by exact team text; repeatable; any of.",
+            "value": "text"
+          },
+          {
+            "name": "--queue",
+            "required": false,
+            "summary": "Filter by exact queue text; repeatable; any of; conflicts with --no-queue.",
+            "value": "text"
+          },
+          {
+            "name": "--no-queue",
+            "required": false,
+            "summary": "Only tickets with no queue; conflicts with --queue.",
+            "value": null
+          },
+          {
+            "name": "--assignee",
+            "required": false,
+            "summary": "Filter by exact assignee text; repeatable; any of; conflicts with --no-assignee.",
+            "value": "text"
+          },
+          {
+            "name": "--no-assignee",
+            "required": false,
+            "summary": "Only tickets with no assignee; conflicts with --assignee.",
+            "value": null
+          },
+          {
+            "name": "--priority",
+            "required": false,
+            "summary": "Filter by priority, a whole number from 0 to 2147483647; repeatable; any of.",
+            "value": "number"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           }
         ],
         "repository": "required",
@@ -317,20 +413,62 @@
           {
             "name": "--status",
             "required": false,
-            "summary": "Filter by exact status text.",
+            "summary": "Filter by exact status text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--type",
             "required": false,
-            "summary": "Filter by exact type text.",
+            "summary": "Filter by exact type text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--project",
             "required": false,
-            "summary": "Filter by exact project text.",
+            "summary": "Filter by exact project text; repeatable; any of.",
             "value": "text"
+          },
+          {
+            "name": "--team",
+            "required": false,
+            "summary": "Filter by exact team text; repeatable; any of.",
+            "value": "text"
+          },
+          {
+            "name": "--queue",
+            "required": false,
+            "summary": "Filter by exact queue text; repeatable; any of; conflicts with --no-queue.",
+            "value": "text"
+          },
+          {
+            "name": "--no-queue",
+            "required": false,
+            "summary": "Only tickets with no queue; conflicts with --queue.",
+            "value": null
+          },
+          {
+            "name": "--assignee",
+            "required": false,
+            "summary": "Filter by exact assignee text; repeatable; any of; conflicts with --no-assignee.",
+            "value": "text"
+          },
+          {
+            "name": "--no-assignee",
+            "required": false,
+            "summary": "Only tickets with no assignee; conflicts with --assignee.",
+            "value": null
+          },
+          {
+            "name": "--priority",
+            "required": false,
+            "summary": "Filter by priority, a whole number from 0 to 2147483647; repeatable; any of.",
+            "value": "number"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           }
         ],
         "repository": "required",
@@ -419,20 +557,62 @@
           {
             "name": "--status",
             "required": false,
-            "summary": "Filter by exact status text.",
+            "summary": "Filter by exact status text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--type",
             "required": false,
-            "summary": "Filter by exact type text.",
+            "summary": "Filter by exact type text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--project",
             "required": false,
-            "summary": "Filter by exact project text.",
+            "summary": "Filter by exact project text; repeatable; any of.",
             "value": "text"
+          },
+          {
+            "name": "--team",
+            "required": false,
+            "summary": "Filter by exact team text; repeatable; any of.",
+            "value": "text"
+          },
+          {
+            "name": "--queue",
+            "required": false,
+            "summary": "Filter by exact queue text; repeatable; any of; conflicts with --no-queue.",
+            "value": "text"
+          },
+          {
+            "name": "--no-queue",
+            "required": false,
+            "summary": "Only tickets with no queue; conflicts with --queue.",
+            "value": null
+          },
+          {
+            "name": "--assignee",
+            "required": false,
+            "summary": "Filter by exact assignee text; repeatable; any of; conflicts with --no-assignee.",
+            "value": "text"
+          },
+          {
+            "name": "--no-assignee",
+            "required": false,
+            "summary": "Only tickets with no assignee; conflicts with --assignee.",
+            "value": null
+          },
+          {
+            "name": "--priority",
+            "required": false,
+            "summary": "Filter by priority, a whole number from 0 to 2147483647; repeatable; any of.",
+            "value": "number"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           }
         ],
         "repository": "required",
@@ -642,6 +822,12 @@
             "required": false,
             "summary": "Execute with a prepared confirmation ULID.",
             "value": "ULID"
+          },
+          {
+            "name": "--local-only",
+            "required": false,
+            "summary": "Register with publication off: nothing is published, synchronized or polled.",
+            "value": null
           }
         ],
         "repository": "required",
@@ -679,6 +865,39 @@
         ],
         "repository": "required",
         "summary": "Remove a repository registration."
+      },
+      {
+        "available": true,
+        "command": "repo setup-cancel",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Cancel the repository's pending setup."
       },
       {
         "available": true,
@@ -1816,6 +2035,99 @@
       },
       {
         "available": true,
+        "command": "item resolve-history",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--as",
+            "required": true,
+            "summary": "The choice for a context whose publication history is unknown.",
+            "value": "publish|release"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Record a context whose publication history is unknown as never published."
+      },
+      {
+        "available": true,
+        "command": "remote history",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          }
+        ],
+        "repository": "required",
+        "summary": "Poll the publication remote and list the contexts whose publication history is unknown."
+      },
+      {
+        "available": true,
+        "command": "remote resolve-history",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Clear the repository's lost-history flag once no context reads unknown."
+      },
+      {
+        "available": true,
         "command": "conflict show",
         "delivered_by": "C4",
         "options": [
@@ -2038,6 +2350,45 @@
       },
       {
         "available": true,
+        "command": "ticket withdraw-closure",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Withdraw a ticket's closure from its branch."
+      },
+      {
+        "available": true,
         "command": "poll once",
         "delivered_by": "C5",
         "options": [
@@ -2064,6 +2415,12 @@
             "required": false,
             "summary": "Execute with a prepared confirmation ULID.",
             "value": "ULID"
+          },
+          {
+            "name": "--retire-completed",
+            "required": false,
+            "summary": "Explicitly retire proven-safe completed contexts in this live pass only.",
+            "value": null
           }
         ],
         "repository": "required",
@@ -2173,6 +2530,129 @@
         ],
         "repository": "required",
         "summary": "Resume polling."
+      },
+      {
+        "available": true,
+        "command": "context retire",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--kind",
+            "required": true,
+            "summary": "Kind of the completed context.",
+            "value": "ticket|document"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Retire a proven-safe completed local context, after a fresh remote observation."
+      },
+      {
+        "available": true,
+        "command": "context materialize",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Create an item's worktree from its existing local branch."
+      },
+      {
+        "available": true,
+        "command": "context cleanup",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Retire the context of an item whose work reached the primary another way, and delete its remote branch."
       },
       {
         "available": true,
@@ -2311,6 +2791,469 @@
         ],
         "repository": "required",
         "summary": "Resolve a local synchronization's conflict with a source for each path."
+      },
+      {
+        "available": true,
+        "command": "agent add",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Commit a new agent definition to the primary branch."
+      },
+      {
+        "available": true,
+        "command": "agent save",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Commit a change to an agent definition on the primary branch."
+      },
+      {
+        "available": true,
+        "command": "queue add",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Commit a new queue to the workflow on the primary branch."
+      },
+      {
+        "available": true,
+        "command": "queue save",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Commit a change to a queue of the workflow on the primary branch."
+      },
+      {
+        "available": true,
+        "command": "agent list",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          }
+        ],
+        "repository": "required",
+        "summary": "List the factory's definition files at the primary branch, each marked published or not, with the repository's governance."
+      },
+      {
+        "available": true,
+        "command": "agent show",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--name",
+            "required": true,
+            "summary": "The name: an agent's (the stem of its file under .manyhands/factory/agents/) or a queue's.",
+            "value": "name"
+          }
+        ],
+        "repository": "required",
+        "summary": "Show one agent definition at the primary branch, with the observation agent save takes."
+      },
+      {
+        "available": true,
+        "command": "agent check",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          }
+        ],
+        "repository": "required",
+        "summary": "Check the factory's definition files at the primary branch and report every problem and the repository's governance."
+      },
+      {
+        "available": true,
+        "command": "queue list",
+        "delivered_by": "C5",
+        "options": [],
+        "repository": "refused",
+        "summary": "List the queues the workflows declare or open tickets name, over every registered repository."
+      },
+      {
+        "available": true,
+        "command": "queue show",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--name",
+            "required": true,
+            "summary": "The name: an agent's (the stem of its file under .manyhands/factory/agents/) or a queue's.",
+            "value": "name"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Show a queue's open tickets from every registered repository in ready order, with its owners."
+      },
+      {
+        "available": true,
+        "command": "factory approve",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--digest",
+            "required": false,
+            "summary": "The digest of the waiting definition files to approve, as the listing shows it: 64 lowercase hexadecimal characters.",
+            "value": "digest"
+          }
+        ],
+        "repository": "refused",
+        "summary": "List the factory's definition files waiting for approval, each with its diff, or approve the ones with a digest."
+      },
+      {
+        "available": true,
+        "command": "factory setup",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--key",
+            "required": false,
+            "summary": "The private key file the factory registers as its shared key and selects.",
+            "value": "path"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Set the factory up: its directory, its configuration template, the checks of each repository's clone, the host and the CI rule."
+      },
+      {
+        "available": true,
+        "command": "factory run",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--dry-run",
+            "required": false,
+            "summary": "Run one tick, record what it sees, write no dispatcher state and tell nobody, then stop.",
+            "value": null
+          },
+          {
+            "name": "--once",
+            "required": false,
+            "summary": "Run until one run that reached the host has ended, then stop.",
+            "value": null
+          },
+          {
+            "name": "--until-idle",
+            "required": false,
+            "summary": "Run until nothing is left to do, then stop.",
+            "value": null
+          }
+        ],
+        "repository": "refused",
+        "summary": "Run the factory's dispatcher in the foreground, polling the repositories and writing one event per line, until it is stopped."
+      },
+      {
+        "available": true,
+        "command": "factory stop",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--now",
+            "required": false,
+            "summary": "Stop as stop does, and end the runs in progress, each with a grace of 60 seconds.",
+            "value": null
+          }
+        ],
+        "repository": "refused",
+        "summary": "Ask the running dispatcher to stop after the tick in progress; with --now, also end the runs in progress."
+      },
+      {
+        "available": true,
+        "command": "factory status",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--watch",
+            "required": false,
+            "summary": "Keep showing the status as it changes, until interrupted.",
+            "value": null
+          },
+          {
+            "name": "--id",
+            "required": false,
+            "summary": "Show one ticket's holder, marks, counted runs and runs in the factory.",
+            "value": "ticket"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Show the factory: its repositories, workers, pauses, notices told and whether a dispatcher is running."
+      },
+      {
+        "available": true,
+        "command": "factory check",
+        "delivered_by": "C5",
+        "options": [],
+        "repository": "refused",
+        "summary": "Start a scratch worker's sandboxes on this machine and report, check by check, whether the sandbox hides the host, whether the Nix daemon is trusted, and whether each harness's program starts in a sandbox and its login is kept and sound."
+      },
+      {
+        "available": true,
+        "command": "factory login",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--harness",
+            "required": true,
+            "summary": "The harness to sign in: a built-in's name or a [harness.<name>] table of factory.toml that has a login.",
+            "value": "name"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Sign a harness in, at this terminal and in a login sandbox, and keep its login for the factory's runs."
+      },
+      {
+        "available": true,
+        "command": "factory clear",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "The ticket whose flag, park, stuck mark and waiting runs in the factory's store are to be cleared: its canonical ULID.",
+            "value": "ticket"
+          }
+        ],
+        "repository": "refused",
+        "summary": "List what can be cleared of a ticket in the factory's store and record a request for the running dispatcher to clear it."
+      },
+      {
+        "available": true,
+        "command": "factory follow",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--worker",
+            "required": false,
+            "summary": "Follow this worker's run, as factory.toml names it: the run in progress, else its latest.",
+            "value": "name"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Print the log of a factory run and follow it as it grows, with Claude's output rendered and every control character removed."
+      },
+      {
+        "available": true,
+        "command": "skills list",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--source",
+            "required": false,
+            "summary": "The directory that holds the skills. Default: skills/ next to the executable, Resources/skills of the macOS app, or skills/ of the invocation directory or one above it.",
+            "value": "dir"
+          }
+        ],
+        "repository": "refused",
+        "summary": "List the published skills in the source directory and the files of each."
+      },
+      {
+        "available": true,
+        "command": "skills install",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--source",
+            "required": false,
+            "summary": "The directory that holds the skills. Default: skills/ next to the executable, Resources/skills of the macOS app, or skills/ of the invocation directory or one above it.",
+            "value": "dir"
+          },
+          {
+            "name": "--dest",
+            "required": false,
+            "summary": "The directory to install into or compare with, relative to the invocation directory. Give this or --target.",
+            "value": "dir"
+          },
+          {
+            "name": "--target",
+            "required": false,
+            "summary": "The harness whose skills directory is meant: claude (.claude/skills) or agents (.agents/skills). Give this or --dest.",
+            "value": "harness"
+          },
+          {
+            "name": "--scope",
+            "required": false,
+            "summary": "With --target: project (under the invocation directory, the default) or user (under the home directory).",
+            "value": "scope"
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Write the installation. Without it, show what would change and write nothing.",
+            "value": null
+          }
+        ],
+        "repository": "refused",
+        "summary": "Copy the whole set of published skills into a harness's skills directory or any directory, replacing each skill that is missing or differs; shows the change and writes only with --confirm."
+      },
+      {
+        "available": true,
+        "command": "skills check",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--source",
+            "required": false,
+            "summary": "The directory that holds the skills. Default: skills/ next to the executable, Resources/skills of the macOS app, or skills/ of the invocation directory or one above it.",
+            "value": "dir"
+          },
+          {
+            "name": "--dest",
+            "required": false,
+            "summary": "The directory to install into or compare with, relative to the invocation directory. Give this or --target.",
+            "value": "dir"
+          },
+          {
+            "name": "--target",
+            "required": false,
+            "summary": "The harness whose skills directory is meant: claude (.claude/skills) or agents (.agents/skills). Give this or --dest.",
+            "value": "harness"
+          },
+          {
+            "name": "--scope",
+            "required": false,
+            "summary": "With --target: project (under the invocation directory, the default) or user (under the home directory).",
+            "value": "scope"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Compare the installed skills with the published ones, skill by skill; answers ok whatever it finds and says in current whether they are in line."
       }
     ]
   },

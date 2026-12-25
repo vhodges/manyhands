@@ -9,7 +9,7 @@ use manyhands::{
     drafts::DraftFields,
     repository::{
         ClosureDto, ClosureState, DependencyDto, DependencyState, IndexState, IndexStateDto,
-        ItemContextDto, ItemContextKind, ItemDto, ItemDtoKind,
+        ItemContextDto, ItemContextKind, ItemDto, ItemDtoKind, TicketFieldsDto,
     },
 };
 use time::{Duration, OffsetDateTime};
@@ -48,9 +48,11 @@ fn ticket() -> ItemDto {
         status: Some("open".to_owned()),
         project: None,
         team: None,
+        fields: TicketFieldsDto::default(),
         parent: None,
         deps: vec![dependency(DEP_B), dependency(DEP_A)],
         readiness: None,
+        pull_request: None,
         closure: None,
         context: ItemContextDto {
             kind: ItemContextKind::Primary,
@@ -61,6 +63,7 @@ fn ticket() -> ItemDto {
         observation: Some("observed".to_owned()),
         body: Some(RAW.to_owned()),
         source: Some(format!("---\nid: {TICKET}\n---\n{RAW}")),
+        merged_at: None,
         unknown_metadata: serde_json::Map::new(),
         changed_at: None,
         change_source: None,
@@ -92,6 +95,8 @@ fn edit_is_offered_for_an_open_conforming_item_in_its_own_tab_only() {
         state: ClosureState::Closed,
         closed_at: None,
         closed_by: None,
+        merged_at: None,
+        publication: None,
     });
     assert!(!edit_offered(&tab(), &closed), "a closed ticket");
 

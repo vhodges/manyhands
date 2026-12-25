@@ -76,6 +76,7 @@ fn comment_of(stored: &Value) -> Option<CommentMutationDto> {
         publication,
         pending_reason,
         conflict,
+        primary_merge_conflict: None,
     })
 }
 
