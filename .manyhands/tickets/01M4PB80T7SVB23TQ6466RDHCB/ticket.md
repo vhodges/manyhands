@@ -1,12 +1,13 @@
 ---
+slug: vh-6rc9a
+id: 01M4PB80T7SVB23TQ6466RDHCB
+title: Repeating a document move that already committed is refused
+type: defect
+status: open
+project: manyhands
+team: core
 manyhands_managed: true
 manyhands_kind: ticket
-id: "01M4PB80T7SVB23TQ6466RDHCB"
-title: "Repeating a document move that already committed is refused"
-type: "defect"
-status: "open"
-project: "manyhands"
-team: "core"
 ---
 
 `save_document`, repeated under the same operation ID after its checkpoint
