@@ -7,7 +7,7 @@ worker_since: 2026-12-26T19:26:37Z
 id: 01M99366QXBNY4GFZB2AHNQTM9
 title: A merged document edited before its context is retired reads "Its shared copy was deleted"
 type: defect
-status: review_ready
+status: changes_requested
 project: manyhands
 team: core
 manyhands_managed: true
