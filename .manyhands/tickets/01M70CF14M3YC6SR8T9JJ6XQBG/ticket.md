@@ -2,6 +2,8 @@
 slug: vh-ype2f
 queue: implementation
 priority: 20
+worker: Dijkstra <noreply@manyhands.invalid>
+worker_since: 2026-12-26T04:22:58Z
 id: 01M70CF14M3YC6SR8T9JJ6XQBG
 title: Cache session passphrases per key, so one key does not evict another
 type: gap
