@@ -8,7 +8,7 @@ worker_since: 2026-12-26T15:27:16Z
 id: 01M4EHGEBHGMJ2B3BKH9NDW5JJ
 title: The indexer reads repository configuration without a guard
 type: defect
-status: merge_approved
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
