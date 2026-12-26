@@ -3650,8 +3650,7 @@ fn operation_from_row(row: &rusqlite::Row<'_>) -> Result<StoredRemoteOperation, 
         || (effect_prepared
             && (sync_evidence.expected_oid.is_none()
                 || sync_evidence.local_oid.is_none()
-                || (sync_evidence.primary_tracking_oid.is_none()
-                    && !first_primary_publication)))
+                || (sync_evidence.primary_tracking_oid.is_none() && !first_primary_publication)))
         || (push_prepared
             && (sync_evidence.push_oid.is_none()
                 || sync_evidence.local_oid != sync_evidence.push_oid))

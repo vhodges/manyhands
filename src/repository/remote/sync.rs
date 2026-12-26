@@ -4514,18 +4514,6 @@ impl RepositoryService {
         }
         integrated.local
     }
-    /// The tail of a publishing synchronization, from R-30's push decision
-    /// to the push: a ticket context does not push a head whose ticket lacks
-    /// the closure of the primary it fetched. Every path of a
-    /// synchronization that publishes ends at one candidate head, a merge
-    /// prepared in this pass having been given that closure already, so a
-    /// head that lacks it here is one nothing merged: a fast-forward, or a
-    /// head already integrated with the primary, even one the remote holds.
-    /// It answers `TicketClosed` and never calls `push`, ending the
-    /// operation as `ended_if_unresolved` does. `push` is the push itself
-    /// (`push_call`; a test passes one that records its call), and its
-    /// error is ended the same way.
-    #[allow(clippy::too_many_arguments)]
     /// What the primary's absence from the fetch endpoint means, from what
     /// this repository saw of it: a lost history is unknown, a tracking ref
     /// says a fetch once saw the primary there (it is deleted since), and
@@ -4541,14 +4529,28 @@ impl RepositoryService {
         }
         let repository =
             git2::Repository::open(root).map_err(|_| SynchronizationError::RecoveryRequired)?;
-        Ok(match repository.find_reference(plan.primary().tracking_ref()) {
-            Ok(_) => RemotePublicationEvidence::ObservedPublished,
-            Err(error) if error.code() == git2::ErrorCode::NotFound => {
-                RemotePublicationEvidence::NeverPublished
-            }
-            Err(_) => return Err(SynchronizationError::RecoveryRequired),
-        })
+        Ok(
+            match repository.find_reference(plan.primary().tracking_ref()) {
+                Ok(_) => RemotePublicationEvidence::ObservedPublished,
+                Err(error) if error.code() == git2::ErrorCode::NotFound => {
+                    RemotePublicationEvidence::NeverPublished
+                }
+                Err(_) => return Err(SynchronizationError::RecoveryRequired),
+            },
+        )
     }
+    /// The tail of a publishing synchronization, from R-30's push decision
+    /// to the push: a ticket context does not push a head whose ticket lacks
+    /// the closure of the primary it fetched. Every path of a
+    /// synchronization that publishes ends at one candidate head, a merge
+    /// prepared in this pass having been given that closure already, so a
+    /// head that lacks it here is one nothing merged: a fast-forward, or a
+    /// head already integrated with the primary, even one the remote holds.
+    /// It answers `TicketClosed` and never calls `push`, ending the
+    /// operation as `ended_if_unresolved` does. `push` is the push itself
+    /// (`push_call`; a test passes one that records its call), and its
+    /// error is ended the same way.
+    #[allow(clippy::too_many_arguments)]
     fn push_unless_unclosed(
         &self,
         root: &Path,
