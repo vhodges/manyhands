@@ -2,6 +2,8 @@
 slug: vh-3azs7
 queue: implementation
 priority: 20
+worker: Dijkstra <noreply@manyhands.invalid>
+worker_since: 2026-12-26T03:00:27Z
 id: 01M6R79XHD9MTQCBDF27JAC351
 title: Lifecycle retry reports an unapplied merge after main moves
 type: task
