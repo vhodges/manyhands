@@ -2,8 +2,6 @@
 slug: vh-v4map
 queue: implementation
 priority: 20
-worker: Lovelace <noreply@manyhands.invalid>
-worker_since: 2026-12-26T00:09:35Z
 id: 01M4PB7YZMBFAFFM94AZY08HWS
 title: An interrupted save is closed as rejected although it wrote its file
 type: defect
