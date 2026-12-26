@@ -3154,6 +3154,70 @@ fn integrating_retry_with_main_diverged_from_the_base_stops_without_reporting_in
     assert_eq!(f.primary(), sibling);
 }
 #[test]
+fn integrating_retry_with_a_different_merge_on_main_reports_no_integration() {
+    let f = Fixture::new();
+    let req = f.request();
+    let stale = stop_at_integrating(&f, &req);
+    let candidate = f.repo.find_commit(stale.integration_oid.unwrap()).unwrap();
+    // The same merge as the candidate, made at another time: main holds it,
+    // not the recorded candidate.
+    let sig = git2::Signature::new(
+        "Fixture",
+        "fixture@example.invalid",
+        &git2::Time::new(candidate.time().seconds() + 10, 0),
+    )
+    .unwrap();
+    let parents: Vec<_> = candidate.parents().collect();
+    let other = f
+        .repo
+        .commit(
+            None,
+            &sig,
+            &sig,
+            candidate.message().unwrap(),
+            &candidate.tree().unwrap(),
+            &parents.iter().collect::<Vec<_>>(),
+        )
+        .unwrap();
+    assert_ne!(other, candidate.id());
+    f.repo
+        .reference("refs/heads/main", other, true, "other merge")
+        .unwrap();
+    checkout(&f.repo, other);
+    for _ in 0..2 {
+        assert!(matches!(
+            f.run(req.clone()),
+            Err(DocumentPromotionError::RecoveryRequired)
+        ));
+        let kept = f.stored(req.operation_id);
+        assert_eq!(kept.step, record::PromotionStep::Integrating);
+        assert_eq!(kept.integration_oid, stale.integration_oid);
+    }
+    assert_eq!(f.primary(), other);
+}
+#[test]
+fn an_apply_that_needs_recovery_reports_no_integration() {
+    let f = Fixture::new();
+    let req = f.request();
+    let base = f.primary();
+    let head = f.repo.path().join("HEAD");
+    // A checkout effect without the ref move, as the integration's own test
+    // makes it: the apply answers recovery required with main at its base.
+    let _hook = remote::observation_tests::install_hook(move |point| {
+        if point == RemoteOperationSafePoint::BeforeLocalMutation {
+            fs::write(&head, format!("{base}\n")).unwrap();
+        }
+    });
+    assert!(matches!(
+        f.run(req.clone()),
+        Err(DocumentPromotionError::RecoveryRequired)
+    ));
+    let kept = f.stored(req.operation_id);
+    assert_eq!(kept.step, record::PromotionStep::Integrating);
+    assert!(kept.integration_oid.is_some());
+    assert_eq!(f.primary(), base);
+}
+#[test]
 fn integrating_retry_after_published_primary_moved_resets_and_resynchronizes_the_context() {
     // With a remote the consent binds no commit: the moved published primary
     // is not in the context, so after the reset the ordinary advance path

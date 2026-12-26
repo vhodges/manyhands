@@ -916,7 +916,13 @@ fn promote_inner<L: Lifecycle>(
         match state {
             integrate::IntegrationState::Integrated { oid } => {
                 if r.integration_oid().is_some_and(|stored| stored != oid) {
+                    // Main holds another merge than the recorded candidate:
+                    // the candidate is unapplied and is never reported.
+                    let unapplied = unapplied_candidate(&repo, &bound_primary, &r);
                     drop(_lease);
+                    if unapplied {
+                        return Err(L::Error::recovery_required());
+                    }
                     return Ok(recovery::<L>(service, &root, &mut r));
                 }
                 r.set_integration_oid(Some(oid));
@@ -1212,6 +1218,13 @@ fn promote_inner<L: Lifecycle>(
     }
     let integrated = L::apply(candidate)?;
     if integrated == integrate::Integrated::RecoveryRequired {
+        // A checkout effect without the ref move leaves the candidate unapplied.
+        let unapplied = canonical_repository_root(&root, RepositoryOperation::RepositorySnapshot)
+            .ok()
+            .is_none_or(|(repo, _)| unapplied_candidate(&repo, &bound_primary, &r));
+        if unapplied {
+            return Err(L::Error::recovery_required());
+        }
         return Ok(recovery::<L>(service, &root, &mut r));
     }
     // The integration's lease is released: record what the move of the primary
