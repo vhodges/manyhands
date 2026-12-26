@@ -3248,6 +3248,48 @@ fn enable_retry_installs_identity_missed_after_the_commit_and_keeps_other_settin
 }
 
 #[test]
+fn registration_retry_after_the_identity_install_keeps_a_later_identity_change() {
+    let data = tempfile::tempdir().unwrap();
+    let service = failing_service(data.path(), FailurePoint::BeforeRegistryWrite);
+    let fixture = support::unborn_repository();
+    let operation_id = support::operation_id();
+    let request = || EnableRepositoryRequest {
+        operation_id,
+        ..identity_request(&fixture.root)
+    };
+
+    let first = service.enable(request()).unwrap();
+    assert!(matches!(
+        first,
+        EnableRepositoryOutcome::RegistrationPending { .. }
+    ));
+    // Another program changes the identity and adds a remote.
+    let mut config = fixture.repository.config().unwrap();
+    config.set_str("user.name", "Later Author").unwrap();
+    drop(config);
+    fixture
+        .repository
+        .remote("origin", "https://example.invalid/r.git")
+        .unwrap();
+
+    let retry = service.enable(request()).unwrap();
+
+    assert_eq!(retry, EnableRepositoryOutcome::AlreadyEnabled);
+    let config = git2::Repository::open(&fixture.root)
+        .unwrap()
+        .config()
+        .unwrap()
+        .snapshot()
+        .unwrap();
+    assert_eq!(config.get_string("user.name").unwrap(), "Later Author");
+    assert_eq!(
+        config.get_string("remote.origin.url").unwrap(),
+        "https://example.invalid/r.git"
+    );
+    assert!(!fixture.repository.commondir().join("config.lock").exists());
+}
+
+#[test]
 fn enable_unborn_commit_lock_removes_owned_configuration_directory() {
     let data = tempfile::tempdir().unwrap();
     let service = RepositoryService::open_at(data.path()).unwrap();

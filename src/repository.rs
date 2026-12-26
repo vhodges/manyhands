@@ -7244,8 +7244,13 @@ impl RepositoryService {
                     // The commit may have been made and the identity not
                     // installed (a failure or a kill between them): a retry
                     // that supplies one installs it, by one rename under
-                    // Git's lock, touching no other setting.
-                    if let Some(identity) = &request.identity {
+                    // Git's lock, touching no other setting. Only the first
+                    // step can mean that: `InitializationCommitted` is
+                    // recorded after the install, and the identity may have
+                    // been changed by another program since.
+                    if record.completed_step == Some(LocalStep::ConfigurationWritten)
+                        && let Some(identity) = &request.identity
+                    {
                         validate_identity(identity, RepositoryOperation::Enable)?;
                         install_missing_local_identity(&repository, &root, identity)?;
                     }
