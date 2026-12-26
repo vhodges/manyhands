@@ -226,7 +226,20 @@ impl Binding for IndexBinding {
         let service = call.service;
         match self.verb {
             Verb::Refresh => {
-                resolve_root(service, &self.root)?;
+                // A registered root that can no longer be opened is
+                // refused here, before the refresh runs: this is where
+                // the refresh observes it, so it records what it found.
+                if let Err(answer) = resolve_root(service, &self.root) {
+                    if matches!(
+                        answer.code,
+                        ResultCode::InvalidPath
+                            | ResultCode::NotRepository
+                            | ResultCode::RepositoryInaccessible
+                    ) {
+                        service.record_inaccessible(&self.root);
+                    }
+                    return Err(answer);
+                }
             }
             Verb::Rebuild => {
                 if ScopeKey::for_repository(&self.root).is_none() {

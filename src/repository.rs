@@ -1985,7 +1985,17 @@ impl RepositoryService {
         let root = &request.root;
         let operation = RepositoryOperation::RefreshRepository;
         self.require_index_available(operation, Some(root))?;
-        let (repository, root) = canonical_repository_root(root, operation)?;
+        let (repository, root) =
+            canonical_repository_root(root, operation).inspect_err(|error| {
+                if matches!(
+                    error.kind,
+                    RepositoryErrorKind::InvalidPath
+                        | RepositoryErrorKind::NotRepository
+                        | RepositoryErrorKind::InaccessibleRepository
+                ) {
+                    self.record_inaccessible(root);
+                }
+            })?;
         let owing = match scope {
             RefreshScope::Owing(contexts) => Some(contexts),
             RefreshScope::Whole | RefreshScope::Recorded => None,
@@ -2052,6 +2062,32 @@ impl RepositoryService {
             let _ = set_refresh_operation(&self.registry_path, owner, "failed", None, &root);
         }
         result
+    }
+
+    /// Stores a registration whose root a refresh could not open as
+    /// `inaccessible`; the next refresh that opens it stores `accessible`
+    /// again. Reads never probe, so this is where the value is observed.
+    /// Best effort: the refresh's own error is the answer, and a root that
+    /// is not registered, or an index that cannot be written, changes
+    /// nothing. A root that is gone is looked up as given, since it cannot
+    /// be canonicalized.
+    fn record_inaccessible(&self, root: &Path) {
+        let operation = RepositoryOperation::RefreshRepository;
+        let canonical = std::fs::canonicalize(root).ok();
+        let Some(key) = canonical.as_deref().unwrap_or(root).to_str() else {
+            return;
+        };
+        let Ok(_cache_guard) = cache_write_guard(&self.registry_path, root, operation) else {
+            return;
+        };
+        let Ok(connection) = open_registry(&self.registry_path, &mut |_| {}) else {
+            return;
+        };
+        let _ = connection.execute(
+            "UPDATE repositories SET accessibility = 'inaccessible'
+              WHERE root_path = ?1 AND accessibility != 'inaccessible'",
+            [key],
+        );
     }
 
     /// A refresh of the whole repository under `owner`'s claim of its row
@@ -3229,7 +3265,7 @@ impl RepositoryService {
                 }
                 (ContextIntent::Edit, Some(source)) => {
                     let expected_source =
-                        if record.completed_step == Some(LocalStep::DocumentMoveObserved) {
+                        if *source != destination && source_removed_by(record.completed_step) {
                             Some(ExpectedPathObservation::Missing)
                         } else {
                             request.expected_source.clone()
@@ -3375,13 +3411,15 @@ impl RepositoryService {
                     &context.root,
                 )?;
                 self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
-                write_owned_document(
-                    &context.worktree,
-                    &destination,
-                    serialized.as_bytes(),
-                    operation,
-                    &context.root,
-                )?;
+                self.with_write_intent(&context.root, operation, record, || {
+                    write_owned_document(
+                        &context.worktree,
+                        &destination,
+                        serialized.as_bytes(),
+                        operation,
+                        &context.root,
+                    )
+                })?;
                 self.advance_lifecycle(
                     &context.root,
                     operation,
@@ -3392,12 +3430,11 @@ impl RepositoryService {
             if moving {
                 let source = source.as_ref().expect("move has a source");
                 if source_present {
-                    let expected_source =
-                        if record.completed_step == Some(LocalStep::DocumentMoveObserved) {
-                            Some(ExpectedPathObservation::Missing)
-                        } else {
-                            request.expected_source.clone()
-                        };
+                    let expected_source = if source_removed_by(record.completed_step) {
+                        Some(ExpectedPathObservation::Missing)
+                    } else {
+                        request.expected_source.clone()
+                    };
                     if let Some(expected_source) = &expected_source {
                         ensure_expected_owned_observation(
                             &context.worktree,
@@ -3409,7 +3446,9 @@ impl RepositoryService {
                     }
                     effects.begin();
                     self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
-                    remove_owned_file(&context.worktree, source, operation, &context.root)?;
+                    self.with_write_intent(&context.root, operation, record, || {
+                        remove_owned_file(&context.worktree, source, operation, &context.root)
+                    })?;
                     self.advance_lifecycle(
                         &context.root,
                         operation,
@@ -3780,13 +3819,15 @@ impl RepositoryService {
                 effects.begin();
                 ensure_safe_owned_parent(&context.worktree, &path, operation, &context.root)?;
                 self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
-                write_owned_document(
-                    &context.worktree,
-                    &path,
-                    serialized.as_bytes(),
-                    operation,
-                    &context.root,
-                )?;
+                self.with_write_intent(&context.root, operation, record, || {
+                    write_owned_document(
+                        &context.worktree,
+                        &path,
+                        serialized.as_bytes(),
+                        operation,
+                        &context.root,
+                    )
+                })?;
                 self.advance_lifecycle(
                     &context.root,
                     operation,
@@ -4807,6 +4848,45 @@ impl RepositoryService {
         Ok(matches!(step, Some(None)))
     }
 
+    /// Runs `change`, a write or removal of an owned file, after recording
+    /// that it is about to change the file, so that a row whose file may
+    /// have been written is never step-less. A refusal of the repeat then
+    /// leaves the row pending instead of closing it as rejected. When the
+    /// change is refused for its path before it touches anything, the
+    /// intent is taken back and the row is as it was.
+    fn with_write_intent(
+        &self,
+        root: &Path,
+        operation: RepositoryOperation,
+        record: RecoveryRecord,
+        change: impl FnOnce() -> Result<(), RepositoryError>,
+    ) -> Result<(), RepositoryError> {
+        if record.id == 0 {
+            return change();
+        }
+        let _cache_guard = cache_write_guard(&self.registry_path, root, operation)?;
+        let connection = self
+            .open_migrated_registry(operation)
+            .map_err(|error| error.for_operation(operation, root))?;
+        let recorded = recovery::record_write_intent(&connection, record.id)
+            .map_err(|error| error.for_operation(operation, root))?;
+        // The registry's lock is not held while the file system is.
+        drop(_cache_guard);
+        let result = change();
+        if recorded
+            && let Err(error) = &result
+            && matches!(
+                error.kind,
+                RepositoryErrorKind::InvalidPath | RepositoryErrorKind::ExternalChange
+            )
+        {
+            let _cache_guard = cache_write_guard(&self.registry_path, root, operation)?;
+            recovery::withdraw_write_intent(&connection, record.id)
+                .map_err(|error| error.for_operation(operation, root))?;
+        }
+        result
+    }
+
     fn advance_lifecycle(
         &self,
         root: &Path,
@@ -4823,8 +4903,9 @@ impl RepositoryService {
             | LocalStep::DocumentMoveObserved
             | LocalStep::AuthoringCheckpointObserved => true,
             // Each of a comment's own steps is recorded before the write
-            // it names, or with no write.
-            LocalStep::CommentDestinationPrepared
+            // it names, or with no write. So is an authoring write's intent.
+            LocalStep::AuthoringWriteIntent
+            | LocalStep::CommentDestinationPrepared
             | LocalStep::CommentCheckpointIntent
             | LocalStep::CommentRegistrationPending
             | LocalStep::BranchObserved
@@ -9789,7 +9870,7 @@ fn stored_relative_path(value: &str, root: &Path) -> Result<PathBuf, RepositoryE
     let path = PathBuf::from(value);
     if !path.as_os_str().is_empty()
         && !path.is_absolute()
-        && !value.contains('\\')
+        && !(cfg!(windows) && value.contains('\\'))
         && !value
             .split('/')
             .any(|component| component.is_empty() || component == "." || component == "..")
@@ -10941,6 +11022,20 @@ fn ensure_expected_owned_observation(
         ));
     }
     Ok(())
+}
+
+/// Whether a document move that recorded `step` had removed its source by
+/// then, so that a repeat expects the source missing whatever it observed at
+/// first. The caller checks that the save moves.
+fn source_removed_by(step: Option<LocalStep>) -> bool {
+    matches!(
+        step,
+        Some(
+            LocalStep::DocumentMoveObserved
+                | LocalStep::AuthoringCheckpointObserved
+                | LocalStep::AuthoritativeObserved
+        )
+    )
 }
 
 fn ensure_replayed_owned_destination(
