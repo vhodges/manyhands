@@ -1243,3 +1243,38 @@ fn a_cancelled_sync_frees_the_reservation() {
     assert_eq!(cancelled.code, ResultCode::Cancelled, "{cancelled:?}");
     assert_eq!(poll_once(&world).code, ResultCode::Ok);
 }
+
+#[test]
+fn a_busy_result_names_the_request_and_operation_that_hold_the_reservation() {
+    let world = published_ticket();
+    world.peer_pushes("peer.txt", "from the peer\n");
+    let holder = RequestId::new();
+    let refused = factory_sync(&world, holder);
+    assert_eq!(refused.code, ResultCode::MergeRequired, "{refused:?}");
+    let operation = refused.operation_id.clone().expect("the sync's operation");
+
+    let busy = poll_once(&world);
+    assert_eq!(busy.code, ResultCode::Busy, "{busy:?}");
+    // The refused request's own retry stays first, and is not the holder's.
+    let first = busy.recovery.first().expect("the refused request's retry");
+    assert_eq!(first.action, RecoveryActionKind::RequestRetry, "{busy:?}");
+    assert_ne!(
+        first.arguments.get("request_id").and_then(|v| v.as_str()),
+        Some(holder.to_string().as_str())
+    );
+    let shown = busy
+        .recovery
+        .iter()
+        .find(|action| action.action == RecoveryActionKind::OperationShow)
+        .expect("the holder's operation is named");
+    assert_eq!(shown.operation_id.as_deref(), Some(operation.as_str()));
+    let cancel = busy
+        .recovery
+        .iter()
+        .find(|action| action.action == RecoveryActionKind::RequestCancel)
+        .expect("the holder's request can be cancelled");
+    assert_eq!(
+        cancel.arguments.get("request_id").and_then(|v| v.as_str()),
+        Some(holder.to_string().as_str())
+    );
+}

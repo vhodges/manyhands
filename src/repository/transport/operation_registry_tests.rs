@@ -680,3 +680,101 @@ fn a_setup_connection_carries_only_the_setup_channels_methods() {
     }
     assert_eq!(actual, expected);
 }
+
+/// A provider that supplies "secret" and counts how often it was asked.
+struct CountingProvider(std::rc::Rc<std::cell::Cell<usize>>);
+
+impl SessionCredentialProvider for CountingProvider {
+    fn request_passphrase(&mut self, _: &UnlockRequest) -> PassphraseResponse {
+        self.0.set(self.0.get() + 1);
+        PassphraseResponse::Supplied(SecretPassphrase::new("secret".to_owned()).unwrap())
+    }
+}
+
+fn unlock_request(id: SharedKeyId, key: &std::path::Path) -> UnlockRequest {
+    UnlockRequest {
+        key_id: id,
+        label: "fixture".into(),
+        source: KeySourceToken::observe(key).unwrap(),
+        reason: UnlockReason::ProtectedKey,
+    }
+}
+
+fn call_fails(
+    fixture: &Fixture,
+    session: &mut SessionCredentials<CountingProvider>,
+) -> SshTransportErrorKind {
+    let _initialized = crate::runtime::pretend_initialized_for_preparation();
+    let request = VerifySshTransportRequest {
+        root: fixture.root.clone(),
+        direction: SshDirection::Fetch,
+        approval: None,
+    };
+    fixture
+        .service
+        .with_authenticated_remote(request, session, |_| Ok(()))
+        .unwrap_err()
+        .kind
+}
+
+#[test]
+fn a_preparation_failure_in_one_repository_keeps_another_keys_passphrase() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut session = SessionCredentials::new(CountingProvider(asked.clone()));
+    let (request_a, request_b) = (unlock_request(a.id, &a.key), unlock_request(b.id, &b.key));
+    session.note_selection(&a.root, a.id);
+    session.note_selection(&b.root, b.id);
+    session
+        .with_passphrase(request_a.clone(), |_| Ok(()))
+        .unwrap();
+    session
+        .with_passphrase(request_b.clone(), |_| Ok(()))
+        .unwrap();
+    assert_eq!(asked.get(), 2);
+
+    // B's configuration is gone: the call fails before any key is known.
+    fs::remove_file(b.root.join(".manyhands/config.toml")).unwrap();
+    call_fails(&b, &mut session);
+    assert!(session.has_cached_passphrase(&request_a));
+    assert!(!session.has_cached_passphrase(&request_b));
+
+    // With no selected key at all, the root's own key goes and A's stays.
+    a.service.clear_shared_key_selection().unwrap();
+    assert_eq!(
+        call_fails(&a, &mut session),
+        SshTransportErrorKind::NoSelectedKey
+    );
+    assert!(!session.has_cached_passphrase(&request_a));
+}
+
+#[test]
+fn a_selection_change_whose_preparation_fails_forgets_the_previous_key_only() {
+    let f = Fixture::new();
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut session = SessionCredentials::new(CountingProvider(asked));
+    let third = f.data.join("third-key");
+    let third_id = register(&f.service, &third, b"third source");
+    let (request_a, request_third) = (
+        unlock_request(f.id, &f.key),
+        unlock_request(third_id, &third),
+    );
+    session.note_selection(&f.root, f.id);
+    session
+        .with_passphrase(request_a.clone(), |_| Ok(()))
+        .unwrap();
+    session
+        .with_passphrase(request_third.clone(), |_| Ok(()))
+        .unwrap();
+
+    // The root moves to B, whose source is missing: preparation fails.
+    let second = f.data.join("second-key");
+    let second_id = register(&f.service, &second, b"second source");
+    f.service.select_shared_key(second_id).unwrap();
+    fs::remove_file(&second).unwrap();
+    call_fails(&f, &mut session);
+
+    assert!(!session.has_cached_passphrase(&request_a));
+    assert!(session.has_cached_passphrase(&request_third));
+}

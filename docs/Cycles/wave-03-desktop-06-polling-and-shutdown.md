@@ -385,7 +385,7 @@ Whichever of those and D6 merges second adapts, per `AGENTS.md`.
 | A10 | Manual priority | Design P-1 to P-7 as one table (Task 4, test-first after a design checkpoint): a user job from any entry point cancels a running poll, even before its row exists and between a same-ID restart's attempts, and runs first; the poll is rescheduled with no failure backoff; a background retirement is not cancelled (decision 20) | Verified (tests): Task 4 `preemption_table` (P-1 to P-7, with a background `IndexRefresh` standing in for `ContextRetire`) and `the_drain_cancels_a_preempted_poll`; Task 11b `user_job_waits_for_retirement`. Task 4 wrote core code before tests; a mutation check per row compensates. |
 | A11 | Launch poll follows the stored deadline (decision 23) | Model test with an injected clock: an interval deadline and a backoff deadline both hold at launch | Verified (tests): `decisions::due_order_and_launch` (Task 2) and `relaunch_keeps_deadline` (Task 10, through the real `Scheduler`; the reviewer's ignore-the-stored-deadline mutation fails it). |
 | A12 | Suspend and clock jump: one poll, no catch-up | Model test | Verified (tests): `decisions::clock_event_once` (Task 2); `clock_event_reads_policies_and_remotes` (Task 5). |
-| A13 | No background prompt | Desktop tests through the real `DesktopProvider`, with a fresh session and a locked key: no `Prompt` event, and attention, for an automatic poll and for a background retirement; Unlock… after a cancelled first prompt prompts again; two protected keys evict each other as K-23 says (decision 25) | Verified (tests): `background_poll_never_prompts` (Task 3, real provider), `attention_locked_key`, `unlock_after_cancelled_prompt` (Task 8), `background_retire_never_prompts` (Task 11a). `two_keys_evict` (Task 8) drives the real provider but injects the final failure (K-35). |
+| A13 | No background prompt | Desktop tests through the real `DesktopProvider`, with a fresh session and a locked key: no `Prompt` event, and attention, for an automatic poll and for a background retirement; Unlock… after a cancelled first prompt prompts again; two protected keys stay unlocked beside each other (decision 25, per-key cache of `vh-ype2f`) | Verified (tests): `background_poll_never_prompts` (Task 3, real provider), `attention_locked_key`, `unlock_after_cancelled_prompt` (Task 8), `background_retire_never_prompts` (Task 11a). `two_keys_stay_unlocked` (Task 8) drives the real provider but injects the final failure (K-35). |
 | A14 | Unsaved edits survive a bring-in | Desktop test over a real repository: the file changes on disk under an open dirty edit session, and under a kept draft | Verified (tests): Task 9 `bring_in_keeps_dirty_session` and `bring_in_kept_draft_banner`; the reviewer and implementer found no path that loses editor or draft text across a bring-in. |
 | A15 | Keyboard and focus (contract 9) | Keyboard tests; native §7 | Verified (tests); native pending: Task 13 `polling_keyboard`; Task 7 `checking_for_updates_by_keyboard`; Task 8 `attention_actions_by_keyboard`; Task 12a `retire_pending_row_by_keyboard`. K-63: the harness window is resized to 1280x840, not `open_as_launched`. Native §7 pending. |
 | A16 | Privacy (contract 10) | Sentinel tests | Verified (tests): Task 13 `polling_privacy`: eight sentinels, each shown to exist in its source, swept over every D6 surface in 15 classes; the unmasked-passphrase mutation is caught. K-64 (two steps skipped as root), K-65. |
@@ -559,10 +559,10 @@ Answered by the owner after review round 2 (2026-11-09):
 24. **Teardown departs too.** Task 1 keeps two cases. Cancel during a
     teardown or exec-acknowledgement stall joins DNS as a recorded departure
     from entry gate 5 (K-20).
-25. **The single passphrase cache is a known limit.** With two protected
-    keys, unlocking one can be undone by a job using the other (K-23). A
-    two-key test pins today's behaviour, and a follow-up library ticket adds
-    a per-key cache.
+25. **The passphrase cache is per key.** Decided as a known limit (K-23,
+    one cached passphrase), then removed by the follow-up library ticket
+    `vh-ype2f`: with two protected keys, a job using one no longer undoes
+    the other's unlock. Task 8's two-key test now pins that.
 26. **The second actor runs in the same process.** A4's concurrent explicit
     operation is a second library actor in the same test process, a recorded
     departure from track rule 4's separate process. The cross-process run is

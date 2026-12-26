@@ -3,7 +3,8 @@
 //! `confirm` prepares the command as a read and shows its preview: the
 //! command, its scope, each effect, the command's own details and when
 //! the confirmation expires, in local time. A `host approve` refused as
-//! `host_replacement_required` shows both pins instead. Confirm, by
+//! `host_replacement_required` shows both pins instead, with Replace,
+//! which prepares the replacement of the pin in the same dialog. Confirm, by
 //! click or Enter, submits the request once with the preview's
 //! confirmation and is then unavailable; a second press does nothing.
 //! Escape or Cancel closes the dialog with nothing asked of the worker,
@@ -73,6 +74,7 @@ pub(crate) const CANCEL: &str = "Cancel";
 pub(crate) const CLOSE: &str = "Close";
 pub(crate) const PREPARE_AGAIN: &str = "Prepare again";
 pub(crate) const RETRY: &str = "Retry";
+pub(crate) const REPLACE: &str = "Replace";
 pub(crate) const PREPARING: &str = "Preparing the preview";
 pub(crate) const SUBMITTED: &str = "Submitted";
 pub(crate) const NOT_QUEUED: &str = "The request cannot be submitted again now: it is still queued or running, or Manyhands is quitting.";
@@ -520,6 +522,41 @@ impl ConfirmDialog {
         }
     }
 
+    /// Replace, on a host approval refused as `host_replacement_required`:
+    /// the `host.replace` the refusal offers. The dialog prepares the
+    /// replacement of the pin the answer shows, with the key it shows.
+    fn replace(&mut self, cx: &mut Context<Self>) {
+        let (
+            Phase::Answered {
+                code: ResultCode::HostReplacementRequired,
+                replacement: Some(replacement),
+                ..
+            },
+            Intent::HostApprove {
+                root,
+                authority,
+                algorithm,
+                fingerprint,
+            },
+        ) = (&self.phase, &self.intent)
+        else {
+            return;
+        };
+        self.intent = Intent::HostReplace {
+            root: root.clone(),
+            authority: authority.clone(),
+            algorithm: algorithm.clone(),
+            fingerprint: fingerprint.clone(),
+            old_fingerprint: replacement.pinned_fingerprint.clone(),
+        };
+        // A different command: the approval this dialog may have submitted
+        // is not the request Confirm resends with the replacement's
+        // confirmation.
+        self.request = None;
+        self.attempt = 0;
+        self.prepare(cx);
+    }
+
     /// Retry on a prepare that stayed busy: the same preview is asked for
     /// again, under the same request.
     fn retry(&mut self, cx: &mut Context<Self>) {
@@ -608,29 +645,79 @@ pub(crate) fn local_time(at: &str) -> String {
     )
 }
 
-/// This system's offset from UTC at `timestamp`.
-#[cfg(unix)]
-pub(in crate::desktop::view) fn local_offset(timestamp: i64) -> Option<UtcOffset> {
-    #[allow(clippy::useless_conversion)] // `time_t` is narrower on some targets.
-    let time: libc::time_t = timestamp.try_into().ok()?;
-    let mut local = std::mem::MaybeUninit::<libc::tm>::zeroed();
-    // SAFETY: `localtime_r` is the reentrant form; it reads `time` and
-    // writes the broken-down local time into `local`, which outlives the
-    // call, and returns null on failure.
-    let filled = unsafe { libc::localtime_r(&time, local.as_mut_ptr()) };
-    if filled.is_null() {
-        return None;
+/// The local offset, read where the target's `tm` has `tm_gmtoff`.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly",
+))]
+mod zone {
+    use time::UtcOffset;
+
+    unsafe extern "C" {
+        /// POSIX `tzset`, which the `libc` crate does not declare.
+        fn tzset();
     }
-    // SAFETY: `localtime_r` succeeded, so it initialized `local`.
-    let local = unsafe { local.assume_init() };
-    UtcOffset::from_whole_seconds(i32::try_from(local.tm_gmtoff).ok()?).ok()
+
+    /// Reads the time zone once, as `localtime_r` need not: called before
+    /// the application starts threads, so that no later read of `TZ` races
+    /// a write of the environment.
+    pub(crate) fn init_local_time() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            // SAFETY: `tzset` takes no arguments and only reads `TZ` and
+            // the zone files, under `ONCE`.
+            unsafe { tzset() }
+        });
+    }
+
+    /// This system's offset from UTC at `timestamp`.
+    pub(in crate::desktop::view) fn local_offset(timestamp: i64) -> Option<UtcOffset> {
+        init_local_time();
+        #[allow(clippy::useless_conversion)] // `time_t` is narrower on some targets.
+        let time: libc::time_t = timestamp.try_into().ok()?;
+        let mut local = std::mem::MaybeUninit::<libc::tm>::zeroed();
+        // SAFETY: `localtime_r` is the reentrant form; it reads `time` and
+        // writes the broken-down local time into `local`, which outlives the
+        // call, and returns null on failure.
+        let filled = unsafe { libc::localtime_r(&time, local.as_mut_ptr()) };
+        if filled.is_null() {
+            return None;
+        }
+        // SAFETY: `localtime_r` succeeded, so it initialized `local`.
+        let local = unsafe { local.assume_init() };
+        UtcOffset::from_whole_seconds(i32::try_from(local.tm_gmtoff).ok()?).ok()
+    }
 }
 
 /// Shown in UTC, and said so, where no local offset is read.
-#[cfg(not(unix))]
-pub(in crate::desktop::view) fn local_offset(_timestamp: i64) -> Option<UtcOffset> {
-    None
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly",
+)))]
+mod zone {
+    use time::UtcOffset;
+
+    pub(crate) fn init_local_time() {}
+
+    pub(in crate::desktop::view) fn local_offset(_timestamp: i64) -> Option<UtcOffset> {
+        None
+    }
 }
+
+pub(crate) use zone::init_local_time;
+pub(in crate::desktop::view) use zone::local_offset;
 
 fn flag(value: bool) -> String {
     if value { "yes" } else { "no" }.to_owned()
@@ -678,16 +765,16 @@ pub(crate) fn detail_fields(details: &PreviewDetailsDto) -> Vec<(&'static str, S
         PreviewDetailsDto::Repository(repository) => {
             put("Root", Some(repository.root.clone()));
             put("Primary branch", Some(repository.primary_branch.clone()));
-            put("Name", Some(repository.identity.name.clone()));
-            put("Email", Some(repository.identity.email.clone()));
-            put(
-                "Identity from",
-                Some(repository.identity.source.as_str().to_owned()),
-            );
-            put(
-                "Written to the repository",
-                Some(flag(repository.identity.written_locally)),
-            );
+            // A registration alone involves no identity: no blank rows.
+            if let Some(identity) = &repository.identity {
+                put("Name", Some(identity.name.clone()));
+                put("Email", Some(identity.email.clone()));
+                put("Identity from", Some(identity.source.as_str().to_owned()));
+                put(
+                    "Written to the repository",
+                    Some(flag(identity.written_locally)),
+                );
+            }
             put("Short code prefix", repository.slug_prefix.clone());
         }
         PreviewDetailsDto::RemoteRemoval(remote) => {
@@ -986,6 +1073,12 @@ impl Render for ConfirmDialog {
                 let _ = entity.update(cx, |dialog, cx| dialog.prepare_again(cx));
             }
         };
+        let replace = {
+            let entity = entity.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                let _ = entity.update(cx, |dialog, cx| dialog.replace(cx));
+            }
+        };
         let retry = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             let _ = entity.update(cx, |dialog, cx| dialog.retry(cx));
         };
@@ -1039,6 +1132,9 @@ impl Render for ConfirmDialog {
                 replacement,
             } => {
                 body = body.child(Self::answer(*code, message, cx));
+                let replaceable = *code == ResultCode::HostReplacementRequired
+                    && replacement.is_some()
+                    && matches!(self.intent, Intent::HostApprove { .. });
                 if let Some(replacement) = replacement {
                     body = body
                         .child(named(
@@ -1061,6 +1157,16 @@ impl Render for ConfirmDialog {
                         ));
                 }
                 buttons.push(Self::button("confirm-cancel", CLOSE, false, false, cancel));
+                // The refusal's `host.replace` recovery.
+                if replaceable {
+                    buttons.push(Self::button(
+                        "confirm-replace",
+                        REPLACE,
+                        true,
+                        false,
+                        replace,
+                    ));
+                }
                 // Still busy after every retry: Retry prepares again.
                 if *code == ResultCode::Busy {
                     buttons.push(Self::button("confirm-retry", RETRY, true, false, retry));

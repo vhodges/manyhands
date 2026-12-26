@@ -298,6 +298,20 @@ fn local_synchronization(rest: &str) -> Result<(OperationAction, Option<String>)
     }
 }
 
+/// The item of a context retirement's row, from its target,
+/// `authoring-context-v1/<document|ticket>/<item>/Retire`, as the
+/// retirement writes it, which records no `item_id` column. A target of any
+/// other shape names no item.
+fn retirement_item(target: Option<&str>) -> Option<String> {
+    let rest = target?.strip_prefix("authoring-context-v1/")?;
+    match rest.split('/').collect::<Vec<_>>()[..] {
+        ["document" | "ticket", item, "Retire"] if ItemId::from_str(item).is_ok() => {
+            Some(item.to_owned())
+        }
+        _ => None,
+    }
+}
+
 /// The local operations recorded for the repository's root: the one with
 /// this ID, whatever its state, or every one that has not completed, in the
 /// order they were stored.
@@ -305,7 +319,8 @@ fn local_synchronization(rest: &str) -> Result<(OperationAction, Option<String>)
 /// A record is matched by root, as recovery matches it, because one made
 /// while the repository was being enabled can precede its registration.
 /// Its target is read only to recognize a local synchronization, which the
-/// store records as a refresh, and is never passed on.
+/// store records as a refresh, and the item of a context retirement, whose
+/// row has no `item_id`; it is never passed on.
 fn local_operations(
     connection: &Connection,
     repo: &ResolvedRepository,
@@ -385,6 +400,9 @@ fn local_operations(
             // Only a refresh carries such a target.
             Some(rest) if action == OperationAction::Refresh => local_synchronization(rest)?,
             Some(_) => return Err(invalid_stored_data()),
+            None if action == OperationAction::RetireContext && item_id.is_none() => {
+                (action, retirement_item(target.as_deref()))
+            }
             None => (action, item_id),
         };
         // A comment committed with no registration is completed and

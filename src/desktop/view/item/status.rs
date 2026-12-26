@@ -67,7 +67,14 @@ impl ItemPane {
                         .text_color(muted),
                 )
         });
+        // The item's own Refresh answers every read that stopped with it.
+        let covered = name != "item"
+            && matches!(
+                self.model.item(),
+                ListState::Failed(failure) if failure.code == ResultCode::ItemNotFound
+            );
         let action = match (state, failure) {
+            (_, Some(ResultCode::ItemNotFound)) if covered => None,
             (_, Some(ResultCode::ItemNotFound)) => Some(match self.refreshing {
                 Some(_) => div()
                     .id(format!("{name}-refreshing"))

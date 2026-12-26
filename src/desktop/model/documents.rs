@@ -82,6 +82,11 @@ pub(crate) fn build_tree(
         .iter()
         .map(|folder| folder.path.as_str())
         .collect();
+    // Each listed path's first index, so that a holder is found by lookup.
+    let mut listed: HashMap<&str, usize> = HashMap::with_capacity(paths.len());
+    for (index, path) in paths.iter().enumerate() {
+        listed.entry(path).or_insert(index);
+    }
     // The nearest listed folder that holds `path`, by index.
     let holder = |path: &str| {
         let mut at = parent(path);
@@ -89,14 +94,18 @@ pub(crate) fn build_tree(
             if folder == DOCUMENTS_ROOT {
                 return None;
             }
-            if let Some(index) = paths.iter().position(|listed| *listed == folder) {
-                return Some(index);
+            if let Some(index) = listed.get(folder) {
+                return Some(*index);
             }
             at = parent(folder);
         }
         None
     };
-    let folder_parents: Vec<Option<usize>> = paths.iter().map(|path| holder(path)).collect();
+    // The folders each folder, or the top, holds, in the read's order.
+    let mut folders_in: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
+    for (index, path) in paths.iter().enumerate() {
+        folders_in.entry(holder(path)).or_default().push(index);
+    }
     let mut documents_in: Vec<Vec<&ItemDto>> = vec![Vec::new(); paths.len()];
     let mut top_documents = Vec::new();
     for item in &documents.items {
@@ -109,22 +118,21 @@ pub(crate) fn build_tree(
     fn level(
         holder: Option<usize>,
         folders: &DocumentFolderListDto,
-        folder_parents: &[Option<usize>],
+        folders_in: &HashMap<Option<usize>, Vec<usize>>,
         documents_in: &[Vec<&ItemDto>],
         documents: &[&ItemDto],
     ) -> Vec<TreeNode> {
-        let mut nodes: Vec<TreeNode> = folders
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| folder_parents[*index] == holder)
-            .map(|(index, folder)| TreeNode::Folder {
-                path: folder.path.clone(),
-                empty: folder.empty,
+        let mut nodes: Vec<TreeNode> = folders_in
+            .get(&holder)
+            .into_iter()
+            .flatten()
+            .map(|&index| TreeNode::Folder {
+                path: folders.items[index].path.clone(),
+                empty: folders.items[index].empty,
                 children: level(
                     Some(index),
                     folders,
-                    folder_parents,
+                    folders_in,
                     documents_in,
                     &documents_in[index],
                 ),
@@ -138,13 +146,7 @@ pub(crate) fn build_tree(
         nodes
     }
 
-    level(
-        None,
-        folders,
-        &folder_parents,
-        &documents_in,
-        &top_documents,
-    )
+    level(None, folders, &folders_in, &documents_in, &top_documents)
 }
 
 /// `file` put in `nodes`: under the deepest listed folder above its path,

@@ -145,14 +145,28 @@ impl RepositoryService {
         let prepared = match self.prepare_ssh_from(request, &mut context, source) {
             Ok(prepared) => prepared,
             Err(kind) => {
-                invalidate_preflight_session(session, &kind);
+                // The selection counts even when preparation went on to fail.
+                match context.selected_key_id {
+                    Some(key_id) => session.note_selection(&context.root, key_id),
+                    None if kind == SshTransportErrorKind::NoSelectedKey => {
+                        session.note_no_selection(&context.root)
+                    }
+                    None => {}
+                }
+                invalidate_preflight_session(
+                    session,
+                    &context.root,
+                    context.selected_key_id,
+                    &kind,
+                );
                 return Err(context.with_kind(kind));
             }
         };
+        session.note_selection(&context.root, prepared.registration.id);
         if let Some(expectation) = expectation
             && let Err(kind) = expectation.check(&prepared)
         {
-            invalidate_preflight_session(session, &kind);
+            invalidate_preflight_session(session, &context.root, context.selected_key_id, &kind);
             return Err(context.with_kind(kind));
         }
         let unlock = UnlockRequest {
@@ -247,7 +261,12 @@ impl RepositoryService {
         });
         // Cancellation/unavailability can also race state changes in the provider.
         if let Err(kind) = self.recheck_ssh(&prepared, &context) {
-            invalidate_preflight_session(session, &kind);
+            invalidate_preflight_session(
+                session,
+                &context.root,
+                Some(prepared.registration.id),
+                &kind,
+            );
             return Err(context.with_kind(kind));
         }
         if let Some(error) = connection_error {
@@ -557,6 +576,8 @@ fn source_failure(error: KeyMaterialError) -> SshTransportErrorKind {
 
 fn invalidate_preflight_session<P: SessionCredentialProvider>(
     session: &mut SessionCredentials<P>,
+    root: &std::path::Path,
+    key_id: Option<SharedKeyId>,
     kind: &SshTransportErrorKind,
 ) {
     if matches!(
@@ -567,9 +588,15 @@ fn invalidate_preflight_session<P: SessionCredentialProvider>(
             | SshTransportErrorKind::KeyUnreadable
             | SshTransportErrorKind::KeySourceChanged
     ) {
-        session.clear();
+        match key_id {
+            Some(key_id) => session.invalidate(key_id),
+            None => session.clear_cached_passphrase_for_root(root),
+        }
     } else {
-        session.clear_cached_passphrase();
+        match key_id {
+            Some(key_id) => session.clear_cached_passphrase_of(key_id),
+            None => session.clear_cached_passphrase_for_root(root),
+        }
     }
 }
 pub(super) fn authentication_failure(kind: &SshTransportErrorKind) -> bool {

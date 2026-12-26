@@ -492,6 +492,13 @@ pub(in super::super) trait Lifecycle {
         id: i64,
         op: OperationId,
     ) -> Result<Self::Record, RepositoryError>;
+    /// Steps a record at `integrating` back to its integration's preparation
+    /// when the primary moved past its base and never took its candidate.
+    fn reset_integration_after_primary_advance(
+        tx: &Transaction<'_>,
+        id: i64,
+        op: OperationId,
+    ) -> Result<Self::Record, RepositoryError>;
     fn child_state(
         db: &Connection,
         r: &Self::Record,
@@ -1054,6 +1061,13 @@ impl Lifecycle for DocumentPromotionLifecycle {
         op: OperationId,
     ) -> Result<PromotionRecord, RepositoryError> {
         record::reset_context_after_primary_advance(tx, id, op)
+    }
+    fn reset_integration_after_primary_advance(
+        tx: &Transaction<'_>,
+        id: i64,
+        op: OperationId,
+    ) -> Result<PromotionRecord, RepositoryError> {
+        lifecycle_record::reset_integration_after_primary_advance(tx, id, op)
     }
     fn child_state(
         db: &Connection,
