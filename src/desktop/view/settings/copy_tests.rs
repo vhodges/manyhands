@@ -243,6 +243,17 @@ fn table() -> Vec<(&'static str, &'static str, String)> {
         ("keys", "selection_line", keys::selection_line("k")),
         ("keys", "retrying_line", keys::retrying_line("k")),
         ("manage", "chosen", manage::chosen("c")),
+        (
+            "manage",
+            "email_line",
+            manage::email_line(&manyhands::repository::IdentityDto {
+                name: None,
+                email: Some("e".to_owned()),
+                source: manyhands::repository::IdentitySource::None,
+                initials: None,
+                initials_source: manyhands::repository::InitialsSource::None,
+            }),
+        ),
     ];
     rows.extend(plain);
     for page in [
