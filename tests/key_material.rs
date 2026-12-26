@@ -1513,3 +1513,37 @@ fn deletion_missing_pair_still_requires_creation_evidence() {
     );
     assert_eq!(service.list_shared_keys().unwrap().len(), 1);
 }
+
+#[test]
+fn independent_registries_sharing_a_session_do_not_evict_each_other() {
+    let a = SelectedFixture::new(true);
+    let b = SelectedFixture::new(true);
+    let (mut session, calls) = credentials([
+        supplied(&a.password),
+        supplied(&b.password),
+        supplied(&a.password),
+    ]);
+    a.service
+        .unlock_generated_key(&a.store, &mut session)
+        .unwrap();
+    b.service
+        .unlock_generated_key(&b.store, &mut session)
+        .unwrap();
+    a.service
+        .unlock_generated_key(&a.store, &mut session)
+        .unwrap();
+    assert_eq!(calls.get(), 2, "B's registry did not change A's selection");
+
+    // A registry with no selection forgets only its own key.
+    b.service.clear_shared_key_selection().unwrap();
+    assert_eq!(
+        b.service
+            .unlock_generated_key(&b.store, &mut session)
+            .unwrap(),
+        GeneratedKeyUnlockOutcome::NoSelection
+    );
+    a.service
+        .unlock_generated_key(&a.store, &mut session)
+        .unwrap();
+    assert_eq!(calls.get(), 2, "A stays cached");
+}
