@@ -830,3 +830,43 @@ fn focus_control(shell: &Shell, id: &str, cx: &mut TestAppContext) -> FocusHandl
         .update(|window, cx| window.focus(&focus, cx));
     focus
 }
+
+/// A recovery for another repository that arrives while a check is
+/// connecting loses nothing: choosing the repository drops the running
+/// check, which belonged to the first, so the recovery's own check starts.
+#[gpui_kit::test]
+async fn a_recovery_for_another_repository_while_connecting_still_checks_its_host(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let a = fixture.create_repository("a");
+    let b = fixture.create_repository("b");
+    fixture.publish_over_ssh(&a);
+    fixture.publish_over_ssh(&b);
+    let shell = hosts(fixture, Some(&a), cx);
+    let held = shell.backend.hold_job(JobKind::ObserveHost);
+    shell.click("hosts-check", cx);
+    held.wait_reached();
+
+    let target = b.clone();
+    shell.visual(cx).update(|window, cx| {
+        shell.workspace.update(cx, |workspace, cx| {
+            workspace.check_host_in_settings(target, authority(), window, cx)
+        })
+    });
+    shell.run(cx);
+    assert_eq!(
+        shell.label("hosts-root", cx),
+        Some(chosen_line(b.to_str().unwrap()))
+    );
+    held.release();
+    until_observed(&shell, cx).await;
+    let observed = shell
+        .backend
+        .jobs_seen()
+        .iter()
+        .filter(|kind| **kind == JobKind::ObserveHost)
+        .count();
+    assert_eq!(observed, 2, "the recovery's check ran as well");
+}
