@@ -115,9 +115,12 @@ pub trait ProcessProbe: Send + Sync {
 /// row recorded a start time and the system can tell this one's, they are
 /// the same. A different start time is a reused pid.
 fn holder_exists(row: &AttributionRow, pid: u32, probe: &dyn ProcessProbe) -> bool {
-    if !probe.exists(pid) {
-        return false;
-    }
+    probe.exists(pid) && own_instance(row, pid, probe)
+}
+
+/// Whether the process `pid`, which exists, is the one the row recorded:
+/// true unless both start times are known and differ.
+fn own_instance(row: &AttributionRow, pid: u32, probe: &dyn ProcessProbe) -> bool {
     match (row.pid_started, probe.start_time(pid)) {
         (Some(recorded), Some(now)) => recorded == now,
         _ => true,
@@ -203,7 +206,9 @@ pub fn holder_liveness(
     match pid {
         Some(pid) if this.is_host_of(row) => {
             let live = if pid == this_pid {
-                row.index_heartbeat_fresh
+                // A pid this process was given after the holder died is
+                // not the holder: its start time tells them apart.
+                row.index_heartbeat_fresh && own_instance(row, pid, probe)
             } else if !holder_exists(row, pid, probe) {
                 false
             } else {
@@ -656,6 +661,31 @@ mod tests {
                 "{name}"
             );
             assert_eq!(row_liveness(&row, this, &probe), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_own_pid_given_again_is_not_the_holder_whatever_the_heartbeat() {
+        let probe = TimedProbe(vec![(4242, 100)]);
+        let row = |pid_started: Option<i64>| AttributionRow {
+            host: Some("h".to_owned()),
+            installation: Some("inst-1".to_owned()),
+            pid: Some(4242),
+            pid_started,
+            index_heartbeat_fresh: true,
+        };
+        let this = host("h", Some("inst-1"));
+        let worked = Worked::UnderLease { lease_held: false };
+        for (name, started, expected) in [
+            ("same instance, fresh heartbeat", Some(100), Liveness::Live),
+            ("reused own pid, fresh heartbeat", Some(99), Liveness::Stale),
+            ("no start time recorded", None, Liveness::Live),
+        ] {
+            assert_eq!(
+                holder_liveness(&row(started), &this, 4242, &probe, worked),
+                expected,
+                "{name}"
+            );
         }
     }
 

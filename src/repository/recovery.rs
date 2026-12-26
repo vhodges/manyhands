@@ -1194,13 +1194,15 @@ const LIFECYCLE_COMMANDS: [&str; 4] = [
 /// records the holder itself, so a call that only finds the row is never
 /// named in the owner's place.
 pub(super) fn hold_local_row(db: &Connection, id: i64, holder: &Holder) -> rusqlite::Result<()> {
-    let held = db.execute(
-        "UPDATE operation_records SET host = ?2, pid = ?3 WHERE id = ?1 AND state != 'indexing'",
-        params![id, holder.host, holder.pid],
+    db.execute(
+        &format!(
+            "UPDATE operation_records
+                SET host = ?2, pid = ?3, pid_started = ?4,
+                    installation = (SELECT id FROM {INSTALLATION_TABLE})
+              WHERE id = ?1 AND state != 'indexing'"
+        ),
+        params![id, holder.host, holder.pid, holder.pid_started],
     )?;
-    if held == 1 {
-        holder.record_identity(db, "operation_records", id)?;
-    }
     Ok(())
 }
 
@@ -3760,12 +3762,23 @@ pub(super) fn claim_pending(
     record_id: i64,
     holder: &Holder,
 ) -> rusqlite::Result<()> {
+    // One statement: a reader never sees the new pid with the previous
+    // holder's start time or installation.
     connection.execute(
-        "UPDATE operation_records SET observed_at = ?2, host = ?3, pid = ?4
-          WHERE id = ?1 AND state != 'completed'",
-        params![record_id, now(), holder.host, holder.pid],
+        &format!(
+            "UPDATE operation_records
+                SET observed_at = ?2, host = ?3, pid = ?4, pid_started = ?5,
+                    installation = (SELECT id FROM {INSTALLATION_TABLE})
+              WHERE id = ?1 AND state != 'completed'"
+        ),
+        params![
+            record_id,
+            now(),
+            holder.host,
+            holder.pid,
+            holder.pid_started
+        ],
     )?;
-    holder.record_identity(connection, "operation_records", record_id)?;
     Ok(())
 }
 
@@ -3782,22 +3795,27 @@ pub(super) fn claim_indexing(
     let holder = Holder::this_process();
     let claimed = connection
         .execute(
-            "UPDATE operation_records SET state = 'indexing', index_owner_epoch = index_owner_epoch + 1, observed_at = ?2,
-                    host = ?4, pid = ?5
+            &format!("UPDATE operation_records SET state = 'indexing', index_owner_epoch = index_owner_epoch + 1, observed_at = ?2,
+                    host = ?4, pid = ?5, pid_started = ?6,
+                    installation = (SELECT id FROM {INSTALLATION_TABLE})
               WHERE id = ?1 AND state IN (
                  'created', 'worktree_observed', 'authoring_checkpoint_observed', 'remote_changed',
                  'publication_committed', 'initialization_committed', 'authoritative_observed',
                   'failed', 'observed', 'persisted', 'retry', 'index_invalidated'
-             ) OR (id = ?1 AND state = 'indexing' AND observed_at < ?3)",
-            params![record_id, now(), stale_before, holder.host, holder.pid],
+             ) OR (id = ?1 AND state = 'indexing' AND observed_at < ?3)"),
+            params![
+                record_id,
+                now(),
+                stale_before,
+                holder.host,
+                holder.pid,
+                holder.pid_started
+            ],
         )
         .map_err(RepositoryError::sqlite)?;
     if claimed != 1 {
         return Ok(None);
     }
-    holder
-        .record_identity(connection, "operation_records", record_id)
-        .map_err(RepositoryError::sqlite)?;
     let epoch = connection
         .query_row(
             "SELECT index_owner_epoch FROM operation_records WHERE id = ?1",
@@ -4904,6 +4922,63 @@ mod attribution_tests {
         assert_eq!(
             migrate_installation_identity(&db).unwrap_err().kind,
             RepositoryErrorKind::RecoveryRequired
+        );
+    }
+
+    /// A claim writes the whole holder tuple in its one statement, so a
+    /// reader never sees the new pid with the previous holder's start time
+    /// or installation: each claim path leaves host, pid, start time and
+    /// installation of the claimant, over a row that named another.
+    #[test]
+    fn a_claim_records_the_whole_holder_tuple_in_one_statement() {
+        let holder = Holder {
+            host: "host-b".to_owned(),
+            pid: 77,
+            pid_started: Some(555),
+        };
+        let tuple = |db: &Connection| -> (String, i64, Option<i64>, Option<String>) {
+            db.query_row(
+                "SELECT host, pid, pid_started, installation FROM operation_records WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap()
+        };
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE registry_migrations (name TEXT PRIMARY KEY);
+             CREATE TABLE operation_records (
+                id INTEGER PRIMARY KEY, state TEXT, observed_at INTEGER,
+                host TEXT, pid INTEGER, pid_started INTEGER, installation TEXT);
+             CREATE TABLE registry_installation (only_row INTEGER PRIMARY KEY, id TEXT);
+             INSERT INTO registry_installation VALUES (1, 'inst-9');
+             INSERT INTO operation_records VALUES (1, 'observed', 0, 'old', 1, 1, 'inst-0');",
+        )
+        .unwrap();
+        claim_pending(&db, 1, &holder).unwrap();
+        assert_eq!(
+            tuple(&db),
+            (
+                "host-b".to_owned(),
+                77,
+                Some(555),
+                Some("inst-9".to_owned())
+            )
+        );
+        db.execute(
+            "UPDATE operation_records SET host='old', pid=1, pid_started=1, installation='inst-0'",
+            [],
+        )
+        .unwrap();
+        hold_local_row(&db, 1, &holder).unwrap();
+        assert_eq!(
+            tuple(&db),
+            (
+                "host-b".to_owned(),
+                77,
+                Some(555),
+                Some("inst-9".to_owned())
+            )
         );
     }
 
