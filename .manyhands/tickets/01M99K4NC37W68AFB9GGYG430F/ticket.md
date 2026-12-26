@@ -2,10 +2,12 @@
 slug: vh-0r6wv
 queue: implementation
 priority: 30
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2026-12-26T22:29:20Z
 id: 01M99K4NC37W68AFB9GGYG430F
 title: Prune finished request records
 type: task
-status: changes_requested
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
