@@ -25,7 +25,7 @@ use std::{path::PathBuf, sync::Mutex};
 use futures::future::{FutureExt, Shared};
 use gpui_kit::{Context, Task};
 use manyhands::{
-    drafts::{DraftBase, DraftClaim, DraftError, DraftErrorKind, DraftFields, DraftId, Retired},
+    drafts::{DraftBase, DraftClaim, DraftError, DraftErrorKind, DraftId, Retired},
     repository::ItemDto,
     results::ResultCode,
 };
@@ -84,9 +84,7 @@ impl DraftRegistry {
                 return;
             };
             loop {
-                let step = registry.update(cx, |registry, cx| {
-                    registry.settle(record.draft, record.revision, &record.fields, &base, cx)
-                });
+                let step = registry.update(cx, |registry, cx| registry.settle(&record, &base, cx));
                 match step {
                     Ok(Settle::Wait(write)) => write.await,
                     Ok(Settle::Done) | Err(_) => return,
@@ -101,16 +99,10 @@ impl DraftRegistry {
     /// is still `submitted`, the fields the save sent, but was not stored
     /// as `saved`; otherwise rebases the session onto `base`. Waits first
     /// for any write in flight. Whichever it does, `DraftSaved` tells the
-    /// tab first, with `submitted` and `base` (R-69).
-    fn settle(
-        &mut self,
-        id: DraftId,
-        saved: u64,
-        submitted: &DraftFields,
-        base: &DraftBase,
-        cx: &mut Context<Self>,
-    ) -> Settle {
-        let Some(id) = self.current_id(id) else {
+    /// tab first, with its request, `submitted` and `base` (R-69).
+    fn settle(&mut self, record: &SaveRecord, base: &DraftBase, cx: &mut Context<Self>) -> Settle {
+        let (saved, submitted) = (record.revision, &record.fields);
+        let Some(id) = self.current_id(record.draft) else {
             return Settle::Done;
         };
         let Some(live) = self.sessions.get_mut(&id) else {
@@ -122,6 +114,7 @@ impl DraftRegistry {
             return Settle::Wait(write);
         }
         cx.emit(DraftSaved {
+            request: record.request,
             draft: id,
             submitted: submitted.clone(),
             base: base.clone(),
