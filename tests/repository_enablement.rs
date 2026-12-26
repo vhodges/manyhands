@@ -3248,6 +3248,55 @@ fn enable_retry_installs_identity_missed_after_the_commit_and_keeps_other_settin
 }
 
 #[test]
+fn retry_after_an_install_not_yet_recorded_keeps_a_later_identity_change() {
+    let data = tempfile::tempdir().unwrap();
+    let service = failing_service(data.path(), FailurePoint::AfterInitializationCommit);
+    let fixture = support::unborn_repository();
+    let operation_id = support::operation_id();
+    let request = || EnableRepositoryRequest {
+        operation_id,
+        ..identity_request(&fixture.root)
+    };
+
+    let error = service.enable(request()).unwrap_err();
+    assert_eq!(error.kind, RepositoryErrorKind::InjectedFailure);
+    // The identity is installed; the journal still says it is not.
+    let mut config = fixture.repository.config().unwrap();
+    assert_eq!(
+        config.snapshot().unwrap().get_string("user.name").unwrap(),
+        "Supplied Author"
+    );
+    config.set_str("user.name", "Later Author").unwrap();
+    config
+        .set_str("user.email", "later@example.invalid")
+        .unwrap();
+    drop(config);
+    fixture
+        .repository
+        .remote("origin", "https://example.invalid/r.git")
+        .unwrap();
+
+    service.enable(request()).unwrap();
+
+    let config = git2::Repository::open(&fixture.root)
+        .unwrap()
+        .config()
+        .unwrap()
+        .snapshot()
+        .unwrap();
+    assert_eq!(config.get_string("user.name").unwrap(), "Later Author");
+    assert_eq!(
+        config.get_string("user.email").unwrap(),
+        "later@example.invalid"
+    );
+    assert_eq!(
+        config.get_string("remote.origin.url").unwrap(),
+        "https://example.invalid/r.git"
+    );
+    assert!(!fixture.repository.commondir().join("config.lock").exists());
+}
+
+#[test]
 fn registration_retry_after_the_identity_install_keeps_a_later_identity_change() {
     let data = tempfile::tempdir().unwrap();
     let service = failing_service(data.path(), FailurePoint::BeforeRegistryWrite);

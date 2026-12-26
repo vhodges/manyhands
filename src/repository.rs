@@ -7243,11 +7243,12 @@ impl RepositoryService {
                     let _ = refresh_missing_configuration_index(&repository, &root);
                     // The commit may have been made and the identity not
                     // installed (a failure or a kill between them): a retry
-                    // that supplies one installs it, by one rename under
-                    // Git's lock, touching no other setting. Only the first
-                    // step can mean that: `InitializationCommitted` is
-                    // recorded after the install, and the identity may have
-                    // been changed by another program since.
+                    // that supplies one fills in a name or email the local
+                    // configuration lacks, by one rename under Git's lock,
+                    // touching no other setting and replacing no value: an
+                    // install that finished before the step was recorded
+                    // looks the same, and the value may be another
+                    // program's since.
                     if record.completed_step == Some(LocalStep::ConfigurationWritten)
                         && let Some(identity) = &request.identity
                     {
@@ -13641,21 +13642,29 @@ fn set_staged_identity(
     Ok(())
 }
 
+/// Sets a supplied identity key only where the local configuration holds
+/// none. The step that left the install unproven cannot tell "not installed"
+/// from "installed, then changed by another program", so a value that is
+/// there is never replaced.
 fn install_missing_local_identity(
     repository: &Repository,
     root: &Path,
     identity: &CommitIdentity,
 ) -> Result<(), RepositoryError> {
+    let git =
+        |error| RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error);
     let mut edit = bridges::identity::LocalConfigEdit::begin(repository, root)?;
-    let name = edit.config().get_string("user.name").ok();
-    let email = edit.config().get_string("user.email").ok();
-    if name.as_deref() == Some(identity.name.as_str())
-        && email.as_deref() == Some(identity.email.as_str())
-    {
-        return Ok(());
+    let mut changed = false;
+    for (key, value) in [
+        ("user.name", &identity.name),
+        ("user.email", &identity.email),
+    ] {
+        if edit.config().get_entry(key).is_err() {
+            edit.config().set_str(key, value).map_err(git)?;
+            changed = true;
+        }
     }
-    set_staged_identity(&mut edit, root, identity)?;
-    edit.install()
+    if changed { edit.install() } else { Ok(()) }
 }
 
 fn publication_remote_eligible(
