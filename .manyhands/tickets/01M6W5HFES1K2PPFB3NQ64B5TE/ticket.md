@@ -7,7 +7,7 @@ worker_since: 2026-12-26T01:13:53Z
 id: 01M6W5HFES1K2PPFB3NQ64B5TE
 title: 'busy names what holds the reservation, and next: lines are runnable commands'
 type: defect
-status: review_ready
+status: review_passed
 project: manyhands
 team: core
 manyhands_managed: true
