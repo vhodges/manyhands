@@ -49,7 +49,15 @@ impl Fixture {
                     accepted_at, finished_at)
                  VALUES (?1, 1, ?2, 'poll once', '', ?3, ?4, ?5, ?6, ?6, ?6, ?6, ?6, ?6, ?6, ?6,
                          1, ?7)",
-                params![id, scope, "0".repeat(64), confirmation, state, text, finished_at],
+                params![
+                    id,
+                    scope,
+                    "0".repeat(64),
+                    confirmation,
+                    state,
+                    text,
+                    finished_at
+                ],
             )
             .unwrap();
         self.db
@@ -104,7 +112,8 @@ impl Fixture {
 #[test]
 fn only_a_finished_record_older_than_the_age_and_outside_the_floor_goes() {
     // (the records as (id, scope, state, age in days), the floor, the ones left)
-    let cases: [(&[(&str, &str, &str, i64)], i64, &[&str]); 5] = [
+    type Case<'a> = (&'a [(&'a str, &'a str, &'a str, i64)], i64, &'a [&'a str]);
+    let cases: [Case; 5] = [
         // Age alone: a record inside the window stays.
         (
             &[("a", "s", "finished", 31), ("b", "s", "finished", 29)],

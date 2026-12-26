@@ -102,9 +102,7 @@ pub(super) fn prune(
     let prunable = prunable_query(transaction)?;
     let arguments = params![now.saturating_sub(retention), floor, now];
     transaction.execute(
-        &format!(
-            "DELETE FROM confirmation_records WHERE accepted_by_request IN ({prunable})"
-        ),
+        &format!("DELETE FROM confirmation_records WHERE accepted_by_request IN ({prunable})"),
         arguments,
     )?;
     transaction.execute(
