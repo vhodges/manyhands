@@ -1755,7 +1755,8 @@ mod unix {
     /// after writing its first path: the second path's directory refuses the
     /// write, as a read-only directory does. That is the person's file
     /// system, not a test hook; it answers `internal_error` after the write,
-    /// and `conflict show` reads the attempt as `resolution_prepared`, its
+    /// with a `next:` line naming `conflict show` of the operation, which
+    /// reads the attempt as `resolution_prepared`, its
     /// request named. The written path is then edited by hand:
     /// - a new request is `original_request_required`, naming the first
     ///   (design, interrupted resolution row 8), with Task 9's note;
@@ -1799,12 +1800,15 @@ mod unix {
         assert_eq!(
             text(&out.stderr),
             format!(
-                "{}error: An internal error occurred.\ncode: internal_error\nrequest: {R2}\neffects: write=written\n",
-                progress(&["accepted", "writing"])
+                "{}error: An internal error occurred.\ncode: internal_error\nrequest: {R2}\neffects: write=written\n\
+                 next: manyhands-cli conflict show --repo '{}' --operation-id {operation}\n",
+                progress(&["accepted", "writing"]),
+                b.root()
             )
         );
         // The first path holds the request's resolution; the second, its
-        // conflict.
+        // conflict. The `next:` line's `conflict show` is the way on: it
+        // reads `retry_resolution`.
         assert_eq!(
             worktree_bytes(b, &written)?,
             resolved_source(ITEM, "Resolved").into_bytes()
