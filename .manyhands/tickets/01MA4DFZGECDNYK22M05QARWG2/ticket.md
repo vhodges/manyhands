@@ -2,8 +2,6 @@
 slug: vh-ewntb
 queue: implementation
 priority: 20
-worker: Hamilton <noreply@manyhands.invalid>
-worker_since: 2026-12-26T11:41:53Z
 id: 01MA4DFZGECDNYK22M05QARWG2
 title: Six desktop scheduler and keyboard tests fail under load
 type: defect
