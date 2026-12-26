@@ -3136,6 +3136,75 @@ fn enable_unborn_obstacle_restores_supplied_local_identity() {
     assert_eq!(registry_row_count(data.path()), 0);
 }
 
+fn identity_request(root: &std::path::Path) -> EnableRepositoryRequest {
+    EnableRepositoryRequest {
+        identity: Some(CommitIdentity {
+            name: "Supplied Author".to_owned(),
+            email: "supplied@example.invalid".to_owned(),
+        }),
+        ..enable_request(root, "trunk")
+    }
+}
+
+#[test]
+fn enable_with_identity_answers_busy_for_held_git_config_lock_and_writes_nothing() {
+    let data = tempfile::tempdir().unwrap();
+    let service = RepositoryService::open_at(data.path()).unwrap();
+    let fixture = support::unborn_repository();
+    let config = fixture.repository.commondir().join("config");
+    let lock = fixture.repository.commondir().join("config.lock");
+    std::fs::write(&lock, b"another program\n").unwrap();
+    let config_before = std::fs::read(&config).unwrap();
+
+    let error = service.enable(identity_request(&fixture.root)).unwrap_err();
+
+    assert_eq!(error.kind, RepositoryErrorKind::RepositoryBusy);
+    assert_eq!(std::fs::read(&config).unwrap(), config_before);
+    assert_eq!(std::fs::read(&lock).unwrap(), b"another program\n");
+    assert!(!fixture.root.join(".manyhands").exists());
+    assert_eq!(registry_row_count(data.path()), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn enable_with_identity_installs_it_in_one_rename_keeping_mode_and_other_keys() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let data = tempfile::tempdir().unwrap();
+    let service = RepositoryService::open_at(data.path()).unwrap();
+    let fixture = support::unborn_repository();
+    let config = fixture.repository.commondir().join("config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("[remote \"origin\"]\n\turl = https://user:secret@example.invalid/r.git\n");
+    std::fs::write(&config, text).unwrap();
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    service.enable(identity_request(&fixture.root)).unwrap();
+
+    let after = std::fs::read_to_string(&config).unwrap();
+    assert!(after.contains("url = https://user:secret@example.invalid/r.git"));
+    assert!(after.contains("Supplied Author") && after.contains("supplied@example.invalid"));
+    assert_eq!(
+        std::fs::metadata(&config).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(!fixture.repository.commondir().join("config.lock").exists());
+}
+
+#[test]
+fn enable_with_identity_failing_before_commit_leaves_git_config_and_no_lock() {
+    let data = tempfile::tempdir().unwrap();
+    let service = failing_service(data.path(), FailurePoint::BeforeInitializationCommit);
+    let fixture = support::unborn_repository();
+    let config = fixture.repository.commondir().join("config");
+    let before = std::fs::read(&config).unwrap();
+
+    service.enable(identity_request(&fixture.root)).unwrap_err();
+
+    assert_eq!(std::fs::read(&config).unwrap(), before);
+    assert!(!fixture.repository.commondir().join("config.lock").exists());
+}
+
 #[test]
 fn enable_unborn_commit_lock_removes_owned_configuration_directory() {
     let data = tempfile::tempdir().unwrap();

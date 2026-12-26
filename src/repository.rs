@@ -6625,7 +6625,6 @@ impl RepositoryService {
                                 restore.for_operation(operation, &root),
                             )),
                             exclude: None,
-                            identity: None,
                             head: None,
                             branch: None,
                             directory: None,
@@ -7359,14 +7358,16 @@ impl RepositoryService {
         let original_head_target = unborn
             .then(|| snapshot_unborn_head(&repository, &root))
             .transpose()?;
-        let local_config_path = repository.commondir().join("config");
-        let local_config_before =
-            read_bytes_if_exists(&local_config_path, RepositoryOperation::Enable, &root)?;
         let mut created_manyhands_directory = false;
+        // The identity is set in a private copy of the local configuration
+        // under Git's lock on it, and installed by one rename after the
+        // commit. Until then `.git/config` is not touched, so a failure has
+        // nothing to restore and cannot erase what another program wrote.
+        let mut local_config_edit = None;
         let result = (|| {
             effects.begin();
             if write_identity {
-                write_local_identity(&repository, &root, &identity)?;
+                local_config_edit = Some(stage_local_identity(&repository, &root, &identity)?);
             }
             if unborn {
                 let reference = format!("refs/heads/{}", request.primary_branch);
@@ -7441,7 +7442,6 @@ impl RepositoryService {
                     config_before.as_deref(),
                     &exclude_path,
                     exclude_before.as_deref(),
-                    write_identity.then_some((&local_config_path, local_config_before.as_deref())),
                     created_manyhands_directory.then_some(config_path.parent().unwrap()),
                     unborn.then_some((
                         &repository,
@@ -7458,6 +7458,11 @@ impl RepositoryService {
                 };
             }
         };
+        // The commit is authoritative, so a failure here is not rolled back:
+        // the row stays pending and a retry resumes.
+        if let Some(edit) = local_config_edit.take() {
+            edit.install()?;
+        }
         // The commit is authoritative; this must stay outside the rollback
         // closure. Like save, index publication is best effort and runs under
         // our existing lease, before any post-commit interruption or handoff.
@@ -13314,17 +13319,14 @@ fn restore_enablement(
     config_before: Option<&[u8]>,
     exclude_path: &Path,
     exclude_before: Option<&[u8]>,
-    identity: Option<(&Path, Option<&[u8]>)>,
     created_manyhands_directory: Option<&Path>,
     unborn: Option<(&Repository, Option<&str>, &str)>,
 ) -> Result<(), Box<RestoreFailures>> {
     let config = restore_file(config_path, config_before).err();
     let exclude = restore_file(exclude_path, exclude_before).err();
-    let identity = identity.and_then(|(path, before)| restore_file(path, before).err());
     let mut failures = RestoreFailures {
         config,
         exclude,
-        identity,
         head: None,
         branch: None,
         directory: None,
@@ -13383,7 +13385,6 @@ impl std::error::Error for RestoreFileError {
 struct RestoreFailures {
     config: Option<RestoreFileError>,
     exclude: Option<RestoreFileError>,
-    identity: Option<RestoreFileError>,
     head: Option<git2::Error>,
     branch: Option<git2::Error>,
     directory: Option<std::io::Error>,
@@ -13393,7 +13394,6 @@ impl RestoreFailures {
     fn is_empty(&self) -> bool {
         self.config.is_none()
             && self.exclude.is_none()
-            && self.identity.is_none()
             && self.head.is_none()
             && self.branch.is_none()
             && self.directory.is_none()
@@ -13408,9 +13408,6 @@ impl fmt::Display for RestoreFailures {
         }
         if let Some(error) = &self.exclude {
             write!(formatter, "; exclude restoration failed: {error}")?;
-        }
-        if let Some(error) = &self.identity {
-            write!(formatter, "; local identity restoration failed: {error}")?;
         }
         if let Some(error) = &self.head {
             write!(formatter, "; symbolic HEAD restoration failed: {error}")?;
@@ -13432,11 +13429,6 @@ impl std::error::Error for RestoreFailures {
             .map(|error| error as &(dyn std::error::Error + 'static))
             .or_else(|| {
                 self.exclude
-                    .as_ref()
-                    .map(|error| error as &(dyn std::error::Error + 'static))
-            })
-            .or_else(|| {
-                self.identity
                     .as_ref()
                     .map(|error| error as &(dyn std::error::Error + 'static))
             })
@@ -13574,6 +13566,23 @@ fn write_local_identity(
         .map_err(|error| {
             RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error)
         })
+}
+
+fn stage_local_identity(
+    repository: &Repository,
+    root: &Path,
+    identity: &CommitIdentity,
+) -> Result<bridges::identity::LocalConfigEdit, RepositoryError> {
+    let git =
+        |error| RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error);
+    let mut edit = bridges::identity::LocalConfigEdit::begin(repository, root)?;
+    edit.config()
+        .set_str("user.name", &identity.name)
+        .map_err(git)?;
+    edit.config()
+        .set_str("user.email", &identity.email)
+        .map_err(git)?;
+    Ok(edit)
 }
 
 fn publication_remote_eligible(
