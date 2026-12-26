@@ -1410,6 +1410,42 @@ fn a_worktree_beyond_the_traversal_bound_is_reported_as_invalid_path() {
         Err(SynchronizationError::TargetNotMaterialized)
     ));
 }
+/// An inspection that fails after a local checkpoint is `RecoveryRequired`,
+/// except the one that fails the same way on every resume, the traversal
+/// bound's `InvalidPath`, which is answered as itself.
+#[test]
+fn a_resumed_inspection_that_always_fails_is_answered_with_its_own_error() {
+    use state::SynchronizationCheckpoint as C;
+    let bound = || {
+        SynchronizationError::Repository(RepositoryError::new(
+            RepositoryOperation::RepositorySnapshot,
+            None,
+            RepositoryErrorKind::InvalidPath,
+            "bound",
+        ))
+    };
+    assert!(matches!(
+        resumed_inspection_error(Some(C::LocalFastForwarded), bound()),
+        SynchronizationError::Repository(RepositoryError {
+            kind: RepositoryErrorKind::InvalidPath,
+            ..
+        })
+    ));
+    assert!(matches!(
+        resumed_inspection_error(
+            Some(C::LocalFastForwarded),
+            SynchronizationError::TargetNotMaterialized
+        ),
+        SynchronizationError::RecoveryRequired
+    ));
+    assert!(matches!(
+        resumed_inspection_error(
+            Some(C::FetchObserved),
+            SynchronizationError::TargetNotMaterialized
+        ),
+        SynchronizationError::TargetNotMaterialized
+    ));
+}
 /// R-SDD-52: a context tree the service accepted is not walked again for
 /// the same item. Another item, another kind or another tree is walked; a
 /// refused tree is walked each time; and the key also holds the tree's

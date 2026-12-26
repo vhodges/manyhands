@@ -655,6 +655,38 @@ fn checked_target(
     Ok(linked)
 }
 
+/// The error of the inspection a synchronization makes when it is taken up
+/// again, as it is answered. After a local checkpoint the inspection's
+/// failure is `RecoveryRequired`, since the target may have been changed
+/// under the operation. An `InvalidPath` (a worktree beyond the traversal's
+/// bound) fails the same way on every resume, whatever the operation did:
+/// it is answered as itself, which names what to fix, and the same request
+/// goes on once it is fixed.
+fn resumed_inspection_error(
+    checkpoint: Option<Checkpoint>,
+    error: SynchronizationError,
+) -> SynchronizationError {
+    let after_local_work = matches!(
+        checkpoint,
+        Some(
+            Checkpoint::LocalPrepared
+                | Checkpoint::LocalFastForwarded
+                | Checkpoint::PushPrepared
+                | Checkpoint::PushReturned
+                | Checkpoint::PushVerified
+        )
+    );
+    let repeats = matches!(
+        &error,
+        SynchronizationError::Repository(inner) if inner.kind == RepositoryErrorKind::InvalidPath
+    );
+    if after_local_work && !repeats {
+        SynchronizationError::RecoveryRequired
+    } else {
+        error
+    }
+}
+
 /// Identity validation is also needed before inspecting an owned unfinished
 /// merge. It deliberately makes no claim about cleanliness or effect proof.
 pub(in super::super) fn materialized_target(
@@ -6935,22 +6967,10 @@ impl RepositoryService {
             _ => self.inspect_synchronization_local(&root, &config.primary_branch, &request.target),
         };
         let initial = initial.map_err(|error| {
-            if prior.as_ref().is_some_and(|record| {
-                matches!(
-                    record.sync_checkpoint(),
-                    Some(
-                        Checkpoint::LocalPrepared
-                            | Checkpoint::LocalFastForwarded
-                            | Checkpoint::PushPrepared
-                            | Checkpoint::PushReturned
-                            | Checkpoint::PushVerified
-                    )
-                )
-            }) {
-                SynchronizationError::RecoveryRequired
-            } else {
-                error
-            }
+            resumed_inspection_error(
+                prior.as_ref().and_then(|record| record.sync_checkpoint()),
+                error,
+            )
         })?;
         if prior.is_none() {
             evidence = Evidence {
