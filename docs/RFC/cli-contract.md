@@ -1516,8 +1516,9 @@ and `noncanonical`, and the structures `regular`, `binary`, `executable`,
 `symlink`, `rename`, `delete`, `identity_changed` and
 `incompatible_closures`. A noncanonical path's structure is the gate's
 classifier's reading of the index stages, not a claim about the file's
-type: a text code file edited on both sides reads `binary`, and an add/add
-reads `delete`.
+type: a text code file edited on both sides reads `binary`, and so does an
+add/add of a file that is not a canonical item. An add/add of one canonical
+item (its base absent) is a canonical conflict (vh-a22w3).
 
 Amended 2026-11-03 by C5 (decision 34): `--operation-id` may also name a
 `document promote` or `ticket close` operation, or its context child's own
@@ -2197,9 +2198,12 @@ list them all):
 - a retried or superseding close reports its own pass: a close stopped on
   `remote_context_changed` answers `index_pending`, and `ticket ready` is
   the live view (decision 20);
-- an add/add of a ticket file that reached primary by another commit is
-  external-only: `context resolve-local` refuses it, and the repair is with
-  Git, then the synchronization's request again (decision 30);
+- an add/add of a ticket file that reached primary by another commit was
+  external-only (decision 30); an add/add of one canonical item, with
+  the base absent, is now a canonical conflict that `context show-local` and
+  `context resolve-local` handle (vh-a22w3), and only an add/add that is not
+  the same canonical item stays external (the repair is with Git, then the
+  synchronization's request again);
 - with split fetch and push endpoints, before a first fetch, or with the
   repository's lease held past 250 ms, a push does not advance tracking, and
   promote-then-close can be refused `primary_ahead_of_remote` until
@@ -2251,8 +2255,8 @@ the owner's go-ahead, and each is recorded in the C5 execution ledger:
    latest copy of an item by Git history across primary and every context.
 3. **Ticket reopening** (decision 28's candidate C), which needs an RFC
    change: the MVP excludes reopening.
-4. **A resolvable canonical add/add** of a ticket file through
-   `context resolve-local` (decision 30).
+4. ~~**A resolvable canonical add/add** of a ticket file through
+   `context resolve-local` (decision 30)~~: done by vh-a22w3.
 5. **Split-endpoint tracking** (decision 29): advance tracking from a
    verified fetch-side read.
 6. **A contained context's stale remote branch** (decision 32, withdrawn):
