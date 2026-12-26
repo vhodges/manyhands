@@ -336,7 +336,7 @@ impl RepositoryService {
                         && std::fs::canonicalize(root).is_ok_and(|root| !bind::never_enabled(&root))
                     {
                         checked = true;
-                        if let Err(error) = self.restore_index_for_rebuild(root) {
+                        if let Err(error) = self.test_index_for_rebuild(root) {
                             return Reply {
                                 binding: binding.as_ref(),
                                 identity: &identity,

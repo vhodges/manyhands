@@ -2549,6 +2549,17 @@ impl RepositoryService {
         self.reconcile_corrupt_cache_replacement(operation, &root)
     }
 
+    /// The test of the index that precedes recording a rebuild request,
+    /// when the index is not known to be unavailable: as
+    /// `restore_index_for_rebuild`, except that a root a rebuild would
+    /// refuse is left for the rebuild to refuse, in its own words.
+    pub(crate) fn test_index_for_rebuild(&self, root: &Path) -> Result<(), RepositoryError> {
+        if canonical_repository_root(root, RepositoryOperation::RebuildRepository).is_err() {
+            return Ok(());
+        }
+        self.restore_index_for_rebuild(root)
+    }
+
     pub fn repository_snapshot(&self, root: &Path) -> Result<RepositorySnapshot, RepositoryError> {
         self.read_registration(root, read_repository_snapshot)
     }
