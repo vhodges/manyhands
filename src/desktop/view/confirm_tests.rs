@@ -89,6 +89,23 @@ fn preserving_abandon_confirmation_names_retained_resources_and_request() {
     }
 }
 
+/// A registration of an enabled repository involves no identity: its
+/// confirmation shows no Name, Email or identity-source rows.
+#[test]
+fn a_registration_without_an_identity_shows_no_identity_rows() {
+    use manyhands::repository::{PreviewDetailsDto, RepositoryPreviewDto};
+    let details = PreviewDetailsDto::Repository(RepositoryPreviewDto {
+        root: "root".into(),
+        primary_branch: "main".into(),
+        identity: None,
+        slug_prefix: None,
+        publication: None,
+    });
+    let fields = super::detail_fields(&details);
+    let names: Vec<_> = fields.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, ["Root", "Primary branch"]);
+}
+
 /// A ticket save whose index hand-off failed, pending in `a`, with the
 /// window open: its operation ID.
 fn stranded(cx: &mut TestAppContext) -> (Shell, PathBuf, String) {

@@ -267,7 +267,10 @@ pub struct RepositoryPreviewDto {
     /// The repository's root, as the request's records name it.
     pub root: String,
     pub primary_branch: String,
-    pub identity: PreviewIdentityDto,
+    /// Null when the request only registers a repository that is already
+    /// enabled: it writes no configuration and makes no commit, so no
+    /// identity is involved.
+    pub identity: Option<PreviewIdentityDto>,
     /// The short code prefix the configuration will hold. Null when the
     /// request supplies none: the configuration then holds no prefix.
     pub slug_prefix: Option<String>,
