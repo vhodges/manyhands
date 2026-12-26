@@ -2513,10 +2513,9 @@ impl RepositoryService {
     ) -> Result<(), RepositoryError> {
         if self.requires_corrupt_cache_replacement()? {
             self.run_corrupt_cache_hook(&self.corrupt_cache_decision_hook, operation, root)?;
+            self.reconcile_corrupt_cache_replacement(operation, root)?;
         }
-        // Also an index not known to be corrupt: damage that opening it
-        // did not meet is found by the integrity check.
-        self.reconcile_corrupt_cache_replacement(operation, root)
+        Ok(())
     }
 
     /// Brings the index back to a database that can be read and written,
@@ -2540,10 +2539,14 @@ impl RepositoryService {
     pub(crate) fn restore_index_for_rebuild(&self, root: &Path) -> Result<(), RepositoryError> {
         let operation = RepositoryOperation::RebuildRepository;
         let (_repository, root) = canonical_repository_root(root, operation)?;
-        // Opening the index for writing creates a file that is gone; a
-        // file that is there and is not a database, or fails the
-        // integrity check, is replaced.
-        self.replace_corrupt_cache(operation, &root)
+        if self.requires_corrupt_cache_replacement()? {
+            return self.replace_corrupt_cache(operation, &root);
+        }
+        // Not known to be corrupt, and unreadable all the same: damage
+        // that opening did not meet is found by the integrity check. Opening
+        // the index for writing creates a file that is gone; a file that
+        // is there and is not a database is replaced.
+        self.reconcile_corrupt_cache_replacement(operation, &root)
     }
 
     pub fn repository_snapshot(&self, root: &Path) -> Result<RepositorySnapshot, RepositoryError> {
