@@ -20709,3 +20709,160 @@ fn a_published_edit_after_a_merge_keeps_the_deletion() {
         );
     }
 }
+
+/// A document shared, merged into the primary and deleted from the remote,
+/// its context not retired: the journey of the ticket "A merged document
+/// edited before its context is retired reads 'Its shared copy was
+/// deleted'", over the publication seam's world (a bare repository for the
+/// remote, a peer that merges).
+mod an_edit_after_a_merge {
+    use crate::repository::{
+        AuthoringKind, DocumentDraft, Mutation,
+        mutation::{
+            DocumentCreateInput, ItemSyncInput, MutationDataDto, PollOnceInput,
+            PollTargetDisposition,
+        },
+        transport::local_remote::RemoteWorld,
+    };
+    use crate::results::ResultCode;
+    use std::{fs, path::PathBuf};
+
+    const DOCUMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    fn branch() -> String {
+        format!("refs/heads/manyhands/document/{DOCUMENT}")
+    }
+
+    fn sync(world: &RemoteWorld) -> ResultCode {
+        world
+            .execute(Mutation::ItemSync(ItemSyncInput {
+                root: world.root.clone(),
+                kind: AuthoringKind::Document,
+                id: DOCUMENT.parse().unwrap(),
+            }))
+            .code
+    }
+
+    /// What the poll says of the document.
+    fn polled(world: &RemoteWorld) -> PollTargetDisposition {
+        let answer = world.execute(Mutation::PollOnce(PollOnceInput {
+            root: world.root.clone(),
+        }));
+        assert_eq!(answer.code, ResultCode::Ok, "{answer:?}");
+        let Some(MutationDataDto::Poll(poll)) = answer.data else {
+            panic!("{answer:?}");
+        };
+        poll.targets
+            .iter()
+            .find(|target| target.item_id.as_deref() == Some(DOCUMENT))
+            .unwrap_or_else(|| panic!("{poll:?}"))
+            .disposition
+    }
+
+    /// A shared document; the peer then takes it into the primary, by a
+    /// merge commit when `merged`, and the remote branch is deleted. A save
+    /// adds an edit on the document's branch, which the answer names.
+    fn world(merged: bool) -> (RemoteWorld, git2::Oid) {
+        let world = RemoteWorld::new();
+        let created = world.execute(Mutation::DocumentCreate(DocumentCreateInput {
+            root: world.root.clone(),
+            id: DOCUMENT.parse().unwrap(),
+            path: PathBuf::from("docs/merged.md"),
+            draft: DocumentDraft {
+                title: "Merged".into(),
+                body: "# Merged\n".into(),
+            },
+            metadata: Default::default(),
+        }));
+        assert_eq!(created.code, ResultCode::Ok, "{created:?}");
+        assert_eq!(sync(&world), ResultCode::Ok);
+        let shared = world.bare_tip(&branch()).expect("the shared branch");
+        assert_eq!(world.clone_tip(&branch()), Some(shared));
+        // A poll while the branch is there records that it was observed.
+        assert_eq!(polled(&world), PollTargetDisposition::Current);
+
+        let bare = git2::Repository::open_bare(&world.bare).unwrap();
+        if merged {
+            // The forge's merge commit: the primary's tip and the branch's.
+            let main = bare
+                .find_commit(world.bare_tip("refs/heads/main").unwrap())
+                .unwrap();
+            let theirs = bare.find_commit(shared).unwrap();
+            let mut index = bare.merge_commits(&main, &theirs, None).unwrap();
+            assert!(!index.has_conflicts());
+            let tree = bare.find_tree(index.write_tree_to(&bare).unwrap()).unwrap();
+            let signature = git2::Signature::new(
+                "Forge",
+                "forge@example.invalid",
+                &git2::Time::new(1_700_000_100, 0),
+            )
+            .unwrap();
+            bare.commit(
+                Some("refs/heads/main"),
+                &signature,
+                &signature,
+                "Merge pull request",
+                &tree,
+                &[&main, &theirs],
+            )
+            .unwrap();
+        } else {
+            world.peer_pushes("peer.txt", "something else\n");
+        }
+        bare.find_reference(&branch()).unwrap().delete().unwrap();
+
+        // The agent's `document save`: a commit on the document's branch, in
+        // its worktree.
+        let worktree = world.root.join(".manyhands/worktrees").join(DOCUMENT);
+        let repository = git2::Repository::open(&worktree).unwrap();
+        let file = worktree.join("docs/merged.md");
+        let text = fs::read_to_string(&file).unwrap() + "\nAn edit after the merge.\n";
+        fs::write(&file, text).unwrap();
+        let mut index = repository.index().unwrap();
+        index
+            .add_path(std::path::Path::new("docs/merged.md"))
+            .unwrap();
+        index.write().unwrap();
+        let tree = repository.find_tree(index.write_tree().unwrap()).unwrap();
+        let parent = repository.head().unwrap().peel_to_commit().unwrap();
+        let signature = git2::Signature::new(
+            "Manyhands Factory",
+            "noreply@manyhands.invalid",
+            &git2::Time::new(1_700_000_200, 0),
+        )
+        .unwrap();
+        let edit = repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "Edit",
+                &tree,
+                &[&parent],
+            )
+            .unwrap();
+        assert_eq!(world.clone_tip(&branch()), Some(edit));
+        (world, edit)
+    }
+
+    #[test]
+    fn reads_unpublished_and_is_published_by_sync() {
+        let (world, edit) = world(true);
+        assert_eq!(polled(&world), PollTargetDisposition::Unpublished);
+        assert_eq!(sync(&world), ResultCode::Ok);
+        // The branch is back, with the edit under whatever sync merged in.
+        let bare = git2::Repository::open_bare(&world.bare).unwrap();
+        let tip = world.bare_tip(&branch()).expect("the branch is published");
+        assert!(bare.graph_descendant_of(tip, edit).unwrap() || tip == edit);
+        assert_eq!(world.clone_tip(&branch()), Some(tip));
+    }
+
+    #[test]
+    fn a_branch_deleted_before_a_merge_still_reads_deleted() {
+        let (world, edit) = world(false);
+        assert_eq!(polled(&world), PollTargetDisposition::RemotelyDeleted);
+        assert_ne!(sync(&world), ResultCode::Ok);
+        assert_eq!(world.bare_tip(&branch()), None);
+        assert_eq!(world.clone_tip(&branch()), Some(edit));
+    }
+}

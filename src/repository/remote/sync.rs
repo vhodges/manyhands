@@ -7382,7 +7382,11 @@ impl RepositoryService {
                         configuration: &configuration,
                         selected: &selected,
                         primary_tracking: evidence.primary_tracking_oid,
-                        selected_tracking: evidence.tracking_oid,
+                        // The tracking ref as it is here: a branch deleted
+                        // at its merge advertises nothing, and its stale
+                        // tracking ref is still the one the recheck must
+                        // find unchanged.
+                        selected_tracking: repository.refname_to_id(selected.tracking_ref()).ok(),
                         context,
                         primary: primary.ok_or(SynchronizationError::PrimaryMissing)?,
                         publish_past_primary_conflict: settings.publish_past_primary_conflict,
