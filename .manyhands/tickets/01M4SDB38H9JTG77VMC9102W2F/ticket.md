@@ -2,10 +2,12 @@
 slug: vh-3nh36
 queue: implementation
 priority: 30
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2026-12-26T15:34:41Z
 id: 01M4SDB38H9JTG77VMC9102W2F
 title: Enabling a repository can erase another process's Git configuration change
 type: defect
-status: open
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
