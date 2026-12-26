@@ -20495,3 +20495,40 @@ fn repo_sync_records_its_arrivals() {
     );
     assert_eq!(rows(&fixture), row(&fixture, incoming));
 }
+
+/// A fetch that met a held lease is `busy` (exit 5, retryable) for `item sync`,
+/// `repo sync` and a lifecycle's context child, which share `fetch_and_observe`;
+/// a protocol failure of the same download keeps its own answer.
+#[test]
+fn a_fetch_failing_on_a_held_lease_is_busy_and_a_protocol_failure_is_not() {
+    use crate::repository::transport::{SshDirection, SshTransportError, SshTransportErrorKind};
+    let protocol = || {
+        SynchronizationError::Transport(SshTransportError {
+            root: PathBuf::new(),
+            remote_name: "origin".into(),
+            direction: SshDirection::Fetch,
+            selected_key_id: None,
+            authority: None,
+            kind: SshTransportErrorKind::ProtocolFailure,
+        })
+    };
+    let busy = held_lease_is_busy(protocol(), true);
+    assert!(matches!(busy, SynchronizationError::Busy), "{busy:?}");
+    assert_eq!(
+        crate::repository::mutation::outcome::synchronization_error_code(&busy),
+        crate::results::ResultCode::Busy
+    );
+    let kept = held_lease_is_busy(protocol(), false);
+    assert!(
+        matches!(
+            &kept,
+            SynchronizationError::Transport(error)
+                if error.kind == SshTransportErrorKind::ProtocolFailure
+        ),
+        "{kept:?}"
+    );
+    assert_eq!(
+        crate::repository::mutation::outcome::synchronization_error_code(&kept),
+        crate::results::ResultCode::InternalError
+    );
+}

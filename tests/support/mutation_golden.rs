@@ -208,6 +208,7 @@ pub const CASES: &[&str] = &[
     "repo_enable_preview",
     "repo_enable_preview_noop",
     "repo_enable_registration_pending",
+    "repo_enable_registration_preview",
     "repo_enable_remote_primary_missing",
     "repo_enable_setup",
     "repo_enable_setup_preview",

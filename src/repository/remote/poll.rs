@@ -1877,7 +1877,7 @@ impl RepositoryService {
         let plan = match super::observation::observation_plan(&root) {
             Ok(plan) => plan,
             Err(error) => {
-                session.clear_cached_passphrase();
+                session.clear_cached_passphrase_for_root(&root);
                 state::with_transaction(self, &root, |tx, id| {
                     crate::repository::context_retirement::record::require_update_poll_id_available(
                         tx,
