@@ -5,6 +5,12 @@ use super::*;
 use rusqlite::{OptionalExtension, params};
 use ssh_key::{Algorithm, Cipher, HashAlg, Kdf, PrivateKey};
 
+/// The session's record of the key this local unlock last used. The selection
+/// is the registry's, so a change seen here forgets the previous key.
+fn local_selection_root() -> &'static std::path::Path {
+    std::path::Path::new("")
+}
+
 impl RepositoryService {
     pub fn inspect_selected_key(
         &self,
@@ -41,10 +47,11 @@ impl RepositoryService {
         let mut key_id = None;
         let result = (|| {
             let Some(registration) = self.selected_key_snapshot()? else {
-                session.clear();
+                session.note_no_selection(local_selection_root());
                 return Ok(GeneratedKeyUnlockOutcome::NoSelection);
             };
             key_id = Some(registration.id);
+            session.note_selection(local_selection_root(), registration.id);
             if registration.ownership == SharedKeyOwnership::Imported {
                 session.invalidate(registration.id);
                 return Ok(GeneratedKeyUnlockOutcome::ImportedValidationDeferred(
@@ -109,7 +116,7 @@ impl RepositoryService {
         result.map_err(|mut e| {
             match key_id {
                 Some(key_id) => session.invalidate(key_id),
-                None => session.clear(),
+                None => session.clear_cached_passphrase_for_root(local_selection_root()),
             }
             e.operation = KeyMaterialAction::Unlock;
             e.key_id = key_id;

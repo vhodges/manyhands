@@ -646,6 +646,55 @@ fn generated_unlock_round_trip_reuses_session() {
     assert_eq!(other_calls.get(), 1);
 }
 #[test]
+fn a_local_selection_change_forgets_the_previous_key_only() {
+    let f = SelectedFixture::new(true);
+    let (a, a_password) = (f.registration.clone(), f.password.clone());
+    let b_password = format!("unlock-{}", OperationId::new());
+    let b = created(
+        f.service
+            .generate_shared_key(
+                &f.store,
+                request(
+                    OperationId::new(),
+                    KeyProtection::Passphrase(SecretPassphrase::new(b_password.clone()).unwrap()),
+                ),
+            )
+            .unwrap(),
+    );
+    let unlock = |session: &mut SessionCredentials<UnlockProvider>| {
+        f.service.unlock_generated_key(&f.store, session).unwrap()
+    };
+    let (mut session, calls) = credentials([
+        supplied(&a_password),
+        supplied(&b_password),
+        supplied(&a_password),
+        supplied(&a_password),
+    ]);
+    unlock(&mut session);
+    unlock(&mut session);
+    assert_eq!(calls.get(), 1, "A is cached");
+
+    // Selecting B forgets A: selecting A again asks again.
+    f.service.select_shared_key(b.id).unwrap();
+    unlock(&mut session);
+    assert_eq!(calls.get(), 2);
+    f.service.select_shared_key(a.id).unwrap();
+    unlock(&mut session);
+    assert_eq!(calls.get(), 3, "B's selection ended A's entry");
+
+    // Clearing the selection forgets the key it had.
+    assert_eq!(
+        {
+            f.service.clear_shared_key_selection().unwrap();
+            unlock(&mut session)
+        },
+        GeneratedKeyUnlockOutcome::NoSelection
+    );
+    f.service.select_shared_key(a.id).unwrap();
+    unlock(&mut session);
+    assert_eq!(calls.get(), 4);
+}
+#[test]
 fn unencrypted_selected_key_does_not_prompt() {
     let f = SelectedFixture::new(false);
     let (mut session, calls) = credentials([]);

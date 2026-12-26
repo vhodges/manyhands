@@ -277,7 +277,7 @@ impl RepositoryService {
         let plan = match observation_plan(root) {
             Ok(plan) => plan,
             Err(error) => {
-                session.clear_cached_passphrase();
+                session.clear_cached_passphrase_for_root(root);
                 state::with_transaction(self, root, |tx, id| {
                     crate::repository::context_retirement::record::require_foreign_id_available(
                         tx,

@@ -270,6 +270,11 @@ pub struct SessionCredentials<P> {
     selections: Vec<(PathBuf, SharedKeyId)>,
 }
 
+/// The spelling a root is recorded under, so a path and its alias agree.
+fn selection_root(root: &Path) -> PathBuf {
+    root.canonicalize().unwrap_or_else(|_| root.to_owned())
+}
+
 impl<P> fmt::Debug for SessionCredentials<P> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -298,9 +303,12 @@ impl<P: SessionCredentialProvider> SessionCredentials<P> {
 
     /// An unrelated repository failure may discard secret material without
     /// granting permission to prompt again for a cancelled shared-session key.
-    /// It names no key, so every cached passphrase goes.
-    pub(crate) fn clear_cached_passphrase(&mut self) {
-        self.cached.clear();
+    /// The failure names no key, so only the passphrase of the key this root
+    /// last used goes; other roots' keys stay.
+    pub(crate) fn clear_cached_passphrase_for_root(&mut self, root: &Path) {
+        if let Some(key_id) = self.selection_of(root) {
+            self.clear_cached_passphrase_of(key_id);
+        }
     }
 
     /// Discards one key's cached passphrase, keeping its refusal.
@@ -314,16 +322,34 @@ impl<P: SessionCredentialProvider> SessionCredentials<P> {
         self.blocked.retain(|(request, _)| request.key_id != key_id);
     }
 
+    fn selection_of(&self, root: &Path) -> Option<SharedKeyId> {
+        let root = selection_root(root);
+        self.selections
+            .iter()
+            .find(|(known, _)| *known == root)
+            .map(|(_, key_id)| *key_id)
+    }
+
     /// Records the key a repository root now uses. When the root used another
     /// key before, the selection changed: that key's entries are forgotten.
     pub(crate) fn note_selection(&mut self, root: &Path, key_id: SharedKeyId) {
-        match self.selections.iter_mut().find(|(known, _)| known == root) {
+        let root = selection_root(root);
+        match self.selections.iter_mut().find(|(known, _)| *known == root) {
             Some((_, previous)) if *previous == key_id => {}
             Some((_, previous)) => {
                 let previous = std::mem::replace(previous, key_id);
                 self.invalidate(previous);
             }
-            None => self.selections.push((root.to_owned(), key_id)),
+            None => self.selections.push((root, key_id)),
+        }
+    }
+
+    /// Records that a root now has no selected key: the key it used is forgotten.
+    pub(crate) fn note_no_selection(&mut self, root: &Path) {
+        let root = selection_root(root);
+        if let Some(position) = self.selections.iter().position(|(known, _)| *known == root) {
+            let (_, previous) = self.selections.remove(position);
+            self.invalidate(previous);
         }
     }
 
@@ -564,5 +590,40 @@ mod tests {
         session.note_selection(root_one, c.key_id);
         assert!(!session.has_cached_passphrase(&a));
         assert!(session.has_cached_passphrase(&b));
+    }
+
+    #[test]
+    fn a_failure_naming_no_key_clears_only_the_roots_own_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("private-key");
+        fs::write(&path, b"opaque fixture bytes").unwrap();
+        let request = || UnlockRequest {
+            key_id: SharedKeyId::new(),
+            label: "key".to_owned(),
+            source: KeySourceToken::observe(&path).unwrap(),
+            reason: UnlockReason::ProtectedKey,
+        };
+        let (a, b) = (request(), request());
+        let provider = Provider {
+            responses: [response("a"), response("b")].into(),
+        };
+        let mut session = SessionCredentials::new(provider);
+        let (root_a, root_b) = (Path::new("/a"), Path::new("/b"));
+        session.note_selection(root_a, a.key_id);
+        session.note_selection(root_b, b.key_id);
+        session.with_passphrase(a.clone(), |_| Ok(())).unwrap();
+        session.with_passphrase(b.clone(), |_| Ok(())).unwrap();
+
+        // A root nothing is known about holds no passphrase to drop.
+        session.clear_cached_passphrase_for_root(Path::new("/unknown"));
+        assert!(session.has_cached_passphrase(&a) && session.has_cached_passphrase(&b));
+
+        session.clear_cached_passphrase_for_root(root_b);
+        assert!(session.has_cached_passphrase(&a));
+        assert!(!session.has_cached_passphrase(&b));
+
+        // A root left without a selection forgets its previous key.
+        session.note_no_selection(root_a);
+        assert!(!session.has_cached_passphrase(&a));
     }
 }
