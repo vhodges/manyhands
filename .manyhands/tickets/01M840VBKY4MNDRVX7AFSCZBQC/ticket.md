@@ -9,7 +9,7 @@ worker_since: 2026-12-26T17:45:06Z
 id: 01M840VBKY4MNDRVX7AFSCZBQC
 title: A close or promotion lost during its cleanup can leave the index reading current after the worktree is gone
 type: defect
-status: merge_approved
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
