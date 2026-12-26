@@ -53,6 +53,8 @@ use crate::desktop::{
 /// it sent. It holds draft text and derives no `Debug`.
 pub(super) struct SaveRecord {
     pub(super) draft: DraftId,
+    /// The request that sent it.
+    pub(super) request: DesktopRequestId,
     pub(super) revision: u64,
     pub(super) fields: DraftFields,
     /// The operation a pending answer named: abandoning it ends the save.
@@ -192,6 +194,7 @@ impl DraftRegistry {
             request,
             SaveRecord {
                 draft: id,
+                request,
                 revision,
                 fields,
                 operation: None,
