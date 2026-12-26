@@ -194,7 +194,10 @@ fn a_large_tree_keeps_its_nesting_and_order() {
             ],
         )
     );
-    assert_eq!(shapes[COUNT], folder("docs/folder-00007", false, Vec::new()));
+    assert_eq!(
+        shapes[COUNT],
+        folder("docs/folder-00007", false, Vec::new())
+    );
     assert_eq!(
         shapes[COUNT - 1],
         folder(
