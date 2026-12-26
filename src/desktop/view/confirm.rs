@@ -3,7 +3,8 @@
 //! `confirm` prepares the command as a read and shows its preview: the
 //! command, its scope, each effect, the command's own details and when
 //! the confirmation expires, in local time. A `host approve` refused as
-//! `host_replacement_required` shows both pins instead. Confirm, by
+//! `host_replacement_required` shows both pins instead, with Replace,
+//! which prepares the replacement of the pin in the same dialog. Confirm, by
 //! click or Enter, submits the request once with the preview's
 //! confirmation and is then unavailable; a second press does nothing.
 //! Escape or Cancel closes the dialog with nothing asked of the worker,
@@ -73,6 +74,7 @@ pub(crate) const CANCEL: &str = "Cancel";
 pub(crate) const CLOSE: &str = "Close";
 pub(crate) const PREPARE_AGAIN: &str = "Prepare again";
 pub(crate) const RETRY: &str = "Retry";
+pub(crate) const REPLACE: &str = "Replace";
 pub(crate) const PREPARING: &str = "Preparing the preview";
 pub(crate) const SUBMITTED: &str = "Submitted";
 pub(crate) const NOT_QUEUED: &str = "The request cannot be submitted again now: it is still queued or running, or Manyhands is quitting.";
@@ -518,6 +520,36 @@ impl ConfirmDialog {
         if matches!(self.phase, Phase::Stale { .. }) {
             self.prepare(cx);
         }
+    }
+
+    /// Replace, on a host approval refused as `host_replacement_required`:
+    /// the `host.replace` the refusal offers. The dialog prepares the
+    /// replacement of the pin the answer shows, with the key it shows.
+    fn replace(&mut self, cx: &mut Context<Self>) {
+        let (
+            Phase::Answered {
+                code: ResultCode::HostReplacementRequired,
+                replacement: Some(replacement),
+                ..
+            },
+            Intent::HostApprove {
+                root,
+                authority,
+                algorithm,
+                fingerprint,
+            },
+        ) = (&self.phase, &self.intent)
+        else {
+            return;
+        };
+        self.intent = Intent::HostReplace {
+            root: root.clone(),
+            authority: authority.clone(),
+            algorithm: algorithm.clone(),
+            fingerprint: fingerprint.clone(),
+            old_fingerprint: replacement.pinned_fingerprint.clone(),
+        };
+        self.prepare(cx);
     }
 
     /// Retry on a prepare that stayed busy: the same preview is asked for
@@ -986,6 +1018,12 @@ impl Render for ConfirmDialog {
                 let _ = entity.update(cx, |dialog, cx| dialog.prepare_again(cx));
             }
         };
+        let replace = {
+            let entity = entity.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                let _ = entity.update(cx, |dialog, cx| dialog.replace(cx));
+            }
+        };
         let retry = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             let _ = entity.update(cx, |dialog, cx| dialog.retry(cx));
         };
@@ -1039,6 +1077,9 @@ impl Render for ConfirmDialog {
                 replacement,
             } => {
                 body = body.child(Self::answer(*code, message, cx));
+                let replaceable = *code == ResultCode::HostReplacementRequired
+                    && replacement.is_some()
+                    && matches!(self.intent, Intent::HostApprove { .. });
                 if let Some(replacement) = replacement {
                     body = body
                         .child(named(
@@ -1061,6 +1102,16 @@ impl Render for ConfirmDialog {
                         ));
                 }
                 buttons.push(Self::button("confirm-cancel", CLOSE, false, false, cancel));
+                // The refusal's `host.replace` recovery.
+                if replaceable {
+                    buttons.push(Self::button(
+                        "confirm-replace",
+                        REPLACE,
+                        true,
+                        false,
+                        replace,
+                    ));
+                }
                 // Still busy after every retry: Retry prepares again.
                 if *code == ResultCode::Busy {
                     buttons.push(Self::button("confirm-retry", RETRY, true, false, retry));

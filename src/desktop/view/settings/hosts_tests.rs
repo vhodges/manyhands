@@ -38,7 +38,7 @@ use crate::desktop::{
     services::{JobKind, requests::Intent, worker::WorkerEvent},
     test_support::fixtures::{Fixture, NoPassphrase, SSH_HOST, SSH_PORT},
     view::{
-        confirm::{CONFIRM, PINNED_KEY, REQUESTED_KEY},
+        confirm::{CONFIRM, PINNED_KEY, REPLACE, REQUESTED_KEY},
         harness::{CHECK_HOST, Shell, wait_until},
     },
 };
@@ -358,8 +358,8 @@ fn the_replacement_preview_shows_both_fingerprints_and_escape_keeps_the_pin(
 }
 
 /// Approving a host that has a pin is refused at its preview as
-/// `host_replacement_required`, and the dialog shows both pins, with no
-/// Confirm.
+/// `host_replacement_required`, and the dialog shows both pins and Replace, with
+/// no Confirm until Replace prepares the replacement.
 #[gpui_kit::test]
 fn approving_a_pinned_host_shows_both_pins(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
@@ -381,6 +381,21 @@ fn approving_a_pinned_host_shows_both_pins(cx: &mut TestAppContext) {
         Some(format!("{PINNED_KEY}: {}", key_line(ALGORITHM, OLD)))
     );
     assert!(!shell.present("confirm-ok", cx));
+    assert_eq!(shell.label("confirm-replace", cx).as_deref(), Some(REPLACE));
+    // Replace prepares the refusal's `host.replace` in the same dialog.
+    shell.click("confirm-replace", cx);
+    assert!(shell.present("confirm-dialog", cx));
+    assert!(!shell.present("confirm-replace", cx));
+    assert_eq!(shell.label("confirm-ok", cx).as_deref(), Some(CONFIRM));
+    let details = shell.rows("confirm-detail", cx);
+    assert!(
+        details.contains(&format!("{REQUESTED_KEY}: {}", key_line(ALGORITHM, NEW))),
+        "{details:?}"
+    );
+    assert!(
+        details.contains(&format!("{PINNED_KEY}: {}", key_line(ALGORITHM, OLD))),
+        "{details:?}"
+    );
     shell.keys("escape", cx);
     assert_eq!(pins(&shell)[0].pinned_fingerprint, OLD);
 }
