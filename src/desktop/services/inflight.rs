@@ -70,9 +70,9 @@ enum Kind {
 }
 
 /// A retirement the desktop sent and has not seen end (R-31). The operation
-/// ID is the one the first progress event named: the library's journal row
-/// carries no item (Fact 33), so this is how the pending row is tied back to
-/// its item.
+/// ID is the one the first progress event named, or one a pending list's row
+/// naming the item gave it later (`retirement_adopts`): this is how the
+/// pending row is tied back to its item.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub(crate) struct RetirementEntry {
     request: String,
@@ -462,6 +462,30 @@ impl InflightStore {
             entry.operation = Some(op.to_string());
             self.persist();
         }
+    }
+
+    /// The pending row `op` of a retirement is the one of the entry for
+    /// `item` of `root` that has learned no operation (a crash before its
+    /// first progress event, or a request left Accepted with no data): the
+    /// library's list names the item, so the entry takes the row's ID, and
+    /// Resume and Abandon find it by it. False when no such entry exists.
+    pub(crate) fn retirement_adopts(
+        &mut self,
+        root: &Root,
+        item: &ItemId,
+        op: OperationId,
+    ) -> bool {
+        let item = item.to_string();
+        let Some(entry) =
+            self.record.retirements.iter_mut().find(|entry| {
+                entry.operation.is_none() && &entry.root == root && entry.item == item
+            })
+        else {
+            return false;
+        };
+        entry.operation = Some(op.to_string());
+        self.persist();
+        true
     }
 
     /// The request ended as `end` says. Only a finished record, a request
