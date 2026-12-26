@@ -11,7 +11,10 @@ use manyhands::{
 
 use super::Operations;
 use crate::desktop::{
-    model::lifecycle_lock::{LifecycleLocks, LockKey},
+    model::{
+        lifecycle_lock::{LifecycleLocks, LockKey},
+        stamp::repo_key,
+    },
     services::requests::{DesktopRequestId, Intent, LifecycleVerb},
 };
 
@@ -79,7 +82,7 @@ impl Operations {
             return None;
         };
         self.locks
-            .item_of(root.to_str()?, &operation_id.to_string())
+            .item_of(&repo_key(root), &operation_id.to_string())
     }
 
     /// The verb of `intent`: its own, or for a resume the verb of the
