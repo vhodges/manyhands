@@ -219,6 +219,7 @@ fn table() -> Vec<(&'static str, &'static str, String)> {
         c!(manage, IDENTITY_HEADING),
         c!(manage, READING_IDENTITY),
         c!(manage, NO_IDENTITY),
+        c!(manage, NO_EMAIL),
         c!(manage, NO_INITIALS),
         c!(manage, INITIALS),
         c!(manage, INITIALS_FIELD),

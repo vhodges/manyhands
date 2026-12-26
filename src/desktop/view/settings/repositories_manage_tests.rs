@@ -953,3 +953,19 @@ async fn a_release_that_failed_during_removal_completes_once_retry_stores_the_te
     assert!(matches!(held(&store, draft), Some(Held::No)));
     assert_eq!(stored_body(&store, draft).as_deref(), Some("Newest body"));
 }
+
+/// An identity with no email still shows where it is read from, and says
+/// that no email is set instead of dropping both lines.
+#[test]
+fn an_identity_without_an_email_says_so() {
+    let mut read = IdentityDto {
+        name: Some("Ada".into()),
+        email: None,
+        source: manyhands::repository::IdentitySource::None,
+        initials: None,
+        initials_source: manyhands::repository::InitialsSource::None,
+    };
+    assert_eq!(super::manage::email_line(&read), super::manage::NO_EMAIL);
+    read.email = Some("ada@example.org".into());
+    assert_eq!(super::manage::email_line(&read), "Email: ada@example.org");
+}

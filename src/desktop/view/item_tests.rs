@@ -553,6 +553,9 @@ async fn a_deleted_item_shows_item_not_found_with_refresh(cx: &mut TestAppContex
         Some(ResultCode::ItemNotFound.as_str())
     );
     assert!(!present(&shell, "item-title", cx));
+    // The comments say why, but the item's Refresh is the only one.
+    assert!(present(&shell, "comments-failure", cx));
+    assert!(!present(&shell, "comments-refresh", cx));
 
     shell.click("item-refresh", cx);
     let operations = shell

@@ -29,10 +29,11 @@ use super::{
     tickets::lifecycle_label,
 };
 use crate::desktop::model::{
+    list_state::ListState,
     navigation::OpenTarget,
     relationships::{
-        CANNOT_OPEN, CHILDREN, DEPENDENCIES, DEPENDENTS, NONE, PARENT, PROBLEMS, RelatedRow,
-        resolution_label,
+        CANNOT_OPEN, CHILDREN, DEPENDENCIES, DEPENDENTS, NAMES_UNAVAILABLE, NONE, PARENT,
+        PROBLEMS, RelatedRow, resolution_label,
     },
 };
 
@@ -137,9 +138,22 @@ impl ItemPane {
             .status("children", relationships.children(), cx)
             .into_any_element();
         let mut drawn = HashSet::new();
+        // The dependents read also names the dependencies: without it
+        // their rows show IDs alone, and the group says why.
+        let names_missing = !dependency_rows.is_empty()
+            && matches!(
+                relationships.dependents(),
+                ListState::Busy | ListState::Failed(_)
+            );
+        let names_status = names_missing.then(|| {
+            text("dependencies-names-unavailable", NAMES_UNAVAILABLE)
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .into_any_element()
+        });
         let dependencies = self.group(
             &DEPENDENCY_GROUP,
-            None,
+            names_status,
             &dependency_rows,
             true,
             &mut drawn,

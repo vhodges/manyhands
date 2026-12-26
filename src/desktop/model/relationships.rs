@@ -41,6 +41,9 @@ pub(crate) const PARENT: &str = "Parent";
 pub(crate) const CHILDREN: &str = "Children";
 pub(crate) const PROBLEMS: &str = "Relationship problems";
 pub(crate) const NONE: &str = "None";
+/// Under Dependencies when the dependents read, which names them, did not
+/// land.
+pub(crate) const NAMES_UNAVAILABLE: &str = "Titles and short codes are not shown: the dependents could not be read, and the same read names these tickets.";
 pub(crate) const RESOLVED: &str = "Resolved";
 pub(crate) const UNRESOLVED: &str = "Unresolved";
 pub(crate) const CANNOT_OPEN: &str = "No ticket with this ID was found, so it cannot be opened";
