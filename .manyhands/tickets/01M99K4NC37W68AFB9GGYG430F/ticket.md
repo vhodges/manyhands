@@ -7,7 +7,7 @@ worker_since: 2026-12-26T22:29:20Z
 id: 01M99K4NC37W68AFB9GGYG430F
 title: Prune finished request records
 type: task
-status: implementing
+status: review_ready
 project: manyhands
 team: core
 manyhands_managed: true
