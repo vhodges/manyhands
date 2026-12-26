@@ -6623,6 +6623,37 @@ impl RepositoryService {
     }
     fn synchronize_remote_observed_inner<P: SessionCredentialProvider>(
         &self,
+        request: SynchronizeRemoteRequest,
+        session: &mut SessionCredentials<P>,
+        settings: SynchronizationSettings,
+        observer: &mut dyn SynchronizationObserver,
+        execution: Option<&ChildExecution>,
+        refuse_local_update: bool,
+    ) -> Result<SynchronizationResult, SynchronizationError> {
+        let root = request.root.clone();
+        let operation_id = request.operation_id;
+        let result = self.synchronize_remote_observed_body(
+            request,
+            session,
+            settings,
+            observer,
+            execution,
+            refuse_local_update,
+        );
+        // A bound that fails the same way on every resume would leave the
+        // operation holding the reservation with nothing to run: it is
+        // interrupted instead, with its local work kept, and the request
+        // asked again with `restart` takes it up once the bound is met.
+        if execution.is_none()
+            && let Err(SynchronizationError::Repository(error)) = &result
+            && error.kind == RepositoryErrorKind::InvalidPath
+        {
+            self.interrupt_stopped_synchronization(&root, operation_id)?;
+        }
+        result
+    }
+    fn synchronize_remote_observed_body<P: SessionCredentialProvider>(
+        &self,
         mut request: SynchronizeRemoteRequest,
         session: &mut SessionCredentials<P>,
         settings: SynchronizationSettings,

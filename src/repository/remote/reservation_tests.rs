@@ -5864,3 +5864,95 @@ fn table_b_a_restart_behind(rows: Vec<TableBRow>) {
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
+
+/// A synchronization stopped after its local update by an error that repeats
+/// is interrupted: it no longer holds the reservation, keeps its checkpoint
+/// and is taken up again by a restart. A row that is another process's, or
+/// has no checkpoint, is left as it is.
+#[test]
+fn a_synchronization_stopped_by_a_repeating_error_releases_the_reservation_and_restarts() {
+    let (_data, root, service) = fixture();
+    let owner = sync_owner(&service, root.path());
+    // Before its first checkpoint nothing is interrupted.
+    service
+        .interrupt_stopped_synchronization(root.path(), owner.operation_id())
+        .unwrap();
+    assert!(
+        service
+            .active_remote_operation(root.path())
+            .unwrap()
+            .is_some()
+    );
+    sync_fetch(&service, root.path(), &owner);
+    service
+        .checkpoint_synchronization(
+            root.path(),
+            &owner,
+            state::SynchronizationCheckpoint::LocalPrepared,
+            &sync_evidence(),
+        )
+        .unwrap();
+    service
+        .remote_safe_point(
+            root.path(),
+            &owner,
+            RemoteOperationSafePoint::BeforeLocalUpdate,
+        )
+        .unwrap();
+    service
+        .checkpoint_synchronization(
+            root.path(),
+            &owner,
+            state::SynchronizationCheckpoint::LocalFastForwarded,
+            &sync_evidence(),
+        )
+        .unwrap();
+    let phase = || {
+        state::with_transaction(&service, root.path(), |tx, id| {
+            state::read_operation(tx, id, owner.operation_id())
+        })
+        .unwrap()
+        .unwrap()
+    };
+    assert_eq!(phase().phase, RemoteOperationPhase::LocalFastForwarded);
+    // Another process's row is not this one's to release.
+    state::with_transaction(&service, root.path(), |tx, _| {
+        tx.execute("UPDATE remote_operation_records SET pid=pid+1", [])
+            .map_err(|_| state::recovery_required())?;
+        Ok(())
+    })
+    .unwrap();
+    service
+        .interrupt_stopped_synchronization(root.path(), owner.operation_id())
+        .unwrap();
+    assert_eq!(phase().phase, RemoteOperationPhase::LocalFastForwarded);
+    state::with_transaction(&service, root.path(), |tx, _| {
+        tx.execute("UPDATE remote_operation_records SET pid=pid-1", [])
+            .map_err(|_| state::recovery_required())?;
+        Ok(())
+    })
+    .unwrap();
+    service
+        .interrupt_stopped_synchronization(root.path(), owner.operation_id())
+        .unwrap();
+    let interrupted = phase();
+    assert_eq!(interrupted.phase, RemoteOperationPhase::Interrupted);
+    assert_eq!(
+        interrupted.sync_checkpoint,
+        Some(state::SynchronizationCheckpoint::LocalFastForwarded)
+    );
+    assert_eq!(interrupted.sync_evidence, sync_evidence());
+    assert!(
+        service
+            .active_remote_operation(root.path())
+            .unwrap()
+            .is_none()
+    );
+    // The same operation is taken up again.
+    assert!(matches!(
+        service
+            .restart_remote_synchronization(root.path(), owner.operation_id(), &sync_target())
+            .unwrap(),
+        RemoteReservationOutcome::Reserved(_)
+    ));
+}

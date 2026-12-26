@@ -1446,6 +1446,134 @@ fn a_resumed_inspection_that_always_fails_is_answered_with_its_own_error() {
         SynchronizationError::TargetNotMaterialized
     ));
 }
+/// A synchronization that merged locally and is taken up again by a request
+/// whose worktree fails the traversal bound is answered with the bound's own
+/// error, however often it is asked again, and does not hold the
+/// reservation: it is interrupted with its checkpoint kept, and listed to be
+/// resumed.
+#[test]
+fn a_resumed_synchronization_whose_worktree_always_fails_is_interrupted_not_held() {
+    use state::SynchronizationCheckpoint as C;
+    let (root, _data, service) = fixture();
+    let item_id: crate::repository::canonical::ItemId =
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    let saved = service.save_ticket(SaveTicketRequest {
+        target: AuthoringTarget {
+            root: root.path().into(),
+            kind: AuthoringKind::Ticket,
+            item_id: item_id.clone(),
+            intent: ContextIntent::Create,
+            operation_id: OperationId::new(),
+        },
+        draft: TicketDraft {
+            title: "Fixture".into(),
+            body: "fixture".into(),
+            ticket_type: "task".into(),
+            status: "open".into(),
+            project: None,
+            team: None,
+        },
+        expected_path: ExpectedPathObservation::Missing,
+    });
+    let context = match saved.unwrap() {
+        SaveOutcome::Saved { context, .. } | SaveOutcome::IndexPending { context, .. } => context,
+        _ => panic!("missing context"),
+    };
+    fs::write(
+        root.path().join(".manyhands/config.toml"),
+        "format_version = 1\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n",
+    )
+    .unwrap();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    state::with_transaction(&service, root.path(), |tx, id| {
+        state::configure(tx, id, Some(&plan), state::ConfigurationChange::Plan)
+    })
+    .unwrap();
+    // The endpoints a request freezes, so that a restart finds the
+    // generation its row was made in.
+    let configuration = service
+        .observation_configuration(root.path(), &plan)
+        .unwrap();
+    state::with_transaction(&service, root.path(), |tx, id| {
+        state::configure_endpoints(tx, id, &plan, &configuration.endpoint_digest())
+    })
+    .unwrap();
+    let target = SynchronizationTarget::Context {
+        kind: AuthoringKind::Ticket,
+        item_id,
+    };
+    let operation = target.operation_target(&plan);
+    let owner = match service
+        .reserve_remote_operation(root.path(), OperationId::new(), &operation)
+        .unwrap()
+    {
+        RemoteReservationOutcome::Reserved(owner) => owner,
+        _ => panic!("reservation"),
+    };
+    let head = git2::Oid::from_str("2222222222222222222222222222222222222222").unwrap();
+    let evidence = state::SynchronizationEvidence {
+        expected_oid: Some(head),
+        local_oid: Some(head),
+        tracking_oid: Some(head),
+        primary_tracking_oid: Some(head),
+        ..state::SynchronizationEvidence::default()
+    };
+    service
+        .checkpoint_synchronization(root.path(), &owner, C::FetchPrepared, &evidence)
+        .unwrap();
+    service
+        .remote_safe_point(root.path(), &owner, RemoteOperationSafePoint::BeforeFetch)
+        .unwrap();
+    let observation =
+        RemoteRefObservation::from_advertisement(&plan, "refs/heads/main", head, None).unwrap();
+    commit_observation_batch(&service, root.path(), &owner, &plan, &[observation], 1).unwrap();
+    service
+        .checkpoint_synchronization(root.path(), &owner, C::LocalPrepared, &evidence)
+        .unwrap();
+    service
+        .remote_safe_point(
+            root.path(),
+            &owner,
+            RemoteOperationSafePoint::BeforeLocalUpdate,
+        )
+        .unwrap();
+    service
+        .checkpoint_synchronization(root.path(), &owner, C::LocalFastForwarded, &evidence)
+        .unwrap();
+    assert!(
+        service
+            .active_remote_operation(root.path())
+            .unwrap()
+            .is_some()
+    );
+    // The merge took the worktree past the bound.
+    let comments = context.worktree.join(".manyhands/comments");
+    fs::create_dir_all(comments.join("entry-0/nested")).unwrap();
+    for _ in 0..2 {
+        let mut resume = request(root.path());
+        resume.operation_id = owner.operation_id();
+        resume.target = target.clone();
+        resume.restart = true;
+        let result = service.synchronize_remote(resume, &mut SessionCredentials::new(NoPrompt));
+        let Err(SynchronizationError::Repository(error)) = result else {
+            panic!("the traversal bound's own error, not {result:?}");
+        };
+        assert_eq!(error.kind, RepositoryErrorKind::InvalidPath);
+        let row = state::with_transaction(&service, root.path(), |tx, id| {
+            state::read_operation(tx, id, owner.operation_id())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(row.phase, RemoteOperationPhase::Interrupted);
+        assert_eq!(row.sync_checkpoint, Some(C::LocalFastForwarded));
+        assert!(
+            service
+                .active_remote_operation(root.path())
+                .unwrap()
+                .is_none()
+        );
+    }
+}
 /// R-SDD-52: a context tree the service accepted is not walked again for
 /// the same item. Another item, another kind or another tree is walked; a
 /// refused tree is walked each time; and the key also holds the tree's
