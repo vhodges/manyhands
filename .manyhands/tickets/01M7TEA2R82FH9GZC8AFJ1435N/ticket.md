@@ -7,6 +7,8 @@ title: Stable installation id for operation liveness (hostname is not stable)
 type: defect
 status: done
 project: manyhands
+closed_at: 2026-12-26T17:42:50Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
