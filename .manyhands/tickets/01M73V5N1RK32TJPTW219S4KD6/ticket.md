@@ -7,7 +7,7 @@ worker_since: 2026-12-26T13:16:09Z
 id: 01M73V5N1RK32TJPTW219S4KD6
 title: Match a pending retirement row to its in-flight entry by item
 type: gap
-status: implementing
+status: review_ready
 project: manyhands
 team: core
 manyhands_managed: true
