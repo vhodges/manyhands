@@ -41,12 +41,16 @@ impl RepositoryService {
         let mut key_id = None;
         let result = (|| {
             let Some(registration) = self.selected_key_snapshot()? else {
-                session.clear();
+                session.note_no_selection(&self.registry_path);
                 return Ok(GeneratedKeyUnlockOutcome::NoSelection);
             };
             key_id = Some(registration.id);
+            // The selection belongs to this service's registry: the session
+            // keys it by the registry file, so registries sharing a session
+            // do not forget each other's keys.
+            session.note_selection(&self.registry_path, registration.id);
             if registration.ownership == SharedKeyOwnership::Imported {
-                session.clear();
+                session.invalidate(registration.id);
                 return Ok(GeneratedKeyUnlockOutcome::ImportedValidationDeferred(
                     registration,
                 ));
@@ -55,7 +59,7 @@ impl RepositoryService {
             let key = key.expect("reading snapshot provides a parsed key");
             validate_generated_profile(&key, &registration)?;
             if !key.is_encrypted() {
-                session.clear();
+                session.invalidate(registration.id);
                 self.recheck_generated_source(store, &registration, &source)?;
                 return Ok(GeneratedKeyUnlockOutcome::Ready(registration));
             }
@@ -107,7 +111,10 @@ impl RepositoryService {
             }
         })();
         result.map_err(|mut e| {
-            session.clear();
+            match key_id {
+                Some(key_id) => session.invalidate(key_id),
+                None => session.clear_cached_passphrase_for_root(&self.registry_path),
+            }
             e.operation = KeyMaterialAction::Unlock;
             e.key_id = key_id;
             e
