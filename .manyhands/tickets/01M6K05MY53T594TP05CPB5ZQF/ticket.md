@@ -7,7 +7,7 @@ worker_since: 2026-12-26T00:41:23Z
 id: 01M6K05MY53T594TP05CPB5ZQF
 title: Make a canonical add/add of a ticket file resolvable through resolve-local
 type: gap
-status: merge_approved
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
