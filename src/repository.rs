@@ -1985,7 +1985,17 @@ impl RepositoryService {
         let root = &request.root;
         let operation = RepositoryOperation::RefreshRepository;
         self.require_index_available(operation, Some(root))?;
-        let (repository, root) = canonical_repository_root(root, operation)?;
+        let (repository, root) =
+            canonical_repository_root(root, operation).inspect_err(|error| {
+                if matches!(
+                    error.kind,
+                    RepositoryErrorKind::InvalidPath
+                        | RepositoryErrorKind::NotRepository
+                        | RepositoryErrorKind::InaccessibleRepository
+                ) {
+                    self.record_inaccessible(root);
+                }
+            })?;
         let owing = match scope {
             RefreshScope::Owing(contexts) => Some(contexts),
             RefreshScope::Whole | RefreshScope::Recorded => None,
@@ -2052,6 +2062,32 @@ impl RepositoryService {
             let _ = set_refresh_operation(&self.registry_path, owner, "failed", None, &root);
         }
         result
+    }
+
+    /// Stores a registration whose root a refresh could not open as
+    /// `inaccessible`; the next refresh that opens it stores `accessible`
+    /// again. Reads never probe, so this is where the value is observed.
+    /// Best effort: the refresh's own error is the answer, and a root that
+    /// is not registered, or an index that cannot be written, changes
+    /// nothing. A root that is gone is looked up as given, since it cannot
+    /// be canonicalized.
+    fn record_inaccessible(&self, root: &Path) {
+        let operation = RepositoryOperation::RefreshRepository;
+        let canonical = std::fs::canonicalize(root).ok();
+        let Some(key) = canonical.as_deref().unwrap_or(root).to_str() else {
+            return;
+        };
+        let Ok(_cache_guard) = cache_write_guard(&self.registry_path, root, operation) else {
+            return;
+        };
+        let Ok(connection) = open_registry(&self.registry_path, &mut |_| {}) else {
+            return;
+        };
+        let _ = connection.execute(
+            "UPDATE repositories SET accessibility = 'inaccessible'
+              WHERE root_path = ?1 AND accessibility != 'inaccessible'",
+            [key],
+        );
     }
 
     /// A refresh of the whole repository under `owner`'s claim of its row
@@ -3229,7 +3265,7 @@ impl RepositoryService {
                 }
                 (ContextIntent::Edit, Some(source)) => {
                     let expected_source =
-                        if record.completed_step == Some(LocalStep::DocumentMoveObserved) {
+                        if *source != destination && source_removed_by(record.completed_step) {
                             Some(ExpectedPathObservation::Missing)
                         } else {
                             request.expected_source.clone()
@@ -3375,13 +3411,15 @@ impl RepositoryService {
                     &context.root,
                 )?;
                 self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
-                write_owned_document(
-                    &context.worktree,
-                    &destination,
-                    serialized.as_bytes(),
-                    operation,
-                    &context.root,
-                )?;
+                self.with_write_intent(&context.root, operation, record, || {
+                    write_owned_document(
+                        &context.worktree,
+                        &destination,
+                        serialized.as_bytes(),
+                        operation,
+                        &context.root,
+                    )
+                })?;
                 self.advance_lifecycle(
                     &context.root,
                     operation,
@@ -3392,12 +3430,11 @@ impl RepositoryService {
             if moving {
                 let source = source.as_ref().expect("move has a source");
                 if source_present {
-                    let expected_source =
-                        if record.completed_step == Some(LocalStep::DocumentMoveObserved) {
-                            Some(ExpectedPathObservation::Missing)
-                        } else {
-                            request.expected_source.clone()
-                        };
+                    let expected_source = if source_removed_by(record.completed_step) {
+                        Some(ExpectedPathObservation::Missing)
+                    } else {
+                        request.expected_source.clone()
+                    };
                     if let Some(expected_source) = &expected_source {
                         ensure_expected_owned_observation(
                             &context.worktree,
@@ -3409,7 +3446,9 @@ impl RepositoryService {
                     }
                     effects.begin();
                     self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
-                    remove_owned_file(&context.worktree, source, operation, &context.root)?;
+                    self.with_write_intent(&context.root, operation, record, || {
+                        remove_owned_file(&context.worktree, source, operation, &context.root)
+                    })?;
                     self.advance_lifecycle(
                         &context.root,
                         operation,
@@ -3780,13 +3819,15 @@ impl RepositoryService {
                 effects.begin();
                 ensure_safe_owned_parent(&context.worktree, &path, operation, &context.root)?;
                 self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
-                write_owned_document(
-                    &context.worktree,
-                    &path,
-                    serialized.as_bytes(),
-                    operation,
-                    &context.root,
-                )?;
+                self.with_write_intent(&context.root, operation, record, || {
+                    write_owned_document(
+                        &context.worktree,
+                        &path,
+                        serialized.as_bytes(),
+                        operation,
+                        &context.root,
+                    )
+                })?;
                 self.advance_lifecycle(
                     &context.root,
                     operation,
@@ -4807,6 +4848,45 @@ impl RepositoryService {
         Ok(matches!(step, Some(None)))
     }
 
+    /// Runs `change`, a write or removal of an owned file, after recording
+    /// that it is about to change the file, so that a row whose file may
+    /// have been written is never step-less. A refusal of the repeat then
+    /// leaves the row pending instead of closing it as rejected. When the
+    /// change is refused for its path before it touches anything, the
+    /// intent is taken back and the row is as it was.
+    fn with_write_intent(
+        &self,
+        root: &Path,
+        operation: RepositoryOperation,
+        record: RecoveryRecord,
+        change: impl FnOnce() -> Result<(), RepositoryError>,
+    ) -> Result<(), RepositoryError> {
+        if record.id == 0 {
+            return change();
+        }
+        let _cache_guard = cache_write_guard(&self.registry_path, root, operation)?;
+        let connection = self
+            .open_migrated_registry(operation)
+            .map_err(|error| error.for_operation(operation, root))?;
+        let recorded = recovery::record_write_intent(&connection, record.id)
+            .map_err(|error| error.for_operation(operation, root))?;
+        // The registry's lock is not held while the file system is.
+        drop(_cache_guard);
+        let result = change();
+        if recorded
+            && let Err(error) = &result
+            && matches!(
+                error.kind,
+                RepositoryErrorKind::InvalidPath | RepositoryErrorKind::ExternalChange
+            )
+        {
+            let _cache_guard = cache_write_guard(&self.registry_path, root, operation)?;
+            recovery::withdraw_write_intent(&connection, record.id)
+                .map_err(|error| error.for_operation(operation, root))?;
+        }
+        result
+    }
+
     fn advance_lifecycle(
         &self,
         root: &Path,
@@ -4823,8 +4903,9 @@ impl RepositoryService {
             | LocalStep::DocumentMoveObserved
             | LocalStep::AuthoringCheckpointObserved => true,
             // Each of a comment's own steps is recorded before the write
-            // it names, or with no write.
-            LocalStep::CommentDestinationPrepared
+            // it names, or with no write. So is an authoring write's intent.
+            LocalStep::AuthoringWriteIntent
+            | LocalStep::CommentDestinationPrepared
             | LocalStep::CommentCheckpointIntent
             | LocalStep::CommentRegistrationPending
             | LocalStep::BranchObserved
@@ -6493,7 +6574,8 @@ impl RepositoryService {
             )
         })?;
         let path = root.join(canonical::CONFIG_PATH);
-        let before = std::fs::read(&path)
+        let before = read_configuration_bytes(&root)
+            .and_then(|bytes| bytes.ok_or_else(|| std::io::ErrorKind::NotFound.into()))
             .map_err(|error| RepositoryError::io(operation, Some(root.clone()), error))?;
         effects.begin();
         replace_bytes_atomically(&path, source.as_bytes(), &root)
@@ -7271,7 +7353,9 @@ impl RepositoryService {
         };
 
         let config_path = root.join(canonical::CONFIG_PATH);
-        let config_before = read_bytes_if_exists(&config_path, RepositoryOperation::Enable, &root)?;
+        let config_before = read_configuration_bytes(&root).map_err(|error| {
+            RepositoryError::io(RepositoryOperation::Enable, Some(root.clone()), error)
+        })?;
         let exclude_path = repository.commondir().join("info/exclude");
         let exclude_before =
             read_bytes_if_exists(&exclude_path, RepositoryOperation::Enable, &root)?;
@@ -7309,7 +7393,7 @@ impl RepositoryService {
                 record,
                 LocalStep::ConfigurationWritten,
             )?;
-            let tree_id = initialization_tree(&repository, &config_path, unborn, &root)?;
+            let tree_id = initialization_tree(&repository, unborn, &root)?;
             let tree = repository.find_tree(tree_id).map_err(|error| {
                 RepositoryError::git(RepositoryOperation::Enable, Some(root.clone()), error)
             })?;
@@ -9789,7 +9873,7 @@ fn stored_relative_path(value: &str, root: &Path) -> Result<PathBuf, RepositoryE
     let path = PathBuf::from(value);
     if !path.as_os_str().is_empty()
         && !path.is_absolute()
-        && !value.contains('\\')
+        && !(cfg!(windows) && value.contains('\\'))
         && !value
             .split('/')
             .any(|component| component.is_empty() || component == "." || component == "..")
@@ -10943,6 +11027,20 @@ fn ensure_expected_owned_observation(
     Ok(())
 }
 
+/// Whether a document move that recorded `step` had removed its source by
+/// then, so that a repeat expects the source missing whatever it observed at
+/// first. The caller checks that the save moves.
+fn source_removed_by(step: Option<LocalStep>) -> bool {
+    matches!(
+        step,
+        Some(
+            LocalStep::DocumentMoveObserved
+                | LocalStep::AuthoringCheckpointObserved
+                | LocalStep::AuthoritativeObserved
+        )
+    )
+}
+
 fn ensure_replayed_owned_destination(
     root: &Path,
     relative: &Path,
@@ -11452,7 +11550,8 @@ fn refresh_missing_configuration_index(
     };
     let path = root.join(canonical::CONFIG_PATH);
     if regular_nonexecutable_file(&std::fs::symlink_metadata(&path)?)
-        && std::fs::read(path)? == repository.find_blob(blob)?.content()
+        && read_configuration_bytes(root).ok().flatten().as_deref()
+            == Some(repository.find_blob(blob)?.content())
     {
         refresh_configuration_index(repository, head.id(), IndexRefreshPolicy::AddMissing)?;
     }
@@ -12734,7 +12833,7 @@ fn committed_configuration_matches_worktree(
         .tree()
         .and_then(|tree| tree.get_path(Path::new(canonical::CONFIG_PATH)))
         .map_err(|_| ())?;
-    let source = std::fs::read(root.join(canonical::CONFIG_PATH)).map_err(|_| ())?;
+    let source = read_configuration_bytes(root).ok().flatten().ok_or(())?;
     // As Git reads it: a checkout through `core.autocrlf` leaves other bytes
     // than the blob's.
     Ok(integration::filtered::disk_holds_blob(
@@ -12754,12 +12853,15 @@ fn read_configuration_for(
     root: &Path,
     operation: RepositoryOperation,
 ) -> Result<ConfigurationInspection, RepositoryError> {
-    let path = root.join(canonical::CONFIG_PATH);
-    let source = match std::fs::read_to_string(&path) {
-        Ok(source) => source,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(ConfigurationInspection::Missing);
-        }
+    let source = match read_configuration_bytes(root) {
+        Ok(Some(bytes)) => String::from_utf8(bytes).map_err(|error| {
+            RepositoryError::io(
+                operation,
+                Some(root.to_owned()),
+                std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+            )
+        })?,
+        Ok(None) => return Ok(ConfigurationInspection::Missing),
         Err(error) => {
             return Err(RepositoryError::io(operation, Some(root.to_owned()), error));
         }
@@ -12823,6 +12925,21 @@ fn read_configuration_guarded(
         Ok(config) => ConfigurationInspection::Valid(config),
         Err(problem) => ConfigurationInspection::Invalid(problem),
     })
+}
+
+/// The configuration's bytes through the guarded reader, for the paths that
+/// change a repository: `None` when nothing is at the path, and an error for
+/// what the guarded reader will not take (a link, a pipe, a device, a file
+/// over `MAX_READ_CONFIGURATION_BYTES`).
+fn read_configuration_bytes(root: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match guarded_configuration_file(root)? {
+        Some(GuardedFile::Found { bytes, .. }) => Ok(Some(bytes)),
+        Some(GuardedFile::Missing) => Ok(None),
+        Some(GuardedFile::NotAFile) | None => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the repository configuration is not a readable regular file of at most 64 KiB",
+        )),
+    }
 }
 
 #[cfg(unix)]
@@ -13167,7 +13284,6 @@ fn replace_bytes_atomically(
 
 fn initialization_tree(
     repository: &Repository,
-    config_path: &Path,
     unborn: bool,
     root: &Path,
 ) -> Result<git2::Oid, RepositoryError> {
@@ -13185,9 +13301,11 @@ fn initialization_tree(
             RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error)
         })?;
     }
-    let source = std::fs::read(config_path).map_err(|error| {
-        RepositoryError::io(RepositoryOperation::Enable, Some(root.to_owned()), error)
-    })?;
+    let source = read_configuration_bytes(root)
+        .and_then(|bytes| bytes.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound)))
+        .map_err(|error| {
+            RepositoryError::io(RepositoryOperation::Enable, Some(root.to_owned()), error)
+        })?;
     let blob = repository.blob(&source).map_err(|error| {
         RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error)
     })?;
@@ -13680,7 +13798,7 @@ fn ensure_configuration_path_clean(
         std::fs::symlink_metadata(root.join(canonical::CONFIG_PATH))
             .ok()
             .filter(regular_nonexecutable_file)
-            .and_then(|_| std::fs::read(root.join(canonical::CONFIG_PATH)).ok())
+            .and_then(|_| read_configuration_bytes(root).ok().flatten())
             .is_some_and(|bytes| {
                 // As Git reads it: a checkout through `core.autocrlf` leaves
                 // other bytes than the blob's.
@@ -14530,6 +14648,53 @@ fn committed_configuration_blob_oid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every write, sync, recovery and enablement read of the configuration
+    /// goes through `read_configuration_bytes`: a pipe, a link or an
+    /// oversize file is refused (the read of a pipe returns), nothing at the
+    /// path is `None`, and a valid file reads byte for byte.
+    #[cfg(unix)]
+    #[test]
+    fn configuration_bytes_refuse_what_the_guarded_reader_refuses() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = path_identity::test_support::canonical_tempdir();
+        let config = root.path().join(canonical::CONFIG_PATH);
+        assert!(read_configuration_bytes(root.path()).unwrap().is_none());
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        assert!(read_configuration_bytes(root.path()).unwrap().is_none());
+
+        let valid = b"format_version = 1\nprimary_branch = \"main\"\n".to_vec();
+        std::fs::write(&config, &valid).unwrap();
+        assert_eq!(read_configuration_bytes(root.path()).unwrap(), Some(valid));
+
+        std::fs::remove_file(&config).unwrap();
+        std::fs::write(
+            &config,
+            vec![b'#'; MAX_READ_CONFIGURATION_BYTES as usize + 1],
+        )
+        .unwrap();
+        assert!(read_configuration_bytes(root.path()).is_err());
+
+        std::fs::remove_file(&config).unwrap();
+        std::fs::write(root.path().join("elsewhere.toml"), b"x").unwrap();
+        std::os::unix::fs::symlink(root.path().join("elsewhere.toml"), &config).unwrap();
+        assert!(read_configuration_bytes(root.path()).is_err());
+
+        std::fs::remove_file(&config).unwrap();
+        let path = std::ffi::CString::new(config.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let target = root.path().to_owned();
+        std::thread::spawn(move || {
+            let _ = sender.send(read_configuration_bytes(&target).is_err());
+        });
+        assert!(
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the read of a pipe did not return")
+        );
+    }
 
     /// Amended 2026-10-30 by C4 (dogfooding). A comment's problems are
     /// those of its own path, its item and its parent chain, with any file
