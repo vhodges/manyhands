@@ -2,6 +2,8 @@
 slug: vh-n09rb
 queue: implementation
 priority: 30
+worker: Dijkstra <noreply@manyhands.invalid>
+worker_since: 2026-12-26T22:15:30Z
 id: 01M99366QXBNY4GFZB2AHNQTM9
 title: A merged document edited before its context is retired reads "Its shared copy was deleted"
 type: defect
