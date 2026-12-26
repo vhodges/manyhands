@@ -680,7 +680,9 @@ each conflicted path's kind and structure, and resolution stays set-wide, so
 a conflict with any path not resolvable in-app is repaired outside as a
 whole. A noncanonical path's structure is the shared classifier's reading of
 the index stages, not a claim about the file's type: a text code file edited
-on both sides reads `binary`, and an add/add reads `delete`. After an outside
+on both sides reads `binary`, and so does an add/add of a file that is not a
+canonical item. An add/add of one canonical item (its base absent) is a
+canonical conflict (vh-a22w3). After an outside
 repair, `conflict show` reports it, and `operation resume` continues it.
 
 ## Wave 1 Acceptance

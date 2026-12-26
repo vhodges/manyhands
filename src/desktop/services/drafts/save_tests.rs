@@ -1222,7 +1222,7 @@ async fn a_committed_save_emits_draft_saved_before_it_retires_or_rebases(cx: &mu
     let drafts = services.drafts().clone();
     let (root, id) = document_draft(&fixture, &services, cx).await;
     // What the event said, and whether the session was live then.
-    type Heard = (DraftId, DraftFields, DraftBase, bool);
+    type Heard = (DraftId, DraftFields, DraftBase, bool, DesktopRequestId);
     let heard: Rc<RefCell<Vec<Heard>>> = Rc::default();
     let seen = heard.clone();
     let _saved = cx.update(|cx| {
@@ -1233,6 +1233,7 @@ async fn a_committed_save_emits_draft_saved_before_it_retires_or_rebases(cx: &mu
                 event.submitted.clone(),
                 event.base.clone(),
                 live,
+                event.request,
             ));
         })
     });
@@ -1246,8 +1247,10 @@ async fn a_committed_save_emits_draft_saved_before_it_retires_or_rebases(cx: &mu
     {
         let heard = heard.borrow();
         assert_eq!(heard.len(), 1, "one event for one committed save");
-        let (draft, submitted, base, live) = &heard[0];
+        let (draft, submitted, base, live, sent) = &heard[0];
         assert_eq!(*draft, id);
+        // The tab may hear this before it hears the request that sent it.
+        assert_eq!(*sent, request, "the event names the save's request");
         assert!(*submitted == saved);
         assert_eq!(base.observation, shown.observation, "the registry's read");
         assert!(base.fields == saved);
@@ -1268,7 +1271,8 @@ async fn a_committed_save_emits_draft_saved_before_it_retires_or_rebases(cx: &mu
     let shown = show(fixture.service(), &root, DOCUMENT);
     let heard = heard.borrow();
     assert_eq!(heard.len(), 2);
-    let (draft, submitted, base, live) = &heard[1];
+    let (draft, submitted, base, live, sent) = &heard[1];
+    assert_eq!(*sent, request);
     assert_eq!(
         drafts.read_with(cx, |registry, _| registry.current_id(*draft)),
         Some(id)
