@@ -97,7 +97,9 @@ use manyhands::{
 use self::view::{button, text};
 use crate::desktop::{
     model::{
-        activity::lifecycle_lines::LifecyclePath, lifecycle_lock::LockKey, stamp::Generations,
+        activity::lifecycle_lines::LifecyclePath,
+        lifecycle_lock::LockKey,
+        stamp::{Generations, repo_key},
     },
     services::{
         Services,
@@ -614,10 +616,10 @@ impl LifecycleDialog {
     }
 
     fn sync_lock(&mut self, cx: &mut Context<Self>) {
-        let (Some(root), Some(id)) = (self.root().and_then(Path::to_str), self.item_id()) else {
+        let (Some(root), Some(id)) = (self.root(), self.item_id()) else {
             return;
         };
-        let key = LockKey::new(root, &id.to_string());
+        let key = LockKey::new(&repo_key(root), &id.to_string());
         let holds = !matches!(self.phase, Phase::Submitted(_));
         let verb = self.intent.lifecycle_verb();
         let entity = cx.entity_id();

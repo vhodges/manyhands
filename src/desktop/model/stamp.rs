@@ -10,6 +10,24 @@ use std::collections::HashMap;
 /// A registration root as the repository list returned it.
 pub(crate) type RepoKey = String;
 
+/// The key of the repository at `root`: the path itself where it is valid
+/// UTF-8, as the repository list shows it. A root that is not valid UTF-8
+/// still has a key, its lossy text and then a NUL and its raw bytes in hex:
+/// no valid path holds a NUL, so two distinct roots never share a key.
+pub(crate) fn repo_key(root: &std::path::Path) -> RepoKey {
+    match root.to_str() {
+        Some(text) => text.to_owned(),
+        None => {
+            let mut key = root.to_string_lossy().into_owned();
+            key.push('\0');
+            for byte in root.as_os_str().as_encoded_bytes() {
+                key.push_str(&format!("{byte:02x}"));
+            }
+            key
+        }
+    }
+}
+
 /// An open tab, by the number it was opened under.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub(crate) struct TabId(pub u64);

@@ -3580,6 +3580,17 @@ impl RepositoryService {
             });
         }
         let effects = CallEffects::default();
+        // Before any context is provisioned, as for a document's save: a
+        // ticket save never makes another kind's context.
+        if !matches!(request.target.kind, AuthoringKind::Ticket) {
+            let error = authoring_error(
+                operation,
+                &root,
+                RepositoryErrorKind::MissingAuthoringTarget,
+                "ticket saves require a ticket target",
+            );
+            return self.finish_authoring_lifecycle(&root, operation, record, &effects, Err(error));
+        }
         // Every ticket save, relationship and short-code write comes here.
         if let Err(error) = refuse_closed_ticket(
             self,
@@ -3610,14 +3621,6 @@ impl RepositoryService {
             };
             // A whole editing context is reusable by any later operation.
             effects.undone();
-            if !matches!(context.kind, AuthoringKind::Ticket) {
-                return Err(authoring_error(
-                    operation,
-                    &context.root,
-                    RepositoryErrorKind::MissingAuthoringTarget,
-                    "ticket saves require a ticket target",
-                ));
-            }
             self.reject_pending_synchronization_merge(&context, operation)?;
             let repository = Repository::open(&context.worktree).map_err(|error| {
                 RepositoryError::git(operation, Some(context.root.clone()), error)

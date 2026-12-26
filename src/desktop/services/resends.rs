@@ -52,7 +52,7 @@ use super::{
     resolutions::Followed,
     worker::{Retried, WorkerHandle},
 };
-use crate::desktop::model::{lifecycle_lock::LockKey, operations::Operations};
+use crate::desktop::model::{lifecycle_lock::LockKey, operations::Operations, stamp::repo_key};
 
 /// How a lifecycle goes on once the republish its way out asked for is
 /// done.
@@ -332,7 +332,7 @@ fn lifecycle_operation(
         .and_then(|envelope| envelope.operation_id.as_deref())
         .and_then(|operation| OperationId::parse(operation).ok());
     answered.or_else(|| {
-        let key = LockKey::new(root.to_str()?, &item.to_string());
+        let key = LockKey::new(&repo_key(root), &item.to_string());
         let listed = operations.locks().operations(&key);
         match listed.as_slice() {
             [only] => OperationId::parse(only).ok(),

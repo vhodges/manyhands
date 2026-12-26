@@ -25,9 +25,9 @@ use manyhands::drafts::{Change, Field};
 use super::review::ReviewState;
 use crate::desktop::{
     model::review::{
-        BEFORE, CHOOSE_A_BODY, CHOOSE_EACH, CHOOSE_ONE, Choice, KEEP_MINE, KEEPING_MINE, MINE,
-        NOT_READ, READING, RESULT, REVIEW_INTRO, REVIEW_TITLE, Review, TAKE_THEIRS, TAKING_THEIRS,
-        THEIRS, USE_THESE_CHOICES,
+        BEFORE, CHOOSE_A_BODY, CHOOSE_EACH, CHOOSE_ONE, CHOSEN_MINE, CHOSEN_THEIRS, Choice,
+        KEEP_MINE, MINE, NOT_READ, READING, RESULT, REVIEW_INTRO, REVIEW_TITLE, Review,
+        TAKE_THEIRS, THEIRS, USE_THESE_CHOICES,
     },
     view::{
         confirm::CANCEL,
@@ -111,8 +111,8 @@ impl ItemPane {
         let choice = model.choice(ix);
         let state = match choice {
             None => text(("review-state", ix), CHOOSE_ONE).text_color(warning),
-            Some(Choice::Theirs) => text(("review-state", ix), TAKING_THEIRS).text_color(muted),
-            Some(Choice::Mine) => text(("review-state", ix), KEEPING_MINE).text_color(muted),
+            Some(Choice::Theirs) => text(("review-state", ix), CHOSEN_THEIRS).text_color(muted),
+            Some(Choice::Mine) => text(("review-state", ix), CHOSEN_MINE).text_color(muted),
         };
         let chooser =
             |id: &'static str, label: &'static str, side: Choice, cx: &mut Context<Self>| {

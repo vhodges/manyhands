@@ -69,6 +69,7 @@ pub(crate) const MANAGING: &str = "Managing";
 pub(crate) const IDENTITY_HEADING: &str = "Identity";
 pub(crate) const READING_IDENTITY: &str = "Reading the identity";
 pub(crate) const NO_IDENTITY: &str = "Git finds no name and email for this repository.";
+pub(crate) const NO_EMAIL: &str = "No email is set";
 pub(crate) const NO_INITIALS: &str = "No initials to compose a short code with";
 pub(crate) const INITIALS: &str = "Initials";
 pub(crate) const INITIALS_FIELD: &str = "Initials (two or three letters or digits)";
@@ -493,6 +494,14 @@ impl RepositoriesPage {
     }
 }
 
+/// The identity's email line, or that no email is set.
+pub(crate) fn email_line(identity: &IdentityDto) -> String {
+    match &identity.email {
+        Some(email) => format!("Email: {email}"),
+        None => NO_EMAIL.to_owned(),
+    }
+}
+
 /// The identity's name line, or that there is none.
 fn name_line(identity: &IdentityDto) -> String {
     match &identity.name {
@@ -581,15 +590,12 @@ impl RepositoriesPage {
             ),
             Read::Ready(identity) => {
                 let body = body.child(text("identity-current-name", name_line(identity)));
-                let body = match &identity.email {
-                    Some(email) => body
-                        .child(text("identity-current-email", format!("Email: {email}")))
-                        .child(text(
-                            "identity-current-source",
-                            format!("From: {}", identity.source.as_str()),
-                        )),
-                    None => body,
-                };
+                let body = body
+                    .child(text("identity-current-email", email_line(identity)))
+                    .child(text(
+                        "identity-current-source",
+                        format!("From: {}", identity.source.as_str()),
+                    ));
                 body.child(text(
                     "identity-current-initials",
                     match &identity.initials {

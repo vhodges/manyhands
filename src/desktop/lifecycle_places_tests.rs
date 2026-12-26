@@ -1929,3 +1929,51 @@ static PATTERNS: &[Pattern] = &[
         alt(true, "Plan::", &[""], false),
     ]),
 ];
+
+/// A root that is not valid UTF-8 still has a lock: the key made of the
+/// path is the one the lifecycle's request matches, where a conversion
+/// that refused the path would have left the item unlocked.
+#[cfg(unix)]
+#[test]
+fn a_root_that_is_not_utf8_still_locks_its_lifecycle() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::PathBuf};
+
+    let root = PathBuf::from(OsStr::from_bytes(b"/tmp/not-utf8-\xff"));
+    assert!(root.to_str().is_none());
+    let request = Intent::TicketClose {
+        root: root.clone(),
+        id: item_id(TICKET),
+    };
+    let key = LockKey::new(&crate::desktop::model::stamp::repo_key(&root), TICKET);
+    assert!(lifecycle_of(&request, &key, &[]));
+    assert!(!lifecycle_of(&request, &LockKey::new(ROOT, TICKET), &[]));
+}
+
+/// Distinct roots never share a lock: two roots that differ only in bytes
+/// that are not valid UTF-8, and a root that holds U+FFFD itself, each
+/// lock their own item and no other's.
+#[cfg(unix)]
+#[test]
+fn roots_that_differ_only_in_invalid_bytes_lock_apart() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::PathBuf};
+
+    let roots = [
+        PathBuf::from(OsStr::from_bytes(b"/repos/\xff")),
+        PathBuf::from(OsStr::from_bytes(b"/repos/\xfe")),
+        PathBuf::from("/repos/\u{FFFD}"),
+    ];
+    for (at, root) in roots.iter().enumerate() {
+        let request = Intent::TicketClose {
+            root: root.clone(),
+            id: item_id(TICKET),
+        };
+        for (other, key_root) in roots.iter().enumerate() {
+            let key = LockKey::new(&crate::desktop::model::stamp::repo_key(key_root), TICKET);
+            assert_eq!(
+                lifecycle_of(&request, &key, &[]),
+                at == other,
+                "{at} {other}"
+            );
+        }
+    }
+}

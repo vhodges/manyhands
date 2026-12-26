@@ -296,6 +296,24 @@ fn a_malformed_entry_shows_its_path_and_reason(cx: &mut TestAppContext) {
     assert!(comment_view(&shell, A, cx).is_some());
 }
 
+/// A comment that is one, with a `created_by` that is no name, shows the
+/// library's problem under its header, and its body as ever.
+#[gpui_kit::test]
+fn a_comment_with_a_problem_of_its_own_shows_it(cx: &mut TestAppContext) {
+    let (shell, _root) = shell(1400., cx, |fixture, root| {
+        fixture.commit_ticket(root, TICKET, "Discussed", "");
+        commit_comment(fixture, root, A, None, 1, Some(ADA), "First.\n");
+        commit_comment(fixture, root, B, None, 2, Some("[1, 2]"), "Second.\n");
+    });
+
+    assert_eq!(
+        shell.label(("comment-problem", 1usize), cx).as_deref(),
+        Some(ProblemCode::InvalidField.guidance())
+    );
+    assert!(shell.present(("comment-body", 1usize), cx));
+    assert!(!shell.present(("comment-problem", 0usize), cx));
+}
+
 /// R-63: each comment's body is a read editor holding the body as loaded.
 /// Select All and Copy put one comment's Markdown on the clipboard; typed
 /// text, Enter, Backspace and paste change nothing and begin no draft. A
