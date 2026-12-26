@@ -1953,3 +1953,46 @@ fn pull_request_promotion_digest_binds_each_field() {
     f.tracking_context(f.base);
     assert_ne!(f.ready().expectation(), original);
 }
+
+/// The observation guard reads the configuration through the guarded reader
+/// (and stamps its metadata without a second read): a pipe at the path is
+/// refused, and the guard returns.
+#[cfg(unix)]
+#[test]
+fn observation_guard_refuses_unreadable_configuration_without_blocking() {
+    use std::os::unix::ffi::OsStrExt;
+    fn guard(root: &Path) -> Result<[u8; 32], RepositoryError> {
+        let config = canonical::RepositoryConfig {
+            primary_branch: "main".into(),
+            publication_remote: None,
+            unknown: Default::default(),
+        };
+        let repo = git2::Repository::open(root).unwrap();
+        let item: ItemId = ID.parse().unwrap();
+        observation_guard(
+            LifecycleKind::DocumentPromotion,
+            &repo,
+            root,
+            &config,
+            &item,
+        )
+    }
+    let f = Fixture::new(false);
+    let path = f.root.path().join(canonical::CONFIG_PATH);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "primary_branch = \"main\"\n").unwrap();
+    guard(f.root.path()).expect("a valid configuration is observed");
+
+    fs::remove_file(&path).unwrap();
+    let fifo = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let root = f.root.path().to_owned();
+    std::thread::spawn(move || {
+        let _ = sender.send(guard(&root).is_err());
+    });
+    let refused = receiver
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the observation guard of a pipe did not return");
+    assert!(refused);
+}
