@@ -4900,8 +4900,10 @@ impl RepositoryService {
     }
 
     fn conflict_configuration(root: &Path) -> Result<[u8; 32], SynchronizationError> {
-        let bytes = std::fs::read(root.join(".manyhands/config.toml"))
-            .map_err(|_| SynchronizationError::RecoveryRequired)?;
+        let bytes = crate::repository::read_configuration_bytes(root)
+            .ok()
+            .flatten()
+            .ok_or(SynchronizationError::RecoveryRequired)?;
         Ok(*blake3::hash(&bytes).as_bytes())
     }
 
