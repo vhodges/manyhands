@@ -2369,7 +2369,9 @@ Each ruling is listed with its cost if wrong.
 - Operation reads name no item for comment rows
   (`01M4W5SCBV6WFJP11Y7PJF5VS8`).
 - An interrupted save whose row recorded no step is closed as `rejected`
-  (`01M4PB7YZMBFAFFM94AZY08HWS`).
+  (`01M4PB7YZMBFAFFM94AZY08HWS`). Fixed by that ticket: a save records
+  the step `authoring_write_intent` before it writes or removes a file, so
+  its row is never step-less once the file may have changed.
 - `created_by` is not authenticated (R-7).
 - A string token is valid only while its conflict is unchanged (R-9).
 - The Windows Ctrl-C handler is first compiled and checked natively, after
