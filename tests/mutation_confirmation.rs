@@ -166,10 +166,16 @@ fn a_preview_of_repo_enable_shows_what_will_happen_and_writes_one_confirmation()
     assert_eq!(details.primary_branch, "main");
     assert_eq!(details.slug_prefix, None);
     // The fixture's own identity, which is the repository's.
-    assert_eq!(details.identity.name, "Manyhands Test");
-    assert_eq!(details.identity.email, "manyhands-test@example.invalid");
-    assert_eq!(details.identity.source, PreviewIdentitySource::Repository);
-    assert!(!details.identity.written_locally);
+    assert_eq!(details.identity.as_ref().unwrap().name, "Manyhands Test");
+    assert_eq!(
+        details.identity.as_ref().unwrap().email,
+        "manyhands-test@example.invalid"
+    );
+    assert_eq!(
+        details.identity.as_ref().unwrap().source,
+        PreviewIdentitySource::Repository
+    );
+    assert!(!details.identity.as_ref().unwrap().written_locally);
 
     let record = desk
         .service
@@ -1098,10 +1104,16 @@ fn a_supplied_identity_is_previewed_and_written_to_the_repository_alone() {
     let (confirmation, preview) = desk.preview(&enable());
 
     let details = repository_preview(&preview);
-    assert_eq!(details.identity.name, "Ada Example");
-    assert_eq!(details.identity.email, "ada@example.invalid");
-    assert_eq!(details.identity.source, PreviewIdentitySource::Supplied);
-    assert!(details.identity.written_locally);
+    assert_eq!(details.identity.as_ref().unwrap().name, "Ada Example");
+    assert_eq!(
+        details.identity.as_ref().unwrap().email,
+        "ada@example.invalid"
+    );
+    assert_eq!(
+        details.identity.as_ref().unwrap().source,
+        PreviewIdentitySource::Supplied
+    );
+    assert!(details.identity.as_ref().unwrap().written_locally);
     assert_eq!(effects(&preview)[0], PreviewEffect::IdentityWritten);
     // The preview wrote none of it.
     assert_eq!(
@@ -1193,10 +1205,16 @@ fn repo_enable_with_a_global_identity_names_its_source_and_writes_none() {
     let (confirmation, preview) = desk.preview(&plain.enable());
 
     let details = repository_preview(&preview);
-    assert_eq!(details.identity.name, "Global Person");
-    assert_eq!(details.identity.email, "global@example.invalid");
-    assert_eq!(details.identity.source, PreviewIdentitySource::Global);
-    assert!(!details.identity.written_locally);
+    assert_eq!(details.identity.as_ref().unwrap().name, "Global Person");
+    assert_eq!(
+        details.identity.as_ref().unwrap().email,
+        "global@example.invalid"
+    );
+    assert_eq!(
+        details.identity.as_ref().unwrap().source,
+        PreviewIdentitySource::Global
+    );
+    assert!(!details.identity.as_ref().unwrap().written_locally);
     assert!(!effects(&preview).contains(&PreviewEffect::IdentityWritten));
 
     let enabled = desk.execute(REQUEST_1, &confirmation, plain.enable());
@@ -1448,8 +1466,11 @@ fn a_preview_of_repo_create_creates_nothing() {
     let details = repository_preview(&preview);
     assert_eq!(details.root, site.root.to_str().unwrap());
     assert_eq!(details.primary_branch, "main");
-    assert_eq!(details.identity.source, PreviewIdentitySource::Supplied);
-    assert!(details.identity.written_locally);
+    assert_eq!(
+        details.identity.as_ref().unwrap().source,
+        PreviewIdentitySource::Supplied
+    );
+    assert!(details.identity.as_ref().unwrap().written_locally);
 }
 
 #[test]
@@ -1741,7 +1762,7 @@ fn no_record_and_no_result_of_repo_create_holds_the_identity_it_was_given() {
     // The preview is where the identity is shown: the request handles
     // both sentinels, so the scans below can fail.
     let (confirmation, preview) = desk.preview(&create());
-    let shown = &repository_preview(&preview).identity;
+    let shown = repository_preview(&preview).identity.as_ref().unwrap();
     assert_eq!(
         (shown.name.as_str(), shown.email.as_str()),
         (NAME_SENTINEL, EMAIL_SENTINEL)
@@ -1817,10 +1838,16 @@ fn repo_create_with_a_global_identity_says_it_will_be_written_and_writes_it() {
     let (confirmation, preview) = desk.preview(&create());
 
     let details = repository_preview(&preview);
-    assert_eq!(details.identity.name, "Global Person");
-    assert_eq!(details.identity.email, "global@example.invalid");
-    assert_eq!(details.identity.source, PreviewIdentitySource::Global);
-    assert!(details.identity.written_locally);
+    assert_eq!(details.identity.as_ref().unwrap().name, "Global Person");
+    assert_eq!(
+        details.identity.as_ref().unwrap().email,
+        "global@example.invalid"
+    );
+    assert_eq!(
+        details.identity.as_ref().unwrap().source,
+        PreviewIdentitySource::Global
+    );
+    assert!(details.identity.as_ref().unwrap().written_locally);
     assert!(effects(&preview).contains(&PreviewEffect::IdentityWritten));
 
     let created = desk.execute(REQUEST_1, &confirmation, create());
@@ -2032,8 +2059,8 @@ fn repo_enable_registers_a_repository_enabled_elsewhere_and_commits_nothing() {
     let details = repository_preview(&preview);
     assert_eq!(details.root, plain.root.to_str().unwrap());
     assert_eq!(details.primary_branch, "main");
-    // Nothing is committed and no identity is written.
-    assert!(!details.identity.written_locally);
+    // Nothing is committed and no identity is involved.
+    assert_eq!(details.identity, None);
 
     let registered = desk.execute(REQUEST_1, &confirmation, plain.enable());
 
@@ -2071,6 +2098,62 @@ fn repo_enable_registers_a_repository_enabled_elsewhere_and_commits_nothing() {
     assert_eq!(noop.outcome, Outcome::Noop);
     assert_eq!(registrations(&desk), 1);
     assert_eq!(plain.initializations(), 1);
+}
+
+/// A registration needs no Git identity: with none in any level of Git's
+/// configuration and none supplied, its preview succeeds, names no
+/// identity and writes nothing; it registers the root; the same request
+/// is answered again from its record. A first enable still needs one.
+#[test]
+fn a_registration_with_no_git_identity_previews_registers_and_replays() {
+    let Some(_home) = in_a_process_with_its_own_git_home(
+        "a_registration_with_no_git_identity_previews_registers_and_replays",
+    ) else {
+        return;
+    };
+    let (_elsewhere, plain) = enabled_elsewhere();
+    let mut local = plain
+        .fixture
+        .repository
+        .config()
+        .unwrap()
+        .open_level(git2::ConfigLevel::Local)
+        .unwrap();
+    local.remove("user.name").unwrap();
+    local.remove("user.email").unwrap();
+    let desk = Desk::new();
+    let head = plain.head();
+    let status = git_status(&plain.root);
+    let refs = git_refs(&plain.root);
+    let before = desk.surroundings(&plain.root);
+
+    let (confirmation, preview) = desk.preview(&plain.enable());
+
+    assert_eq!(repository_preview(&preview).identity, None);
+    assert_eq!(
+        effects(&preview),
+        [
+            PreviewEffect::WorktreeExclusionWritten,
+            PreviewEffect::RepositoryRegistered,
+        ]
+    );
+    assert_eq!(desk.surroundings(&plain.root), before);
+    assert_eq!(git_status(&plain.root), status);
+    assert_eq!(git_refs(&plain.root), refs);
+    assert!(!desk.registered(&plain.root));
+
+    let registered = desk.execute(REQUEST_1, &confirmation, plain.enable());
+
+    assert_registered_only(&registered);
+    assert!(desk.registered(&plain.root));
+    assert_eq!(plain.head(), head);
+    assert_eq!(git_refs(&plain.root), refs);
+    desk.clock.set(START + 86_400);
+    assert_eq!(
+        desk.execute(REQUEST_1, &confirmation, plain.enable()),
+        registered
+    );
+    assert_eq!(registrations(&desk), 1);
 }
 
 /// A repository enabled in Git whose configuration names a publication

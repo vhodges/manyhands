@@ -602,7 +602,10 @@ fn observation_guard(
     // uses an indirection: locator metadata alone is not configuration consent.
     guard_field(
         &mut hash,
-        &std::fs::read(root.join(canonical::CONFIG_PATH)).map_err(|_| changed())?,
+        &crate::repository::read_configuration_bytes(root)
+            .ok()
+            .flatten()
+            .ok_or_else(changed)?,
     );
     let context = root.join(".manyhands/worktrees").join(item.to_string());
     let admin = repository
@@ -615,7 +618,6 @@ fn observation_guard(
         repository.commondir().into(),
         root.join(".git"),
         root.join(".manyhands"),
-        root.join(canonical::CONFIG_PATH),
         context.clone(),
         context.join(".git"),
         admin.clone(),
@@ -627,6 +629,9 @@ fn observation_guard(
     ] {
         metadata(&mut hash, &path, true)?;
     }
+    // The configuration's bytes were hashed above through the guarded reader;
+    // its metadata is stamped without a second, unguarded read of the path.
+    metadata(&mut hash, &root.join(canonical::CONFIG_PATH), false)?;
     ref_stamp(
         &mut hash,
         repository,
