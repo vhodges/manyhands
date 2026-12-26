@@ -118,6 +118,20 @@ pub(crate) fn pending_list(operation: &str) -> manyhands::repository::OperationL
     }
 }
 
+/// The complete list of a pending retirement row of `operation`, which names
+/// its item `item` as the library's read side does.
+pub(crate) fn pending_list_of_item(
+    operation: &str,
+    item: &str,
+) -> manyhands::repository::OperationListDto {
+    let mut row = pending_row(operation, "created", None);
+    row.item_id = Some(item.to_owned());
+    manyhands::repository::OperationListDto {
+        items: vec![row],
+        complete: true,
+    }
+}
+
 /// A complete list that names no pending operation.
 pub(crate) fn empty_list() -> manyhands::repository::OperationListDto {
     manyhands::repository::OperationListDto {

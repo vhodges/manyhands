@@ -1081,8 +1081,10 @@ pub struct OperationDto {
     /// that holds the reservation, whose store does not say whether
     /// anything is still running it, and for one that cannot be resumed.
     pub next_action: Option<OperationNextAction>,
-    /// The item a remote operation or a local synchronization is about.
-    /// Null for other local operations, which do not record one.
+    /// The item a remote operation, a local synchronization or a context
+    /// retirement is about (a retirement's from its stored target, so rows
+    /// written before this was read name it too). Null for other local
+    /// operations, which do not record one.
     pub item_id: Option<String>,
     /// The key a key-material operation is about, as the key reads name
     /// it. Null for the other two families.

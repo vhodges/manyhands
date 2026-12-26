@@ -348,6 +348,10 @@ async fn idle(cx: &mut TestAppContext) -> (World, Root) {
         world.backend.polled_roots().len() == 1
     })
     .await;
+    World::settle(cx, "the launch poll to be applied", |cx| {
+        !world.services.worker().in_flight(|_| true) && world.phase(&root, cx) == Some(Phase::Idle)
+    })
+    .await;
     World::quiet(cx).await;
     // Paused, so a Check now's policy read does not make it due again: the
     // fake poll stores no deadline.
@@ -1176,6 +1180,9 @@ async fn user_job_waits_for_retirement(cx: &mut TestAppContext) {
     }
     world.heard(vec![checked(&world, &root, &[0, 1, 2])], cx);
     running_item(&world, cx).await;
+    // The worker records the job when it reaches the gate, a moment after
+    // the request shows as running.
+    running.wait_reached();
     let before = world.backend.inner().jobs_seen().len();
 
     // The person's job, on the user lane, while the first item runs.
@@ -1204,7 +1211,9 @@ async fn user_job_waits_for_retirement(cx: &mut TestAppContext) {
     running.release();
     finished(&world, &root, cx).await;
     let seen = world.backend.inner().jobs_seen();
-    let order: Vec<JobKind> = seen[before - 1..].to_vec();
+    let mut order: Vec<JobKind> = seen[before - 1..].to_vec();
+    // A job answered busy is tried again, and the backend sees each try.
+    order.dedup_by(|next, kept| *kept == JobKind::IndexRefresh && next == kept);
     assert_eq!(
         order,
         [

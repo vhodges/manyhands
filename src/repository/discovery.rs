@@ -16,7 +16,7 @@ use crate::canonical;
 #[cfg(test)]
 use super::activity::MAX_ACTIVITY_HISTORY_COMMITS;
 use super::{
-    AuthoringKind, DiscoveryContextKind, MAX_DOCUMENT_DIRECTORY_DEPTH,
+    AuthoringKind, DiscoveryContextKind, GuardedFile, MAX_DOCUMENT_DIRECTORY_DEPTH,
     MAX_DOCUMENT_DIRECTORY_ENTRIES, MAX_MANAGED_DIRECTORY_ENTRIES, REGISTRY_BUSY_TIMEOUT,
     RegistryConnectionPhase, RepositoryError,
     activity::{PrimaryActivityMap, item_commit_activity},
@@ -981,10 +981,8 @@ fn read_primary(
     activity: Option<&mut PrimaryActivityMap>,
 ) -> ContextObservation {
     let mut problems = Vec::new();
-    let configuration = observe_configuration(root, &mut problems, recording);
-    let configuration_source = recording
-        .read(&root.join(canonical::CONFIG_PATH))
-        .and_then(Result::ok);
+    let (configuration, configuration_source) =
+        observe_configuration(root, &mut problems, recording);
     let head = observe_head(repository, &mut problems);
     let kind = match (&configuration, &head.branch) {
         (RootConfiguration::Valid(configuration), Some(branch))
@@ -1628,50 +1626,81 @@ fn observe_configuration(
     root: &Path,
     problems: &mut Vec<RootObservationProblem>,
     recording: &mut Recording,
-) -> RootConfiguration {
+) -> (RootConfiguration, Option<Vec<u8>>) {
     let path = root.join(canonical::CONFIG_PATH);
     let parent = root.join(".manyhands");
     match recording.stat(&parent) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
-        Ok(_) => return invalid_configuration(problems, "the configuration directory is unsafe"),
+        Ok(_) => {
+            return (
+                invalid_configuration(problems, "the configuration directory is unsafe"),
+                None,
+            );
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return missing_configuration(problems);
+            return (missing_configuration(problems), None);
         }
         Err(error) => {
-            return invalid_configuration(
-                problems,
-                format!("the configuration directory cannot be inspected: {error}"),
+            return (
+                invalid_configuration(
+                    problems,
+                    format!("the configuration directory cannot be inspected: {error}"),
+                ),
+                None,
             );
         }
     }
     match recording.stat(&path) {
         Ok(metadata) if metadata.file_type().is_file() && !metadata.file_type().is_symlink() => {}
-        Ok(_) => return invalid_configuration(problems, "the configuration file is unsafe"),
+        Ok(_) => {
+            return (
+                invalid_configuration(problems, "the configuration file is unsafe"),
+                None,
+            );
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return missing_configuration(problems);
+            return (missing_configuration(problems), None);
         }
         Err(error) => {
-            return invalid_configuration(
-                problems,
-                format!("the repository configuration cannot be inspected: {error}"),
+            return (
+                invalid_configuration(
+                    problems,
+                    format!("the repository configuration cannot be inspected: {error}"),
+                ),
+                None,
             );
         }
     }
-    // A walk that reads nothing has no configuration to tell.
-    let Some(read) = recording.read_to_string(&path) else {
-        return RootConfiguration::Missing;
+    // Read through the guarded reader, not by the path the stat above saw:
+    // a pipe put there since would hold the read, and the lock with it.
+    let Some(read) = recording.read_configuration(root) else {
+        return (RootConfiguration::Missing, None);
+    };
+    let unreadable = |problems: &mut Vec<RootObservationProblem>| {
+        invalid_configuration(
+            problems,
+            "the repository configuration is not a readable regular file of at most 64 KiB",
+        )
     };
     match read {
-        Ok(source) => match canonical::parse_repository_config(&source) {
-            Ok(configuration) => RootConfiguration::Valid(configuration),
-            Err(problem) => invalid_configuration_problem(problems, problem),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            missing_configuration(problems)
+        Ok(Some(GuardedFile::Found { bytes, .. })) => {
+            let configuration = match std::str::from_utf8(&bytes) {
+                Ok(source) => match canonical::parse_repository_config(source) {
+                    Ok(configuration) => RootConfiguration::Valid(configuration),
+                    Err(problem) => invalid_configuration_problem(problems, problem),
+                },
+                Err(_) => unreadable(problems),
+            };
+            (configuration, Some(bytes))
         }
-        Err(error) => invalid_configuration(
-            problems,
-            format!("the repository configuration cannot be read: {error}"),
+        Ok(Some(GuardedFile::Missing)) => (missing_configuration(problems), None),
+        Ok(Some(GuardedFile::NotAFile) | None) => (unreadable(problems), None),
+        Err(error) => (
+            invalid_configuration(
+                problems,
+                format!("the repository configuration cannot be read: {error}"),
+            ),
+            None,
         ),
     }
 }
@@ -6533,6 +6562,53 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                 .iter()
                 .any(|problem| matches!(problem, RootObservationProblem::Configuration(_)))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_configurations_are_problems_and_the_observation_returns() {
+        use std::os::unix::ffi::OsStrExt;
+
+        for (name, make) in [
+            (
+                "a pipe",
+                (|path: &Path| {
+                    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+                    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+                }) as fn(&Path),
+            ),
+            ("one over the bound", |path: &Path| {
+                let mut source = "format_version = 1\nprimary_branch = \"main\"\n".to_owned();
+                source.push_str(&"# padding\n".repeat(7000));
+                assert!(source.len() > 64 * 1024);
+                fs::write(path, source).unwrap();
+            }),
+        ] {
+            let (directory, repository) = repository_on_main();
+            let config = directory.path().join(canonical::CONFIG_PATH);
+            fs::create_dir_all(config.parent().unwrap()).unwrap();
+            make(&config);
+
+            // A read that waits on the pipe never returns: observe on a
+            // thread and give it a bounded time.
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let root = directory.path().to_owned();
+            std::thread::spawn(move || {
+                let observation = observe_root(&repository, &root);
+                let _ = sender.send((
+                    matches!(observation.configuration, RootConfiguration::Invalid(_)),
+                    observation.context.kind,
+                    observation.configuration_source,
+                ));
+            });
+            let (invalid, kind, source) = receiver
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap_or_else(|_| panic!("the observation of {name} did not return"));
+
+            assert!(invalid, "{name}");
+            assert_eq!(kind, DiscoveryContextKind::Unverified, "{name}");
+            assert!(source.is_none(), "{name}");
+        }
     }
 
     #[cfg(unix)]

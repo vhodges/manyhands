@@ -4868,8 +4868,10 @@ impl RepositoryService {
     }
 
     fn conflict_configuration(root: &Path) -> Result<[u8; 32], SynchronizationError> {
-        let bytes = std::fs::read(root.join(".manyhands/config.toml"))
-            .map_err(|_| SynchronizationError::RecoveryRequired)?;
+        let bytes = crate::repository::read_configuration_bytes(root)
+            .ok()
+            .flatten()
+            .ok_or(SynchronizationError::RecoveryRequired)?;
         Ok(*blake3::hash(&bytes).as_bytes())
     }
 
@@ -9101,6 +9103,16 @@ enum AfterThePush {
     Unverified,
 }
 
+/// A fetch that failed on a held repository lease is answered `busy`, to be
+/// repeated; any other failure keeps its own answer.
+fn held_lease_is_busy(error: SynchronizationError, lease_busy: bool) -> SynchronizationError {
+    if lease_busy {
+        SynchronizationError::Busy
+    } else {
+        error
+    }
+}
+
 impl RepositoryService {
     /// The opening a synchronization's call and a republish's share. The
     /// request's root is made canonical, and the operation of its ID is
@@ -9219,14 +9231,23 @@ impl RepositoryService {
             direction,
             approval: request.approval.clone(),
         };
-        let before = self.with_synchronization_remote(
-            transport_request(SshDirection::Fetch),
-            session,
-            owner,
-            plan,
-            configuration,
-            |r| r.fetch_exact_advertised(plan, &request.target),
-        )?;
+        // A held lease is another's short local work, not a protocol failure
+        // of this fetch: the call is answered `busy`, to be repeated.
+        let lease_busy = std::cell::Cell::new(false);
+        let before = self
+            .with_synchronization_remote(
+                transport_request(SshDirection::Fetch),
+                session,
+                owner,
+                plan,
+                configuration,
+                |r| {
+                    let fetched = r.fetch_exact_advertised(plan, &request.target);
+                    lease_busy.set(fetched.is_err() && r.lease_was_busy());
+                    fetched
+                },
+            )
+            .map_err(|error| held_lease_is_busy(error, lease_busy.get()))?;
         self.synchronization_boundary(root, owner)?;
         let after = self.with_synchronization_remote(
             transport_request(SshDirection::Fetch),
