@@ -929,6 +929,36 @@ pub(in super::super) fn reset_context_after_primary_advance<R: ParentRecord>(
     mint_attempt(tx, &r, ChildRole::Context)
 }
 
+/// The second back-transition: a candidate merge recorded at `integrating`
+/// that the primary never took, with the primary since moved past its base,
+/// is stale. The record steps back to where the integration is prepared
+/// again: `closing` with a closure checkpoint written (its base stays, as the
+/// step requires, and the checkpoint's resume replaces it), else
+/// `context_synchronized`. The candidate and its kind are forgotten.
+/// Nothing of the integration reached the primary, so no primary child
+/// exists; a record that has one is recovery.
+pub(in super::super) fn reset_integration_after_primary_advance<R: ParentRecord>(
+    tx: &Transaction<'_>,
+    id: i64,
+    op: OperationId,
+) -> Result<R, RepositoryError> {
+    let r = read_record::<R>(tx, id, op)?.ok_or_else(state::recovery_required)?;
+    if r.step() != ParentStep::Integrating
+        || r.path() != RecordPath::Direct
+        || r.integration_oid().is_none()
+        || r.primary_sync_id().is_some()
+    {
+        return Err(state::recovery_required());
+    }
+    let (step, base) = if r.written_checkpoint().is_some() {
+        ("closing", "base_oid")
+    } else {
+        ("context_synchronized", "NULL")
+    };
+    tx.execute(&format!("UPDATE {} SET step='{step}',base_oid={base},integration_oid=NULL,integration_kind=NULL,cleanup_category=NULL,updated_at=max(updated_at,?2) WHERE operation_id=?1",R::KIND.table()),params![op.to_string(),now()]).map_err(|_|state::recovery_required())?;
+    read_record::<R>(tx, id, op)?.ok_or_else(state::recovery_required)
+}
+
 /// Checks both parent and child identities in the same transaction as
 /// reservation, across both parent tables: promotion's and closure's.
 pub(in super::super) fn validate_remote_identity(
