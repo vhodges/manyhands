@@ -2,10 +2,12 @@
 slug: vh-km5zg
 queue: implementation
 priority: 30
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2026-12-26T19:43:06Z
 id: 01MA29EDX0RMGA1SNRSV9QQVM9
 title: Publish a new repository's first main branch to an empty remote
 type: task
-status: open
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
