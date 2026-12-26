@@ -15130,7 +15130,6 @@ mod tests {
                     "restore failed",
                 ))),
                 exclude: None,
-                identity: None,
                 head: None,
                 branch: None,
                 directory: None,
@@ -15626,7 +15625,6 @@ mod tests {
             Some(b"exclude"),
             None,
             None,
-            None,
         )
         .unwrap_err();
         assert!(failures.config.is_some());
@@ -15687,7 +15685,6 @@ mod tests {
             &config,
             None,
             &exclude,
-            None,
             None,
             Some(config.parent().unwrap()),
             None,
