@@ -145,14 +145,14 @@ impl RepositoryService {
         let prepared = match self.prepare_ssh_from(request, &mut context, source) {
             Ok(prepared) => prepared,
             Err(kind) => {
-                invalidate_preflight_session(session, &kind);
+                invalidate_preflight_session(session, context.selected_key_id, &kind);
                 return Err(context.with_kind(kind));
             }
         };
         if let Some(expectation) = expectation
             && let Err(kind) = expectation.check(&prepared)
         {
-            invalidate_preflight_session(session, &kind);
+            invalidate_preflight_session(session, context.selected_key_id, &kind);
             return Err(context.with_kind(kind));
         }
         let unlock = UnlockRequest {
@@ -247,7 +247,7 @@ impl RepositoryService {
         });
         // Cancellation/unavailability can also race state changes in the provider.
         if let Err(kind) = self.recheck_ssh(&prepared, &context) {
-            invalidate_preflight_session(session, &kind);
+            invalidate_preflight_session(session, Some(prepared.registration.id), &kind);
             return Err(context.with_kind(kind));
         }
         if let Some(error) = connection_error {
@@ -557,6 +557,7 @@ fn source_failure(error: KeyMaterialError) -> SshTransportErrorKind {
 
 fn invalidate_preflight_session<P: SessionCredentialProvider>(
     session: &mut SessionCredentials<P>,
+    key_id: Option<SharedKeyId>,
     kind: &SshTransportErrorKind,
 ) {
     if matches!(
@@ -567,9 +568,15 @@ fn invalidate_preflight_session<P: SessionCredentialProvider>(
             | SshTransportErrorKind::KeyUnreadable
             | SshTransportErrorKind::KeySourceChanged
     ) {
-        session.clear();
+        match key_id {
+            Some(key_id) => session.invalidate(key_id),
+            None => session.clear(),
+        }
     } else {
-        session.clear_cached_passphrase();
+        match key_id {
+            Some(key_id) => session.clear_cached_passphrase_of(key_id),
+            None => session.clear_cached_passphrase(),
+        }
     }
 }
 pub(super) fn authentication_failure(kind: &SshTransportErrorKind) -> bool {

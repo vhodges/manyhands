@@ -46,7 +46,7 @@ impl RepositoryService {
             };
             key_id = Some(registration.id);
             if registration.ownership == SharedKeyOwnership::Imported {
-                session.clear();
+                session.invalidate(registration.id);
                 return Ok(GeneratedKeyUnlockOutcome::ImportedValidationDeferred(
                     registration,
                 ));
@@ -55,7 +55,7 @@ impl RepositoryService {
             let key = key.expect("reading snapshot provides a parsed key");
             validate_generated_profile(&key, &registration)?;
             if !key.is_encrypted() {
-                session.clear();
+                session.invalidate(registration.id);
                 self.recheck_generated_source(store, &registration, &source)?;
                 return Ok(GeneratedKeyUnlockOutcome::Ready(registration));
             }
@@ -107,7 +107,10 @@ impl RepositoryService {
             }
         })();
         result.map_err(|mut e| {
-            session.clear();
+            match key_id {
+                Some(key_id) => session.invalidate(key_id),
+                None => session.clear(),
+            }
             e.operation = KeyMaterialAction::Unlock;
             e.key_id = key_id;
             e

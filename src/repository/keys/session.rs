@@ -262,8 +262,10 @@ struct CachedPassphrase {
 /// ```
 pub struct SessionCredentials<P> {
     provider: P,
-    cached: Option<CachedPassphrase>,
-    blocked: Option<(UnlockRequest, SessionUnlockFailure)>,
+    /// At most one entry per key, so a job using one key never evicts another's.
+    cached: Vec<CachedPassphrase>,
+    /// At most one refusal per key.
+    blocked: Vec<(UnlockRequest, SessionUnlockFailure)>,
 }
 
 impl<P> fmt::Debug for SessionCredentials<P> {
@@ -271,7 +273,7 @@ impl<P> fmt::Debug for SessionCredentials<P> {
         formatter
             .debug_struct("SessionCredentials")
             .field("provider", &"[REDACTED]")
-            .field("cached_passphrase", &self.cached.is_some())
+            .field("cached_passphrases", &self.cached.len())
             .finish()
     }
 }
@@ -280,54 +282,61 @@ impl<P: SessionCredentialProvider> SessionCredentials<P> {
     pub fn new(provider: P) -> Self {
         Self {
             provider,
-            cached: None,
-            blocked: None,
+            cached: Vec::new(),
+            blocked: Vec::new(),
         }
     }
 
     pub fn clear(&mut self) {
-        self.cached = None;
-        self.blocked = None;
+        self.cached.clear();
+        self.blocked.clear();
     }
 
     /// An unrelated repository failure may discard secret material without
     /// granting permission to prompt again for a cancelled shared-session key.
+    /// It names no key, so every cached passphrase goes.
     pub(crate) fn clear_cached_passphrase(&mut self) {
-        self.cached = None;
+        self.cached.clear();
     }
 
+    /// Discards one key's cached passphrase, keeping its refusal.
+    pub(crate) fn clear_cached_passphrase_of(&mut self, key_id: SharedKeyId) {
+        self.cached.retain(|cached| cached.key_id != key_id);
+    }
+
+    /// Forgets everything held for one key; other keys are untouched.
     pub fn invalidate(&mut self, key_id: SharedKeyId) {
-        if self.cached.as_ref().map(|cached| cached.key_id) == Some(key_id)
-            || self.blocked.as_ref().map(|(request, _)| request.key_id) == Some(key_id)
-        {
-            self.clear();
-        }
+        self.cached.retain(|cached| cached.key_id != key_id);
+        self.blocked.retain(|(request, _)| request.key_id != key_id);
     }
 
+    /// Forgets what is held for the request's key when its source changed.
     pub(crate) fn reconcile_source(&mut self, request: &UnlockRequest) {
-        if self.cached.as_ref().is_some_and(|cached| {
-            cached.key_id != request.key_id || cached.source != request.source
-        }) || self.blocked.as_ref().is_some_and(|(blocked, _)| {
-            blocked.key_id != request.key_id || blocked.source != request.source
-        }) {
-            self.clear();
-        }
+        self.cached
+            .retain(|cached| cached.key_id != request.key_id || cached.source == request.source);
+        self.blocked.retain(|(blocked, _)| {
+            blocked.key_id != request.key_id || blocked.source == request.source
+        });
     }
 
     pub(crate) fn blocked_unlock(&self, request: &UnlockRequest) -> Option<SessionUnlockFailure> {
         self.blocked
-            .as_ref()
-            .filter(|(blocked, _)| {
+            .iter()
+            .find(|(blocked, _)| {
                 blocked.key_id == request.key_id && blocked.source == request.source
             })
             .map(|(_, failure)| *failure)
     }
 
+    fn cached_position(&self, request: &UnlockRequest) -> Option<usize> {
+        self.cached
+            .iter()
+            .position(|cached| cached.key_id == request.key_id && cached.source == request.source)
+    }
+
     /// Reports only whether the selected key and observed source match.
     pub fn has_cached_passphrase(&self, request: &UnlockRequest) -> bool {
-        self.cached.as_ref().is_some_and(|cached| {
-            cached.key_id == request.key_id && cached.source == request.source
-        })
+        self.cached_position(request).is_some()
     }
 
     pub fn with_passphrase<T>(
@@ -335,31 +344,23 @@ impl<P: SessionCredentialProvider> SessionCredentials<P> {
         request: UnlockRequest,
         use_passphrase: impl FnOnce(&str) -> Result<T, PassphraseUseFailure>,
     ) -> Result<T, SessionUnlockFailure> {
-        let cache_matches = self.has_cached_passphrase(&request);
-
-        if cache_matches {
-            let result = use_passphrase(
-                self.cached
-                    .as_ref()
-                    .expect("cache match requires an entry")
-                    .passphrase
-                    .expose(),
-            );
+        if let Some(position) = self.cached_position(&request) {
+            let result = use_passphrase(self.cached[position].passphrase.expose());
             // A cached passphrase already unlocked this key, so only a failure
             // that implicates the passphrase or the key source evicts it.
             if matches!(result, Err(failure) if failure != PassphraseUseFailure::Unrelated) {
-                self.clear();
+                self.invalidate(request.key_id);
             }
             return result.map_err(SessionUnlockFailure::from);
         }
-        self.clear();
+        self.invalidate(request.key_id);
 
         match self.provider.request_passphrase(&request) {
             PassphraseResponse::Supplied(passphrase) => {
                 let result = use_passphrase(passphrase.expose());
                 match result {
                     Ok(value) => {
-                        self.cached = Some(CachedPassphrase {
+                        self.cached.push(CachedPassphrase {
                             key_id: request.key_id,
                             source: request.source,
                             passphrase,
@@ -370,11 +371,13 @@ impl<P: SessionCredentialProvider> SessionCredentials<P> {
                 }
             }
             PassphraseResponse::Cancelled => {
-                self.blocked = Some((request, SessionUnlockFailure::Cancelled));
+                self.blocked
+                    .push((request, SessionUnlockFailure::Cancelled));
                 Err(SessionUnlockFailure::Cancelled)
             }
             PassphraseResponse::Unavailable => {
-                self.blocked = Some((request, SessionUnlockFailure::ProviderUnavailable));
+                self.blocked
+                    .push((request, SessionUnlockFailure::ProviderUnavailable));
                 Err(SessionUnlockFailure::ProviderUnavailable)
             }
         }
@@ -466,5 +469,50 @@ mod tests {
         drop(session);
         assert_eq!(drops.load(Ordering::SeqCst), 3);
         assert_eq!(validations.get(), 3);
+    }
+
+    #[test]
+    fn a_refusal_is_kept_per_key_and_follows_that_key_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("private-key");
+        fs::write(&path, b"opaque fixture bytes").unwrap();
+        let request = || UnlockRequest {
+            key_id: SharedKeyId::new(),
+            label: "key".to_owned(),
+            source: KeySourceToken::observe(&path).unwrap(),
+            reason: UnlockReason::ProtectedKey,
+        };
+        let (a, b) = (request(), request());
+        let provider = Provider {
+            responses: [
+                PassphraseResponse::Cancelled,
+                PassphraseResponse::Unavailable,
+            ]
+            .into(),
+        };
+        let mut session = SessionCredentials::new(provider);
+        session.with_passphrase(a.clone(), |_| Ok(())).unwrap_err();
+        session.with_passphrase(b.clone(), |_| Ok(())).unwrap_err();
+        assert_eq!(
+            session.blocked_unlock(&a),
+            Some(SessionUnlockFailure::Cancelled)
+        );
+        assert_eq!(
+            session.blocked_unlock(&b),
+            Some(SessionUnlockFailure::ProviderUnavailable)
+        );
+
+        // A different source for A releases A's refusal and leaves B's.
+        fs::write(&path, b"changed, longer fixture bytes").unwrap();
+        let mut changed = a.clone();
+        changed.source = KeySourceToken::observe(&path).unwrap();
+        session.reconcile_source(&changed);
+        assert_eq!(session.blocked_unlock(&a), None);
+        assert_eq!(
+            session.blocked_unlock(&b),
+            Some(SessionUnlockFailure::ProviderUnavailable)
+        );
+        session.invalidate(b.key_id);
+        assert_eq!(session.blocked_unlock(&b), None);
     }
 }
