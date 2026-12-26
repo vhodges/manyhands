@@ -36,12 +36,12 @@ fn ordering_preview_keeps_effect_sequence_after_sorted_fields() {
     let mut dto = sample(PreviewDetailsDto::Repository(RepositoryPreviewDto {
         root: "root\n".into(),
         primary_branch: "main".into(),
-        identity: PreviewIdentityDto {
+        identity: Some(PreviewIdentityDto {
             name: "Person".into(),
             email: "person@example.invalid".into(),
             source: PreviewIdentitySource::Supplied,
             written_locally: true,
-        },
+        }),
         slug_prefix: None,
         publication: None,
     }));
@@ -76,12 +76,12 @@ fn a_preview_names_publication_only_when_it_sets_it() {
     let repository = |publication| RepositoryPreviewDto {
         root: "root".into(),
         primary_branch: "main".into(),
-        identity: PreviewIdentityDto {
+        identity: Some(PreviewIdentityDto {
             name: "Person".into(),
             email: "person@example.invalid".into(),
             source: PreviewIdentitySource::Supplied,
             written_locally: false,
-        },
+        }),
         slug_prefix: None,
         publication,
     };
@@ -94,6 +94,14 @@ fn a_preview_names_publication_only_when_it_sets_it() {
         "{off}"
     );
     assert!(!ordinary.contains("Publication"), "{ordinary}");
+
+    let mut registration = repository(None);
+    registration.identity = None;
+    let registration = repository_fields(&registration);
+    assert!(
+        !registration.to_lowercase().contains("identity"),
+        "{registration}"
+    );
 }
 
 #[test]
@@ -162,12 +170,12 @@ fn every_details_shape_renders_its_fields() {
         PreviewDetailsDto::Repository(RepositoryPreviewDto {
             root: "root\n".into(),
             primary_branch: "branch".into(),
-            identity: PreviewIdentityDto {
+            identity: Some(PreviewIdentityDto {
                 name: "name".into(),
                 email: "email".into(),
                 source: PreviewIdentitySource::Supplied,
                 written_locally: true,
-            },
+            }),
             slug_prefix: Some("prefix".into()),
             publication: None,
         }),
