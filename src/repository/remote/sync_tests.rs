@@ -1454,7 +1454,7 @@ fn a_resumed_inspection_that_always_fails_is_answered_with_its_own_error() {
 #[test]
 fn a_resumed_synchronization_whose_worktree_always_fails_is_interrupted_not_held() {
     use state::SynchronizationCheckpoint as C;
-    let (root, _data, service) = fixture();
+    let (root, data, service) = fixture();
     let item_id: crate::repository::canonical::ItemId =
         "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
     let saved = service.save_ticket(SaveTicketRequest {
@@ -1510,7 +1510,28 @@ fn a_resumed_synchronization_whose_worktree_always_fails_is_interrupted_not_held
         RemoteReservationOutcome::Reserved(owner) => owner,
         _ => panic!("reservation"),
     };
-    let head = git2::Oid::from_str("2222222222222222222222222222222222222222").unwrap();
+    // The local merge: main merged into the context's branch, as a real
+    // commit the context's branch then points at.
+    let context_repository = git2::Repository::open(&context.worktree).unwrap();
+    let primary_repository = git2::Repository::open(root.path()).unwrap();
+    let main = primary_repository
+        .find_branch("main", git2::BranchType::Local)
+        .unwrap()
+        .get()
+        .peel_to_commit()
+        .unwrap();
+    let before = context_repository.head().unwrap().peel_to_commit().unwrap();
+    let signature = git2::Signature::now("Fixture", "fixture@example.invalid").unwrap();
+    let head = context_repository
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "merge main",
+            &before.tree().unwrap(),
+            &[&before, &main],
+        )
+        .unwrap();
     let evidence = state::SynchronizationEvidence {
         expected_oid: Some(head),
         local_oid: Some(head),
@@ -1572,7 +1593,30 @@ fn a_resumed_synchronization_whose_worktree_always_fails_is_interrupted_not_held
                 .unwrap()
                 .is_none()
         );
+        // The merge is kept.
+        assert_eq!(
+            context_repository.head().unwrap().target(),
+            Some(head),
+            "the local merge stays"
+        );
     }
+    // Another synchronization is no longer excluded; it is set aside so
+    // that the interrupted one can be taken up again below.
+    let other = OperationId::new();
+    let primary = RemoteOperationTarget::for_primary_synchronization(&plan);
+    assert!(matches!(
+        service
+            .reserve_remote_operation(root.path(), other, &primary)
+            .unwrap(),
+        RemoteReservationOutcome::Reserved(_)
+    ));
+    let registry = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+    registry
+        .execute(
+            "UPDATE remote_operation_records SET phase='cancelled' WHERE operation_ulid=?1",
+            [other.to_string()],
+        )
+        .unwrap();
     // The operation list says why it stopped and what to run, (that it holds no reservation is
     // asserted above).
     let repository = service.resolve_repository(root.path()).unwrap();
@@ -1590,9 +1634,18 @@ fn a_resumed_synchronization_whose_worktree_always_fails_is_interrupted_not_held
         listed.failure_code,
         Some(crate::results::OperationFailureCode::RepositoryUnavailable)
     );
-    // Once the worktree is repaired the same operation is taken up again:
-    // it is past the traversal bound, whatever else stops it here (the
-    // fixture has no transport).
+    let detail = listed
+        .failure_detail
+        .as_deref()
+        .expect("the list says what to fix");
+    assert!(detail.contains("traversal limit"), "{detail}");
+    assert!(
+        detail.contains(&format!("item {}", "01ARZ3NDEKTSV4RRFFQ69G5FAV")),
+        "{detail}"
+    );
+    assert!(detail.contains("resume this operation"), "{detail}");
+    // Once the worktree is repaired the same operation is taken up again
+    // (its stored detail goes), past the traversal bound.
     fs::remove_dir_all(comments.join("entry-0/nested")).unwrap();
     let mut resume = request(root.path());
     resume.operation_id = owner.operation_id();
@@ -1609,6 +1662,20 @@ fn a_resumed_synchronization_whose_worktree_always_fails_is_interrupted_not_held
         ),
         "{result:?}"
     );
+    // The inspection that stopped it passes again. What the fixture's
+    // evidence and missing transport then answer is not this test's subject:
+    // it does not prove a push.
+    inspected_target(&service, root.path(), "main", &target).unwrap();
+    // The detail went with the stop, and the merge was never undone.
+    let details: i64 = registry
+        .query_row(
+            "SELECT count(*) FROM remote_operation_failure_details",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(details, 0);
+    assert_eq!(context_repository.head().unwrap().target(), Some(head));
 }
 /// R-SDD-52: a context tree the service accepted is not walked again for
 /// the same item. Another item, another kind or another tree is walked; a

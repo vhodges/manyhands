@@ -5875,7 +5875,7 @@ fn a_synchronization_stopped_by_a_repeating_error_releases_the_reservation_and_r
     let owner = sync_owner(&service, root.path());
     // Before its first checkpoint nothing is interrupted.
     service
-        .interrupt_stopped_synchronization(root.path(), owner.operation_id())
+        .interrupt_stopped_synchronization(root.path(), owner.operation_id(), "the bound")
         .unwrap();
     assert!(
         service
@@ -5923,7 +5923,7 @@ fn a_synchronization_stopped_by_a_repeating_error_releases_the_reservation_and_r
     })
     .unwrap();
     service
-        .interrupt_stopped_synchronization(root.path(), owner.operation_id())
+        .interrupt_stopped_synchronization(root.path(), owner.operation_id(), "the bound")
         .unwrap();
     assert_eq!(phase().phase, RemoteOperationPhase::LocalFastForwarded);
     state::with_transaction(&service, root.path(), |tx, _| {
@@ -5933,7 +5933,7 @@ fn a_synchronization_stopped_by_a_repeating_error_releases_the_reservation_and_r
     })
     .unwrap();
     service
-        .interrupt_stopped_synchronization(root.path(), owner.operation_id())
+        .interrupt_stopped_synchronization(root.path(), owner.operation_id(), "the bound")
         .unwrap();
     let interrupted = phase();
     assert_eq!(interrupted.phase, RemoteOperationPhase::Interrupted);
@@ -5948,11 +5948,26 @@ fn a_synchronization_stopped_by_a_repeating_error_releases_the_reservation_and_r
             .unwrap()
             .is_none()
     );
-    // The same operation is taken up again.
+    // The detail is stored once, for the row this process interrupted.
+    let details = || -> Vec<String> {
+        state::with_transaction(&service, root.path(), |tx, _| {
+            tx.prepare("SELECT detail FROM remote_operation_failure_details")
+                .and_then(|mut query| {
+                    query
+                        .query_map([], |row| row.get(0))?
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .map_err(|_| state::recovery_required())
+        })
+        .unwrap()
+    };
+    assert_eq!(details(), ["the bound"]);
+    // The same operation is taken up again, and its detail goes.
     assert!(matches!(
         service
             .restart_remote_synchronization(root.path(), owner.operation_id(), &sync_target())
             .unwrap(),
         RemoteReservationOutcome::Reserved(_)
     ));
+    assert!(details().is_empty());
 }

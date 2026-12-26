@@ -3201,6 +3201,7 @@ pub(super) fn list_lifecycle_row(
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: OperationAttributionDto {
             command: Some(command.to_owned()),
             ..Default::default()

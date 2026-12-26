@@ -6634,6 +6634,12 @@ impl RepositoryService {
     ) -> Result<SynchronizationResult, SynchronizationError> {
         let root = request.root.clone();
         let operation_id = request.operation_id;
+        let whose = match &request.target {
+            SynchronizationTarget::Primary => "the primary checkout".to_owned(),
+            SynchronizationTarget::Context { item_id, .. } => {
+                format!("the worktree of the context of item {item_id}")
+            }
+        };
         let result = self.synchronize_remote_observed_body(
             request,
             session,
@@ -6650,7 +6656,11 @@ impl RepositoryService {
             && let Err(SynchronizationError::Repository(error)) = &result
             && error.kind == RepositoryErrorKind::InvalidPath
         {
-            self.interrupt_stopped_synchronization(&root, operation_id)?;
+            let detail = format!(
+                "{}: bring {whose} back within the bound (remove the extra folders or entries under its .manyhands directory), then resume this operation",
+                error.message()
+            );
+            self.interrupt_stopped_synchronization(&root, operation_id, &detail)?;
         }
         result
     }

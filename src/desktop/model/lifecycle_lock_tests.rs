@@ -39,6 +39,7 @@ fn row(step: &str, updated: &str) -> OperationDto {
         worktree: None,
         updated_at: Some(updated.to_owned()),
         failure_code: None,
+        failure_detail: None,
         attribution: Default::default(),
     }
 }

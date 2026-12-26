@@ -694,6 +694,7 @@ async fn resume_opens_the_verb_s_dialog(cx: &mut TestAppContext) {
             worktree: None,
             updated_at: None,
             failure_code: None,
+            failure_detail: None,
             attribution: OperationAttributionDto {
                 command: command.map(str::to_owned),
                 ..Default::default()

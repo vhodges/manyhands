@@ -419,6 +419,7 @@ fn local_operations(
                 worktree: row.get(3)?,
                 updated_at: Some(stored_time(row.get(6)?)?),
                 failure_code: None,
+                failure_detail: None,
                 attribution,
             },
         });
@@ -567,6 +568,29 @@ fn remote_standing(
     }
 }
 
+/// What an interrupted or failed synchronization says to fix, as it stored
+/// it; null for any other row, which a stale detail never belongs to.
+fn remote_failure_detail(
+    connection: &Connection,
+    repo: &ResolvedRepository,
+    record: &StoredRemoteOperation,
+) -> Result<Option<String>, ReadError> {
+    if !matches!(
+        record.phase,
+        RemoteOperationPhase::Interrupted | RemoteOperationPhase::Failed
+    ) {
+        return Ok(None);
+    }
+    connection
+        .query_row(
+            "SELECT detail FROM remote_operation_failure_details WHERE repository_id=?1 AND operation_ulid=?2",
+            params![repo.registration_id(), record.operation_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(ReadError::from)
+}
+
 fn remote_operation(
     connection: &Connection,
     repo: &ResolvedRepository,
@@ -603,6 +627,7 @@ fn remote_operation(
             worktree: None,
             updated_at: Some(stored_time(record.updated_at)?),
             failure_code: record.outcome.and_then(remote_failure),
+            failure_detail: remote_failure_detail(connection, repo, record)?,
             attribution: holders.remote(
                 connection,
                 repo,
@@ -708,6 +733,7 @@ fn promotion_operations(
                     worktree: None,
                     updated_at: Some(stored_time(r.updated_at)?),
                     failure_code: None,
+                    failure_detail: None,
                     attribution: cleanup_named(
                         holders.remote(connection, repo, &r.operation_id.to_string(), listed)?,
                         r.action == crate::repository::promotion::record::PromotionAction::Cleanup,
@@ -771,6 +797,7 @@ fn closure_operations(
                     worktree: None,
                     updated_at: Some(stored_time(r.updated_at)?),
                     failure_code: None,
+                    failure_detail: None,
                     attribution: cleanup_named(
                         holders.remote(connection, repo, &r.operation_id.to_string(), listed)?,
                         r.action == crate::repository::ClosureAction::Cleanup,
@@ -916,6 +943,7 @@ fn key_material_operations(
                 failure_code: failure
                     .as_deref()
                     .map(OperationFailureCode::from_stored_key_material),
+                failure_detail: None,
                 attribution: OperationAttributionDto::default(),
             },
         });
