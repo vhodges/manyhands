@@ -5,7 +5,7 @@ priority: 20
 id: 01M73V5N1RK32TJPTW219S4KD6
 title: Match a pending retirement row to its in-flight entry by item
 type: gap
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
