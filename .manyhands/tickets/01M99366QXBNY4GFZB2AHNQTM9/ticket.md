@@ -2,10 +2,12 @@
 slug: vh-n09rb
 queue: implementation
 priority: 30
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-26T19:38:40Z
 id: 01M99366QXBNY4GFZB2AHNQTM9
 title: A merged document edited before its context is retired reads "Its shared copy was deleted"
 type: defect
-status: changes_requested
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
