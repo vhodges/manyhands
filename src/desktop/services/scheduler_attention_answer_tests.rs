@@ -97,7 +97,7 @@ async fn check_now_failure_becomes_attention(cx: &mut TestAppContext) {
         world.backend.polled_roots().len() == 2
     })
     .await;
-    World::quiet(cx).await;
+    world.rest(&[&a, &b], cx).await;
     assert!(entries(&world, cx).is_empty());
 
     // Unreachable: a backoff, not an entry.

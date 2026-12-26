@@ -369,6 +369,16 @@ async fn host_change_reaches_repos_on_the_host(cx: &mut TestAppContext) {
         world.backend.remote_read_roots().len() >= before + 3
     })
     .await;
+    World::settle(cx, "the held repository to be polled again", |_| {
+        world
+            .backend
+            .polled_roots()
+            .iter()
+            .filter(|polled| **polled == held)
+            .count()
+            == 2
+    })
+    .await;
     World::quiet(cx).await;
     let mut read: Vec<String> = world.backend.remote_read_roots()[before..].to_vec();
     read.sort();

@@ -791,6 +791,9 @@ async fn the_stored_outcome_and_shared_copy_are_kept(cx: &mut TestAppContext) {
 
     let world = World::new(true, cx);
     let a = world.ssh_repo("a");
+    // Made now: a repository made while a read is out meets its lock, and
+    // answers busy.
+    let never = world.ssh_repo("never");
     world
         .backend
         .store_outcome(&a, PollingOutcome::TransportUnavailable);
@@ -803,7 +806,11 @@ async fn the_stored_outcome_and_shared_copy_are_kept(cx: &mut TestAppContext) {
             .read_with(cx, |scheduler, _| scheduler.stored(&a))
     };
     World::settle(cx, "the registration to be read", |cx| stored(cx).is_some()).await;
-    World::quiet(cx).await;
+    World::settle(cx, "the launch poll", |_| {
+        world.backend.polled_roots().len() == 1
+    })
+    .await;
+    world.rest(&[&a], cx).await;
     assert_eq!(stored(cx), Some(PollingOutcome::TransportUnavailable));
     let copy = world.services.scheduler().read_with(cx, |scheduler, _| {
         scheduler
@@ -868,7 +875,16 @@ async fn the_stored_outcome_and_shared_copy_are_kept(cx: &mut TestAppContext) {
     });
     assert_eq!(notified.get(), 1, "Retry is felt at once");
     drop(observing);
-    World::settle(cx, "the read to land", |cx| !failed(cx)).await;
+    // `reread` clears the failure at once, so the read itself is the
+    // thing to wait for.
+    World::settle(cx, "the read to land", |cx| {
+        !failed(cx)
+            && !world
+                .services
+                .scheduler()
+                .read_with(cx, |scheduler, _| scheduler.is_reading())
+    })
+    .await;
     World::quiet(cx).await;
     let after = world
         .backend
@@ -879,7 +895,6 @@ async fn the_stored_outcome_and_shared_copy_are_kept(cx: &mut TestAppContext) {
     assert_eq!(after, reads + 1, "read again");
 
     // A root the scheduler never listed is not read.
-    let never = world.ssh_repo("never");
     let (reads, calls) = (world.backend.remote_reads(), world.backend.calls().len());
     world.services.scheduler().update(cx, |scheduler, cx| {
         scheduler.reread(never.clone(), cx);

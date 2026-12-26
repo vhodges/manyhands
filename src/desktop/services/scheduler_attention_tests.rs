@@ -243,8 +243,10 @@ async fn unlock_after_cancelled_prompt(cx: &mut TestAppContext) {
         },
     );
     prompt(&world, cx).await.answer(PromptReply::Cancelled);
+    // Each try of a job that answers busy asks again, and the declined mark
+    // answers it: count requests, not asks.
     World::settle(cx, "the first Check now to end", |_| {
-        world.backend.asked() == [Asked::Cancelled]
+        !world.backend.asked().is_empty() && !world.services.worker().in_flight(|_| true)
     })
     .await;
 
@@ -252,6 +254,13 @@ async fn unlock_after_cancelled_prompt(cx: &mut TestAppContext) {
     // Check now, which the declined mark answers at once.
     locked_pair(&world, &key, std::slice::from_ref(&root), cx).await;
     assert!(!has_prompt(&world, cx), "a poll never prompts");
+    // A Check now sent while the poll's request is still in flight is the
+    // same request, not a second.
+    World::settle(cx, "the poll's request to end", |_| {
+        !world.services.worker().in_flight(|_| true)
+    })
+    .await;
+    let asks = world.backend.asked().len();
     send(
         &world,
         Intent::PollOnce {
@@ -259,10 +268,17 @@ async fn unlock_after_cancelled_prompt(cx: &mut TestAppContext) {
         },
     );
     World::settle(cx, "the second Check now to ask", |_| {
-        world.backend.asked().len() == 2
+        world.backend.asked().len() > asks && !world.services.worker().in_flight(|_| true)
     })
     .await;
-    assert_eq!(world.backend.asked()[1], Asked::Cancelled);
+    assert!(
+        world
+            .backend
+            .asked()
+            .iter()
+            .all(|asked| *asked == Asked::Cancelled),
+        "the declined mark answered it"
+    );
     assert!(!has_prompt(&world, cx), "declined: no second prompt");
 
     // Unlock… clears the mark and submits Check now, which prompts.
@@ -270,15 +286,23 @@ async fn unlock_after_cancelled_prompt(cx: &mut TestAppContext) {
         !world.services.worker().in_flight(|_| true)
     })
     .await;
+    let asks = world.backend.asked().len();
     assert!(unlock(&world, key.key_id, cx));
     let again = prompt(&world, cx).await;
     assert_eq!(again.key_id, key.key_id);
     again.answer(PromptReply::Cancelled);
     World::settle(cx, "the Check now to end", |_| {
-        world.backend.asked().len() == 3
+        world.backend.asked().len() > asks && !world.services.worker().in_flight(|_| true)
     })
     .await;
-    assert_eq!(world.backend.asked()[2], Asked::Cancelled);
+    assert!(
+        world
+            .backend
+            .asked()
+            .iter()
+            .all(|asked| *asked == Asked::Cancelled),
+        "cancelled again"
+    );
     assert_eq!(checks(&world, cx).len(), 3, "Unlock… sent the third");
 }
 
