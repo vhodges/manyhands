@@ -7,7 +7,7 @@ worker_since: 2026-12-26T05:17:37Z
 id: 01M7TEA2R82FH9GZC8AFJ1435N
 title: Stable installation id for operation liveness (hostname is not stable)
 type: defect
-status: implementing
+status: review_ready
 project: manyhands
 manyhands_managed: true
 manyhands_kind: ticket
