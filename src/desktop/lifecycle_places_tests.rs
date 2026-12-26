@@ -1948,3 +1948,32 @@ fn a_root_that_is_not_utf8_still_locks_its_lifecycle() {
     assert!(lifecycle_of(&request, &key, &[]));
     assert!(!lifecycle_of(&request, &LockKey::new(ROOT, TICKET), &[]));
 }
+
+/// Distinct roots never share a lock: two roots that differ only in bytes
+/// that are not valid UTF-8, and a root that holds U+FFFD itself, each
+/// lock their own item and no other's.
+#[cfg(unix)]
+#[test]
+fn roots_that_differ_only_in_invalid_bytes_lock_apart() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::PathBuf};
+
+    let roots = [
+        PathBuf::from(OsStr::from_bytes(b"/repos/\xff")),
+        PathBuf::from(OsStr::from_bytes(b"/repos/\xfe")),
+        PathBuf::from("/repos/\u{FFFD}"),
+    ];
+    for (at, root) in roots.iter().enumerate() {
+        let request = Intent::TicketClose {
+            root: root.clone(),
+            id: item_id(TICKET),
+        };
+        for (other, key_root) in roots.iter().enumerate() {
+            let key = LockKey::new(&crate::desktop::model::stamp::repo_key(key_root), TICKET);
+            assert_eq!(
+                lifecycle_of(&request, &key, &[]),
+                at == other,
+                "{at} {other}"
+            );
+        }
+    }
+}

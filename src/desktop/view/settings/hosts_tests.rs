@@ -400,6 +400,54 @@ fn approving_a_pinned_host_shows_both_pins(cx: &mut TestAppContext) {
     assert_eq!(pins(&shell)[0].pinned_fingerprint, OLD);
 }
 
+/// An approval submitted, then refused as stale because another process
+/// pinned a different key, and prepared again as `host_replacement_required`:
+/// Replace starts a request of its own, so Confirm replaces the pin rather
+/// than resending the approval with the replacement's confirmation.
+#[gpui_kit::test]
+async fn replace_after_a_stale_approval_submits_the_replacement(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let root = fixture.create_repository("a");
+    fixture.publish_over_ssh(&root);
+    let shell = hosts(fixture, Some(&root), cx);
+    confirm_trust(&shell, approve(&root, NEW), cx);
+    assert!(shell.present("confirm-ok", cx));
+    shell.fixture.pin_host(ALGORITHM, OLD);
+    shell.click("confirm-ok", cx);
+    let again = (0..200).any(|_| {
+        shell.run(cx);
+        thread::sleep(Duration::from_millis(25));
+        shell.present("confirm-prepare-again", cx)
+    });
+    assert!(again, "the approval was not answered as stale");
+    shell.click("confirm-prepare-again", cx);
+    shell.run(cx);
+    assert_eq!(
+        shell.label("confirm-code", cx).as_deref(),
+        Some(ResultCode::HostReplacementRequired.as_str())
+    );
+    shell.click("confirm-replace", cx);
+    shell.click("confirm-ok", cx);
+    let approved = shell.requests(cx, |request| {
+        matches!(request.intent, Intent::HostApprove { .. })
+    });
+    let replaced = shell.requests(cx, |request| {
+        matches!(request.intent, Intent::HostReplace { .. })
+    });
+    assert_eq!((approved.len(), replaced.len()), (1, 1));
+    // The replacement is a request of its own, with its own confirmation:
+    // the approval's request is not resent. (Its execution needs the
+    // transport, which bin tests cannot initialize.)
+    assert_ne!(approved[0], replaced[0]);
+    let operations = shell.operations(cx);
+    operations.read_with(cx, |operations, _| {
+        let request = operations.request(replaced[0]).expect("the replacement");
+        assert_eq!(request.attempt, 1);
+        assert!(request.confirmation.is_some());
+    });
+}
+
 /// While a dialog is open the page's handlers do nothing.
 #[gpui_kit::test]
 fn the_page_acts_on_nothing_while_a_dialog_is_open(cx: &mut TestAppContext) {

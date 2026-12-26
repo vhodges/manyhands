@@ -138,7 +138,7 @@ impl Operations {
         let event = RetireEvent {
             seq: self.next_retire_event,
             sent: self.sent(id).unwrap_or_default(),
-            root: root.to_string_lossy().into_owned(),
+            root: super::super::stamp::repo_key(&root),
             kind,
             item,
             verdict: answer.verdict,

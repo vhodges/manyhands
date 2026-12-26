@@ -645,7 +645,7 @@ impl RepositoriesPage {
         let Some(root) = self.managed.root.clone() else {
             return section;
         };
-        let root = root.to_string_lossy().into_owned();
+        let root = crate::desktop::model::stamp::repo_key(&root);
         let choice = self.initials_choice(cx);
         let initials = (self.managed.initials == Initials::Set)
             .then(|| self.field(INITIALS_INPUT, INITIALS_FIELD, cx));

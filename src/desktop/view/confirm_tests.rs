@@ -344,9 +344,6 @@ fn the_expiry_is_shown_in_local_time() {
     assert_eq!(local_time("not a time"), "not a time");
 }
 
-/// The environment variable that makes the offset test's child check.
-const ZONE_CHILD: &str = "MANYHANDS_ZONE_CHILD";
-
 /// The expiry is shown at the offset the process's time zone gives, east
 /// and west of UTC: the zone is read in a child process, whose `TZ` is a
 /// fixed POSIX zone, since a test that set `TZ` itself would race the
@@ -354,6 +351,8 @@ const ZONE_CHILD: &str = "MANYHANDS_ZONE_CHILD";
 #[cfg(unix)]
 #[test]
 fn the_expiry_is_shown_at_the_offset_of_the_zone() {
+    /// The environment variable that makes the offset test's child check.
+    const ZONE_CHILD: &str = "MANYHANDS_ZONE_CHILD";
     if let Ok(expected) = std::env::var(ZONE_CHILD) {
         assert_eq!(local_time("2026-10-19T12:34:56Z"), expected);
         return;

@@ -549,6 +549,11 @@ impl ConfirmDialog {
             fingerprint: fingerprint.clone(),
             old_fingerprint: replacement.pinned_fingerprint.clone(),
         };
+        // A different command: the approval this dialog may have submitted
+        // is not the request Confirm resends with the replacement's
+        // confirmation.
+        self.request = None;
+        self.attempt = 0;
         self.prepare(cx);
     }
 
