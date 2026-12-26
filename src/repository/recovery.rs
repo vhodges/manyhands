@@ -778,6 +778,7 @@ pub(super) fn migrate_operation_records(
     validate_comment_bindings(&transaction)?;
     super::local_sync::record::migrate(&transaction)?;
     migrate_operation_attribution(&transaction)?;
+    migrate_installation_identity(&transaction)?;
     migrate_context_basis(&transaction)?;
     transaction.commit().map_err(RepositoryError::sqlite)
 }
@@ -878,6 +879,118 @@ fn migrate_operation_attribution(db: &Connection) -> Result<(), RepositoryError>
         .map_err(failure)?;
     }
     Ok(())
+}
+
+/// The marker of the migration that gives the registry its installation id
+/// and the journals the columns that name it.
+const INSTALLATION_MIGRATION: &str = "cycle_installation_identity";
+
+/// The table that holds the registry's installation id: one row, written
+/// once, never changed.
+const INSTALLATION_TABLE: &str = "registry_installation";
+
+/// The columns, on both journals, that say which installation and which
+/// process instance hold a row: the installation's id, which a host's
+/// name is not, and when the holding process started, which a reused pid
+/// is not. Both are nullable: a row written before them has neither, and
+/// is judged as it was, by host name and pid.
+const IDENTITY_COLUMNS: [(&str, &str); 2] = [("installation", "TEXT"), ("pid_started", "INTEGER")];
+
+/// Gives the registry an installation id, once, and adds the identity
+/// columns to the two journals; it runs in the recovery migration's
+/// transaction. Additive and idempotent, like the attribution migration it
+/// follows: an id already there is kept, a column already there is left as
+/// it is, no row is rewritten, and the marker is recorded only once both
+/// journals have the columns. A marked registry that lacks the table, its
+/// id or a column was replaced and is `recovery_required`, not repaired.
+fn migrate_installation_identity(db: &Connection) -> Result<(), RepositoryError> {
+    let failure = RepositoryError::sqlite;
+    let migrated: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM registry_migrations WHERE name=?1)",
+            [INSTALLATION_MIGRATION],
+            |row| row.get(0),
+        )
+        .map_err(failure)?;
+    if migrated && !installation_present(db).map_err(failure)? {
+        return Err(attribution_error());
+    }
+    if !migrated {
+        db.execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS {INSTALLATION_TABLE} (
+                only_row INTEGER PRIMARY KEY CHECK(only_row = 1),
+                id TEXT NOT NULL CHECK(length(id) > 0)
+            )"
+        ))
+        .map_err(failure)?;
+        db.execute(
+            &format!("INSERT OR IGNORE INTO {INSTALLATION_TABLE}(only_row, id) VALUES(1, ?1)"),
+            [ulid::Ulid::new().to_string()],
+        )
+        .map_err(failure)?;
+    }
+    let mut complete = true;
+    for table in ["operation_records", REMOTE_JOURNAL_TABLE] {
+        if !has_table(db, table).map_err(failure)? {
+            if migrated {
+                return Err(attribution_error());
+            }
+            complete = false;
+            continue;
+        }
+        let present = db
+            .prepare("SELECT name FROM pragma_table_info(?1)")
+            .and_then(|mut statement| {
+                statement
+                    .query_map([table], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(failure)?;
+        for (name, definition) in IDENTITY_COLUMNS {
+            if present.iter().any(|column| column == name) {
+                continue;
+            }
+            if migrated {
+                return Err(attribution_error());
+            }
+            db.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {name} {definition}"
+            ))
+            .map_err(failure)?;
+        }
+    }
+    if !migrated && complete {
+        db.execute(
+            "INSERT INTO registry_migrations(name) VALUES(?1)",
+            [INSTALLATION_MIGRATION],
+        )
+        .map_err(failure)?;
+    }
+    Ok(())
+}
+
+fn installation_present(db: &Connection) -> rusqlite::Result<bool> {
+    if !has_table(db, INSTALLATION_TABLE)? {
+        return Ok(false);
+    }
+    db.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM {INSTALLATION_TABLE})"),
+        [],
+        |row| row.get(0),
+    )
+}
+
+/// The registry's installation id, when it has one: the stable identity
+/// of this data directory, which the liveness of an operation's row is
+/// judged by.
+pub(super) fn installation_id(db: &Connection) -> rusqlite::Result<Option<String>> {
+    if !has_table(db, INSTALLATION_TABLE)? {
+        return Ok(None);
+    }
+    db.query_row(&format!("SELECT id FROM {INSTALLATION_TABLE}"), [], |row| {
+        row.get(0)
+    })
+    .optional()
 }
 
 /// The marker of the migration that adds the context basis columns.
@@ -981,6 +1094,10 @@ fn migrate_context_basis(db: &Connection) -> Result<(), RepositoryError> {
 pub(super) struct Holder {
     pub(super) host: String,
     pub(super) pid: i64,
+    /// When the process started, as `ProcessProbe::start_time` reads it,
+    /// so that a pid the system gives another process later is told from
+    /// this one. `None` when the system cannot say.
+    pub(super) pid_started: Option<i64>,
 }
 
 impl Holder {
@@ -990,9 +1107,37 @@ impl Holder {
         Self {
             host: super::liveness::this_host(),
             pid: i64::from(std::process::id()),
+            pid_started: *PROCESS_STARTED.get_or_init(|| {
+                use super::liveness::ProcessProbe;
+                super::liveness::SystemProbe.start_time(std::process::id())
+            }),
         }
     }
+
+    /// Records, on the row `id` of the journal `table`, the installation
+    /// this registry belongs to and when this process started: the rest of
+    /// what a row says of its holder beside the host and pid, which the
+    /// caller's own statement has written. Call it in the same transaction,
+    /// right after that statement.
+    pub(super) fn record_identity(
+        &self,
+        db: &Connection,
+        table: &str,
+        id: i64,
+    ) -> rusqlite::Result<()> {
+        db.execute(
+            &format!(
+                "UPDATE {table}
+                    SET installation = (SELECT id FROM {INSTALLATION_TABLE}), pid_started = ?2
+                  WHERE id = ?1"
+            ),
+            params![id, self.pid_started],
+        )?;
+        Ok(())
+    }
 }
+
+static PROCESS_STARTED: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
 
 /// Whose a row is as it is begun: this process, on this host, at
 /// `started_at` by the service's clock, under the commit identity the
@@ -1049,10 +1194,13 @@ const LIFECYCLE_COMMANDS: [&str; 4] = [
 /// records the holder itself, so a call that only finds the row is never
 /// named in the owner's place.
 pub(super) fn hold_local_row(db: &Connection, id: i64, holder: &Holder) -> rusqlite::Result<()> {
-    db.execute(
+    let held = db.execute(
         "UPDATE operation_records SET host = ?2, pid = ?3 WHERE id = ?1 AND state != 'indexing'",
         params![id, holder.host, holder.pid],
     )?;
+    if held == 1 {
+        holder.record_identity(db, "operation_records", id)?;
+    }
     Ok(())
 }
 
@@ -1147,6 +1295,7 @@ pub(super) fn attribute_local_row(
             origin.started_at
         ],
     )?;
+    origin.holder.record_identity(db, "operation_records", id)?;
     Ok(())
 }
 
@@ -1223,6 +1372,9 @@ pub(super) fn attribute_remote_row(
             origin.started_at
         ],
     )?;
+    origin
+        .holder
+        .record_identity(db, REMOTE_JOURNAL_TABLE, id)?;
     Ok(())
 }
 
@@ -3613,6 +3765,7 @@ pub(super) fn claim_pending(
           WHERE id = ?1 AND state != 'completed'",
         params![record_id, now(), holder.host, holder.pid],
     )?;
+    holder.record_identity(connection, "operation_records", record_id)?;
     Ok(())
 }
 
@@ -3642,6 +3795,9 @@ pub(super) fn claim_indexing(
     if claimed != 1 {
         return Ok(None);
     }
+    holder
+        .record_identity(connection, "operation_records", record_id)
+        .map_err(RepositoryError::sqlite)?;
     let epoch = connection
         .query_row(
             "SELECT index_owner_epoch FROM operation_records WHERE id = ?1",
@@ -4628,6 +4784,7 @@ mod attribution_tests {
             holder: Holder {
                 host: "host-a".to_owned(),
                 pid: 42,
+                pid_started: None,
             },
             started_at: 7,
             author: Some("A <a@example.invalid>".to_owned()),
@@ -4678,6 +4835,76 @@ mod attribution_tests {
             RepositoryErrorKind::RecoveryRequired
         );
         assert!(!has_column(&db, REMOTE_JOURNAL_TABLE, "host"));
+    }
+
+    /// The installation migration is a named, additive entry: it gives the
+    /// registry one id, once, adds the identity columns to both journals
+    /// and rewrites no row; a legacy row keeps its columns null; a marked
+    /// registry that lost a column or its id is refused, not repaired.
+    #[test]
+    fn the_installation_migration_is_additive_keeps_its_id_and_refuses_a_lost_column() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE registry_migrations (name TEXT PRIMARY KEY);
+             CREATE TABLE operation_records (id INTEGER PRIMARY KEY, host TEXT, pid INTEGER);
+             INSERT INTO operation_records VALUES (1, 'old-name', 42);",
+        )
+        .unwrap();
+        let identity_marked = |db: &Connection| -> bool {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM registry_migrations WHERE name=?1)",
+                [INSTALLATION_MIGRATION],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        // Without the remote journal: the id is made, no marker.
+        migrate_installation_identity(&db).unwrap();
+        let id = installation_id(&db).unwrap().expect("an id is made");
+        assert!(!identity_marked(&db));
+
+        db.execute_batch("CREATE TABLE remote_operation_records (id INTEGER PRIMARY KEY);")
+            .unwrap();
+        migrate_installation_identity(&db).unwrap();
+        assert!(identity_marked(&db));
+        assert_eq!(installation_id(&db).unwrap().as_deref(), Some(id.as_str()));
+        for (name, _) in IDENTITY_COLUMNS {
+            assert!(has_column(&db, "operation_records", name), "{name}");
+            assert!(has_column(&db, REMOTE_JOURNAL_TABLE, name), "{name}");
+        }
+        let legacy: (Option<String>, Option<i64>, Option<String>, Option<i64>) = db
+            .query_row(
+                "SELECT host, pid, installation, pid_started FROM operation_records",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(legacy, (Some("old-name".to_owned()), Some(42), None, None));
+
+        // Marked: an audit only, and the id stays.
+        migrate_installation_identity(&db).unwrap();
+        assert_eq!(installation_id(&db).unwrap().as_deref(), Some(id.as_str()));
+        assert!(
+            db.execute(
+                "INSERT INTO registry_installation(only_row, id) VALUES(2, 'x')",
+                []
+            )
+            .is_err(),
+            "the table holds one row"
+        );
+
+        db.execute_batch("ALTER TABLE remote_operation_records DROP COLUMN pid_started")
+            .unwrap();
+        assert_eq!(
+            migrate_installation_identity(&db).unwrap_err().kind,
+            RepositoryErrorKind::RecoveryRequired
+        );
+        db.execute_batch("DELETE FROM registry_installation")
+            .unwrap();
+        assert_eq!(
+            migrate_installation_identity(&db).unwrap_err().kind,
+            RepositoryErrorKind::RecoveryRequired
+        );
     }
 
     /// A conflict with another process that holds the registry's write lock

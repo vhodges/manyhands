@@ -25,7 +25,7 @@ use crate::{
     repository::{
         OperationId, RemoteOperationAction, RemoteOperationPhase, RemoteOperationSafePoint,
         RemoteOutcomeCategory, RepositoryOperation, RepositoryService, SharedKeyId,
-        liveness::{AttributionRow, Liveness, ProcessProbe, Worked, holder_liveness, this_host},
+        liveness::{AttributionRow, HostIdentity, Liveness, ProcessProbe, Worked, holder_liveness},
         promotion::lifecycle::resumable,
         recovery,
         remote::state::{self, StoredRemoteOperation},
@@ -57,6 +57,8 @@ struct StoredAttribution {
     author: Option<String>,
     host: Option<String>,
     pid: Option<i64>,
+    installation: Option<String>,
+    pid_started: Option<i64>,
     started_at: Option<i64>,
     comment_id: Option<String>,
 }
@@ -68,7 +70,7 @@ struct StoredAttribution {
 /// repository's lease, looked at once per read and without waiting. One is
 /// made for each read, so every row of it is judged alike.
 struct Holders<'a> {
-    host: String,
+    host: HostIdentity,
     probe: &'a dyn ProcessProbe,
     /// The time before which an indexing heartbeat is too old to be a
     /// call's; the rule every other reader of the heartbeat uses.
@@ -78,9 +80,9 @@ struct Holders<'a> {
 }
 
 impl<'a> Holders<'a> {
-    fn of(service: &'a RepositoryService) -> Self {
+    fn of(service: &'a RepositoryService, connection: &Connection) -> Self {
         Self {
-            host: this_host(),
+            host: HostIdentity::this(recovery::installation_id(connection).ok().flatten()),
             probe: &*service.process_probe,
             stale_before: service.clock.now().unix_timestamp()
                 - crate::repository::INDEX_OWNER_STALE_AFTER,
@@ -96,10 +98,10 @@ impl<'a> Holders<'a> {
     /// `of`, judging every local row as if no call held the repository's
     /// lease: a row reads live only by its own evidence, a fresh index
     /// heartbeat, or, for a remote row, a held reservation.
-    fn without_lease(service: &'a RepositoryService) -> Self {
+    fn without_lease(service: &'a RepositoryService, connection: &Connection) -> Self {
         Self {
             lease_held: std::cell::OnceCell::from(false),
-            ..Self::of(service)
+            ..Self::of(service, connection)
         }
     }
 
@@ -119,7 +121,9 @@ impl<'a> Holders<'a> {
         let live = (stored.host.is_some() || stored.pid.is_some()).then(|| {
             let row = AttributionRow {
                 host: stored.host.clone(),
+                installation: stored.installation.clone(),
                 pid: stored.pid,
+                pid_started: stored.pid_started,
                 index_heartbeat_fresh: heartbeat,
             };
             let worked = match local {
@@ -165,7 +169,7 @@ impl<'a> Holders<'a> {
             .query_row(
                 &format!(
                     "SELECT request_ulid, command, author, host, pid, started_at,
-                            phase IN {}
+                            phase IN {}, installation, pid_started
                        FROM remote_operation_records
                       WHERE repository_id = ?1 AND operation_ulid = ?2
                       ORDER BY id DESC LIMIT 1",
@@ -181,6 +185,8 @@ impl<'a> Holders<'a> {
                             host: row.get(3)?,
                             pid: row.get(4)?,
                             started_at: row.get(5)?,
+                            installation: row.get(7)?,
+                            pid_started: row.get(8)?,
                             comment_id: None,
                         },
                         row.get::<_, bool>(6)?,
@@ -318,7 +324,7 @@ fn local_operations(
     let mut statement = connection.prepare(
         "SELECT operation_ulid, action, item_id, context_path, state, completed_step,
                 observed_at, target, id, request_ulid, command, author, host, pid,
-                started_at, comment_id
+                started_at, comment_id, installation, pid_started
            FROM operation_records
           WHERE root_path = ?1
             AND ((?2 IS NULL
@@ -364,6 +370,8 @@ fn local_operations(
                 pid: row.get(13)?,
                 started_at: row.get(14)?,
                 comment_id: row.get(15)?,
+                installation: row.get(16)?,
+                pid_started: row.get(17)?,
             },
             heartbeat,
             Some(repo.root()),
@@ -1018,10 +1026,11 @@ impl RepositoryService {
             // index stored no row for it, and its problem is the primary's.
             let contexts = stored_contexts_with(connection, repo, &presentation)?.len();
             let problems = index_problems_with(connection, repo, &presentation)?;
-            let pending_operations = local_operations(connection, repo, &Holders::of(self), None)?
-                .into_iter()
-                .map(|operation| operation.dto)
-                .collect();
+            let pending_operations =
+                local_operations(connection, repo, &Holders::of(self, connection), None)?
+                    .into_iter()
+                    .map(|operation| operation.dto)
+                    .collect();
             Ok(IndexStatusDto {
                 state: match index.state {
                     IndexState::Current => IndexStatusState::Current,
@@ -1110,7 +1119,7 @@ impl RepositoryService {
     ) -> Result<OperationListDto, ReadError> {
         self.read_session(RepositoryOperation::Read, |connection| {
             require_registration(connection, repo)?;
-            let holders = Holders::of(self);
+            let holders = Holders::of(self, connection);
             let mut items: Vec<OperationDto> =
                 repository_operations(connection, repo, &holders, true)?
                     .into_iter()
@@ -1143,7 +1152,7 @@ impl RepositoryService {
         self.read_session(RepositoryOperation::Read, |connection| {
             let repo =
                 ResolvedRepository::registered(registration.unwrap_or_default(), root.to_owned());
-            let holders = Holders::of(self);
+            let holders = Holders::of(self, connection);
             let mut items: Vec<OperationDto> =
                 repository_operations(connection, &repo, &holders, registration.is_some())?
                     .into_iter()
@@ -1221,14 +1230,14 @@ impl RepositoryService {
                     seen: Some(Box::new(operation)),
                 })
             };
-            let by_evidence = listed(&Holders::without_lease(self))?
+            let by_evidence = listed(&Holders::without_lease(self, connection))?
                 .into_iter()
                 .filter(|operation| operation.attribution.live == Some(true))
                 .find_map(named);
             if by_evidence.is_some() {
                 return Ok(by_evidence);
             }
-            Ok(listed(&Holders::of(self))?
+            Ok(listed(&Holders::of(self, connection))?
                 .into_iter()
                 .filter(|operation| {
                     operation.family == OperationFamily::Local
@@ -1281,7 +1290,7 @@ impl RepositoryService {
                 )
                 .optional()?;
             let text = blocker.operation_id.to_string();
-            let holders = Holders::of(self);
+            let holders = Holders::of(self, connection);
             let found = match (blocker.family, registration) {
                 (OperationFamily::Local, registration) => {
                     let repo = ResolvedRepository::registered(
@@ -1332,7 +1341,7 @@ impl RepositoryService {
         self.read_session(RepositoryOperation::Read, |connection| {
             require_registration(connection, repo)?;
             let text = id.to_string();
-            let holders = Holders::of(self);
+            let holders = Holders::of(self, connection);
             local_operations(connection, repo, &holders, Some(&text))?
                 .into_iter()
                 .chain(remote_operations(connection, repo, &holders, Some(&text))?)

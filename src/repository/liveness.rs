@@ -21,9 +21,17 @@
 pub struct AttributionRow {
     /// The host that last claimed the row, when it recorded one.
     pub host: Option<String>,
+    /// The installation that last claimed the row, when it recorded one:
+    /// the registry's stable id, which a host's name is not. A row an
+    /// earlier build wrote has none.
+    pub installation: Option<String>,
     /// The process id that last claimed the row, as SQLite stores it. A
     /// value that is not a positive `u32` is unknown.
     pub pid: Option<i64>,
+    /// When that process started, as `ProcessProbe::start_time` reads it,
+    /// when the row recorded it. A pid whose process started at another
+    /// time is a reused one.
+    pub pid_started: Option<i64>,
     /// The row is in `indexing` and its heartbeat is fresh by the existing
     /// rule (`INDEX_OWNER_STALE_AFTER`). The caller applies that rule.
     pub index_heartbeat_fresh: bool,
@@ -36,21 +44,98 @@ pub enum Liveness {
     Stale,
 }
 
-/// Asks the system whether a process exists.
+/// Which host this process runs on: the name it shows, and the id of the
+/// installation (the data directory's registry) it works for. A row of the
+/// same installation is of this host, whatever its recorded name: a name
+/// changes with DHCP and on macOS, the installation's id does not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostIdentity {
+    pub name: String,
+    /// `None` when the registry holds none yet.
+    pub installation: Option<String>,
+}
+
+impl HostIdentity {
+    /// This host's name, with the installation `installation`.
+    pub fn this(installation: Option<String>) -> Self {
+        Self {
+            name: this_host(),
+            installation,
+        }
+    }
+
+    /// Whether a row was recorded on this host: by installation when both
+    /// the row and this host have one, else, as a row an earlier build
+    /// wrote is judged, by name.
+    fn is_host_of(&self, row: &AttributionRow) -> bool {
+        match (&row.installation, &self.installation) {
+            (Some(recorded), Some(own)) => recorded == own,
+            _ => row.host.as_deref() == Some(self.name.as_str()),
+        }
+    }
+}
+
+/// The columns of an operation row that name its holder, as stored.
+#[derive(Debug, Clone, Default)]
+pub struct StoredHolder {
+    pub host: Option<String>,
+    pub installation: Option<String>,
+    pub pid: Option<i64>,
+    pub pid_started: Option<i64>,
+}
+
+impl StoredHolder {
+    /// The holder of a row that selected `host, installation, pid,
+    /// pid_started`, in that order, from column `first`.
+    pub fn from_row(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Self> {
+        Ok(Self {
+            host: row.get(first)?,
+            installation: row.get(first + 1)?,
+            pid: row.get(first + 2)?,
+            pid_started: row.get(first + 3)?,
+        })
+    }
+}
+
+/// Asks the system about a process.
 pub trait ProcessProbe: Send + Sync {
     /// True when a process with this id exists on this host, whatever its
     /// owner.
     fn exists(&self, pid: u32) -> bool;
+
+    /// When the process with this id started, in a unit of the system's
+    /// own that is the same on every read of the same process; `None` when
+    /// it cannot be read.
+    fn start_time(&self, _pid: u32) -> Option<i64> {
+        None
+    }
+}
+
+/// Whether the process a row names exists: the pid exists and, when the
+/// row recorded a start time and the system can tell this one's, they are
+/// the same. A different start time is a reused pid.
+fn holder_exists(row: &AttributionRow, pid: u32, probe: &dyn ProcessProbe) -> bool {
+    if !probe.exists(pid) {
+        return false;
+    }
+    match (row.pid_started, probe.start_time(pid)) {
+        (Some(recorded), Some(now)) => recorded == now,
+        _ => true,
+    }
 }
 
 /// Judges a row: live on a fresh indexing heartbeat, else live only when the
 /// row names `this_host` and a positive pid that `probe` finds. Anything
 /// unknown is stale.
-pub fn row_liveness(row: &AttributionRow, this_host: &str, probe: &dyn ProcessProbe) -> Liveness {
+pub fn row_liveness(
+    row: &AttributionRow,
+    this: &HostIdentity,
+    probe: &dyn ProcessProbe,
+) -> Liveness {
     if row.index_heartbeat_fresh {
         return Liveness::Live;
     }
-    if row.host.as_deref() != Some(this_host) {
+    if !this.is_host_of(row) {
         return Liveness::Stale;
     }
     let Some(pid) = row
@@ -60,7 +145,7 @@ pub fn row_liveness(row: &AttributionRow, this_host: &str, probe: &dyn ProcessPr
     else {
         return Liveness::Stale;
     };
-    if probe.exists(pid) {
+    if holder_exists(row, pid, probe) {
         Liveness::Live
     } else {
         Liveness::Stale
@@ -106,7 +191,7 @@ pub enum Worked {
 /// `row_liveness`: live on a fresh heartbeat and stale otherwise.
 pub fn holder_liveness(
     row: &AttributionRow,
-    this_host: &str,
+    this: &HostIdentity,
     this_pid: u32,
     probe: &dyn ProcessProbe,
     worked: Worked,
@@ -116,10 +201,10 @@ pub fn holder_liveness(
         .and_then(|pid| u32::try_from(pid).ok())
         .filter(|pid| *pid > 0);
     match pid {
-        Some(pid) if row.host.as_deref() == Some(this_host) => {
+        Some(pid) if this.is_host_of(row) => {
             let live = if pid == this_pid {
                 row.index_heartbeat_fresh
-            } else if !probe.exists(pid) {
+            } else if !holder_exists(row, pid, probe) {
                 false
             } else {
                 match worked {
@@ -133,7 +218,7 @@ pub fn holder_liveness(
                 Liveness::Stale
             }
         }
-        Some(_) | None => row_liveness(row, this_host, probe),
+        Some(_) | None => row_liveness(row, this, probe),
     }
 }
 
@@ -154,6 +239,37 @@ impl ProcessProbe for SystemProbe {
         }
         // EPERM: the process exists but belongs to someone else.
         std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn start_time(&self, pid: u32) -> Option<i64> {
+        // Field 22 of `/proc/<pid>/stat`, in clock ticks since boot. The
+        // command name, field 2, may hold spaces and parentheses: the
+        // fields start after its last `)`.
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let after_name = stat.get(stat.rfind(')')? + 1..)?;
+        // `after_name` starts at field 3, so field 22 is its 20th.
+        after_name.split_whitespace().nth(19)?.parse().ok()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn start_time(&self, pid: u32) -> Option<i64> {
+        let pid = libc::c_int::try_from(pid).ok()?;
+        // SAFETY: an all-zero `proc_bsdinfo` is a valid value of a plain C
+        // struct.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        // SAFETY: the pointer and the size describe `info`, which lives
+        // for the call.
+        let written = unsafe {
+            libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
+        };
+        (written == size).then(|| {
+            i64::try_from(info.pbi_start_tvsec)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(1_000_000)
+                .saturating_add(i64::try_from(info.pbi_start_tvusec).unwrap_or(0))
+        })
     }
 
     #[cfg(windows)]
@@ -181,6 +297,37 @@ impl ProcessProbe for SystemProbe {
         // SAFETY: `handle` was opened above and is not used again.
         unsafe { CloseHandle(handle) };
         read != 0 && exit_code == STILL_ACTIVE_CODE
+    }
+
+    #[cfg(windows)]
+    fn start_time(&self, pid: u32) -> Option<i64> {
+        use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+        use windows_sys::Win32::System::Threading::{
+            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+
+        // SAFETY: `OpenProcess` takes plain values and returns a handle or
+        // null; a handle it returns is closed below on every path.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: `handle` is open, and the four times live for the call.
+        let read =
+            unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) };
+        // SAFETY: `handle` was opened above and is not used again.
+        unsafe { CloseHandle(handle) };
+        (read != 0).then(|| {
+            i64::try_from(
+                (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
+            )
+            .unwrap_or(i64::MAX)
+        })
     }
 }
 
@@ -240,24 +387,49 @@ mod tests {
         }
     }
 
+    /// A probe that knows when each of its processes started.
+    struct TimedProbe(Vec<(u32, i64)>);
+
+    impl ProcessProbe for TimedProbe {
+        fn exists(&self, pid: u32) -> bool {
+            self.0.iter().any(|(known, _)| *known == pid)
+        }
+
+        fn start_time(&self, pid: u32) -> Option<i64> {
+            self.0
+                .iter()
+                .find(|(known, _)| *known == pid)
+                .map(|(_, started)| *started)
+        }
+    }
+
+    fn host(name: &str, installation: Option<&str>) -> HostIdentity {
+        HostIdentity {
+            name: name.to_owned(),
+            installation: installation.map(str::to_owned),
+        }
+    }
+
     #[test]
     fn liveness_is_live_only_for_a_known_host_and_existing_pid() {
         let probe = FakeProbe(HashSet::from([4242]));
-        let here = "here";
+        let here = &host("here", None);
         let row = |host: Option<&str>, pid: Option<i64>, fresh: bool| AttributionRow {
             host: host.map(str::to_owned),
+            installation: None,
             pid,
+            pid_started: None,
             index_heartbeat_fresh: fresh,
         };
         let cases = [
             (
                 "same host, existing pid",
-                row(Some(here), Some(4242), false),
+                row(Some("here"), Some(4242), false),
                 Liveness::Live,
             ),
             (
                 "same host, missing pid",
-                row(Some(here), Some(4243), false),
+                row(Some("here"), Some(4243), false),
                 Liveness::Stale,
             ),
             (
@@ -270,16 +442,24 @@ mod tests {
                 row(None, Some(4242), false),
                 Liveness::Stale,
             ),
-            ("pid unknown", row(Some(here), None, false), Liveness::Stale),
-            ("pid zero", row(Some(here), Some(0), false), Liveness::Stale),
+            (
+                "pid unknown",
+                row(Some("here"), None, false),
+                Liveness::Stale,
+            ),
+            (
+                "pid zero",
+                row(Some("here"), Some(0), false),
+                Liveness::Stale,
+            ),
             (
                 "pid negative",
-                row(Some(here), Some(-4242), false),
+                row(Some("here"), Some(-4242), false),
                 Liveness::Stale,
             ),
             (
                 "pid above u32::MAX",
-                row(Some(here), Some(i64::from(u32::MAX) + 1), false),
+                row(Some("here"), Some(i64::from(u32::MAX) + 1), false),
                 Liveness::Stale,
             ),
             (
@@ -302,10 +482,12 @@ mod tests {
     fn a_row_of_this_host_is_judged_by_its_process_and_of_this_process_by_its_heartbeat() {
         // The probe finds this process, as the system's always does.
         let probe = FakeProbe(HashSet::from([4242, 7]));
-        let here = "here";
+        let here = &host("here", None);
         let row = |host: &str, pid: i64, fresh: bool| AttributionRow {
             host: Some(host.to_owned()),
+            installation: None,
             pid: Some(pid),
+            pid_started: None,
             index_heartbeat_fresh: fresh,
         };
         let free = Worked::UnderLease { lease_held: false };
@@ -319,61 +501,61 @@ mod tests {
         let cases = [
             (
                 "this process, no heartbeat",
-                row(here, 7, false),
+                row("here", 7, false),
                 held,
                 Liveness::Stale,
             ),
             (
                 "this process, fresh heartbeat",
-                row(here, 7, true),
+                row("here", 7, true),
                 free,
                 Liveness::Live,
             ),
             (
                 "this process, remote",
-                row(here, 7, false),
+                row("here", 7, false),
                 remote,
                 Liveness::Stale,
             ),
             (
                 "another process, remote, holding the reservation",
-                row(here, 4242, false),
+                row("here", 4242, false),
                 remote,
                 Liveness::Live,
             ),
             (
                 "another process, remote, interrupted or failed",
-                row(here, 4242, false),
+                row("here", 4242, false),
                 stopped,
                 Liveness::Stale,
             ),
             (
                 "another process, local, lease free, no heartbeat",
-                row(here, 4242, false),
+                row("here", 4242, false),
                 free,
                 Liveness::Stale,
             ),
             (
                 "another process, local, lease held",
-                row(here, 4242, false),
+                row("here", 4242, false),
                 held,
                 Liveness::Live,
             ),
             (
                 "another process, local, fresh heartbeat",
-                row(here, 4242, true),
+                row("here", 4242, true),
                 free,
                 Liveness::Live,
             ),
             (
                 "a process that is gone",
-                row(here, 4243, false),
+                row("here", 4243, false),
                 held,
                 Liveness::Stale,
             ),
             (
                 "a process that is gone, its last beat fresh",
-                row(here, 4243, true),
+                row("here", 4243, true),
                 free,
                 Liveness::Stale,
             ),
@@ -399,10 +581,95 @@ mod tests {
         }
     }
 
+    /// A row of this installation is of this host whatever name it
+    /// recorded; a row with no installation is judged by name, as before;
+    /// and a recorded start time that is not the process's is a reused pid.
+    #[test]
+    fn an_installation_id_outranks_the_host_name_and_a_start_time_unmasks_a_reused_pid() {
+        let probe = TimedProbe(vec![(4242, 100)]);
+        let row = |host: &str, installation: Option<&str>, pid_started: Option<i64>, pid: i64| {
+            AttributionRow {
+                host: Some(host.to_owned()),
+                installation: installation.map(str::to_owned),
+                pid: Some(pid),
+                pid_started,
+                index_heartbeat_fresh: false,
+            }
+        };
+        let now = host("renamed", Some("inst-1"));
+        let legacy_host = host("renamed", None);
+        let held = Worked::UnderLease { lease_held: true };
+        let cases = [
+            (
+                "recorded name differs, installation matches, process live",
+                row("old-name", Some("inst-1"), None, 4242),
+                &now,
+                Liveness::Live,
+            ),
+            (
+                "same name, installation differs",
+                row("renamed", Some("inst-2"), None, 4242),
+                &now,
+                Liveness::Stale,
+            ),
+            (
+                "legacy row, same name, process live",
+                row("renamed", None, None, 4242),
+                &now,
+                Liveness::Live,
+            ),
+            (
+                "legacy row, other name",
+                row("old-name", None, None, 4242),
+                &now,
+                Liveness::Stale,
+            ),
+            (
+                "row with an installation, host without one: by name",
+                row("renamed", Some("inst-1"), None, 4242),
+                &legacy_host,
+                Liveness::Live,
+            ),
+            (
+                "start time matches",
+                row("old-name", Some("inst-1"), Some(100), 4242),
+                &now,
+                Liveness::Live,
+            ),
+            (
+                "start time differs: the pid was reused",
+                row("old-name", Some("inst-1"), Some(99), 4242),
+                &now,
+                Liveness::Stale,
+            ),
+            (
+                "no start time recorded: the pid decides",
+                row("renamed", None, None, 4242),
+                &now,
+                Liveness::Live,
+            ),
+        ];
+        for (name, row, this, expected) in cases {
+            assert_eq!(
+                holder_liveness(&row, this, 7, &probe, held),
+                expected,
+                "{name}"
+            );
+            assert_eq!(row_liveness(&row, this, &probe), expected, "{name}");
+        }
+    }
+
     #[test]
     fn the_system_probe_sees_this_process_and_not_a_free_pid() {
         let probe = SystemProbe;
         assert!(probe.exists(std::process::id()), "this process exists");
+        let started = probe.start_time(std::process::id());
+        assert!(started.is_some(), "this process has a start time");
+        assert_eq!(
+            started,
+            probe.start_time(std::process::id()),
+            "a stable one"
+        );
 
         // A reaped child's pid is free; the system may hand it out again
         // within milliseconds, so one hit is retried with a new child.

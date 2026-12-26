@@ -473,14 +473,15 @@ fn end_stranded_row(
         if !reservation::holds_reservation(row.phase) {
             return Ok(());
         }
-        let (host, pid): (Option<String>, Option<i64>) = tx
+        let holder = tx
             .query_row(
-                "SELECT host, pid FROM remote_operation_records WHERE id=?1",
+                "SELECT host, installation, pid, pid_started FROM remote_operation_records
+                  WHERE id=?1",
                 [row.id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| crate::repository::liveness::StoredHolder::from_row(r, 0),
             )
             .map_err(|_| state::recovery_required())?;
-        if service.remote_holder_works(&crate::repository::this_host(), host, pid, row.phase) {
+        if service.remote_holder_works(&service.host_identity(tx), holder, row.phase) {
             return Err(RepositoryError::new(
                 RepositoryOperation::RepositorySnapshot,
                 None,
