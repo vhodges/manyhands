@@ -2,8 +2,6 @@
 slug: vh-6ba06
 queue: implementation
 priority: 20
-worker: Dijkstra <noreply@manyhands.invalid>
-worker_since: 2026-12-26T14:16:03Z
 id: 01M73V5N1RK32TJPTW219S4KD6
 title: Match a pending retirement row to its in-flight entry by item
 type: gap
