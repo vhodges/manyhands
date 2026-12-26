@@ -247,9 +247,8 @@ impl LifecycleDialog {
         // nothing changed.
         if !matches!(self.phase, Phase::Confirm { .. })
             && code != ResultCode::Busy
-            && let Some(root) = self.root().and_then(|root| root.to_str())
+            && let Some(root) = self.root().map(repo_key)
         {
-            let root = root.to_owned();
             self.services.operations().update(cx, |operations, cx| {
                 operations.mark_changed(root, true);
                 cx.notify();

@@ -1,8 +1,6 @@
 //! The lifecycle answers and the lifecycle lock's state `Operations` keeps
 //! (D5 A2, A3).
 
-use std::path::Path;
-
 use manyhands::{
     canonical::ItemId,
     repository::{ItemDtoKind, MutationDataDto},
@@ -168,7 +166,7 @@ impl Operations {
         let Some(request) = self.request(id) else {
             return;
         };
-        let Some(root) = request.intent.root().and_then(Path::to_str) else {
+        let Some(root) = request.intent.root().map(repo_key) else {
             return;
         };
         let data = match &envelope.data {
@@ -178,7 +176,7 @@ impl Operations {
         let Some(item) = self.answered_item(&request.intent, envelope) else {
             return;
         };
-        let key = LockKey::new(root, &item);
+        let key = LockKey::new(&root, &item);
         self.locks.answered(key, id, data);
     }
 
