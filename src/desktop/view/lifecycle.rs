@@ -97,7 +97,9 @@ use manyhands::{
 use self::view::{button, text};
 use crate::desktop::{
     model::{
-        activity::lifecycle_lines::LifecyclePath, lifecycle_lock::LockKey, stamp::{Generations, repo_key},
+        activity::lifecycle_lines::LifecyclePath,
+        lifecycle_lock::LockKey,
+        stamp::{Generations, repo_key},
     },
     services::{
         Services,

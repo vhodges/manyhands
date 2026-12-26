@@ -344,6 +344,51 @@ fn the_expiry_is_shown_in_local_time() {
     assert_eq!(local_time("not a time"), "not a time");
 }
 
+/// The environment variable that makes the offset test's child check.
+const ZONE_CHILD: &str = "MANYHANDS_ZONE_CHILD";
+
+/// The expiry is shown at the offset the process's time zone gives, east
+/// and west of UTC: the zone is read in a child process, whose `TZ` is a
+/// fixed POSIX zone, since a test that set `TZ` itself would race the
+/// others reading it. The wrong offset, or none, fails it.
+#[cfg(unix)]
+#[test]
+fn the_expiry_is_shown_at_the_offset_of_the_zone() {
+    if let Ok(expected) = std::env::var(ZONE_CHILD) {
+        assert_eq!(local_time("2026-10-19T12:34:56Z"), expected);
+        return;
+    }
+    for (zone, expected) in [
+        ("XYZ-5:30", "2026-10-19 18:04:56"),
+        ("ABC3", "2026-10-19 09:34:56"),
+    ] {
+        let test = format!(
+            "{}::the_expiry_is_shown_at_the_offset_of_the_zone",
+            module_path!()
+        );
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                test.as_str().split_once("::").unwrap().1,
+                "--exact",
+                "--nocapture",
+            ])
+            .env("TZ", zone)
+            .env(ZONE_CHILD, expected)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "TZ={zone}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "TZ={zone} ran the test"
+        );
+    }
+}
+
 /// Prepare again re-queues the same request, whose `Queued` event comes
 /// through the worker's channel. A notify of the request model before it
 /// arrives finds the earlier attempt's answer still there: the dialog is

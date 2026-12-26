@@ -640,29 +640,79 @@ pub(crate) fn local_time(at: &str) -> String {
     )
 }
 
-/// This system's offset from UTC at `timestamp`.
-#[cfg(unix)]
-pub(in crate::desktop::view) fn local_offset(timestamp: i64) -> Option<UtcOffset> {
-    #[allow(clippy::useless_conversion)] // `time_t` is narrower on some targets.
-    let time: libc::time_t = timestamp.try_into().ok()?;
-    let mut local = std::mem::MaybeUninit::<libc::tm>::zeroed();
-    // SAFETY: `localtime_r` is the reentrant form; it reads `time` and
-    // writes the broken-down local time into `local`, which outlives the
-    // call, and returns null on failure.
-    let filled = unsafe { libc::localtime_r(&time, local.as_mut_ptr()) };
-    if filled.is_null() {
-        return None;
+/// The local offset, read where the target's `tm` has `tm_gmtoff`.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly",
+))]
+mod zone {
+    use time::UtcOffset;
+
+    unsafe extern "C" {
+        /// POSIX `tzset`, which the `libc` crate does not declare.
+        fn tzset();
     }
-    // SAFETY: `localtime_r` succeeded, so it initialized `local`.
-    let local = unsafe { local.assume_init() };
-    UtcOffset::from_whole_seconds(i32::try_from(local.tm_gmtoff).ok()?).ok()
+
+    /// Reads the time zone once, as `localtime_r` need not: called before
+    /// the application starts threads, so that no later read of `TZ` races
+    /// a write of the environment.
+    pub(crate) fn init_local_time() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            // SAFETY: `tzset` takes no arguments and only reads `TZ` and
+            // the zone files, under `ONCE`.
+            unsafe { tzset() }
+        });
+    }
+
+    /// This system's offset from UTC at `timestamp`.
+    pub(in crate::desktop::view) fn local_offset(timestamp: i64) -> Option<UtcOffset> {
+        init_local_time();
+        #[allow(clippy::useless_conversion)] // `time_t` is narrower on some targets.
+        let time: libc::time_t = timestamp.try_into().ok()?;
+        let mut local = std::mem::MaybeUninit::<libc::tm>::zeroed();
+        // SAFETY: `localtime_r` is the reentrant form; it reads `time` and
+        // writes the broken-down local time into `local`, which outlives the
+        // call, and returns null on failure.
+        let filled = unsafe { libc::localtime_r(&time, local.as_mut_ptr()) };
+        if filled.is_null() {
+            return None;
+        }
+        // SAFETY: `localtime_r` succeeded, so it initialized `local`.
+        let local = unsafe { local.assume_init() };
+        UtcOffset::from_whole_seconds(i32::try_from(local.tm_gmtoff).ok()?).ok()
+    }
 }
 
 /// Shown in UTC, and said so, where no local offset is read.
-#[cfg(not(unix))]
-pub(in crate::desktop::view) fn local_offset(_timestamp: i64) -> Option<UtcOffset> {
-    None
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly",
+)))]
+mod zone {
+    use time::UtcOffset;
+
+    pub(crate) fn init_local_time() {}
+
+    pub(in crate::desktop::view) fn local_offset(_timestamp: i64) -> Option<UtcOffset> {
+        None
+    }
 }
+
+pub(crate) use zone::init_local_time;
+pub(in crate::desktop::view) use zone::local_offset;
 
 fn flag(value: bool) -> String {
     if value { "yes" } else { "no" }.to_owned()

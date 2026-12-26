@@ -59,8 +59,8 @@ use crate::desktop::model::{
     list_state::ListState,
     operations::Operations,
     polling as model_polling,
-    stamp::repo_key,
     publication::ShareTarget,
+    stamp::repo_key,
 };
 use created_contexts::{ContextKey, CreatedContexts};
 use drafts::DraftRegistry;
