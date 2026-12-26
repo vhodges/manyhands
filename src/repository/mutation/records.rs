@@ -43,7 +43,7 @@ use crate::{
 /// to remove one outlives it. Times are seconds since the epoch, read from
 /// the service's clock. A request record holds its result exactly when it
 /// is `finished`.
-const REQUEST_TABLES: [(&str, &str); 3] = [
+const REQUEST_TABLES: [(&str, &str); 4] = [
     (
         "request_records",
         "CREATE TABLE request_records (
@@ -131,6 +131,13 @@ const REQUEST_TABLES: [(&str, &str); 3] = [
             accepted_by_request TEXT,
             accepted_at INTEGER,
             CHECK ((accepted_by_request IS NULL) = (accepted_at IS NULL))
+        )",
+    ),
+    (
+        "request_prune_state",
+        "CREATE TABLE request_prune_state (
+            slot INTEGER PRIMARY KEY NOT NULL CHECK (slot = 1),
+            pruned_at INTEGER NOT NULL
         )",
     ),
 ];
@@ -732,6 +739,9 @@ pub(super) fn finish_request(
             now
         ],
     )?;
+    if finished == 1 {
+        super::prune::prune_if_due(transaction, now);
+    }
     Ok(finished == 1)
 }
 

@@ -344,10 +344,11 @@ fn already_applied() -> RequestResult {
     }
 }
 
-const REQUEST_TABLES: [&str; 4] = [
+const REQUEST_TABLES: [&str; 5] = [
     "confirmation_records",
     "local_context_sync_request_control",
     "request_operations",
+    "request_prune_state",
     "request_records",
 ];
 
@@ -416,6 +417,7 @@ fn the_migration_adds_the_request_tables_to_an_older_database_and_changes_nothin
     for table in [
         "local_context_sync_request_control",
         "request_operations",
+        "request_prune_state",
         "request_records",
         "confirmation_records",
     ] {
