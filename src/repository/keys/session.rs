@@ -273,7 +273,7 @@ impl<P> fmt::Debug for SessionCredentials<P> {
         formatter
             .debug_struct("SessionCredentials")
             .field("provider", &"[REDACTED]")
-            .field("cached_passphrases", &self.cached.len())
+            .field("cached_passphrase", &!self.cached.is_empty())
             .finish()
     }
 }

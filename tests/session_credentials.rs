@@ -251,7 +251,11 @@ fn clearing_one_key_leaves_the_others() {
     let (_other, other_source) = observed_request("moved");
     let mut moved = request_b.clone();
     moved.source = other_source.source;
-    let (provider, calls) = CountingProvider::new([supplied("A again"), supplied("B moved")]);
+    let (provider, calls) = CountingProvider::new([
+        supplied("A again"),
+        supplied("B again"),
+        supplied("B moved"),
+    ]);
     let mut session = SessionCredentials::new(provider);
     session
         .with_passphrase(request_a.clone(), |_| Ok(()))
