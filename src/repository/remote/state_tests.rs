@@ -2623,6 +2623,16 @@ fn cycle04_poll_migration_preserves_terminal_rows_without_inferred_publication()
             .unwrap(),
         1
     );
+    // The same holds for the identity columns that follow them.
+    assert_eq!(
+        connection
+            .execute(
+                "DELETE FROM registry_migrations WHERE name='cycle_installation_identity'",
+                [],
+            )
+            .unwrap(),
+        1
+    );
     connection.execute_batch(CYCLE04_OPERATION_SCHEMA).unwrap();
     let cases = [
         ("completed", "after_batch_commit", Some("completed"), 0, 0),
