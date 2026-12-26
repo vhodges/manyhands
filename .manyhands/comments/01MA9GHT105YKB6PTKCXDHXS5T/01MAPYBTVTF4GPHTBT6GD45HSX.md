@@ -1,0 +1,11 @@
+---
+id: 01MAPYBTVTF4GPHTBT6GD45HSX
+item_id: 01MA9GHT105YKB6PTKCXDHXS5T
+created_at: 2026-12-25T15:50:56.646454497Z
+created_by: Hopper <noreply@manyhands.invalid>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Cause found and fixed. The answer was lost in the product, not the tests: D2's DraftSaved can reach the pane before the registry's reply to save has given the pane's SaveRun its request (registry_sent). draft_saved then called save_progressed with run.request None, so no answer was taken, after_save cleared the run, and registry_sent later found no run. A real save can lose its discovery-pending banner and Resume the same way. Fix: DraftSaved now carries the request (SaveRecord holds it; settle takes the record), and draft_saved adopts it into a run that has none, before taking the answer (src/desktop/view/item/edit/saved.rs). The retry entry for the two tests is removed from .config/nextest.toml. Test: the two tests themselves are the Linux reproduction (a debug print confirmed the order: draft_saved with no request, then registry_sent with no run); before the fix 10 of 20 runs of the pair in one process failed, after it 30 of 30 passed. The R-69 registry test a_committed_save_emits_draft_saved_before_it_retires_or_rebases now also asserts event.request equals the save's request. Checks (commit 7115d214, MANYHANDS_REQUIRE_SANDBOX=0): cargo fmt --check, cargo clippy --all-targets --all-features --locked -D warnings, desktop release clippy, check-toolchain.sh and check-cli-no-gpui.sh all clean; cargo test --locked --test e2e 5 passed; --bin manyhands desktop::services::drafts 80 passed; desktop::view::item and desktop::view::lifecycle 146 passed each; nextest list and show-config test-groups for the regression profile both succeed. A whole desktop:: run in one command timed out at my 560 s limit, with scheduler and submissions tests failing under that load; I did not rerun it, and those paths are untouched. No sandbox test is in this area. Next: review.
+
+— implementer, Hopper

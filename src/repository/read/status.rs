@@ -517,13 +517,16 @@ fn remote_failure(outcome: RemoteOutcomeCategory) -> Option<OperationFailureCode
 /// A poll that ended is not listed, whatever became of it. A new poll
 /// takes its place, and listing each would grow without bound.
 ///
-/// `of_a_comment` says the synchronization is the one a comment's binding
-/// keeps. It is listed as any other is and no resume is offered for it:
-/// it is the comment submission's to take up, and `operation resume`
-/// refuses it.
+/// `resumable_comment` says the synchronization is the one a comment's
+/// binding keeps, and `operation resume` takes it up as the comment's
+/// publication: the comment is checkpointed and its publication pending and
+/// not cancelled. It is offered Resume as any other is. One a comment's
+/// binding keeps that resume does not take up, because the comment is not
+/// yet checkpointed or its publication was cancelled, is offered none.
 fn remote_standing(
     record: &StoredRemoteOperation,
     of_a_comment: bool,
+    resumable_comment: bool,
 ) -> (bool, Option<OperationNextAction>) {
     let (_, holds_reservation) = remote_phase(record.phase);
     let is_synchronization = matches!(
@@ -537,7 +540,10 @@ fn remote_standing(
     if holds_reservation {
         (true, None)
     } else if is_synchronization && (stopped || record.index_pending) {
-        (true, (!of_a_comment).then_some(OperationNextAction::Resume))
+        (
+            true,
+            (!of_a_comment || resumable_comment).then_some(OperationNextAction::Resume),
+        )
     } else {
         (record.index_pending || record.reconciliation_required, None)
     }
@@ -552,7 +558,15 @@ fn remote_operation(
     let (state, _) = remote_phase(record.phase);
     let of_a_comment =
         recovery::is_comment_synchronization(connection, &record.operation_id.to_string())?;
-    let (listed, next_action) = remote_standing(record, of_a_comment);
+    let resumable_comment = match (of_a_comment, repo.root().to_str()) {
+        (true, Some(root)) => crate::repository::mutation::resumes_a_comment_publication(
+            connection,
+            root,
+            record.operation_id,
+        )?,
+        _ => false,
+    };
+    let (listed, next_action) = remote_standing(record, of_a_comment, resumable_comment);
     Ok(StoredOperation {
         listed,
         dto: OperationDto {

@@ -1514,8 +1514,9 @@ and `noncanonical`, and the structures `regular`, `binary`, `executable`,
 `symlink`, `rename`, `delete`, `identity_changed` and
 `incompatible_closures`. A noncanonical path's structure is the gate's
 classifier's reading of the index stages, not a claim about the file's
-type: a text code file edited on both sides reads `binary`, and an add/add
-reads `delete`.
+type: a text code file edited on both sides reads `binary`, and so does an
+add/add of a file that is not a canonical item. An add/add of one canonical
+item (its base absent) is a canonical conflict (vh-a22w3).
 
 Amended 2026-11-03 by C5 (decision 34): `--operation-id` may also name a
 `document promote` or `ticket close` operation, or its context child's own
@@ -1537,6 +1538,13 @@ the conflict, `conflict resolve` is refused and the request has no CLI way on
 (a Known Limit).
 
 Amended 2026-11-25 by Wave 06 Cycle 03 (vh-gy8gz): `--operation-id` may also name a pull-request `ticket close`, a `ticket withdraw-closure` or a new-branch operation, or the synchronization of either of its children (its context child, or its publication child once that exists). The record's ID reads and resolves the conflict of its current child, and a `conflict resolve` of exactly the publication child passes the record's hold: it publishes that child, and the record's same request then finishes. A conflict that holds two different closures and any other conflicting content stays external repair only.
+
+Amended 2026-12-25 by vh-eq3b1: a `conflict resolve` that fails on the file
+system after it has written a path answers `internal_error`, exit 4, with
+`write` `written` and no conflict data. Its human output ends with `next:
+manyhands-cli conflict show --repo <root> --operation-id <operation>`, naming
+the operation the request named; `conflict show` then reads
+`retry_resolution`. The JSON envelope carries no such action.
 
 Resolution is set-wide (decision 12): a conflict with any noncanonical or
 structural path, or any `incompatible_closures` path, is repaired outside as
@@ -2139,10 +2147,13 @@ limits, which the final review recorded:
   a new request, and `conflict show` names no `request_id` for the
   attempt. No data is lost;
 - a file system refusal after `conflict resolve` has written a path
-  answers `internal_error`, exit 4, with no recovery action and no `next:`
-  line. The effects say the write happened, and `conflict show` names
-  `retry_resolution`, the way on. Follow-up offered: print the
-  `conflict show` line for that result.
+  answers `internal_error`, exit 4, with no recovery action. The effects say
+  the write happened, and `conflict show` names `retry_resolution`, the way
+  on. Amended 2026-12-25 by vh-eq3b1: the human output of that result, and
+  of no other, prints `next: manyhands-cli conflict show --repo <root>
+  --operation-id <operation>`, the operation the request named. The JSON
+  envelope is unchanged: `conflict.show` is not a recovery action kind, and
+  none is added (C4 decision 8).
 
 The [C4 design's Known Limits](../plans/2026-10-26-wave-03-cli-04-discussion-and-sync-design.md#known-limits)
 list the rest.
@@ -2185,9 +2196,12 @@ list them all):
 - a retried or superseding close reports its own pass: a close stopped on
   `remote_context_changed` answers `index_pending`, and `ticket ready` is
   the live view (decision 20);
-- an add/add of a ticket file that reached primary by another commit is
-  external-only: `context resolve-local` refuses it, and the repair is with
-  Git, then the synchronization's request again (decision 30);
+- an add/add of a ticket file that reached primary by another commit was
+  external-only (decision 30); an add/add of one canonical item, with
+  the base absent, is now a canonical conflict that `context show-local` and
+  `context resolve-local` handle (vh-a22w3), and only an add/add that is not
+  the same canonical item stays external (the repair is with Git, then the
+  synchronization's request again);
 - with split fetch and push endpoints, before a first fetch, or with the
   repository's lease held past 250 ms, a push does not advance tracking, and
   promote-then-close can be refused `primary_ahead_of_remote` until
@@ -2239,8 +2253,8 @@ the owner's go-ahead, and each is recorded in the C5 execution ledger:
    latest copy of an item by Git history across primary and every context.
 3. **Ticket reopening** (decision 28's candidate C), which needs an RFC
    change: the MVP excludes reopening.
-4. **A resolvable canonical add/add** of a ticket file through
-   `context resolve-local` (decision 30).
+4. ~~**A resolvable canonical add/add** of a ticket file through
+   `context resolve-local` (decision 30)~~: done by vh-a22w3.
 5. **Split-endpoint tracking** (decision 29): advance tracking from a
    verified fetch-side read.
 6. **A contained context's stale remote branch** (decision 32, withdrawn):
