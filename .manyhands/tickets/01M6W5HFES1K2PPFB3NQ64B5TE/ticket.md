@@ -2,6 +2,8 @@
 slug: vh-vsfbp
 queue: implementation
 priority: 20
+worker: Lovelace <noreply@manyhands.invalid>
+worker_since: 2026-12-26T17:06:22Z
 id: 01M6W5HFES1K2PPFB3NQ64B5TE
 title: 'busy names what holds the reservation, and next: lines are runnable commands'
 type: defect
