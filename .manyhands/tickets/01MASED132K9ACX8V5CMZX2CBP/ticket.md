@@ -2,8 +2,6 @@
 slug: vh-xf0qc
 queue: implementation
 priority: 5
-worker: Lovelace <noreply@manyhands.invalid>
-worker_since: 2026-12-26T15:56:12Z
 id: 01MASED132K9ACX8V5CMZX2CBP
 title: c4_resume_local_context_sync still expects the add/add conflict that vh-a22w3 made canonical
 type: defect
