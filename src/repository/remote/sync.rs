@@ -6996,8 +6996,20 @@ impl RepositoryService {
         } else {
             context
         };
+        // A branch deleted at its merge, then edited: what the primary
+        // lacks was never shared, so it reads as an unpublished branch and
+        // the absence is no deletion.
+        let edited_after_merge = match (&request.target, primary) {
+            (SynchronizationTarget::Context { kind, item_id }, Some(primary)) => self
+                .edited_after_merge(&root, &plan, *kind, item_id, primary, initial)
+                .map_err(SynchronizationError::Repository)?,
+            _ => false,
+        };
         let publication = match &request.target {
             SynchronizationTarget::Primary => RemotePublicationEvidence::HistoryUnknown,
+            SynchronizationTarget::Context { .. } if edited_after_merge => {
+                RemotePublicationEvidence::NeverPublished
+            }
             SynchronizationTarget::Context { kind, item_id } => self
                 .remote_snapshot(&root)?
                 .fetch_publication_evidence_for(*kind, item_id),
@@ -7039,8 +7051,9 @@ impl RepositoryService {
             configuration: &configuration,
             primary_branch: &config.primary_branch,
         };
-        let push_absence_boundary =
-            self.synchronization_push_absence_boundary(&root, &owner, prior.is_some())?;
+        let push_absence_boundary = self
+            .synchronization_push_absence_boundary(&root, &owner, prior.is_some())?
+            .filter(|_| !edited_after_merge);
         // The absence check comes before any local update. A new
         // synchronization whose plan, read from its initial head, makes none
         // leaves it to its push's call: that call's listing is the same
@@ -7761,6 +7774,32 @@ impl RepositoryService {
         )?)?;
         Ok(self.synchronization_publication_authority(root, owner)?)
     }
+    /// Whether the published branch of the item is recorded as deleted, the
+    /// primary at `primary` holds every commit recorded as published on it,
+    /// and the branch at `local` is past the last of them: its deletion was
+    /// the end of a merge, and `local` carries an edit made since.
+    fn edited_after_merge(
+        &self,
+        root: &Path,
+        plan: &RemoteRefPlan,
+        kind: AuthoringKind,
+        item_id: &crate::canonical::ItemId,
+        primary: git2::Oid,
+        local: git2::Oid,
+    ) -> Result<bool, RepositoryError> {
+        let (evidence, counted, _) = state::with_transaction(self, root, |tx, id| {
+            republish_evidence_in(tx, id, root, plan, kind, item_id)
+        })?;
+        let Some(shared) = evidence.last_published.filter(|_| evidence.deleted()) else {
+            return Ok(false);
+        };
+        let repository = git2::Repository::open(root).map_err(|_| state::recovery_required())?;
+        Ok(counted
+            .iter()
+            .all(|published| published.is_some_and(|oid| held_by(&repository, primary, oid)))
+            && super::poll::edited_past_merged_tip(&repository, primary, local, shared))
+    }
+
     /// Endpoint-qualified proof stays in the existing envelope, never in Fetch
     /// history. Endpoint/plan edits monotonically fence configuration generations.
     fn synchronization_push_absence_boundary(
@@ -8405,6 +8444,11 @@ fn backfill_expected_oid(evidence: &mut Evidence, local: git2::Oid) {
 /// no such publication. The third is the commit of every publication the
 /// classification counts, proven or an intent, compatible or not, in row
 /// order: `None` for one whose commit is not recorded.
+/// Whether `holder` is `commit` or descends from it.
+fn held_by(repository: &git2::Repository, holder: git2::Oid, commit: git2::Oid) -> bool {
+    holder == commit || repository.graph_descendant_of(holder, commit) == Ok(true)
+}
+
 fn push_absence(
     connection: &rusqlite::Connection,
     id: i64,

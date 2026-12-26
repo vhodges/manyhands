@@ -20532,3 +20532,72 @@ fn a_fetch_failing_on_a_held_lease_is_busy_and_a_protocol_failure_is_not() {
         crate::results::ResultCode::InternalError
     );
 }
+
+/// A published branch recorded as deleted after its merge, then edited: the
+/// synchronization reads the absence as the end of the merge, not a
+/// deletion, only while the primary holds every commit recorded as published
+/// and the branch is past the last of them.
+#[test]
+fn a_merged_then_edited_branch_is_no_deletion_for_synchronization() {
+    for (label, primary_holds_shared, edited, expected) in [
+        ("merged, then edited", true, true, true),
+        (
+            "deleted holding commits the primary lacks",
+            false,
+            true,
+            false,
+        ),
+        ("merged, not edited", true, false, false),
+    ] {
+        let (root, data, service) = fixture();
+        let repository = git2::Repository::open(root.path()).unwrap();
+        let head = repository.head().unwrap().target().unwrap();
+        repository
+            .remote("origin", "ssh://example.invalid/fixture.git")
+            .unwrap();
+        let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+        state::with_transaction(&service, root.path(), |tx, id| {
+            state::configure(tx, id, Some(&plan), state::ConfigurationChange::Plan)
+        })
+        .unwrap();
+        let document: crate::canonical::ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let context = plan.context(AuthoringKind::Document, &document);
+        let shared = child(&repository, head, b"shared");
+        let local = if edited {
+            child(&repository, shared, b"edit")
+        } else {
+            shared
+        };
+        let primary = if primary_holds_shared {
+            child(&repository, shared, b"merged")
+        } else {
+            child(&repository, head, b"squashed")
+        };
+        rusqlite::Connection::open(data.path().join(REGISTRY_FILE))
+            .unwrap()
+            .execute(
+                "INSERT INTO remote_context_states(repository_id,remote_ref,tracking_ref,kind,item_id,last_advertised_oid,publication_evidence,state,observed_at) SELECT id,?1,?2,'document',?3,?4,'observed_published','remotely_deleted',1 FROM repositories",
+                rusqlite::params![
+                    context.remote_ref(),
+                    context.tracking_ref(),
+                    document.to_string(),
+                    shared.to_string()
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            service
+                .edited_after_merge(
+                    root.path(),
+                    &plan,
+                    AuthoringKind::Document,
+                    &document,
+                    primary,
+                    local
+                )
+                .unwrap(),
+            expected,
+            "{label}"
+        );
+    }
+}

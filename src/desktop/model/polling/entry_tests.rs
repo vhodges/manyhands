@@ -72,6 +72,10 @@ fn dispositions_listed() {
     // The desktop's own words name no CLI command (R-20).
     assert!(!UNPUBLISHED.contains("item sync") && UNPUBLISHED.contains("Share\u{2026}"));
     assert_eq!(LineAction::Share.label(), SHARE);
+    // A merged document edited since reads `Unpublished` (the poll's
+    // verdict for it): Share…, not the deletion's words or its Republish….
+    assert!(!UNPUBLISHED.contains("deleted") && !UNPUBLISHED.contains("Republish"));
+    assert_ne!(UNPUBLISHED, PollDisposition::RemotelyDeleted.guidance());
 
     // One line per item, in the poll's order, and only for the ones left
     // alone.

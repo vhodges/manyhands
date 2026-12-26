@@ -6840,6 +6840,103 @@ fn poll_document_selection_matches_discovery_extensions_including_dotfiles() {
     }
 }
 
+/// A document merged and then edited before its context was retired: its
+/// remote branch is gone, and what the primary lacks was never shared.
+/// Unless the primary lacks what a fetch last found on the branch: then the
+/// branch was deleted while it held work, as before.
+#[test]
+fn a_merged_document_edited_since_reads_unpublished_not_deleted() {
+    for (name, primary_holds_shared, shared_is_tip, expected) in [
+        (
+            "primary holds the shared tip, edit on top",
+            true,
+            false,
+            PollDisposition::Unpublished,
+        ),
+        (
+            "branch deleted holding commits the primary never had",
+            false,
+            false,
+            PollDisposition::RemotelyDeleted,
+        ),
+        (
+            "nothing past the shared tip: the merge is complete",
+            true,
+            true,
+            PollDisposition::Promoted,
+        ),
+    ] {
+        let f = LocalFixture::new();
+        let (context, local) = f.detected(Branch {
+            kind: AuthoringKind::Document,
+            primary: Primary::Independent,
+            code: true,
+            shallow: false,
+            no_local_ref: false,
+        });
+        // The edit is `local`; the commit before it is what was shared.
+        let shared = f
+            .repository
+            .find_commit(local)
+            .unwrap()
+            .parent_id(0)
+            .unwrap();
+        let shared = if shared_is_tip { local } else { shared };
+        {
+            // The fixture's own primary may coincide with the shared commit:
+            // start from a squash of its own, then merge the shared commit
+            // when the primary is to hold it.
+            let base = f.repository.find_commit(f.old).unwrap();
+            let squash = f
+                .repository
+                .commit(
+                    None,
+                    &base.author(),
+                    &base.author(),
+                    "squash",
+                    &base.tree().unwrap(),
+                    &[&base],
+                )
+                .unwrap();
+            f.repository
+                .reference("refs/heads/main", squash, true, "fixture squash")
+                .unwrap();
+        }
+        if primary_holds_shared {
+            let merge = f.repository.find_commit(shared).unwrap();
+            let merged = f
+                .repository
+                .commit(
+                    None,
+                    &merge.author(),
+                    &merge.author(),
+                    "merge of the shared branch",
+                    &merge.tree().unwrap(),
+                    &[&merge],
+                )
+                .unwrap();
+            f.repository
+                .reference("refs/heads/main", merged, true, "fixture merge")
+                .unwrap();
+        }
+        let result = classify_local_target(
+            &f.root,
+            "main",
+            &context.target,
+            PollTrackingState::RemotelyDeletedAt(shared),
+        )
+        .unwrap();
+        assert_eq!(
+            result,
+            LocalPollClassification::Unchanged {
+                disposition: expected,
+                local_oid: None
+            },
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn absent_target_is_classified_from_its_previous_evidence() {
     use super::super::RemotePublicationEvidence as E;
