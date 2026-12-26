@@ -124,8 +124,8 @@ use coordination::{
 use discovery::{
     CANNOT_BE_INSPECTED, CANNOT_BE_READ, ContextKey, ContextObservation, ListedContext,
     ObservedActivity, ObservedCommentThread, ObservedContexts, RootConfiguration, RootObservation,
-    RootObservationProblem, migrate_registry, observe_contexts, open_registry,
-    open_registry_read_only,
+    RootObservationProblem, check_registry_integrity, migrate_registry, observe_contexts,
+    open_registry, open_registry_read_only,
 };
 use factory_writes::WorkerWrite;
 pub(crate) use factory_writes::{
@@ -2527,11 +2527,11 @@ impl RepositoryService {
     /// A service learns that its index is corrupt when it opens. One
     /// whose index went bad afterwards does not know, so the index is
     /// tested here whatever the service holds it to be: the replacement
-    /// opens and migrates it under the exclusive index lock and replaces
-    /// it only if that finds it structurally corrupt. An index that
-    /// opens and migrates is left as it is, also when it cannot be read
-    /// for another reason: corruption that opening does not meet, or a
-    /// file this process may not open.
+    /// opens and migrates it under the exclusive index lock, reads the
+    /// whole file with `PRAGMA quick_check`, and replaces it only if that
+    /// finds it structurally corrupt. An index that passes is left as it
+    /// is, also when it cannot be read for another reason: a busy or
+    /// locked file, or a file this process may not open.
     ///
     /// A rebuild does this itself. The mutation boundary does it first
     /// because it records a request before the request's operation
@@ -5790,34 +5790,48 @@ impl RepositoryService {
         root: &Path,
     ) -> Result<(), RepositoryError> {
         let _cache_guard = cache_write_guard(&self.registry_path, root, operation)?;
-        let availability = match open_registry(&self.registry_path, &mut |_| {})
-            .and_then(|mut connection| migrate_registry(&mut connection))
-        {
-            Ok(()) => IndexAvailability::Ready,
-            Err(error) if is_structural_sqlite_corruption(&error) => {
-                self.run_corrupt_cache_hook(&self.corrupt_cache_critical_hook, operation, root)?;
-                self.check_failure(FailurePoint::BeforeCorruptCacheReplacement, operation, root)?;
-                transport::trust::publish_reapproval_marker(
-                    self.registry_path
-                        .parent()
-                        .expect("registry data directory"),
-                )
-                .map_err(|error| RepositoryError::io(operation, Some(root.to_owned()), error))?;
-                recovery::publish_remote_history_marker(
-                    self.registry_path
-                        .parent()
-                        .expect("registry data directory"),
-                )
-                .map_err(|_| remote::state::recovery_required())?;
-                replace_corrupt_registry(&self.registry_path, root)?;
-                let mut connection = open_registry(&self.registry_path, &mut |_| {})
-                    .map_err(|error| error.for_operation(operation, root))?;
-                migrate_registry(&mut connection)
-                    .map_err(|error| error.for_operation(operation, root))?;
-                IndexAvailability::Ready
-            }
-            Err(error) => return Err(error.for_operation(operation, root)),
-        };
+        let availability =
+            match open_registry(&self.registry_path, &mut |_| {}).and_then(|mut connection| {
+                migrate_registry(&mut connection)?;
+                // A rebuild asks for the whole file to be read: damage that
+                // opening and migrating do not meet counts as corruption.
+                check_registry_integrity(&connection)
+            }) {
+                Ok(()) => IndexAvailability::Ready,
+                Err(error) if is_structural_sqlite_corruption(&error) => {
+                    self.run_corrupt_cache_hook(
+                        &self.corrupt_cache_critical_hook,
+                        operation,
+                        root,
+                    )?;
+                    self.check_failure(
+                        FailurePoint::BeforeCorruptCacheReplacement,
+                        operation,
+                        root,
+                    )?;
+                    transport::trust::publish_reapproval_marker(
+                        self.registry_path
+                            .parent()
+                            .expect("registry data directory"),
+                    )
+                    .map_err(|error| {
+                        RepositoryError::io(operation, Some(root.to_owned()), error)
+                    })?;
+                    recovery::publish_remote_history_marker(
+                        self.registry_path
+                            .parent()
+                            .expect("registry data directory"),
+                    )
+                    .map_err(|_| remote::state::recovery_required())?;
+                    replace_corrupt_registry(&self.registry_path, root)?;
+                    let mut connection = open_registry(&self.registry_path, &mut |_| {})
+                        .map_err(|error| error.for_operation(operation, root))?;
+                    migrate_registry(&mut connection)
+                        .map_err(|error| error.for_operation(operation, root))?;
+                    IndexAvailability::Ready
+                }
+                Err(error) => return Err(error.for_operation(operation, root)),
+            };
         self.set_index_availability(availability, operation, root)
     }
 

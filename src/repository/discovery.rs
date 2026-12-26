@@ -2620,6 +2620,29 @@ pub(super) fn open_registry_read_only(registry_path: &Path) -> Result<Connection
     Ok(connection)
 }
 
+/// Reads the whole index file through SQLite's `PRAGMA quick_check`, for a
+/// rebuild: damage in pages that opening and migrating never read is found
+/// here. Only what the check reports as damage, or an error that is
+/// structural corruption, is corruption; a busy or locked database answers
+/// with its own error, which is returned as it is, so a healthy database
+/// cannot fail the test.
+pub(super) fn check_registry_integrity(connection: &Connection) -> Result<(), RepositoryError> {
+    let mut statement = connection
+        .prepare("PRAGMA quick_check")
+        .map_err(RepositoryError::sqlite)?;
+    let mut rows = statement.query([]).map_err(RepositoryError::sqlite)?;
+    while let Some(row) = rows.next().map_err(RepositoryError::sqlite)? {
+        let message: String = row.get(0).map_err(RepositoryError::sqlite)?;
+        if message != "ok" {
+            return Err(RepositoryError::sqlite(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                Some(message),
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 thread_local! {
     /// How many times `migrate_registry` began on this thread: what a test

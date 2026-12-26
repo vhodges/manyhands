@@ -892,38 +892,28 @@ fn corrupt_request_records(world: &World) {
     fs::write(&path, bytes).unwrap();
 }
 
-/// The limit of the restore. Corruption that opening and migrating the
-/// index do not meet is not found by the test a rebuild replaces a
-/// corrupt index on, so nothing is replaced, here or by the domain's own
-/// rebuild. The answer says the index is unavailable: it is not a state
-/// that waiting ends.
+/// Corruption that opening and migrating the index do not meet is found
+/// by the integrity check a rebuild makes: the index is set aside and a
+/// rebuild runs on an empty one.
 #[test]
-fn a_rebuild_of_a_database_whose_corruption_opening_it_does_not_meet_is_index_unavailable() {
+fn a_rebuild_of_a_database_whose_corruption_opening_it_does_not_meet_replaces_it() {
     let world = World::new();
     corrupt_request_records(&world);
     let before = fs::read(world.data.path().join(INDEX_FILE)).unwrap();
 
-    let refused = world.execute(REQUEST_1, rebuild(&world));
-    assert_eq!(
-        (refused.outcome, refused.code, refused.failure_class()),
-        (
-            Outcome::Blocked,
-            ResultCode::IndexUnavailable,
-            Some(FailureClass::Blocked)
-        )
-    );
-    assert_eq!(recovery_actions(&refused), ["index.rebuild"]);
-    assert_eq!(refused.operation_id, None);
-    assert!(
-        fs::read(world.data.path().join(INDEX_FILE)).unwrap() == before,
-        "the index file was replaced"
-    );
-
-    // The world's own scan needs a database it can read: the file is
-    // removed by hand, which is the way out of this state.
-    remove_index(&world);
     let rebuilt = world.execute(REQUEST_1, rebuild(&world));
     assert_current(&world, "index rebuild", &rebuilt);
+    let aside: Vec<_> = fs::read_dir(world.data.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(&format!("{INDEX_FILE}.corrupt-")))
+        })
+        .collect();
+    assert_eq!(aside.len(), 1, "the damaged index is renamed aside");
+    assert!(fs::read(&aside[0]).unwrap() == before);
 }
 
 /// The rows of `index refresh` and `index rebuild` in the conformance
