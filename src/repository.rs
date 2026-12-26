@@ -2513,9 +2513,10 @@ impl RepositoryService {
     ) -> Result<(), RepositoryError> {
         if self.requires_corrupt_cache_replacement()? {
             self.run_corrupt_cache_hook(&self.corrupt_cache_decision_hook, operation, root)?;
-            self.reconcile_corrupt_cache_replacement(operation, root)?;
         }
-        Ok(())
+        // Also an index not known to be corrupt: damage that opening it
+        // did not meet is found by the integrity check.
+        self.reconcile_corrupt_cache_replacement(operation, root)
     }
 
     /// Brings the index back to a database that can be read and written,
@@ -2539,13 +2540,10 @@ impl RepositoryService {
     pub(crate) fn restore_index_for_rebuild(&self, root: &Path) -> Result<(), RepositoryError> {
         let operation = RepositoryOperation::RebuildRepository;
         let (_repository, root) = canonical_repository_root(root, operation)?;
-        if self.requires_corrupt_cache_replacement()? {
-            return self.replace_corrupt_cache(operation, &root);
-        }
-        // Not known to be corrupt, and unreadable all the same. Opening
-        // the index for writing creates a file that is gone; a file that
-        // is there and is not a database is replaced.
-        self.reconcile_corrupt_cache_replacement(operation, &root)
+        // Opening the index for writing creates a file that is gone; a
+        // file that is there and is not a database, or fails the
+        // integrity check, is replaced.
+        self.replace_corrupt_cache(operation, &root)
     }
 
     pub fn repository_snapshot(&self, root: &Path) -> Result<RepositorySnapshot, RepositoryError> {
@@ -5792,10 +5790,12 @@ impl RepositoryService {
         let _cache_guard = cache_write_guard(&self.registry_path, root, operation)?;
         let availability =
             match open_registry(&self.registry_path, &mut |_| {}).and_then(|mut connection| {
-                migrate_registry(&mut connection)?;
                 // A rebuild asks for the whole file to be read: damage that
-                // opening and migrating do not meet counts as corruption.
-                check_registry_integrity(&connection)
+                // opening does not meet counts as corruption. It is read
+                // before migrating, whose audits turn any read error into
+                // a recovery requirement.
+                check_registry_integrity(&connection)?;
+                migrate_registry(&mut connection)
             }) {
                 Ok(()) => IndexAvailability::Ready,
                 Err(error) if is_structural_sqlite_corruption(&error) => {

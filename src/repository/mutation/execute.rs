@@ -188,6 +188,7 @@ impl RepositoryService {
         // a request that ended before its checkpoint, takes one more look:
         // the request is then new.
         let mut restored = false;
+        let mut checked = false;
         for _ in 0..3 {
             let record = match self.request_record(request_id) {
                 Ok(record) => record,
@@ -320,6 +321,29 @@ impl RepositoryService {
                     }
                 }
                 None => {
+                    // A rebuild is how a damaged index is replaced, and
+                    // damage that no lookup of a new request meets, in
+                    // the table the record is inserted into, would fail
+                    // the insert. So the index is tested, as a rebuild
+                    // tests it, before the request is recorded; the
+                    // refusals that come before acceptance come first.
+                    if !restored
+                        && !checked
+                        && binding.command().restores_index()
+                        && confirmation.is_none()
+                        && !session.cancelled()
+                        && let Place::Repository(root) = binding.place()
+                        && std::fs::canonicalize(root).is_ok_and(|root| !bind::never_enabled(&root))
+                    {
+                        checked = true;
+                        if let Err(error) = self.restore_index_for_rebuild(root) {
+                            return Reply {
+                                binding: binding.as_ref(),
+                                identity: &identity,
+                            }
+                            .stopped(outcome::repository_error_code(error.kind));
+                        }
+                    }
                     if let Some(envelope) =
                         self.first_call(binding.as_mut(), &identity, confirmation, session)
                     {
