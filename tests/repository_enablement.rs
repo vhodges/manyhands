@@ -3247,8 +3247,118 @@ fn enable_retry_installs_identity_missed_after_the_commit_and_keeps_other_settin
     assert!(!git_dir.join("config.lock").exists());
 }
 
+/// A retry whose identity install is unproven finishes only an install that
+/// is complete or untouched; any other identity state is refused with
+/// `recovery_required`, and nothing of the configuration changes.
 #[test]
-fn retry_after_an_install_not_yet_recorded_keeps_a_later_identity_change() {
+fn retry_with_an_unproven_identity_install_never_overwrites_and_reports() {
+    // (failure point, identity change made before the retry, expected to finish)
+    type Edit = fn(&mut git2::Config);
+    let cases: [(&str, FailurePoint, Edit, bool); 5] = [
+        (
+            "installed and unchanged",
+            FailurePoint::AfterInitializationCommit,
+            |_| {},
+            true,
+        ),
+        (
+            "never installed, none before",
+            FailurePoint::BeforeEnablementIdentityInstall,
+            |_| {},
+            true,
+        ),
+        (
+            "never installed, a different identity before",
+            FailurePoint::BeforeEnablementIdentityInstall,
+            |config| {
+                config.set_str("user.name", "Other Author").unwrap();
+                config
+                    .set_str("user.email", "other@example.invalid")
+                    .unwrap();
+            },
+            false,
+        ),
+        (
+            "never installed, a partial identity before",
+            FailurePoint::BeforeEnablementIdentityInstall,
+            |config| config.set_str("user.name", "Other Author").unwrap(),
+            false,
+        ),
+        (
+            "installed, then both values changed",
+            FailurePoint::AfterInitializationCommit,
+            |config| {
+                config.set_str("user.name", "Later Author").unwrap();
+                config
+                    .set_str("user.email", "later@example.invalid")
+                    .unwrap();
+            },
+            false,
+        ),
+    ];
+    for (name, point, edit, finishes) in cases {
+        let data = tempfile::tempdir().unwrap();
+        let service = failing_service(data.path(), point);
+        let fixture = support::unborn_repository();
+        let operation_id = support::operation_id();
+        let request = || EnableRepositoryRequest {
+            operation_id,
+            ..identity_request(&fixture.root)
+        };
+        // The "before" cases hold their identity from before enablement began.
+        if matches!(point, FailurePoint::BeforeEnablementIdentityInstall) {
+            edit(&mut fixture.repository.config().unwrap());
+        }
+        let error = service.enable(request()).unwrap_err();
+        assert_eq!(error.kind, RepositoryErrorKind::InjectedFailure, "{name}");
+        if matches!(point, FailurePoint::AfterInitializationCommit) {
+            edit(&mut fixture.repository.config().unwrap());
+        }
+        fixture
+            .repository
+            .remote("origin", "https://example.invalid/r.git")
+            .unwrap();
+        let git_dir = fixture.repository.commondir();
+        let before = std::fs::read(git_dir.join("config")).unwrap();
+
+        let retry = service.enable(request());
+
+        let after = std::fs::read(git_dir.join("config")).unwrap();
+        if finishes {
+            retry.unwrap_or_else(|error| panic!("{name}: {error}"));
+            let config = git2::Repository::open(&fixture.root)
+                .unwrap()
+                .config()
+                .unwrap()
+                .snapshot()
+                .unwrap();
+            assert_eq!(
+                config.get_string("user.name").unwrap(),
+                "Supplied Author",
+                "{name}"
+            );
+            assert_eq!(
+                config.get_string("user.email").unwrap(),
+                "supplied@example.invalid",
+                "{name}"
+            );
+            assert_eq!(
+                config.get_string("remote.origin.url").unwrap(),
+                "https://example.invalid/r.git",
+                "{name}"
+            );
+        } else {
+            let error = retry.unwrap_err();
+            assert_eq!(error.kind, RepositoryErrorKind::RecoveryRequired, "{name}");
+            assert!(error.to_string().contains("user."), "{name}: {error}");
+            assert_eq!(after, before, "{name}: the configuration changed");
+        }
+        assert!(!git_dir.join("config.lock").exists(), "{name}");
+    }
+}
+
+#[test]
+fn retry_with_an_unproven_install_after_a_deleted_identity_key_reports() {
     let data = tempfile::tempdir().unwrap();
     let service = failing_service(data.path(), FailurePoint::AfterInitializationCommit);
     let fixture = support::unborn_repository();
@@ -3257,43 +3367,23 @@ fn retry_after_an_install_not_yet_recorded_keeps_a_later_identity_change() {
         operation_id,
         ..identity_request(&fixture.root)
     };
+    service.enable(request()).unwrap_err();
+    // Another program deletes one key, to fall back to a global identity.
+    let config_path = fixture.repository.commondir().join("config");
+    let mut local = git2::Config::open(&config_path).unwrap();
+    assert!(local.get_string("user.email").is_ok());
+    local.remove("user.email").unwrap();
+    drop(local);
+    let before = std::fs::read(&config_path).unwrap();
 
     let error = service.enable(request()).unwrap_err();
-    assert_eq!(error.kind, RepositoryErrorKind::InjectedFailure);
-    // The identity is installed; the journal still says it is not.
-    let mut config = fixture.repository.config().unwrap();
-    assert_eq!(
-        config.snapshot().unwrap().get_string("user.name").unwrap(),
-        "Supplied Author"
-    );
-    config.set_str("user.name", "Later Author").unwrap();
-    config
-        .set_str("user.email", "later@example.invalid")
-        .unwrap();
-    drop(config);
-    fixture
-        .repository
-        .remote("origin", "https://example.invalid/r.git")
-        .unwrap();
 
-    service.enable(request()).unwrap();
-
-    let config = git2::Repository::open(&fixture.root)
-        .unwrap()
-        .config()
-        .unwrap()
-        .snapshot()
-        .unwrap();
-    assert_eq!(config.get_string("user.name").unwrap(), "Later Author");
+    assert_eq!(error.kind, RepositoryErrorKind::RecoveryRequired);
+    assert!(error.to_string().contains("no user.email"), "{error}");
     assert_eq!(
-        config.get_string("user.email").unwrap(),
-        "later@example.invalid"
+        std::fs::read(fixture.repository.commondir().join("config")).unwrap(),
+        before
     );
-    assert_eq!(
-        config.get_string("remote.origin.url").unwrap(),
-        "https://example.invalid/r.git"
-    );
-    assert!(!fixture.repository.commondir().join("config.lock").exists());
 }
 
 #[test]

@@ -13670,10 +13670,14 @@ fn set_staged_identity(
     Ok(())
 }
 
-/// Sets a supplied identity key only where the local configuration holds
-/// none. The step that left the install unproven cannot tell "not installed"
-/// from "installed, then changed by another program", so a value that is
-/// there is never replaced.
+/// Completes a supplied identity on a retry whose install is unproven. The
+/// step that left it so cannot tell "not installed" from "installed, then
+/// changed by another program", so nothing is replaced and nothing is
+/// guessed: both keys equal to the supplied values is the finished install,
+/// both absent is the install that never ran (both are set under Git's lock,
+/// in one rename), and any other state is refused with the keys named and
+/// nothing written. A key another program deleted on purpose is therefore
+/// reinstalled only when its partner is gone too; this is the known limit.
 fn install_missing_local_identity(
     repository: &Repository,
     root: &Path,
@@ -13682,17 +13686,46 @@ fn install_missing_local_identity(
     let git =
         |error| RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error);
     let mut edit = bridges::identity::LocalConfigEdit::begin(repository, root)?;
-    let mut changed = false;
-    for (key, value) in [
+    let wanted = [
         ("user.name", &identity.name),
         ("user.email", &identity.email),
-    ] {
-        if edit.config().get_entry(key).is_err() {
-            edit.config().set_str(key, value).map_err(git)?;
-            changed = true;
+    ];
+    let mut present = Vec::new();
+    let mut absent = Vec::new();
+    let mut differing = Vec::new();
+    for (key, value) in wanted {
+        match edit.config().get_string(key) {
+            Ok(held) if &held == value => present.push(key),
+            Ok(_) => differing.push(key),
+            Err(error) if error.code() == git2::ErrorCode::NotFound => absent.push(key),
+            Err(error) => return Err(git(error)),
         }
     }
-    if changed { edit.install() } else { Ok(()) }
+    if absent.is_empty() && differing.is_empty() {
+        return Ok(());
+    }
+    if present.is_empty() && differing.is_empty() {
+        for (key, value) in wanted {
+            edit.config().set_str(key, value).map_err(git)?;
+        }
+        return edit.install();
+    }
+    Err(RepositoryError::new(
+        RepositoryOperation::Enable,
+        Some(root.to_owned()),
+        RepositoryErrorKind::RecoveryRequired,
+        format!(
+            "the local Git configuration holds {}, which does not match the supplied identity \
+             that this enablement could not finish installing; nothing was changed. Set \
+             user.name and user.email as intended, then retry",
+            differing
+                .iter()
+                .map(|key| format!("a different {key}"))
+                .chain(absent.iter().map(|key| format!("no {key}")))
+                .collect::<Vec<_>>()
+                .join(" and "),
+        ),
+    ))
 }
 
 fn publication_remote_eligible(
