@@ -1212,9 +1212,8 @@ fn a_resume_of_a_fenced_synchronization_is_not_taken_up_and_names_its_request() 
 /// synchronization's refusal: the answer is the comment's, its
 /// publication pending on its synchronization, and nothing of the row
 /// changes. `mutation_remote`'s `c4_resume_comment_publication` publishes
-/// one. The list and `operation show` still say no resume would go on
-/// with it, as they say of the same row with no binding: that read is no
-/// part of C4's change.
+/// one. The list and `operation show` offer Resume for it, as they do for
+/// the same row with no binding.
 #[test]
 fn a_resume_of_a_comment_s_synchronization_is_the_comment_s_publication() {
     use manyhands::repository::{
@@ -1272,7 +1271,10 @@ fn a_resume_of_a_comment_s_synchronization_is_the_comment_s_publication() {
         shown.next_action
     };
 
-    assert_eq!(next_action(&synchronization), None);
+    assert_eq!(
+        next_action(&synchronization),
+        Some(OperationNextAction::Resume)
+    );
     // The same row with no binding is one a resume goes on with.
     assert_eq!(next_action(OPERATION_C), Some(OperationNextAction::Resume));
 

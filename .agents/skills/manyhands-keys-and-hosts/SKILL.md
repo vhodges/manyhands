@@ -160,6 +160,8 @@ manyhands-cli --json --non-interactive host replace --repo <repo-root> --input r
 
 Confirm as for `host approve`.
 
+`host replace` only pins the new key; it does not finish the write that stopped at `host_replacement_required`. Finish that write by sending the same request again, with the same `--request-id` and input, once the replacement is confirmed. For a stopped close, send it the way [tickets](../manyhands-tickets/SKILL.md), "A close that stopped", says: the same `--confirm` with the same `--request-id`. The end-to-end journey also completes the close when the retry leaves `--confirm` out. Never mint a new request ID for it.
+
 ## A passphrase key through ssh-agent
 
 A passphrase key does not have to stop your unattended runs. When the person has loaded the selected key, unlocked, into their ssh-agent, and `SSH_AUTH_SOCK` names that agent in the environment you run in, every step that authenticates signs through the agent: no prompt, no `unlock_required`.
