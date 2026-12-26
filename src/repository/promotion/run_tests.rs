@@ -3236,8 +3236,7 @@ fn integrating_retry_with_unreadable_recorded_configuration_reports_no_integrati
         .get_path(Path::new(".manyhands/config.toml"))
         .unwrap()
         .id();
-    // The base's configuration blob is gone and the live one invalid: the
-    // recorded primary cannot be read, so nothing proves main holds the
+    // The base's configuration blob is gone: the recorded primary cannot be read, so nothing proves main holds the
     // candidate.
     let hex = blob.to_string();
     let loose = f
@@ -3248,19 +3247,21 @@ fn integrating_retry_with_unreadable_recorded_configuration_reports_no_integrati
         .join(&hex[2..]);
     assert!(loose.exists(), "the fixture's blob is a loose object");
     fs::remove_file(loose).unwrap();
-    fs::write(
-        f.root.path().join(".manyhands/config.toml"),
-        "invalid configuration",
-    )
-    .unwrap();
-    for _ in 0..2 {
-        assert!(matches!(
-            f.run(req.clone()),
-            Err(DocumentPromotionError::RecoveryRequired)
-        ));
-        let kept = f.stored(req.operation_id);
-        assert_eq!(kept.step, record::PromotionStep::Integrating);
-        assert_eq!(kept.integration_oid, stale.integration_oid);
+    // The live configuration is invalid, then valid again: neither exit
+    // reports the unverified candidate.
+    let live = f.root.path().join(".manyhands/config.toml");
+    let valid = fs::read(&live).unwrap();
+    for contents in [b"invalid configuration".to_vec(), valid] {
+        fs::write(&live, contents).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(
+                f.run(req.clone()),
+                Err(DocumentPromotionError::RecoveryRequired)
+            ));
+            let kept = f.stored(req.operation_id);
+            assert_eq!(kept.step, record::PromotionStep::Integrating);
+            assert_eq!(kept.integration_oid, stale.integration_oid);
+        }
     }
 }
 #[test]

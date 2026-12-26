@@ -888,6 +888,13 @@ fn promote_inner<L: Lifecycle>(
         match recorded_primary(&root, &r) {
             Ok(primary) => primary,
             Err(_) if r.integration_oid().is_some() => {
+                // A candidate whose primary cannot be read is unverified: it
+                // fails closed, never reported as a merge.
+                if r.step() == Step::Integrating
+                    && r.integration_kind() == Some(IntegrationKind::Merged)
+                {
+                    return Err(L::Error::recovery_required());
+                }
                 return Ok(recovery::<L>(service, &root, &mut r));
             }
             Err(e) => return Err(mapped::<L::Error>(e)),
