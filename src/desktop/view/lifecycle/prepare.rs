@@ -31,7 +31,7 @@ use crate::desktop::{
         operations::{
             HISTORY_UNRESOLVED_BLOCKER, HISTORY_UNRESOLVED_GUIDANCE, primary_name, primary_subject,
         },
-        stamp::{Stamp, ViewScope},
+        stamp::{Stamp, ViewScope, repo_key},
     },
     services::{
         KEY_STORE_UNAVAILABLE, lifecycle_of,
@@ -247,9 +247,8 @@ impl LifecycleDialog {
         // nothing changed.
         if !matches!(self.phase, Phase::Confirm { .. })
             && code != ResultCode::Busy
-            && let Some(root) = self.root().and_then(|root| root.to_str())
+            && let Some(root) = self.root().map(repo_key)
         {
-            let root = root.to_owned();
             self.services.operations().update(cx, |operations, cx| {
                 operations.mark_changed(root, true);
                 cx.notify();
@@ -326,11 +325,10 @@ impl LifecycleDialog {
     /// names, counted too. So is a resume of any operation the lifecycle
     /// rows list for the item, which a row's Resume sends (P22).
     pub(super) fn in_flight_with(&self, held: Option<&str>, cx: &App) -> bool {
-        let (Some(root), Some(id)) = (self.root().and_then(|root| root.to_str()), self.item_id())
-        else {
+        let (Some(root), Some(id)) = (self.root(), self.item_id()) else {
             return false;
         };
-        let key = LockKey::new(root, &id.to_string());
+        let key = LockKey::new(&repo_key(root), &id.to_string());
         let mut held: Vec<String> = held.into_iter().map(str::to_owned).collect();
         held.extend(self.services.operations().read(cx).locks().operations(&key));
         self.services
