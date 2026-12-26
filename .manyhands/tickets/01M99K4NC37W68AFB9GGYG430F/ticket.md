@@ -2,8 +2,6 @@
 slug: vh-0r6wv
 queue: implementation
 priority: 30
-worker: Hopper <noreply@manyhands.invalid>
-worker_since: 2026-12-26T19:32:31Z
 id: 01M99K4NC37W68AFB9GGYG430F
 title: Prune finished request records
 type: task
