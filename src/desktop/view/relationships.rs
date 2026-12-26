@@ -32,8 +32,8 @@ use crate::desktop::model::{
     list_state::ListState,
     navigation::OpenTarget,
     relationships::{
-        CANNOT_OPEN, CHILDREN, DEPENDENCIES, DEPENDENTS, NAMES_UNAVAILABLE, NONE, PARENT,
-        PROBLEMS, RelatedRow, resolution_label,
+        CANNOT_OPEN, CHILDREN, DEPENDENCIES, DEPENDENTS, NAMES_UNAVAILABLE, NONE, PARENT, PROBLEMS,
+        RelatedRow, resolution_label,
     },
 };
 

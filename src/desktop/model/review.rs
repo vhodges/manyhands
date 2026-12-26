@@ -27,8 +27,10 @@ pub(crate) const MINE: &str = "Mine";
 pub(crate) const TAKE_THEIRS: &str = "Take theirs";
 pub(crate) use crate::desktop::model::activity::copy::KEEP_MINE;
 pub(crate) const CHOOSE_ONE: &str = "Choose one";
-pub(crate) const TAKING_THEIRS: &str = "Taking theirs";
-pub(crate) const KEEPING_MINE: &str = "Keeping mine";
+/// A field with a choice made, in the conflict sheet's word (`CHOSEN`) and
+/// with the side it took.
+pub(crate) const CHOSEN_THEIRS: &str = "Chosen: theirs";
+pub(crate) const CHOSEN_MINE: &str = "Chosen: mine";
 pub(crate) const RESULT: &str = "Result";
 pub(crate) const CHOOSE_A_BODY: &str = "Take theirs or keep mine to edit the result.";
 pub(crate) const USE_THESE_CHOICES: &str = "Use these choices";
