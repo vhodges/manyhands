@@ -5,7 +5,7 @@ priority: 30
 id: 01M99K4NC37W68AFB9GGYG430F
 title: Prune finished request records
 type: task
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
