@@ -574,6 +574,22 @@ fn checkpointed(
     Ok(Some(SynchronizationTarget::Context { kind, item_id }))
 }
 
+/// Whether `operation resume` of `synchronization`, the synchronization a
+/// comment's binding keeps, takes up the comment's publication: what the
+/// operation list offers Resume for. It is decided by `found_comment`, the
+/// read the resume itself makes.
+#[allow(clippy::result_large_err)] // `ReadError` carries its scope by value.
+pub(crate) fn resumes_a_comment_publication(
+    connection: &rusqlite::Connection,
+    root: &str,
+    synchronization: OperationId,
+) -> Result<bool, ReadError> {
+    Ok(matches!(
+        found_comment(connection, root, synchronization)?,
+        Some(Named::Comment { .. })
+    ))
+}
+
 /// How a comment's publication stands for a resume (R-20), when
 /// `operation_id` names the comment's operation or the synchronization
 /// that publishes it (R-5). `None` for an ID that is no comment's, and for
