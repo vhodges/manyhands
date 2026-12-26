@@ -1297,6 +1297,27 @@ fn missing_primary_is_typed_and_preserves_index_and_worktree() {
     );
 }
 #[test]
+fn primary_absence_means_never_published_until_a_fetch_has_seen_it() {
+    let (root, _data, service) = fixture();
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    assert_eq!(
+        service
+            .primary_publication_evidence(root.path(), &plan)
+            .ok(),
+        Some(RemotePublicationEvidence::NeverPublished)
+    );
+    let head = repo.head().unwrap().target().unwrap();
+    repo.reference(plan.primary().tracking_ref(), head, false, "fetched")
+        .unwrap();
+    assert_eq!(
+        service
+            .primary_publication_evidence(root.path(), &plan)
+            .ok(),
+        Some(RemotePublicationEvidence::ObservedPublished)
+    );
+}
+#[test]
 fn materialized_context_uses_existing_authoring_identity_and_checks_its_own_worktree() {
     let (root, _data, service) = fixture();
     let item_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
@@ -20256,7 +20277,7 @@ mod primary_closure_in_a_ticket_context {
                 repository,
                 &pass.target,
                 head,
-                closed_commit,
+                Some(closed_commit),
                 || {
                     pushes.set(pushes.get() + 1);
                     Ok(true)

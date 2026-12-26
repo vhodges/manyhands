@@ -1,5 +1,5 @@
-//! Journey 2: a new repository, shared the documented way: the person pushes
-//! the first main branch with Git, and Manyhands publishes the rest.
+//! Journey 2: a new repository, shared with Manyhands alone: a sync publishes
+//! the first main branch to an empty remote, then the rest.
 use serde_json::json;
 
 use crate::{
@@ -8,7 +8,7 @@ use crate::{
 };
 
 #[test]
-fn a_new_repository_shared_the_documented_way() {
+fn a_new_repository_is_shared_without_git() {
     crate::support::git_home::isolated();
     crate::ssh_harness::signals::run_case(|| -> Result<(), FixtureError> {
         // 1. A remote with no main branch yet.
@@ -66,15 +66,13 @@ fn a_new_repository_shared_the_documented_way() {
             "{polled}"
         );
 
-        // 5. The person pushes the first main branch with Git.
-        let local = a.git_repository();
-        let mut anonymous = local
-            .remote_anonymous(server.repository_path().to_str().unwrap())
-            .unwrap();
-        anonymous
-            .push(&["refs/heads/main:refs/heads/main"], None)
-            .unwrap();
+        // 5. A sync publishes the first main branch: no Git push.
+        let synced = a.sync();
+        assert_eq!(synced["effects"]["publication"], "published", "{synced}");
         assert_eq!(remote.branch("main"), a.branch("main"));
+        assert!(remote.branch("main").is_some());
+        let operations = a.call(&["operation", "list"], None, "ok", 0);
+        assert_eq!(operations["data"]["items"], json!([]), "{operations}");
 
         // 6. The next poll reads main as current.
         let polled = a.poll();
@@ -92,6 +90,19 @@ fn a_new_repository_shared_the_documented_way() {
             .expect("the server's main holds the closed ticket");
         assert!(on_main.contains("closed_at:"), "{on_main}");
         assert_eq!(remote.branch("main"), a.branch("main"));
+
+        // 8. A main the server later loses is not published again, and the
+        // refusal leaves no operation behind.
+        git2::Repository::open_bare(server.repository_path())
+            .unwrap()
+            .find_reference("refs/heads/main")
+            .unwrap()
+            .delete()
+            .unwrap();
+        let refused = a.mutate(&["repo", "sync"], None, "invalid_configuration", 3);
+        assert_eq!(remote.branch("main"), None, "{refused}");
+        let operations = a.call(&["operation", "list"], None, "ok", 0);
+        assert_eq!(operations["data"]["items"], json!([]), "{operations}");
         Ok(())
     })
     .unwrap();

@@ -1304,16 +1304,18 @@ impl SyncBinding {
                 standing: Standing::Final,
             };
         }
-        // The domain ends an operation on unresolved history, on the local
-        // commits of a pull-only primary, or on a ticket closed on the
-        // primary (R-30), as it ends a cancelled one, but none is the
+        // The domain ends an operation on unresolved history, on a primary
+        // the remote has lost, on the local commits of a pull-only primary,
+        // or on a ticket closed on the primary (R-30), as it ends a
+        // cancelled one, but none is the
         // caller's cancellation: the answer is the error's. The first names
         // the repair; the others offer none.
         let unresolved = matches!(error, SynchronizationError::HistoryUnresolved);
         let own_end = unresolved
             || matches!(
                 error,
-                SynchronizationError::PrimaryHasLocalCommits { .. }
+                SynchronizationError::PrimaryMissing
+                    | SynchronizationError::PrimaryHasLocalCommits { .. }
                     | SynchronizationError::TicketClosed
             );
         let cancelled = match &journal {
