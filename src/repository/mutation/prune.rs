@@ -27,7 +27,9 @@ pub(super) const INTERVAL_SECONDS: i64 = 60 * 60;
 /// Columns that hold a request ID without a foreign key to
 /// `request_records`, as (table, column). A table the index does not have
 /// yet is skipped.
-const VALUE_COLUMNS: [(&str, &str); 4] = [
+const VALUE_COLUMNS: [(&str, &str); 6] = [
+    ("operation_records", "request_ulid"),
+    ("remote_operation_records", "request_ulid"),
     ("local_context_sync_resolutions", "request_ulid"),
     ("remote_resolution_owners", "request_ulid"),
     ("repository_setups", "request_id"),

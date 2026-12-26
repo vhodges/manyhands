@@ -1,4 +1,5 @@
 use super::*;
+use crate::repository::path_identity::test_support::canonical_tempdir;
 use crate::repository::{REGISTRY_FILE, RepositoryService, open_registry};
 use crate::results::{Effects, Outcome, ResultCode};
 use rusqlite::Connection;
@@ -18,7 +19,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let data = tempfile::tempdir().unwrap();
+        let data = canonical_tempdir();
         RepositoryService::open_at(data.path()).unwrap();
         let db = open_registry(&data.path().join(REGISTRY_FILE), &mut |_| {}).unwrap();
         Self { _data: data, db }
@@ -220,14 +221,29 @@ fn a_request_another_row_names_stays() {
         [],
     )
     .unwrap();
-    for id in ["a", "b", "c"] {
+    // Both journals name a request in a nullable column with no key. The
+    // remote row has no repository to belong to here, so keys are off for it.
+    f.db.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO remote_operation_records (repository_id, operation_ulid,
+                configuration_generation, remote_name, primary_branch, primary_ref,
+                primary_tracking_ref, action, priority, phase, created_at, updated_at,
+                request_ulid)
+             VALUES (1, 'o', 1, 'origin', 'main', 'refs/heads/main',
+                'refs/remotes/origin/main', 'poll', 'poll', 'completed', 1, 1, 'd');
+         PRAGMA foreign_keys = ON;
+         INSERT INTO operation_records (root_path, action, state, observed_at, request_ulid)
+             VALUES ('/r', 'poll', 'pending', 1, 'e');",
+    )
+    .unwrap();
+    for id in ["a", "b", "c", "d", "e", "f"] {
         f.finished(id, "s", 90 * DAY, None);
     }
     f.db.execute("INSERT INTO holder VALUES ('a')", []).unwrap();
 
-    assert_eq!(f.prune(30 * DAY, 0), 1);
+    assert_eq!(f.prune(30 * DAY, 0), 2);
 
-    assert_eq!(f.requests(), ["a", "b"]);
+    assert_eq!(f.requests(), ["a", "b", "d", "e"]);
 }
 
 #[test]
