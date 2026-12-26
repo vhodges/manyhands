@@ -95,13 +95,17 @@ pub(crate) fn fields(dto: &impl serde::Serialize) -> String {
     out
 }
 /// A repository preview's fields. The setting is shown only when the request
-/// sets it: JSON holds it as null otherwise, and human output is unchanged.
+/// sets it, and the identity only when one is involved: JSON holds each as
+/// null otherwise, and human output leaves it out.
 fn repository_fields(d: &RepositoryPreviewDto) -> String {
-    if d.publication.is_some() {
-        fields(d)
-    } else {
-        fields_without(d, &["publication"])
-    }
+    let absent: Vec<&str> = [
+        ("publication", d.publication.is_none()),
+        ("identity", d.identity.is_none()),
+    ]
+    .into_iter()
+    .filter_map(|(key, none)| none.then_some(key))
+    .collect();
+    fields_without(d, &absent)
 }
 
 pub fn preview(preview: &PreviewDto) -> String {
