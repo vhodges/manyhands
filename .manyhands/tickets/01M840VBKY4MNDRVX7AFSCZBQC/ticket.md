@@ -4,6 +4,8 @@ deps:
 - 01M7RDVNZDCCVSMWHDY9503852
 queue: implementation
 priority: 20
+worker: Dijkstra <noreply@manyhands.invalid>
+worker_since: 2026-12-26T08:46:48Z
 id: 01M840VBKY4MNDRVX7AFSCZBQC
 title: A close or promotion lost during its cleanup can leave the index reading current after the worktree is gone
 type: defect
