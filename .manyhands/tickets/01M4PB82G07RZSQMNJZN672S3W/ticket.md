@@ -5,7 +5,7 @@ priority: 30
 id: 01M4PB82G07RZSQMNJZN672S3W
 title: A partly damaged application database is not recognized as corrupt and cannot be rebuilt
 type: defect
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
