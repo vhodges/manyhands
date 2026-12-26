@@ -1857,18 +1857,10 @@ impl Confirmed for RepoBinding {
         self.validate()?;
         let observed = self.observe(call.service)?;
         self.check(&observed)?;
-        let (identity, source) = match (&self.identity, &observed.effective) {
-            (Some(identity), _) => (identity.clone(), PreviewIdentitySource::Supplied),
-            (None, Some((identity, source))) => (identity.clone(), *source),
-            // `check` refused a request with no identity. A request that
-            // only registers needs none, but a preview's details always
-            // name one: with none to name, it is refused all the same.
-            (None, None) => return Err(Answer::stopped(ResultCode::IdentityRequired)),
-        };
         // Registration alone: the exclusion rule is written when it is
         // not there, which is outside the worktree, and the root is
         // registered and indexed. No identity, configuration or commit
-        // is written.
+        // is written, so the preview names no identity and needs none.
         if self.registers_only(&observed.state) {
             return Ok(Previewed {
                 observation: self.digest(&observed).to_stored(),
@@ -1879,17 +1871,19 @@ impl Confirmed for RepoBinding {
                 details: PreviewDetailsDto::Repository(RepositoryPreviewDto {
                     root: observed.root.to_string_lossy().into_owned(),
                     primary_branch: self.primary_branch.clone(),
-                    identity: PreviewIdentityDto {
-                        name: identity.name,
-                        email: identity.email,
-                        source,
-                        written_locally: false,
-                    },
+                    identity: None,
                     slug_prefix: self.slug_prefix.clone(),
                     publication: self.local_only.then_some(Publication::Off),
                 }),
             });
         }
+        let (identity, source) = match (&self.identity, &observed.effective) {
+            (Some(identity), _) => (identity.clone(), PreviewIdentitySource::Supplied),
+            (None, Some((identity, source))) => (identity.clone(), *source),
+            // `check` refused a request with no identity unless it only
+            // registers, which returned above.
+            (None, None) => return Err(Answer::stopped(ResultCode::IdentityRequired)),
+        };
         let written_locally = match self.verb {
             Verb::Create => true,
             Verb::Enable => self.identity.is_some(),
@@ -1972,12 +1966,12 @@ impl Confirmed for RepoBinding {
             details: PreviewDetailsDto::Repository(RepositoryPreviewDto {
                 root: observed.root.to_string_lossy().into_owned(),
                 primary_branch: self.primary_branch.clone(),
-                identity: PreviewIdentityDto {
+                identity: Some(PreviewIdentityDto {
                     name: identity.name,
                     email: identity.email,
                     source,
                     written_locally,
-                },
+                }),
                 slug_prefix: self.slug_prefix.clone(),
                 publication: self.local_only.then_some(Publication::Off),
             }),
