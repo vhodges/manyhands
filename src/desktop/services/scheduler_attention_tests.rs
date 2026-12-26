@@ -1,17 +1,17 @@
-//! Needs attention at the scheduler (D6 Task 8, design C3, A3, B5, K-23,
+//! Needs attention at the scheduler (D6 Task 8, design C3, A3, B5,
 //! K-26): what a locked key, a host answer or a missing key becomes, what
 //! Unlock… does and does not touch, and what clears an entry. The clock is
 //! injected; the transport is never reached. The poll's passphrase request
 //! goes through the real provider and a real session; a Check now's goes
 //! through the worker's own provider, sharing its declined keys.
 
-use std::{cell::RefCell, path::Path, thread};
+use std::{cell::RefCell, thread};
 
 use gpui_kit::TestAppContext;
 use manyhands::{
     repository::{
         RemotePollError, SharedKeyId,
-        keys::{SecretPassphrase, SessionCredentials, SessionUnlockFailure, UnlockRequest},
+        keys::{SecretPassphrase, SessionCredentials, UnlockRequest},
         transport::SshTransportErrorKind,
     },
     results::{Envelope, Outcome, ResultCode, Scope},
@@ -28,7 +28,7 @@ use crate::desktop::{
         prompts::PromptReply,
         requests::{DesktopRequestId, Intent, Lane},
     },
-    test_support::polling::{Asked, locked, transport_error, unlock_request},
+    test_support::polling::{Asked, transport_error, unlock_request},
 };
 
 pub(super) fn send(world: &World, intent: Intent) -> DesktopRequestId {
@@ -435,19 +435,18 @@ async fn attention_cleared_by_change(cx: &mut TestAppContext) {
     .await;
 }
 
-/// K-23, decision 25: the library's session caches one passphrase, so a
-/// background job using key B evicts key A's, and A, refused a prompt,
-/// comes back locked: its poll answers the locked-key failure and the
-/// entry returns. Through the worker's real provider and a real session.
+/// Decision 25: the library's session caches a passphrase per key, so a
+/// background job using key B, refused a prompt, leaves key A's unlocked,
+/// and A's next background job uses it without asking. Through the worker's
+/// real provider and a real session.
 #[gpui_kit::test]
-async fn two_keys_evict(cx: &mut TestAppContext) {
+async fn two_keys_stay_unlocked(cx: &mut TestAppContext) {
     let world = World::new(true, cx);
     let directory = tempfile::tempdir().unwrap();
     let (a, b) = (
         unlock_request(directory.path(), SharedKeyId::new()),
         unlock_request(directory.path(), SharedKeyId::new()),
     );
-    let root = world.ssh_repo("a");
     let worker = world.services.worker().clone();
     let (asked_a, asked_b) = (a.clone(), b.clone());
     let session = thread::spawn(move || {
@@ -458,33 +457,27 @@ async fn two_keys_evict(cx: &mut TestAppContext) {
             .with_passphrase(asked_a.clone(), |_| Ok(()))
             .unwrap();
         let cached = session.has_cached_passphrase(&asked_a);
-        // A background job using B: refused, and the cache is B's to fill.
+        // A background job using B is refused, and leaves A's passphrase.
         worker.attempting_in_for_testing(Some(DesktopRequestId(902)), Lane::Background);
         let refused_b = session.with_passphrase(asked_b, |_| Ok(()));
-        let evicted = !session.has_cached_passphrase(&asked_a);
-        // A's next background poll finds it locked.
-        let refused_a = session.with_passphrase(asked_a, |_| Ok(())).unwrap_err();
-        (cached, refused_b.is_err(), evicted, refused_a)
+        let kept = session.has_cached_passphrase(&asked_a);
+        // A's next background job finds it unlocked.
+        let used_a = session.with_passphrase(asked_a, |_| Ok(()));
+        (cached, refused_b.is_err(), kept, used_a)
     });
     let secret = SecretPassphrase::new("correct horse".to_owned()).unwrap();
     prompt(&world, cx)
         .await
         .answer(PromptReply::Supplied(secret));
     World::settle(cx, "the session thread", |_| session.is_finished()).await;
-    let (cached, refused_b, evicted, refused_a) = session.join().unwrap();
+    let (cached, refused_b, kept, used_a) = session.join().unwrap();
     assert!(cached, "A was unlocked");
     assert!(refused_b, "a background job is never asked for B");
-    assert!(evicted, "B's job evicted A's passphrase");
-    assert_eq!(refused_a, SessionUnlockFailure::ProviderUnavailable);
+    assert!(kept, "B's job left A's passphrase");
+    assert!(used_a.is_ok(), "A's background job needed no prompt");
     assert!(!has_prompt(&world, cx), "no job but the first prompted");
-
-    // The poll that found A locked answers so, and A's entry returns.
-    world
-        .backend
-        .fail_poll(locked(&a, refused_a, Path::new(&root)));
-    world.list(std::slice::from_ref(&root), cx);
-    World::settle(cx, "A's entry to return", |cx| {
-        entries(&world, cx) == [(Reason::KeyLocked(a.key_id), vec![root.clone()])]
-    })
-    .await;
+    assert!(
+        entries(&world, cx).is_empty(),
+        "A's attention never returns"
+    );
 }
