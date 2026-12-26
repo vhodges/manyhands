@@ -116,7 +116,7 @@ fn prepare(envelope: &Envelope<PrepareDataDto>) -> crate::render::Output {
 
 fn next_lines(text: &str) -> Vec<&str> {
     text.lines()
-        .filter(|line| line.starts_with("next: "))
+        .filter(|line| line.starts_with("next: ") || line.starts_with("hint: send request"))
         .collect()
 }
 
@@ -275,7 +275,7 @@ fn a_refused_checkpoint_merge_names_the_four_context_verbs_then_its_actions() {
             format!(
                 "next: manyhands-cli context resolve-local --repo '{ROOT}' --operation-id <sync-operation-id> --input - --request-id <new-request-id>"
             ),
-            format!("next: request.retry request_id={REQUEST}"),
+            format!("hint: send request {REQUEST} again with its original command and input"),
             format!("next: repo.inspect root={ROOT}"),
         ]
     );
@@ -678,7 +678,7 @@ fn a_child_s_conflict_names_the_conflict_verbs_then_the_same_request() {
                 format!(
                     "next: manyhands-cli conflict resolve --repo '{ROOT}' --operation-id {OPERATION} --input - --request-id <new-request-id>"
                 ),
-                format!("next: request.retry request_id={REQUEST}"),
+                format!("hint: send request {REQUEST} again with its original command and input"),
                 format!("next: repo.inspect root={ROOT}"),
             ],
             "{text}"

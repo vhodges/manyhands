@@ -10,6 +10,6 @@ Operation id: <id>
 Reason: foreign_change
 State: resolution_prepared
 next: repo.inspect root=<repository>
-next: request.retry request_id=01ARZ3NDEKTSV4RRFFQ69G5FX3
+hint: send request 01ARZ3NDEKTSV4RRFFQ69G5FX3 again with its original command and input
 note: this resolution is the original request's to finish: send that request again, with the same input.
 --- exit 3
