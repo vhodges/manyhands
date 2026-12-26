@@ -5,7 +5,7 @@ priority: 20
 id: 01M5E7EPQ11P487GBG2Q9MTVF6
 title: Registering an enabled repository must not require a Git identity
 type: defect
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
