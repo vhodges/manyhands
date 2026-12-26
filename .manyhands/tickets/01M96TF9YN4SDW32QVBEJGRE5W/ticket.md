@@ -2,6 +2,8 @@
 slug: vh-fkhp3
 queue: implementation
 priority: 20
+worker: Dijkstra <noreply@manyhands.invalid>
+worker_since: 2026-12-26T15:16:27Z
 id: 01M96TF9YN4SDW32QVBEJGRE5W
 title: A sync stopped after its local merge by a check that fails every time holds its reservation with no next action
 type: defect
