@@ -2,8 +2,6 @@
 slug: vh-4y6na
 queue: implementation
 priority: 20
-worker: Lovelace <noreply@manyhands.invalid>
-worker_since: 2026-12-26T17:28:31Z
 id: 01M7R2GPPF7F7JRKHX8C5ZZ4PF
 title: Desktop and library correctness leftovers from the D1, D4, D5 and 2.10 follow-ups
 type: task
