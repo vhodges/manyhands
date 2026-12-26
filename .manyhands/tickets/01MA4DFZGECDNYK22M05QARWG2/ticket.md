@@ -7,7 +7,7 @@ worker_since: 2026-12-26T15:21:40Z
 id: 01MA4DFZGECDNYK22M05QARWG2
 title: Six desktop scheduler and keyboard tests fail under load
 type: defect
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
