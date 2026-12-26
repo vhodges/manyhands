@@ -1255,6 +1255,13 @@ fn a_busy_result_names_the_request_and_operation_that_hold_the_reservation() {
 
     let busy = poll_once(&world);
     assert_eq!(busy.code, ResultCode::Busy, "{busy:?}");
+    // The refused request's own retry stays first, and is not the holder's.
+    let first = busy.recovery.first().expect("the refused request's retry");
+    assert_eq!(first.action, RecoveryActionKind::RequestRetry, "{busy:?}");
+    assert_ne!(
+        first.arguments.get("request_id").and_then(|v| v.as_str()),
+        Some(holder.to_string().as_str())
+    );
     let shown = busy
         .recovery
         .iter()

@@ -248,12 +248,23 @@ fn a_busy_result_names_its_holder_in_commands_that_run() {
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(
         text.contains(
-            "next: manyhands-cli operation show --repo '/a b' --operation-id 'OPERATION'\n"
+            "next: manyhands-cli operation show --repo '/a b' --operation-id OPERATION\n"
         ),
         "{text}"
     );
     assert!(
-        text.contains("next: manyhands-cli request cancel --request-id 'HOLDER'\n"),
+        text.contains(
+            "next: manyhands-cli request cancel --request-id HOLDER\n\
+             hint: after it, send request HOLDER again with its original command and input, which ends it cancelled and releases the reservation\n"
+        ),
+        "{text}"
+    );
+    // The refused request's own hint comes first, and names it, not the holder.
+    let retry = text
+        .find("hint: send request 01ARZ3NDEKTSV4RRFFQ69G5FX1 again")
+        .unwrap();
+    assert!(
+        retry < text.find("next: manyhands-cli operation show").unwrap(),
         "{text}"
     );
     assert!(

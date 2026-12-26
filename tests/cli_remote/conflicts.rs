@@ -1422,7 +1422,8 @@ fn c4_conflicts_republish_busy_then_confirmed() -> Result<(), FixtureError> {
              Blocker started at: <started>\n\
              {BUSY_NOTE}\
              hint: send request {R3} again with its original command and input\n\
-             next: operation.show\n"
+             next: manyhands-cli operation show --repo {root} --operation-id {holder}\n",
+            root = quoted(a)
         )
     );
     no_record(a, R3);

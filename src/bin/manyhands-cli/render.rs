@@ -321,28 +321,39 @@ pub fn action_line(action: &RecoveryAction, root: Option<&str>, runnable: bool) 
     }
     if runnable {
         let request = action.arguments.get("request_id").and_then(|v| v.as_str());
+        let mut cancel_then_resend = None;
         let command = match (action.action, action.operation_id.as_deref(), request) {
             (RecoveryActionKind::RequestCancel, _, Some(request)) => {
-                Some(format!("request cancel --request-id {}", quoted(request)))
+                cancel_then_resend = Some(request);
+                Some(format!("request cancel --request-id {}", field(request)))
             }
             (RecoveryActionKind::OperationShow, Some(operation), _) if root.is_some() => {
                 Some(format!(
                     "operation show --repo {} --operation-id {}",
                     quoted(root.unwrap_or_default()),
-                    quoted(operation)
+                    field(operation)
                 ))
             }
             (RecoveryActionKind::OperationResume, Some(operation), _) if root.is_some() => {
                 Some(format!(
                     "operation resume --repo {} --operation-id {}",
                     quoted(root.unwrap_or_default()),
-                    quoted(operation)
+                    field(operation)
                 ))
             }
             _ => None,
         };
         if let Some(command) = command {
-            return format!("next: manyhands-cli {command}\n");
+            let mut line = format!("next: manyhands-cli {command}\n");
+            // A cancelled holder keeps the reservation until it is sent
+            // again, so the line to cancel it says so.
+            if let Some(holder) = cancel_then_resend {
+                line.push_str(&format!(
+                    "hint: after it, send request {} again with its original command and input, which ends it cancelled and releases the reservation\n",
+                    field(holder)
+                ));
+            }
+            return line;
         }
     }
     let mut line = format!("next: {}", action.action.as_str());
