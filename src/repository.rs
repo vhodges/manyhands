@@ -1364,6 +1364,9 @@ pub enum FailurePoint {
     AfterRepositoryInitialization,
     BeforeConfigurationWrite,
     BeforeInitializationCommit,
+    /// Enablement, after its initialization commit is made and before the
+    /// supplied identity is installed in Git's configuration.
+    BeforeEnablementIdentityInstall,
     /// Enablement, after its initialization commit is made and before
     /// the step that records it: the call ends there with the commit on
     /// the branch and the row holding the step before it.
@@ -7238,6 +7241,14 @@ impl RepositoryService {
                     // Repair only an absent entry, from current HEAD: never
                     // regress later commits or overwrite subsequent staging.
                     let _ = refresh_missing_configuration_index(&repository, &root);
+                    // The commit may have been made and the identity not
+                    // installed (a failure or a kill between them): a retry
+                    // that supplies one installs it, by one rename under
+                    // Git's lock, touching no other setting.
+                    if let Some(identity) = &request.identity {
+                        validate_identity(identity, RepositoryOperation::Enable)?;
+                        install_missing_local_identity(&repository, &root, identity)?;
+                    }
                 }
                 ensure_worktree_exclusion(&repository, &root)?;
                 if record.completed_step == Some(LocalStep::AuthoritativeObserved) {
@@ -7467,6 +7478,11 @@ impl RepositoryService {
         // The commit is authoritative, so a failure here is not rolled back:
         // the row stays pending and a retry resumes.
         if let Some(edit) = local_config_edit.take() {
+            self.check_failure(
+                FailurePoint::BeforeEnablementIdentityInstall,
+                RepositoryOperation::Enable,
+                &root,
+            )?;
             edit.install()?;
         }
         // The commit is authoritative; this must stay outside the rollback
@@ -13599,16 +13615,42 @@ fn stage_local_identity(
     root: &Path,
     identity: &CommitIdentity,
 ) -> Result<bridges::identity::LocalConfigEdit, RepositoryError> {
+    let mut edit = bridges::identity::LocalConfigEdit::begin(repository, root)?;
+    set_staged_identity(&mut edit, root, identity)?;
+    Ok(edit)
+}
+
+fn set_staged_identity(
+    edit: &mut bridges::identity::LocalConfigEdit,
+    root: &Path,
+    identity: &CommitIdentity,
+) -> Result<(), RepositoryError> {
     let git =
         |error| RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error);
-    let mut edit = bridges::identity::LocalConfigEdit::begin(repository, root)?;
     edit.config()
         .set_str("user.name", &identity.name)
         .map_err(git)?;
     edit.config()
         .set_str("user.email", &identity.email)
         .map_err(git)?;
-    Ok(edit)
+    Ok(())
+}
+
+fn install_missing_local_identity(
+    repository: &Repository,
+    root: &Path,
+    identity: &CommitIdentity,
+) -> Result<(), RepositoryError> {
+    let mut edit = bridges::identity::LocalConfigEdit::begin(repository, root)?;
+    let name = edit.config().get_string("user.name").ok();
+    let email = edit.config().get_string("user.email").ok();
+    if name.as_deref() == Some(identity.name.as_str())
+        && email.as_deref() == Some(identity.email.as_str())
+    {
+        return Ok(());
+    }
+    set_staged_identity(&mut edit, root, identity)?;
+    edit.install()
 }
 
 fn publication_remote_eligible(
