@@ -7,7 +7,7 @@ worker_since: 2026-12-26T15:14:16Z
 id: 01MASED132K9ACX8V5CMZX2CBP
 title: c4_resume_local_context_sync still expects the add/add conflict that vh-a22w3 made canonical
 type: defect
-status: implementing
+status: review_ready
 project: manyhands
 team: core
 manyhands_managed: true
