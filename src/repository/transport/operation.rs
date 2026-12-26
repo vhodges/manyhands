@@ -164,6 +164,7 @@ impl RepositoryService {
         #[cfg(test)]
         super::operation_tests::checkpoint(super::operation_tests::Checkpoint::Prepared);
         let cached = session.has_cached_passphrase(&unlock);
+        session.note_selection(&context.root, unlock.key_id);
         session.reconcile_source(&unlock);
         let mut use_remote = Some(use_remote);
         let mut may_prompt = false;

@@ -266,6 +266,8 @@ pub struct SessionCredentials<P> {
     cached: Vec<CachedPassphrase>,
     /// At most one refusal per key.
     blocked: Vec<(UnlockRequest, SessionUnlockFailure)>,
+    /// The key each repository root last used, to see a selection change.
+    selections: Vec<(PathBuf, SharedKeyId)>,
 }
 
 impl<P> fmt::Debug for SessionCredentials<P> {
@@ -284,12 +286,14 @@ impl<P: SessionCredentialProvider> SessionCredentials<P> {
             provider,
             cached: Vec::new(),
             blocked: Vec::new(),
+            selections: Vec::new(),
         }
     }
 
     pub fn clear(&mut self) {
         self.cached.clear();
         self.blocked.clear();
+        self.selections.clear();
     }
 
     /// An unrelated repository failure may discard secret material without
@@ -308,6 +312,19 @@ impl<P: SessionCredentialProvider> SessionCredentials<P> {
     pub fn invalidate(&mut self, key_id: SharedKeyId) {
         self.cached.retain(|cached| cached.key_id != key_id);
         self.blocked.retain(|(request, _)| request.key_id != key_id);
+    }
+
+    /// Records the key a repository root now uses. When the root used another
+    /// key before, the selection changed: that key's entries are forgotten.
+    pub(crate) fn note_selection(&mut self, root: &Path, key_id: SharedKeyId) {
+        match self.selections.iter_mut().find(|(known, _)| known == root) {
+            Some((_, previous)) if *previous == key_id => {}
+            Some((_, previous)) => {
+                let previous = std::mem::replace(previous, key_id);
+                self.invalidate(previous);
+            }
+            None => self.selections.push((root.to_owned(), key_id)),
+        }
     }
 
     /// Forgets what is held for the request's key when its source changed.
@@ -471,6 +488,10 @@ mod tests {
         assert_eq!(validations.get(), 3);
     }
 
+    fn response(value: &str) -> PassphraseResponse {
+        PassphraseResponse::Supplied(SecretPassphrase::new(value.to_owned()).unwrap())
+    }
+
     #[test]
     fn a_refusal_is_kept_per_key_and_follows_that_key_only() {
         let directory = tempfile::tempdir().unwrap();
@@ -514,5 +535,34 @@ mod tests {
         );
         session.invalidate(b.key_id);
         assert_eq!(session.blocked_unlock(&b), None);
+    }
+
+    #[test]
+    fn a_selection_change_forgets_the_previous_key_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("private-key");
+        fs::write(&path, b"opaque fixture bytes").unwrap();
+        let request = || UnlockRequest {
+            key_id: SharedKeyId::new(),
+            label: "key".to_owned(),
+            source: KeySourceToken::observe(&path).unwrap(),
+            reason: UnlockReason::ProtectedKey,
+        };
+        let (a, b, c) = (request(), request(), request());
+        let provider = Provider {
+            responses: [response("a"), response("b")].into(),
+        };
+        let mut session = SessionCredentials::new(provider);
+        let (root_one, root_two) = (Path::new("/one"), Path::new("/two"));
+        session.note_selection(root_one, a.key_id);
+        session.note_selection(root_two, b.key_id);
+        session.with_passphrase(a.clone(), |_| Ok(())).unwrap();
+        session.with_passphrase(b.clone(), |_| Ok(())).unwrap();
+        session.note_selection(root_one, a.key_id);
+        assert!(session.has_cached_passphrase(&a));
+
+        session.note_selection(root_one, c.key_id);
+        assert!(!session.has_cached_passphrase(&a));
+        assert!(session.has_cached_passphrase(&b));
     }
 }
