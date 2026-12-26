@@ -2794,7 +2794,10 @@ impl RepositoryService {
     /// `operation_id`, which stopped with an error that repeats, without
     /// ending the operation: the row is `interrupted`, so that it is listed
     /// as resumable and no longer excludes another synchronization. Its
-    /// evidence, checkpoint and any reconciliation it owes are kept. A row
+    /// evidence, checkpoint and any reconciliation it owes are kept. The
+    /// operation list then says why it stopped: failure code
+    /// `repository_unavailable`, the repository's tree failing its check
+    /// (`operation resume` takes it up once that tree is repaired). A row
     /// that is not this process's, not holding the reservation or not past
     /// its first checkpoint is left as it is.
     pub(super) fn interrupt_stopped_synchronization(
@@ -2811,7 +2814,7 @@ impl RepositoryService {
                 return Ok(());
             }
             tx.execute(
-                "UPDATE remote_operation_records SET phase='interrupted',outcome=NULL,yield_requested=0,updated_at=max(updated_at,?2) WHERE id=?1 AND host=?3 AND pid=?4 AND phase IN ('reserved','advertising','persisting','fetch_prepared','fetch_observed','local_prepared','local_fast_forwarded','push_prepared','push_returned','push_verified','reconciling')",
+                "UPDATE remote_operation_records SET phase='interrupted',outcome='repository_unavailable',yield_requested=0,updated_at=max(updated_at,?2) WHERE id=?1 AND host=?3 AND pid=?4 AND phase IN ('reserved','advertising','persisting','fetch_prepared','fetch_observed','local_prepared','local_fast_forwarded','push_prepared','push_returned','push_verified','reconciling')",
                 params![record.id, now(), holder.host, holder.pid],
             )
             .map_err(|_| state::recovery_required())?;

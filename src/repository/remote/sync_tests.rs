@@ -1573,6 +1573,42 @@ fn a_resumed_synchronization_whose_worktree_always_fails_is_interrupted_not_held
                 .is_none()
         );
     }
+    // The operation list says why it stopped and what to run, (that it holds no reservation is
+    // asserted above).
+    let repository = service.resolve_repository(root.path()).unwrap();
+    let listed = service.list_operations(&repository).unwrap();
+    let listed = listed
+        .items
+        .iter()
+        .find(|item| item.operation_id.as_deref() == Some(&owner.operation_id().to_string()))
+        .expect("the interrupted operation is listed");
+    assert_eq!(
+        listed.next_action,
+        Some(crate::repository::OperationNextAction::Resume)
+    );
+    assert_eq!(
+        listed.failure_code,
+        Some(crate::results::OperationFailureCode::RepositoryUnavailable)
+    );
+    // Once the worktree is repaired the same operation is taken up again:
+    // it is past the traversal bound, whatever else stops it here (the
+    // fixture has no transport).
+    fs::remove_dir_all(comments.join("entry-0/nested")).unwrap();
+    let mut resume = request(root.path());
+    resume.operation_id = owner.operation_id();
+    resume.target = target.clone();
+    resume.restart = true;
+    let result = service.synchronize_remote(resume, &mut SessionCredentials::new(NoPrompt));
+    assert!(
+        !matches!(
+            &result,
+            Err(SynchronizationError::Repository(RepositoryError {
+                kind: RepositoryErrorKind::InvalidPath,
+                ..
+            }))
+        ),
+        "{result:?}"
+    );
 }
 /// R-SDD-52: a context tree the service accepted is not walked again for
 /// the same item. Another item, another kind or another tree is walked; a
