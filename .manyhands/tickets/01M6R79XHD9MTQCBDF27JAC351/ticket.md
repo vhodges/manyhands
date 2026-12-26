@@ -7,7 +7,7 @@ worker_since: 2026-12-26T05:13:42Z
 id: 01M6R79XHD9MTQCBDF27JAC351
 title: Lifecycle retry reports an unapplied merge after main moves
 type: task
-status: implementing
+status: review_ready
 project: manyhands
 team: core
 manyhands_managed: true
