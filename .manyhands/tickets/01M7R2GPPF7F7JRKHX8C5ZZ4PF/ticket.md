@@ -2,10 +2,12 @@
 slug: vh-4y6na
 queue: implementation
 priority: 20
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-26T02:07:49Z
 id: 01M7R2GPPF7F7JRKHX8C5ZZ4PF
 title: Desktop and library correctness leftovers from the D1, D4, D5 and 2.10 follow-ups
 type: task
-status: open
+status: implementing
 manyhands_managed: true
 manyhands_kind: ticket
 ---
