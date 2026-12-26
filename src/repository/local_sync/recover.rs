@@ -114,8 +114,10 @@ impl Execution {
 }
 
 pub(super) fn routing(repo: &ResolvedRepository) -> Result<[u8; 32], ReadError> {
-    let source = fs::read(repo.root().join(".manyhands/config.toml"))
-        .map_err(|_| ReadError::new(ResultCode::RepositoryInaccessible))?;
+    let source = crate::repository::read_configuration_bytes(repo.root())
+        .ok()
+        .flatten()
+        .ok_or_else(|| ReadError::new(ResultCode::RepositoryInaccessible))?;
     Ok(*blake3::hash(&source).as_bytes())
 }
 pub(super) fn index_digest(git: &git2::Repository) -> Result<[u8; 32], ReadError> {
