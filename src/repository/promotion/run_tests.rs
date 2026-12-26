@@ -3240,7 +3240,12 @@ fn integrating_retry_with_unreadable_recorded_configuration_reports_no_integrati
     // recorded primary cannot be read, so nothing proves main holds the
     // candidate.
     let hex = blob.to_string();
-    let loose = f.repo.path().join("objects").join(&hex[..2]).join(&hex[2..]);
+    let loose = f
+        .repo
+        .path()
+        .join("objects")
+        .join(&hex[..2])
+        .join(&hex[2..]);
     assert!(loose.exists(), "the fixture's blob is a loose object");
     fs::remove_file(loose).unwrap();
     fs::write(
