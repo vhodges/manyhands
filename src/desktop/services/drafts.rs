@@ -88,6 +88,9 @@ impl fmt::Display for DraftStoreUnavailable {
 /// rebases newer text onto `base`. It holds draft text and derives no
 /// `Debug`.
 pub(crate) struct DraftSaved {
+    /// The request that sent the save. The tab may not know it yet: the
+    /// registry's answer to its `save` can come after this event.
+    pub request: DesktopRequestId,
     /// The session's ID as the save committed: `current_id` of the ID a
     /// tab holds.
     pub draft: DraftId,
