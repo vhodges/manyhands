@@ -2,8 +2,6 @@
 slug: vh-k0gy6
 queue: implementation
 priority: 30
-worker: Hamilton <noreply@manyhands.invalid>
-worker_since: 2026-12-26T17:09:42Z
 id: 01M4PB82G07RZSQMNJZN672S3W
 title: A partly damaged application database is not recognized as corrupt and cannot be rebuilt
 type: defect
