@@ -678,16 +678,16 @@ pub(crate) fn detail_fields(details: &PreviewDetailsDto) -> Vec<(&'static str, S
         PreviewDetailsDto::Repository(repository) => {
             put("Root", Some(repository.root.clone()));
             put("Primary branch", Some(repository.primary_branch.clone()));
-            put("Name", Some(repository.identity.name.clone()));
-            put("Email", Some(repository.identity.email.clone()));
-            put(
-                "Identity from",
-                Some(repository.identity.source.as_str().to_owned()),
-            );
-            put(
-                "Written to the repository",
-                Some(flag(repository.identity.written_locally)),
-            );
+            // A registration alone involves no identity: no blank rows.
+            if let Some(identity) = &repository.identity {
+                put("Name", Some(identity.name.clone()));
+                put("Email", Some(identity.email.clone()));
+                put("Identity from", Some(identity.source.as_str().to_owned()));
+                put(
+                    "Written to the repository",
+                    Some(flag(identity.written_locally)),
+                );
+            }
             put("Short code prefix", repository.slug_prefix.clone());
         }
         PreviewDetailsDto::RemoteRemoval(remote) => {

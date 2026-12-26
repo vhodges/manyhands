@@ -390,6 +390,15 @@ impl Lifecycle for TicketClosureLifecycle {
     ) -> Result<ClosureRecord, RepositoryError> {
         record::reset_context_after_primary_advance(tx, id, op)
     }
+    fn reset_integration_after_primary_advance(
+        tx: &Transaction<'_>,
+        id: i64,
+        op: OperationId,
+    ) -> Result<ClosureRecord, RepositoryError> {
+        crate::repository::promotion::lifecycle_record::reset_integration_after_primary_advance(
+            tx, id, op,
+        )
+    }
     fn child_state(
         db: &Connection,
         r: &ClosureRecord,
@@ -873,6 +882,13 @@ impl Lifecycle for TicketWithdrawLifecycle {
         op: OperationId,
     ) -> Result<ClosureRecord, RepositoryError> {
         Close::reset_context_after_primary_advance(tx, id, op)
+    }
+    fn reset_integration_after_primary_advance(
+        tx: &Transaction<'_>,
+        id: i64,
+        op: OperationId,
+    ) -> Result<ClosureRecord, RepositoryError> {
+        Close::reset_integration_after_primary_advance(tx, id, op)
     }
     fn child_state(
         db: &Connection,
