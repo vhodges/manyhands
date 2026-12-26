@@ -4975,6 +4975,7 @@ mod attribution_tests {
         )
         .unwrap();
         migrate_operation_attribution(&db).unwrap();
+        migrate_installation_identity(&db).unwrap();
         db.execute_batch(
             "INSERT INTO request_records VALUES
                 ('sync-request', 'item sync', 'accepted', 1),
