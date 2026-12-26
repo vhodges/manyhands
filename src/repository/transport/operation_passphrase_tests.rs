@@ -53,3 +53,36 @@ fn a_rejection_of_a_proven_passphrase_reads_as_a_rejected_key() {
         SshTransportErrorKind::UnlockFailed
     );
 }
+
+#[test]
+fn only_a_passphrase_that_cannot_decrypt_the_key_is_proven_wrong() {
+    let directory = tempfile::tempdir().unwrap();
+    let key =
+        ssh_key::PrivateKey::random(&mut ssh_key::rand_core::OsRng, ssh_key::Algorithm::Ed25519)
+            .unwrap();
+    let write = |name: &str, key: &ssh_key::PrivateKey| {
+        let path = directory.path().join(name);
+        std::fs::write(
+            &path,
+            key.to_openssh(ssh_key::LineEnding::LF).unwrap().as_bytes(),
+        )
+        .unwrap();
+        path
+    };
+    let encrypted = write(
+        "encrypted",
+        &key.encrypt(&mut ssh_key::rand_core::OsRng, "right")
+            .unwrap(),
+    );
+    let plain = write("plain", &key);
+    let garbage = directory.path().join("garbage");
+    std::fs::write(&garbage, "not a key").unwrap();
+    assert!(passphrase_fails_key(&encrypted, "wrong"));
+    assert!(!passphrase_fails_key(&encrypted, "right"));
+    assert!(!passphrase_fails_key(&plain, "wrong"));
+    assert!(!passphrase_fails_key(&garbage, "wrong"));
+    assert!(!passphrase_fails_key(
+        &directory.path().join("missing"),
+        "wrong"
+    ));
+}

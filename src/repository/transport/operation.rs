@@ -438,6 +438,13 @@ impl RepositoryService {
     ) -> Result<Result<T, SshTransportError>, SshTransportError> {
         self.recheck_ssh(prepared, context)
             .map_err(|kind| context.with_kind(kind))?;
+        // A passphrase that cannot decrypt the key is an unlock failure, known
+        // before any connection: nothing is pinned, fetched or pushed.
+        if let Some(passphrase) = passphrase
+            && passphrase_fails_key(&prepared.registration.private_key_path, passphrase)
+        {
+            return Err(context.with_kind(SshTransportErrorKind::UnlockFailed));
+        }
         let repository = git2::Repository::open(&context.root)
             .map_err(|_| context.with_kind(SshTransportErrorKind::ConfigurationInvalid))?;
         // Test seam (R-1, place 1): a bare repository stands in for the remote.
@@ -596,6 +603,24 @@ fn changed_under_secret(kind: &SshTransportErrorKind) -> bool {
             | SshTransportErrorKind::EndpointChanged
             | SshTransportErrorKind::HostTrustChanged
     )
+}
+/// Whether `passphrase` provably fails to decrypt the OpenSSH key at `path`.
+/// A key the application cannot read or parse, or one that is not encrypted,
+/// is not proven wrong: the connection decides, as before.
+fn passphrase_fails_key(path: &std::path::Path, passphrase: &str) -> bool {
+    use std::io::Read;
+    const MAX_KEY_FILE: u64 = 256 * 1024;
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    if std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_KEY_FILE).read_to_end(&mut bytes))
+        .is_err()
+    {
+        return false;
+    }
+    match ssh_key::PrivateKey::from_openssh(bytes.as_slice()) {
+        Ok(key) if key.is_encrypted() => key.decrypt(passphrase.as_bytes()).is_err(),
+        _ => false,
+    }
 }
 /// What a failed connection says about the passphrase it used.
 fn passphrase_use_failure(cached: bool, kind: &SshTransportErrorKind) -> PassphraseUseFailure {
