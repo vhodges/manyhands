@@ -20601,3 +20601,111 @@ fn a_merged_then_edited_branch_is_no_deletion_for_synchronization() {
         );
     }
 }
+
+/// A merged document edited, the edit published, and that branch deleted
+/// again before a fetch saw it: the row still names the merged tip, but the
+/// verified push of the edit is newer evidence the primary does not hold, so
+/// neither the synchronization nor the poll (`merged_tip_in`) reads it as the
+/// end of a merge.
+#[test]
+fn a_published_edit_after_a_merge_keeps_the_deletion() {
+    use state::SynchronizationCheckpoint as C;
+    for published_edit in [false, true] {
+        let (root, data, service) = fixture();
+        let repository = git2::Repository::open(root.path()).unwrap();
+        let head = repository.head().unwrap().target().unwrap();
+        repository
+            .remote("origin", "ssh://example.invalid/fixture.git")
+            .unwrap();
+        let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+        state::with_transaction(&service, root.path(), |tx, id| {
+            state::configure(tx, id, Some(&plan), state::ConfigurationChange::Plan)
+        })
+        .unwrap();
+        let document: crate::canonical::ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let shared = child(&repository, head, b"shared");
+        let edit = child(&repository, shared, b"edit");
+        let primary = child(&repository, shared, b"merged");
+        let target = RemoteOperationTarget::for_context(
+            &plan,
+            RemoteOperationAction::SynchronizeContext,
+            AuthoringKind::Document,
+            document.clone(),
+        )
+        .unwrap();
+        let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+        if published_edit {
+            let RemoteReservationOutcome::Reserved(owner) = service
+                .reserve_remote_operation(root.path(), OperationId::new(), &target)
+                .unwrap()
+            else {
+                panic!("reservation")
+            };
+            journal_unanswered_context_push(
+                &service,
+                root.path(),
+                &plan,
+                &owner,
+                edit,
+                C::PushPrepared,
+            );
+            service
+                .checkpoint_synchronization(
+                    root.path(),
+                    &owner,
+                    C::PushVerified,
+                    &state::SynchronizationEvidence {
+                        expected_oid: Some(edit),
+                        local_oid: Some(edit),
+                        primary_tracking_oid: Some(edit),
+                        push_oid: Some(edit),
+                        push_advertised_oid: Some(edit),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            db.execute(
+                "UPDATE remote_operation_records SET phase='interrupted' WHERE operation_ulid=?1",
+                [owner.operation_id().to_string()],
+            )
+            .unwrap();
+        }
+        let context = target.context_ref().unwrap();
+        db.execute(
+            "INSERT INTO remote_context_states(repository_id,remote_ref,tracking_ref,kind,item_id,last_advertised_oid,publication_evidence,state,observed_at) SELECT id,?1,?2,'document',?3,?4,'observed_published','remotely_deleted',1 FROM repositories",
+            rusqlite::params![
+                context.remote_ref(),
+                context.tracking_ref(),
+                document.to_string(),
+                shared.to_string()
+            ],
+        )
+        .unwrap();
+        let tip = state::with_transaction(&service, root.path(), |tx, id| {
+            super::sync::merged_tip_in(
+                tx,
+                id,
+                root.path(),
+                &plan,
+                AuthoringKind::Document,
+                &document,
+            )
+        })
+        .unwrap();
+        assert_eq!(tip, (!published_edit).then_some(shared), "{published_edit}");
+        assert_eq!(
+            service
+                .edited_after_merge(
+                    root.path(),
+                    &plan,
+                    AuthoringKind::Document,
+                    &document,
+                    primary,
+                    edit
+                )
+                .unwrap(),
+            !published_edit,
+            "{published_edit}"
+        );
+    }
+}

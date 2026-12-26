@@ -72,11 +72,6 @@ fn dispositions_listed() {
     // The desktop's own words name no CLI command (R-20).
     assert!(!UNPUBLISHED.contains("item sync") && UNPUBLISHED.contains("Share\u{2026}"));
     assert_eq!(LineAction::Share.label(), SHARE);
-    // A merged document edited since reads `Unpublished` (the poll's
-    // verdict for it): Share…, not the deletion's words or its Republish….
-    assert!(!UNPUBLISHED.contains("deleted") && !UNPUBLISHED.contains("Republish"));
-    assert_ne!(UNPUBLISHED, PollDisposition::RemotelyDeleted.guidance());
-
     // One line per item, in the poll's order, and only for the ones left
     // alone.
     let summary = attempt(Answer::Completed, &[Dirty, Current, Unpublished, Dirty]);
@@ -90,6 +85,26 @@ fn dispositions_listed() {
             PollDisposition::Dirty.guidance()
         ]
     );
+}
+
+/// A merged document edited before its context was retired reads
+/// `Unpublished` from the poll: its line offers Share… and not the
+/// deletion's words, which are the ones that offer Republish….
+#[test]
+fn a_merged_document_edited_since_offers_share_not_republish() {
+    use Disposition::*;
+    let document_attempt = |disposition| {
+        let mut summary = attempt(Answer::Completed, &[disposition]);
+        summary.listed[0].kind = Some(TargetKind::Document);
+        attempt_entry(&summary, &[]).expect("an entry").lines
+    };
+    let lines = document_attempt(Unpublished);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].action, Some(LineAction::Share));
+    assert_eq!(lines[0].kind, Some(TargetKind::Document));
+    let deleted = document_attempt(RemotelyDeleted);
+    assert_eq!(deleted[0].action, None);
+    assert_ne!(lines[0].text, deleted[0].text);
 }
 
 /// A4, R-23: an attempt that only found things current or ahead shows no

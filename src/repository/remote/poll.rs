@@ -2382,13 +2382,14 @@ impl RepositoryService {
                             let state = absent_tracking_state(context.map(|(kind, item)| {
                                 previous.fetch_publication_evidence_for(kind, item)
                             }));
-                            let last_shared = context.and_then(|(kind, item)| {
-                                previous
-                                    .contexts()
-                                    .iter()
-                                    .find(|c| c.kind() == Some(kind) && c.item_id() == Some(item))
-                                    .and_then(|c| c.advertised_oid())
-                            });
+                            let last_shared = match (state, context) {
+                                (PollTrackingState::RemotelyDeleted, Some((kind, item))) => {
+                                    state::with_transaction(self, root, |tx, id| {
+                                        super::sync::merged_tip_in(tx, id, root, plan, kind, item)
+                                    })?
+                                }
+                                _ => None,
+                            };
                             match (state, last_shared) {
                                 (PollTrackingState::RemotelyDeleted, Some(oid)) => {
                                     PollTrackingState::RemotelyDeletedAt(oid)

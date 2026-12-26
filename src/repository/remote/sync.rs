@@ -7775,9 +7775,9 @@ impl RepositoryService {
         Ok(self.synchronization_publication_authority(root, owner)?)
     }
     /// Whether the published branch of the item is recorded as deleted, the
-    /// primary at `primary` holds every commit recorded as published on it,
-    /// and the branch at `local` is past the last of them: its deletion was
-    /// the end of a merge, and `local` carries an edit made since.
+    /// primary at `primary` holds the last commit published on it, and the
+    /// branch at `local` is past that commit: its deletion was the end of a
+    /// merge, and `local` carries an edit made since.
     fn edited_after_merge(
         &self,
         root: &Path,
@@ -7787,17 +7787,19 @@ impl RepositoryService {
         primary: git2::Oid,
         local: git2::Oid,
     ) -> Result<bool, RepositoryError> {
-        let (evidence, counted, _) = state::with_transaction(self, root, |tx, id| {
-            republish_evidence_in(tx, id, root, plan, kind, item_id)
+        let shared = state::with_transaction(self, root, |tx, id| {
+            merged_tip_in(tx, id, root, plan, kind, item_id)
         })?;
-        let Some(shared) = evidence.last_published.filter(|_| evidence.deleted()) else {
+        let Some(shared) = shared else {
             return Ok(false);
         };
         let repository = git2::Repository::open(root).map_err(|_| state::recovery_required())?;
-        Ok(counted
-            .iter()
-            .all(|published| published.is_some_and(|oid| held_by(&repository, primary, oid)))
-            && super::poll::edited_past_merged_tip(&repository, primary, local, shared))
+        Ok(super::poll::edited_past_merged_tip(
+            &repository,
+            primary,
+            local,
+            shared,
+        ))
     }
 
     /// Endpoint-qualified proof stays in the existing envelope, never in Fetch
@@ -8444,11 +8446,6 @@ fn backfill_expected_oid(evidence: &mut Evidence, local: git2::Oid) {
 /// no such publication. The third is the commit of every publication the
 /// classification counts, proven or an intent, compatible or not, in row
 /// order: `None` for one whose commit is not recorded.
-/// Whether `holder` is `commit` or descends from it.
-fn held_by(repository: &git2::Repository, holder: git2::Oid, commit: git2::Oid) -> bool {
-    holder == commit || repository.graph_descendant_of(holder, commit) == Ok(true)
-}
-
 fn push_absence(
     connection: &rusqlite::Connection,
     id: i64,
@@ -8759,6 +8756,35 @@ pub(crate) fn republish_evidence_in(
         (None, _) => none(DeletionEvidence::None),
     };
     Ok((evidence, counted, newest.map(|(row, _)| row)))
+}
+
+/// The last commit published on the item's branch when its deletion is
+/// recorded and every publication the push evidence counts is recorded and
+/// lies at or below it, so that whatever holds it holds all of them. `None`
+/// otherwise, including for ambiguous, unknown or newer unrecorded push
+/// evidence: the deletion then stands. Poll and synchronization read the
+/// same evidence through this.
+pub(crate) fn merged_tip_in(
+    tx: &rusqlite::Connection,
+    id: i64,
+    root: &Path,
+    plan: &RemoteRefPlan,
+    kind: AuthoringKind,
+    item_id: &crate::canonical::ItemId,
+) -> Result<Option<git2::Oid>, RepositoryError> {
+    let (evidence, counted, _) = republish_evidence_in(tx, id, root, plan, kind, item_id)?;
+    let Some(shared) = evidence.last_published.filter(|_| evidence.deleted()) else {
+        return Ok(None);
+    };
+    let repository = git2::Repository::open(root).map_err(|_| state::recovery_required())?;
+    Ok(counted
+        .iter()
+        .all(|published| {
+            published.is_some_and(|oid| {
+                oid == shared || repository.graph_descendant_of(shared, oid) == Ok(true)
+            })
+        })
+        .then_some(shared))
 }
 
 impl RepositoryService {
