@@ -28,8 +28,6 @@
 //! - **Made ready.** Below the outcome box of a closure that reached
 //!   main, `made_ready.rs`'s part, and its Open ready tickets.
 
-use std::path::Path;
-
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Styled,
@@ -70,6 +68,7 @@ use crate::desktop::{
         },
         link_actions::{LinkAction, LinkActions},
         operations::{conflict_of, primary_name, stage_words},
+        stamp::repo_key,
     },
     services::requests::{DesktopRequestId, LifecycleVerb, RequestState},
 };
@@ -170,13 +169,13 @@ impl LifecycleDialog {
     /// Whether the dialog's repository is in pull-request mode, as the
     /// workspace's list gave the locks (`give_modes`).
     pub(super) fn pull_request(&self, cx: &App) -> Option<bool> {
-        let root = self.root().and_then(Path::to_str)?;
+        let root = repo_key(self.root()?);
         Some(
             self.services
                 .operations()
                 .read(cx)
                 .locks()
-                .pull_request(root),
+                .pull_request(&root),
         )
     }
 

@@ -1709,6 +1709,57 @@ fn a_local_operation_carries_the_item_and_working_tree_its_record_holds() {
 }
 
 #[test]
+fn a_pending_retirement_names_its_item_from_its_stored_target() {
+    let (_fixture, enabled, repo) = enabled();
+    let (service, data) = (&enabled.service, enabled.data_directory.path());
+    // (target, the item the row names): the retirement stores the item only
+    // in its target; a target of another shape, or none, names nothing.
+    let rows = [
+        (
+            Some(format!("authoring-context-v1/ticket/{TICKET_A}/Retire")),
+            Some(TICKET_A),
+        ),
+        (
+            Some(format!("authoring-context-v1/document/{DOCUMENT_A}/Retire")),
+            Some(DOCUMENT_A),
+        ),
+        (
+            Some(format!("authoring-context-v1/ticket/{TICKET_A}/Edit")),
+            None,
+        ),
+        (
+            Some("authoring-context-v1/ticket/not-an-item/Retire".to_owned()),
+            None,
+        ),
+        (None, None),
+    ];
+    for (index, (target, _)) in rows.iter().enumerate() {
+        let id = format!("01J00000000000000000000{:03}", index);
+        insert_local(data, Some(&id), "retire_context", "created", None);
+        items::index(data)
+            .execute(
+                "UPDATE operation_records SET target = ?1 WHERE operation_ulid = ?2",
+                rusqlite::params![target, id],
+            )
+            .unwrap();
+    }
+
+    let list = service.list_operations(&repo).unwrap();
+
+    assert_eq!(list.items.len(), rows.len(), "{list:?}");
+    for (index, (_, item)) in rows.iter().enumerate() {
+        let id = format!("01J00000000000000000000{:03}", index);
+        let operation = list
+            .items
+            .iter()
+            .find(|operation| operation.operation_id.as_deref() == Some(&id))
+            .unwrap();
+        assert_eq!(operation.item_id.as_deref(), *item, "row {index}");
+    }
+    assert_git_transport_uninitialized();
+}
+
+#[test]
 fn a_local_operation_says_whether_it_owes_only_its_index_hand_off() {
     let (_fixture, enabled, repo) = enabled();
     let (service, data) = (&enabled.service, enabled.data_directory.path());

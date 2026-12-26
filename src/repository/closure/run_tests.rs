@@ -911,6 +911,40 @@ fn advanced_primary_after_the_checkpoint_merges_in_memory() {
 }
 
 #[test]
+fn integrating_retry_after_main_moved_resets_the_unapplied_candidate_and_merges_once() {
+    let f = Fixture::new();
+    let req = f.request();
+    let _ = f.close(&f.failing(FailurePoint::BeforeIntegrationRef), req.clone());
+    let stale = f.stored(req.operation_id);
+    assert_eq!(stale.step, ClosureStep::Integrating);
+    let checkpoint = stale.closure_oid.unwrap();
+    let candidate = stale.integration_oid.unwrap();
+    let advanced = advance_primary(f.root(), "primary.txt");
+    assert!(matches!(
+        f.close(&f.reopened(), req.clone()),
+        Err(TicketClosureError::PrimaryAdvanced)
+    ));
+    let reset = f.stored(req.operation_id);
+    assert_eq!(reset.step, ClosureStep::Closing);
+    assert_eq!(reset.closure_oid, Some(checkpoint));
+    assert_eq!(
+        (reset.integration_oid, reset.integration_kind),
+        (None, None)
+    );
+    assert_eq!(f.primary(), advanced);
+    assert!(f.reachable(&merge_subject()).is_empty());
+    outcome(f.close(&f.reopened(), req.clone()).unwrap());
+    let merge = f.merge();
+    assert_ne!(merge.id(), candidate);
+    assert_eq!(
+        merge.parent_ids().collect::<Vec<_>>(),
+        [advanced, checkpoint]
+    );
+    assert_eq!(f.reachable(&merge_subject()).len(), 1);
+    assert_eq!(f.stored(req.operation_id).integration_oid, Some(merge.id()));
+}
+
+#[test]
 fn conflicting_advance_after_the_checkpoint_needs_a_deliberate_synchronization() {
     let f = Fixture::new();
     let req = f.request();

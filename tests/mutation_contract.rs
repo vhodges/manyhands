@@ -1111,6 +1111,29 @@ fn a_request_of_a_repository_that_was_never_enabled_matches_its_goldens() {
     assert_repository_contract("remote_add_not_enabled", &world.root, &add);
 }
 
+/// A repository enabled through another data directory: registering it
+/// here involves no identity, and its preview says so.
+#[test]
+fn a_registration_only_repo_enable_preview_matches_its_golden() {
+    let world = Unregistered::new();
+    let confirmation = world
+        .service
+        .prepare(&world.enable())
+        .previewed()
+        .data
+        .unwrap()
+        .confirmation_id;
+    let enabled =
+        mutation::execute_confirmed(&world.service, REQUEST_1, &confirmation, world.enable());
+    assert_eq!(enabled.outcome, Outcome::Success);
+
+    let data = tempfile::tempdir().unwrap();
+    let here = Unregistered::open(data.path(), None);
+    let preview = here.prepare(&world.enable()).previewed();
+    assert_eq!(preview.outcome, Outcome::Success);
+    assert_repository_contract("repo_enable_registration_preview", &world.root, &preview);
+}
+
 #[test]
 fn a_repo_enable_whose_registration_is_pending_matches_its_golden() {
     let mut world = Unregistered::new();

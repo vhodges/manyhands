@@ -15,8 +15,10 @@
 //! - an entry whose retirement the worker holds, queued, running or waiting
 //!   out `busy`, or whose request is still unanswered in the request model,
 //!   ends nothing;
-//! - an entry that has not learned its operation ends nothing: there is no
-//!   row to look for.
+//! - an entry that has not learned its operation is matched to a row by its
+//!   item instead (the library names the item of a pending retirement): a
+//!   complete list that lists the item keeps the entry, which takes the row's
+//!   operation, so Resume and Abandon find it; one that lists none ends it.
 //!
 //! Called at launch, once the in-flight lock is held, and on window
 //! activation.
@@ -24,7 +26,10 @@
 use std::{collections::BTreeSet, path::PathBuf};
 
 use gpui_kit::Context;
-use manyhands::repository::{OperationId, OperationListDto};
+use manyhands::{
+    canonical::ItemId,
+    repository::{OperationAction, OperationId, OperationListDto},
+};
 
 use super::{entity::Scheduler, retire_loop::retirement_out_in_worker};
 use crate::desktop::{
@@ -45,9 +50,30 @@ pub(super) fn row_gone(list: Option<&OperationListDto>, operation: OperationId) 
     })
 }
 
+/// What a list says of a retirement entry that has no operation: nothing
+/// when it was not read or is not complete, else the pending retirement
+/// rows that name the item.
+pub(super) fn rows_of_item(
+    list: Option<&OperationListDto>,
+    item: &ItemId,
+) -> Option<Vec<OperationId>> {
+    let list = list.filter(|list| list.complete)?;
+    let wanted = item.to_string();
+    Some(
+        list.items
+            .iter()
+            .filter(|row| {
+                row.action == OperationAction::RetireContext
+                    && row.item_id.as_deref() == Some(wanted.as_str())
+            })
+            .filter_map(|row| OperationId::parse(row.operation_id.as_deref()?).ok())
+            .collect(),
+    )
+}
+
 impl Scheduler {
-    /// Reads the pending operations of every repository that has an entry
-    /// with a known operation, and ends the entries whose rows are gone.
+    /// Reads the pending operations of every repository that has an entry,
+    /// and ends the entries whose rows are gone.
     pub(crate) fn reconcile_entries(&mut self, cx: &mut Context<Self>) {
         if self.quitting || !self.store.holds_lock() {
             return;
@@ -56,7 +82,6 @@ impl Scheduler {
             .store
             .retirements()
             .iter()
-            .filter(|entry| entry.operation().is_some())
             .map(|entry| entry.root().clone())
             .collect();
         for root in roots {
@@ -87,32 +112,58 @@ impl Scheduler {
         if epoch != self.entry_epoch || self.quitting {
             return;
         }
-        let gone: Vec<_> = self
+        let entries: Vec<_> = self
             .store
             .retirements()
             .iter()
             .filter(|entry| entry.root() == root)
-            .filter_map(|entry| {
-                let operation = entry.operation()?;
-                let (kind, item) = entry.item()?;
-                let request = entry.request()?;
-                let answered = self
-                    .operations
-                    .read_with(cx, |operations, _| {
-                        operations.requests().iter().all(|held| {
-                            held.request_id != request
-                                || !matches!(
-                                    held.state,
-                                    RequestState::Queued | RequestState::Running { .. }
-                                )
-                        })
-                    })
-                    .unwrap_or(false);
-                let held = retirement_out_in_worker(&self.worker, root, kind, &item);
-                (row_gone(list.as_ref(), operation) && answered && !held)
-                    .then_some((request, kind, item))
-            })
+            .filter_map(|entry| Some((entry.operation(), entry.item()?, entry.request()?)))
             .collect();
+        let mut gone = Vec::new();
+        let mut adopted = false;
+        for (operation, (kind, item), request) in entries {
+            let answered = self
+                .operations
+                .read_with(cx, |operations, _| {
+                    operations.requests().iter().all(|held| {
+                        held.request_id != request
+                            || !matches!(
+                                held.state,
+                                RequestState::Queued | RequestState::Running { .. }
+                            )
+                    })
+                })
+                .unwrap_or(false);
+            let held = retirement_out_in_worker(&self.worker, root, kind, &item);
+            let ended = match operation {
+                Some(operation) => row_gone(list.as_ref(), operation),
+                // No operation learned: the item is the way to its row.
+                None => match rows_of_item(list.as_ref(), &item).as_deref() {
+                    Some([]) => true,
+                    // One row: the entry takes it, unless another entry
+                    // holds it already. Several: which is its own is not
+                    // known, so nothing is done.
+                    Some([row]) => {
+                        let taken = self
+                            .store
+                            .retirements()
+                            .iter()
+                            .any(|entry| entry.operation() == Some(*row));
+                        if answered && !held && !taken {
+                            adopted |= self.store.retirement_adopts(root, &item, *row);
+                        }
+                        false
+                    }
+                    _ => false,
+                },
+            };
+            if ended && answered && !held {
+                gone.push((request, kind, item));
+            }
+        }
+        if adopted {
+            self.publish(cx);
+        }
         if gone.is_empty() {
             return;
         }

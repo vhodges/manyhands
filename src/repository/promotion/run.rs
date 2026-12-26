@@ -567,10 +567,85 @@ fn run_observed<L: Lifecycle>(
                 r.set_step(Step::Integrated);
                 let _ = save::<L>(service, &root, &r);
             }
+            integrate::IntegrationState::RecoveryRequired
+                if recorded_primary(&root, &r).is_ok_and(|primary| {
+                    reset_stale_integration::<L>(
+                        service, &root, &repo, &primary, &mut r, None, false,
+                    )
+                }) =>
+            {
+                index_children_owed(service, &root, &r);
+                return Err(L::Error::primary_advanced());
+            }
             _ => (),
+        }
+        // When the recorded primary cannot be read to tell, it fails closed.
+        let unverified = r.integration_kind() == Some(IntegrationKind::Merged)
+            && recorded_primary(&root, &r)
+                .map_or(true, |primary| unapplied_candidate(&repo, &primary, &r));
+        if unverified {
+            index_children_owed(service, &root, &r);
+            return Err(L::Error::recovery_required());
         }
     }
     Ok(recovery::<L>(service, &root, &mut r))
+}
+/// Whether `r`, at `integrating`, holds a candidate merge the primary does not
+/// contain. Nothing of the integration happened then, so no exit may report
+/// one: it stops as `recovery_required` and keeps the row.
+fn unapplied_candidate<R: LifecycleRecord>(repo: &git2::Repository, primary: &str, r: &R) -> bool {
+    if r.step() != Step::Integrating || r.integration_kind() != Some(IntegrationKind::Merged) {
+        return false;
+    }
+    let Some(candidate) = r.integration_oid() else {
+        return false;
+    };
+    match repo.refname_to_id(&format!("refs/heads/{primary}")) {
+        Ok(tip) => tip != candidate && !repo.graph_descendant_of(tip, candidate).unwrap_or(false),
+        Err(_) => true,
+    }
+}
+/// A record at `integrating` whose recorded candidate merge the primary never
+/// took, while the primary moved past the base the candidate was built on (or
+/// the base a fresh preparation takes did), holds a stale candidate. Its
+/// integration is prepared again from before the candidate: the record steps
+/// back and `true` says so, with `r` the stepped-back record. Any other
+/// divergence is not this and changes nothing. `advanced` is the
+/// preparation's own proof that the published primary moved.
+fn reset_stale_integration<L: Lifecycle>(
+    service: &RepositoryService,
+    root: &Path,
+    repo: &git2::Repository,
+    primary: &str,
+    r: &mut L::Record,
+    fresh_base: Option<Oid>,
+    advanced: bool,
+) -> bool {
+    let (Some(candidate), Some(base), Ok(tip)) = (
+        r.integration_oid(),
+        r.base_oid(),
+        repo.refname_to_id(&format!("refs/heads/{primary}")),
+    ) else {
+        return false;
+    };
+    let past_base = |oid: Oid| oid != base && repo.graph_descendant_of(oid, base).unwrap_or(false);
+    if r.step() != Step::Integrating
+        || r.integration_kind() != Some(IntegrationKind::Merged)
+        || tip == candidate
+        || repo.graph_descendant_of(tip, candidate).unwrap_or(true)
+        || !(advanced || past_base(tip) || fresh_base.is_some_and(past_base))
+    {
+        return false;
+    }
+    match state::with_transaction(service, root, |tx, id| {
+        L::reset_integration_after_primary_advance(tx, id, r.operation_id())
+    }) {
+        Ok(reset) => {
+            *r = reset;
+            true
+        }
+        Err(_) => false,
+    }
 }
 fn recorded_primary<R: LifecycleRecord>(root: &Path, r: &R) -> Result<String, RepositoryError> {
     Ok(recorded_config(root, r)?.primary_branch)
@@ -659,6 +734,18 @@ fn promote_inner<L: Lifecycle>(
             Ok(ConfigurationInspection::Valid(_))
         );
         if !configured && validated.integration_oid().is_some() {
+            // A candidate main does not hold is never reported, and when the
+            // recorded primary cannot be read to tell, it fails closed.
+            let unapplied = validated.step() == Step::Integrating
+                && validated.integration_kind() == Some(IntegrationKind::Merged);
+            let unapplied = unapplied
+                && git2::Repository::open(&root)
+                    .ok()
+                    .zip(recorded_primary(&root, &validated).ok())
+                    .is_none_or(|(repo, primary)| unapplied_candidate(&repo, &primary, &validated));
+            if unapplied {
+                return Err(L::Error::recovery_required());
+            }
             return Ok(recovery::<L>(service, &root, &mut validated));
         }
         // A branch record that has its publication child has no live
@@ -801,6 +888,13 @@ fn promote_inner<L: Lifecycle>(
         match recorded_primary(&root, &r) {
             Ok(primary) => primary,
             Err(_) if r.integration_oid().is_some() => {
+                // A candidate whose primary cannot be read is unverified: it
+                // fails closed, never reported as a merge.
+                if r.step() == Step::Integrating
+                    && r.integration_kind() == Some(IntegrationKind::Merged)
+                {
+                    return Err(L::Error::recovery_required());
+                }
                 return Ok(recovery::<L>(service, &root, &mut r));
             }
             Err(e) => return Err(mapped::<L::Error>(e)),
@@ -844,7 +938,13 @@ fn promote_inner<L: Lifecycle>(
         match state {
             integrate::IntegrationState::Integrated { oid } => {
                 if r.integration_oid().is_some_and(|stored| stored != oid) {
+                    // Main holds another merge than the recorded candidate:
+                    // the candidate is unapplied and is never reported.
+                    let unapplied = unapplied_candidate(&repo, &bound_primary, &r);
                     drop(_lease);
+                    if unapplied {
+                        return Err(L::Error::recovery_required());
+                    }
                     return Ok(recovery::<L>(service, &root, &mut r));
                 }
                 r.set_integration_oid(Some(oid));
@@ -856,7 +956,23 @@ fn promote_inner<L: Lifecycle>(
             }
             integrate::IntegrationState::NotIntegrated => (),
             integrate::IntegrationState::RecoveryRequired => {
+                let stale = reset_stale_integration::<L>(
+                    service,
+                    &root,
+                    &repo,
+                    &bound_primary,
+                    &mut r,
+                    None,
+                    false,
+                );
+                let unapplied = !stale && unapplied_candidate(&repo, &bound_primary, &r);
                 drop(_lease);
+                if stale {
+                    return Err(L::Error::primary_advanced());
+                }
+                if unapplied {
+                    return Err(L::Error::recovery_required());
+                }
                 return Ok(recovery::<L>(service, &root, &mut r));
             }
         }
@@ -1013,6 +1129,25 @@ fn promote_inner<L: Lifecycle>(
             .map_err(mapped::<L::Error>)?;
             return Err(L::Error::primary_advanced());
         }
+        // A candidate merge recorded at `integrating` that the published
+        // primary has since left behind is stale: the integration is
+        // prepared again, as from `context_synchronized`.
+        Err(e) if e.is_primary_advanced() && r.step() == Step::Integrating => {
+            if let Ok((repo, _)) =
+                canonical_repository_root(&root, RepositoryOperation::RepositorySnapshot)
+            {
+                reset_stale_integration::<L>(
+                    service,
+                    &root,
+                    &repo,
+                    &bound_primary,
+                    &mut r,
+                    None,
+                    true,
+                );
+            }
+            return Err(e);
+        }
         Err(e) if e.is_consent_refusal() && r.step() != Step::Integrating => {
             return Err(abandon::<L>(
                 service,
@@ -1030,7 +1165,30 @@ fn promote_inner<L: Lifecycle>(
     }
     let evidence = prepared.evidence();
     if r.step() == Step::Integrating && r.base_oid() != Some(evidence.base) {
+        let fresh_base = evidence.base;
+        let stale = canonical_repository_root(&root, RepositoryOperation::RepositorySnapshot)
+            .ok()
+            .is_some_and(|(repo, _)| {
+                reset_stale_integration::<L>(
+                    service,
+                    &root,
+                    &repo,
+                    &bound_primary,
+                    &mut r,
+                    Some(fresh_base),
+                    false,
+                )
+            });
         drop(prepared);
+        if stale {
+            return Err(L::Error::primary_advanced());
+        }
+        let unapplied = canonical_repository_root(&root, RepositoryOperation::RepositorySnapshot)
+            .ok()
+            .is_none_or(|(repo, _)| unapplied_candidate(&repo, &bound_primary, &r));
+        if unapplied {
+            return Err(L::Error::recovery_required());
+        }
         return Ok(recovery::<L>(service, &root, &mut r));
     }
     r.set_base_oid(Some(evidence.base));
@@ -1082,6 +1240,13 @@ fn promote_inner<L: Lifecycle>(
     }
     let integrated = L::apply(candidate)?;
     if integrated == integrate::Integrated::RecoveryRequired {
+        // A checkout effect without the ref move leaves the candidate unapplied.
+        let unapplied = canonical_repository_root(&root, RepositoryOperation::RepositorySnapshot)
+            .ok()
+            .is_none_or(|(repo, _)| unapplied_candidate(&repo, &bound_primary, &r));
+        if unapplied {
+            return Err(L::Error::recovery_required());
+        }
         return Ok(recovery::<L>(service, &root, &mut r));
     }
     // The integration's lease is released: record what the move of the primary
