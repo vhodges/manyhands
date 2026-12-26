@@ -579,8 +579,11 @@ fn run_observed<L: Lifecycle>(
             }
             _ => (),
         }
-        if recorded_primary(&root, &r).is_ok_and(|primary| unapplied_candidate(&repo, &primary, &r))
-        {
+        // When the recorded primary cannot be read to tell, it fails closed.
+        let unverified = r.integration_kind() == Some(IntegrationKind::Merged)
+            && recorded_primary(&root, &r)
+                .map_or(true, |primary| unapplied_candidate(&repo, &primary, &r));
+        if unverified {
             index_children_owed(service, &root, &r);
             return Err(L::Error::recovery_required());
         }

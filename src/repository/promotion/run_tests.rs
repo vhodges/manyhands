@@ -3225,6 +3225,40 @@ fn integrating_retry_with_invalid_configuration_and_an_unapplied_candidate_repor
     assert_eq!(f.primary(), moved);
 }
 #[test]
+fn integrating_retry_with_unreadable_recorded_configuration_reports_no_integration() {
+    let f = Fixture::new();
+    let req = f.request();
+    let stale = stop_at_integrating(&f, &req);
+    let base = f.repo.find_commit(stale.base_oid.unwrap()).unwrap();
+    let blob = base
+        .tree()
+        .unwrap()
+        .get_path(Path::new(".manyhands/config.toml"))
+        .unwrap()
+        .id();
+    // The base's configuration blob is gone and the live one invalid: the
+    // recorded primary cannot be read, so nothing proves main holds the
+    // candidate.
+    let hex = blob.to_string();
+    let loose = f.repo.path().join("objects").join(&hex[..2]).join(&hex[2..]);
+    assert!(loose.exists(), "the fixture's blob is a loose object");
+    fs::remove_file(loose).unwrap();
+    fs::write(
+        f.root.path().join(".manyhands/config.toml"),
+        "invalid configuration",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            f.run(req.clone()),
+            Err(DocumentPromotionError::RecoveryRequired)
+        ));
+        let kept = f.stored(req.operation_id);
+        assert_eq!(kept.step, record::PromotionStep::Integrating);
+        assert_eq!(kept.integration_oid, stale.integration_oid);
+    }
+}
+#[test]
 fn an_apply_that_needs_recovery_reports_no_integration() {
     let f = Fixture::new();
     let req = f.request();
