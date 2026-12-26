@@ -1406,6 +1406,136 @@ fn a_close_lost_after_its_checkout_or_its_merge_leaves_what_it_moved_owed_until_
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The cleanup marks the ticket's context owed an indexing under its lease
+/// before it removes the worktree and before it deletes the branch, each
+/// time it reaches them: with no remote it reserves nothing, so a store may
+/// have cleared the marks the close's earlier steps wrote, and a process
+/// lost once the worktree is gone must not leave the removed context's rows
+/// reading current. Each row loses the process at a boundary, has a store
+/// clear the marks, and loses it again after the effect the mark guards.
+#[test]
+fn a_close_lost_during_its_cleanup_leaves_the_context_owed() {
+    use crate::repository::{IndexStatusState, RefreshOutcome, RefreshRepositoryRequest};
+    let mut wrong = Vec::new();
+    // (the window, the boundary the first attempt is lost at, the boundary
+    // the second is lost at), in `EXITS`
+    for (window, first, second) in [("worktree removal", 10, 11), ("branch deletion", 11, 12)] {
+        let f = Fixture::new();
+        let status = |service: &RepositoryService| {
+            service
+                .index_status(&service.resolve_repository(f.root()).unwrap())
+                .unwrap()
+                .state
+        };
+        let refreshed = f.service.refresh_repository(RefreshRepositoryRequest {
+            root: f.root().into(),
+            operation_id: OperationId::new(),
+        });
+        assert!(
+            matches!(refreshed, Ok(RefreshOutcome::Refreshed { .. })),
+            "{window}: {refreshed:?}"
+        );
+        let req = f.request();
+        exit_at(&f, &req, first);
+        f.db()
+            .execute_batch(
+                "UPDATE contexts SET dirty = 0; UPDATE repositories SET refresh_required = 0",
+            )
+            .unwrap();
+        let dirty = |f: &Fixture| -> Option<bool> {
+            f.db()
+                .query_row(
+                    "SELECT dirty FROM contexts WHERE item_id = ?1",
+                    [id().to_string()],
+                    |row| row.get(0),
+                )
+                .ok()
+        };
+        if dirty(&f) != Some(false) {
+            wrong.push(format!(
+                "{window}: premise, the context reads {:?}",
+                dirty(&f)
+            ));
+        }
+        exit_at(&f, &req, second);
+        if dirty(&f) != Some(true) {
+            wrong.push(format!("{window}: the context reads {:?}", dirty(&f)));
+        }
+        let reopened = f.reopened();
+        if status(&reopened) != IndexStatusState::Stale {
+            wrong.push(format!("{window}: index status {:?}", status(&reopened)));
+        }
+        let retried = f.run_io(&reopened, req, &mut FakeIo::default());
+        if !matches!(&retried, Ok(TicketClosureResult::Complete(o)) if o.cleanup() == PromotionCleanup::Complete)
+        {
+            wrong.push(format!("{window}: sent again, it ended as {retried:?}"));
+        }
+        if status(&reopened) != IndexStatusState::Current {
+            wrong.push(format!(
+                "{window}: sent again, index status {:?}",
+                status(&reopened)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A mark that cannot be written refuses the step it guards with nothing
+/// changed, and the same request finishes once it can: the merge's mark
+/// (main stays where it was), the worktree removal's (the worktree stays)
+/// and the branch deletion's (the branch stays).
+#[test]
+fn a_close_whose_mark_cannot_be_written_moves_nothing() {
+    use crate::repository::{RefreshOutcome, RefreshRepositoryRequest};
+    let mut wrong = Vec::new();
+    // (the step the mark guards, the boundary in `EXITS` a lost process
+    // leaves the close at before it, and the step it is left at)
+    for (step, lost, stays) in [
+        ("merge", 5, None),
+        ("worktree removal", 6, Some(ClosureStep::WorktreeRemoving)),
+        ("branch deletion", 11, Some(ClosureStep::WorktreeRemoved)),
+    ] {
+        let f = Fixture::new();
+        let refreshed = f.service.refresh_repository(RefreshRepositoryRequest {
+            root: f.root().into(),
+            operation_id: OperationId::new(),
+        });
+        assert!(
+            matches!(refreshed, Ok(RefreshOutcome::Refreshed { .. })),
+            "{step}: {refreshed:?}"
+        );
+        let req = f.request();
+        exit_at(&f, &req, lost);
+        let reopened = f.reopened();
+        let before = f.primary();
+        f.db()
+            .execute_batch(
+                "CREATE TRIGGER no_mark BEFORE UPDATE OF dirty ON contexts
+                 BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+            )
+            .unwrap();
+        let refused = f.run_io(&reopened, req.clone(), &mut FakeIo::default());
+        if matches!(&refused, Ok(TicketClosureResult::Complete(o)) if o.cleanup() == PromotionCleanup::Complete)
+        {
+            wrong.push(format!("{step}: finished without its mark"));
+        }
+        let at = f.stored(req.operation_id).step;
+        if stays.is_some_and(|stays| at != stays) {
+            wrong.push(format!("{step}: its step is {at:?}"));
+        }
+        if f.primary() != before {
+            wrong.push(format!("{step}: main moved"));
+        }
+        f.db().execute_batch("DROP TRIGGER no_mark").unwrap();
+        let retried = f.run_io(&reopened, req, &mut FakeIo::default());
+        if !matches!(&retried, Ok(TicketClosureResult::Complete(o)) if o.cleanup() == PromotionCleanup::Complete)
+        {
+            wrong.push(format!("{step}: sent again, it ended as {retried:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// The adopted context through the F10 and F11 seams: the retirement and
 /// the completion use the merged context, once.
 #[test]

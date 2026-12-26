@@ -2522,6 +2522,9 @@ fn finish_steps_owning<L: Lifecycle>(
             configuration.as_ref(),
             primary,
         )?;
+        cleanup
+            .mark_context_owed(service, r.item_id())
+            .map_err(recovery)?;
         let removal = if fresh {
             cleanup.remove_fresh_context_worktree(service, L::KIND.authoring(), r.item_id(), oid)
         } else {
@@ -2556,6 +2559,9 @@ fn finish_steps_owning<L: Lifecycle>(
             configuration.as_ref(),
             primary,
         )?;
+        cleanup
+            .mark_context_owed(service, r.item_id())
+            .map_err(recovery)?;
         match cleanup.delete_context_branch(L::KIND.authoring(), r.item_id(), oid) {
             BranchDeletion::Deleted => {
                 #[cfg(test)]
