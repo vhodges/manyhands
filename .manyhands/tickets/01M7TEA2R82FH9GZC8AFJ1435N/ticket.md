@@ -2,6 +2,8 @@
 slug: vh-cvej3
 queue: implementation
 priority: 20
+worker: Lovelace <noreply@manyhands.invalid>
+worker_since: 2026-12-26T17:37:11Z
 id: 01M7TEA2R82FH9GZC8AFJ1435N
 title: Stable installation id for operation liveness (hostname is not stable)
 type: defect
