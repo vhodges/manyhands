@@ -2834,3 +2834,106 @@ fn a_stranded_cleanup_reads_the_same_in_the_lock_and_in_activity() {
         failures.join("\n")
     );
 }
+
+/// A lifecycle's whole run in a root whose path is not valid UTF-8 keeps
+/// its lock: Queued, Started, Finished sets Awaiting, and the rows read
+/// after turn a tidy-up stop into Untidied. Another root that differs only
+/// in invalid bytes, and one holding U+FFFD, are not touched.
+#[cfg(unix)]
+#[test]
+fn a_lifecycle_in_a_non_utf8_root_locks_through_its_answer() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    use manyhands::repository::{
+        ItemDtoKind, LifecycleCleanupPendingReason, LifecycleCleanupState, LifecycleMutationDto,
+        LifecycleMutationType,
+    };
+
+    use crate::desktop::model::{
+        lifecycle_lock::{LockKey, LockState},
+        stamp::repo_key,
+    };
+
+    const TICKET: &str = "01ARZ3NDEKTSV4RRFFQ69G5KC0";
+    const LISTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+
+    let roots = [
+        PathBuf::from(OsStr::from_bytes(b"/repos/\xff")),
+        PathBuf::from(OsStr::from_bytes(b"/repos/\xfe")),
+        PathBuf::from("/repos/\u{FFFD}"),
+    ];
+    let item = || -> manyhands::canonical::ItemId { TICKET.parse().unwrap() };
+    for (at, root) in roots.iter().enumerate() {
+        let mut operations = Operations::default();
+        let mut queued = request(1);
+        queued.intent = Intent::TicketClose {
+            root: root.clone(),
+            id: item(),
+        };
+        let id = queued.id;
+        operations.apply(WorkerEvent::Queued(queued));
+        operations.apply(WorkerEvent::Started(id));
+        let mut envelope = Envelope::<MutationDataDto>::mutation(
+            "ticket close",
+            Scope::default(),
+            Outcome::Partial,
+            ResultCode::RecoveryRequired,
+        );
+        envelope.data = Some(MutationDataDto::Lifecycle(Box::new(LifecycleMutationDto {
+            r#type: LifecycleMutationType::Lifecycle,
+            kind: ItemDtoKind::Ticket,
+            item_id: TICKET.to_owned(),
+            recording: None,
+            checkpoint_oid: None,
+            integration: None,
+            integration_oid: None,
+            publication: None,
+            publication_oid: None,
+            publication_pending: None,
+            cleanup: Some(LifecycleCleanupState::Pending),
+            cleanup_pending: Some(LifecycleCleanupPendingReason::ContextChanged),
+            blockers: Vec::new(),
+            made_ready: None,
+            made_ready_state: None,
+        })));
+        operations.apply(WorkerEvent::Finished(id, Box::new(envelope)));
+
+        for (other, key_root) in roots.iter().enumerate() {
+            let key = LockKey::new(&repo_key(key_root), TICKET);
+            let expected = if at == other {
+                LockState::Awaiting
+            } else {
+                LockState::Open
+            };
+            assert_eq!(
+                operations.locks().state(&key, false, false),
+                expected,
+                "answer: root {at} read as {other}"
+            );
+        }
+
+        let row = OperationDto {
+            operation_id: Some(LISTED.to_owned()),
+            item_id: Some(TICKET.to_owned()),
+            state: "integrated".to_owned(),
+            updated_at: Some("t1".to_owned()),
+            ..operation(
+                OperationFamily::Remote,
+                OperationAction::Close,
+                Some(OperationNextAction::Resume),
+            )
+        };
+        operations
+            .locks_mut()
+            .rows_read(&repo_key(root), &ReadResult::Ok(list(vec![row])));
+        for (other, key_root) in roots.iter().enumerate() {
+            let key = LockKey::new(&repo_key(key_root), TICKET);
+            let state = operations.locks().state(&key, false, false);
+            assert_eq!(
+                matches!(state, LockState::Untidied(_)),
+                at == other,
+                "rows: root {at} read as {other}: {state:?}"
+            );
+        }
+    }
+}
