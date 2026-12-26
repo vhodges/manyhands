@@ -1025,6 +1025,9 @@ fn c4_resume_comment_hand_off() -> Result<(), FixtureError> {
 /// nothing in it (fact 9, decision 19). The resume of one stopped on
 /// Task 1's conflict answers exactly as the gate's routing answered it
 /// before C4's routes, with the gate's data, and never reaches the remote.
+/// The conflict is an add/add of one canonical item, which is a canonical
+/// conflict that `context resolve-local` resolves (vh-a22w3), so the data
+/// names `CanonicalConflict` and `Resolve`.
 fn c4_resume_local_context_sync() -> Result<(), FixtureError> {
     let w = world()?;
     let operation = leave_local_sync_conflict(&w);
@@ -1058,9 +1061,9 @@ fn c4_resume_local_context_sync() -> Result<(), FixtureError> {
                 required_request_id: None,
                 result_oid: None,
                 state: LocalContextSyncState::ConflictPending,
-                reason: LocalContextSyncReason::UnsupportedConflict,
-                next_action: LocalContextSyncNextAction::ExternalRepair,
-                eligibility: Some(LocalContextSyncEligibility::ExternalResolutionRequired),
+                reason: LocalContextSyncReason::CanonicalConflict,
+                next_action: LocalContextSyncNextAction::Resolve,
+                eligibility: Some(LocalContextSyncEligibility::EligibleCanonical),
                 cancel_acknowledged: false,
             }
         ))
