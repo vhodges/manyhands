@@ -5,7 +5,7 @@ priority: 30
 id: 01M5E6DYJ6GN7DMW4424TH3V78
 title: A wrong passphrase for a protected key is reported as transport_unavailable
 type: defect
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
