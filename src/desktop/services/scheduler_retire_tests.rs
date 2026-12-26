@@ -31,7 +31,7 @@ use crate::desktop::{
     },
     test_support::{
         polling::{Asked, unlock_request},
-        retire::{ITEM, OPERATION, answer, empty_list, pending_list},
+        retire::{ITEM, OPERATION, answer, empty_list, pending_list, pending_list_of_item},
     },
 };
 
@@ -1066,6 +1066,17 @@ async fn left_pending(
     cx: &mut TestAppContext,
     list: Option<manyhands::repository::OperationListDto>,
 ) -> (World, String, RequestId, OperationId) {
+    let (world, root, request, operation) = left_entry(cx, list, true).await;
+    (world, root, request, operation.expect("learned"))
+}
+
+/// As `left_pending`, and with `learned` false, the entry never learned its
+/// operation (a hard crash before the first progress event, K-59).
+async fn left_entry(
+    cx: &mut TestAppContext,
+    list: Option<manyhands::repository::OperationListDto>,
+    learned: bool,
+) -> (World, String, RequestId, Option<OperationId>) {
     let world = World::new(true, cx);
     let root = world.ssh_repo("a");
     let (request, operation) = (RequestId::new(), OperationId::new());
@@ -1078,7 +1089,9 @@ async fn left_pending(
             TargetKind::Ticket,
             &item(),
         ));
-        previous.retirement_operation(request, operation);
+        if learned {
+            previous.retirement_operation(request, operation);
+        }
         previous.retirement_ended(request, RetirementEnd::Accepted);
     }
     world.backend.inner().answer_pending(list);
@@ -1089,7 +1102,7 @@ async fn left_pending(
     })
     .await;
     World::quiet(cx).await;
-    (world, root, request, operation)
+    (world, root, request, learned.then_some(operation))
 }
 
 fn retiring_now(world: &World, root: &str, cx: &mut TestAppContext) -> bool {
@@ -1364,4 +1377,66 @@ async fn retire_pending_ended_says_only_what_happened(cx: &mut TestAppContext) {
             assert!(!line.text().contains("Retired the copy"));
         }
     }
+}
+
+/// K-59: an entry that never learned its operation is matched to the pending
+/// list by its item. A complete list that lists the item keeps it, and it
+/// takes the row's operation, so Resume and Abandon find it after a
+/// relaunch; one that lists none ends it.
+#[gpui_kit::test]
+async fn retire_entry_without_an_operation_is_matched_by_its_item(cx: &mut TestAppContext) {
+    // A list whose only row is another item's ends the entry; a list that
+    // names its item's row keeps it, and the entry takes the row.
+    let other = OperationId::new().to_string();
+    let (world, _, _, _) = left_entry(
+        cx,
+        Some(pending_list_of_item(&other, "01ARZ3NDEKTSV4RRFFQ69G5FG9")),
+        false,
+    )
+    .await;
+    assert_eq!(entered(&world, cx), [], "no row of its item: it ended");
+
+    let operation = OperationId::new();
+    let (world, root_b, request, _) = left_entry(
+        cx,
+        Some(pending_list_of_item(&operation.to_string(), ITEM)),
+        false,
+    )
+    .await;
+    assert_eq!(entered(&world, cx), [request], "its row is listed");
+    assert!(retiring_now(&world, &root_b, cx));
+    let found = world.services.operations().read_with(cx, |operations, _| {
+        operations.retirement_of(&root_b, operation).cloned()
+    });
+    assert_eq!(found.and_then(|entry| entry.request), Some(request));
+    // An Abandon of that row ends the entry.
+    world.heard(
+        vec![Heard::PendingEnded {
+            root: root_b.clone(),
+            operation,
+            finished: false,
+        }],
+        cx,
+    );
+    assert!(entered(&world, cx).is_empty());
+    assert!(!retiring_now(&world, &root_b, cx));
+}
+
+/// K-59: an entry with no operation is kept when the list could not say.
+#[gpui_kit::test]
+async fn retire_entry_without_an_operation_is_kept_by_an_unusable_list(cx: &mut TestAppContext) {
+    let (world, root, request, _) = left_entry(cx, None, false).await;
+    assert_eq!(entered(&world, cx), [request], "a failed read ends nothing");
+    assert!(retiring_now(&world, &root, cx));
+    let incomplete = manyhands::repository::OperationListDto {
+        items: Vec::new(),
+        complete: false,
+    };
+    world.backend.inner().answer_pending(Some(incomplete));
+    world
+        .services
+        .scheduler()
+        .update(cx, |scheduler, cx| scheduler.reconcile_entries(cx));
+    World::quiet(cx).await;
+    assert_eq!(entered(&world, cx), [request], "not complete: nothing");
 }
