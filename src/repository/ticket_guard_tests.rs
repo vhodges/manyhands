@@ -596,6 +596,30 @@ fn save_document_with_ticket_target_provisions_nothing() {
     assert_eq!(f.row(operation_id), rejected());
 }
 
+/// A ticket save given a document's target is refused before any context
+/// is provisioned, as a document save given a ticket's is.
+#[test]
+fn save_ticket_with_document_target_provisions_nothing() {
+    let f = Fixture::new(CLOSURE);
+    let branches = f.branches();
+    let operation_id = OperationId::new();
+    let mut request = f.request(ID, ContextIntent::Edit, operation_id);
+    request.target.kind = AuthoringKind::Document;
+
+    let error = f
+        .service
+        .save_ticket(request)
+        .err()
+        .expect("the save was made");
+
+    assert_eq!(error.kind, RepositoryErrorKind::MissingAuthoringTarget);
+    assert_eq!(error.operation, RepositoryOperation::SaveTicket);
+    assert_eq!(f.branches(), branches, "no branch is made");
+    assert!(!f.worktree(ID).exists(), "no worktree is made");
+    f.assert_primary_clean();
+    assert_eq!(f.row(operation_id), rejected());
+}
+
 /// Where a ticket's closure fields are committed.
 #[derive(Clone, Copy, Debug)]
 enum ClosureAt {
