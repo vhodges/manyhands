@@ -2,10 +2,12 @@
 slug: vh-fkhp3
 queue: implementation
 priority: 20
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-26T14:14:47Z
 id: 01M96TF9YN4SDW32QVBEJGRE5W
 title: A sync stopped after its local merge by a check that fails every time holds its reservation with no next action
 type: defect
-status: changes_requested
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
