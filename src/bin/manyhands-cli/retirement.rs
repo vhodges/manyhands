@@ -195,16 +195,11 @@ pub(crate) fn compact(
                 ));
             }
         } else {
-            next.push_str("next: ");
-            next.push_str(action.action.as_str());
-            for (key, value) in &action.arguments {
-                next.push_str(&format!(" {key}="));
-                match value.as_str() {
-                    Some(text) => next.push_str(&field(text)),
-                    None => next.push_str(&value.to_string()),
-                }
-            }
-            next.push('\n');
+            next.push_str(&render::action_line(
+                action,
+                envelope.scope.repository.as_deref(),
+                false,
+            ));
         }
     }
     // The one ordered section above already renders every recovery action.
