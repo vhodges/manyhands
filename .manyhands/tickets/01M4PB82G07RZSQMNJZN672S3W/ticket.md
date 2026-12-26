@@ -7,7 +7,7 @@ worker_since: 2026-12-26T19:35:52Z
 id: 01M4PB82G07RZSQMNJZN672S3W
 title: A partly damaged application database is not recognized as corrupt and cannot be rebuilt
 type: defect
-status: review_ready
+status: review_passed
 project: manyhands
 team: core
 manyhands_managed: true
