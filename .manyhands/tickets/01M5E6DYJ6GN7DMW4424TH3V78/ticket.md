@@ -2,6 +2,8 @@
 slug: vh-6k4q6
 queue: implementation
 priority: 30
+worker: Dijkstra <noreply@manyhands.invalid>
+worker_since: 2026-12-26T16:16:25Z
 id: 01M5E6DYJ6GN7DMW4424TH3V78
 title: A wrong passphrase for a protected key is reported as transport_unavailable
 type: defect
