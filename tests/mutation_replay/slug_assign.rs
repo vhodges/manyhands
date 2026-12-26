@@ -320,20 +320,14 @@ fn an_edit_made_under_an_interrupted_assignment_is_not_committed_as_its_own() {
         assert_eq!(retry.outcome, Outcome::Blocked, "{what}");
         assert_eq!(retry.effects, Effects::not_requested(), "{what}");
         // What becomes of the record follows the operation's journal
-        // row. The first save of a ticket leaves its row pending, having
-        // recorded the steps that made its context, and the record stays.
-        // For a ticket that had a context the interrupted write recorded
-        // no step, and the domain closes such a row as rejected when it
-        // refuses the repeat: the record is released.
-        assert_eq!(world.record(REQUEST_1).is_some(), !has_context, "{what}");
-        // Either way the same request is not offered again. Where its
-        // operation is left pending, that operation is offered to be
-        // abandoned.
-        let offered = if has_context {
-            recovery_actions(&retry)
-        } else {
-            crate::support::mutation::recovery_before_own_abandon(&retry)
-        };
+        // row. The interrupted write recorded that it was about to write,
+        // so the refused repeat leaves the row pending whether or not the
+        // ticket had a context: a row that may hold a write is never
+        // closed as rejected, and the record stays.
+        assert!(world.record(REQUEST_1).is_some(), "{what}");
+        // The same request is not offered again. Its operation is
+        // offered to be abandoned.
+        let offered = crate::support::mutation::recovery_before_own_abandon(&retry);
         assert!(offered.is_empty(), "{what}");
         assert_eq!(world.branch_commits(TICKET_A), commits, "{what}");
         assert_eq!(world.worktree_source(TICKET_A), edited, "{what}");
