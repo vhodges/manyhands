@@ -1,0 +1,21 @@
+---
+id: 01MARMBGF25FX9R1J6SRGD2RCB
+item_id: 01M7TEA2R82FH9GZC8AFJ1435N
+created_at: 2026-12-26T07:34:55.675148379Z
+created_by: Dijkstra <noreply@manyhands.invalid>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Review: changes requested. Read AGENTS.md, the ticket and both implementer comments, the branch log, and the complete product diff against main. The stable installation comparison, additive migration, and threading through the holder readers are broadly consistent with the ticket. No repository work files changed.
+
+Important — PID reuse still bypasses validation when the recorded PID equals the reader's PID (src/repository/liveness.rs:205-208). That branch trusts index_heartbeat_fresh without checking pid_started. An interrupted indexing holder can die and its PID can be assigned to the next CLI process while the heartbeat is fresh; that CLI reports the dead holder live despite a known start-time mismatch. I compiled an external harness against the unchanged liveness.rs: recorded start 99, probe start 100, fresh heartbeat, matching installation, PID 7 => holder_liveness(... this_pid=7 ...) is Live; the identical row read with this_pid=8 is Stale. Check process-instance identity before the own-process heartbeat shortcut (preserving legacy behavior when no start time was recorded), and extend the table to cover own-PID reuse with a fresh heartbeat.
+
+Important — holder identity is not always recorded atomically with the claim (src/repository/recovery.rs:3763-3768 and 3783-3800). record_identity explicitly requires the same transaction, but claim_pending and claim_indexing receive bare autocommit connections from repository.rs:8081-8083 and 5650-5657 / 5681-5706. The first UPDATE commits the new host/PID (and indexing claim), then a separate UPDATE commits installation/start time. In particular, claim_rebuild_operation holds only cache_read_guard, so readers can observe the new PID with the previous holder's pid_started and falsely judge the active claimant stale; a failure of the second statement also leaves a partial claim committed. Put all holder fields in the claim UPDATE itself, as the retirement/reservation paths already do, or wrap both statements in one transaction. Add a cheap regression for the complete holder tuple at the claim boundary.
+
+Important — review-ready verification is incomplete. The implementer explicitly omitted mutation_remote / cli_remote case filters and remote_observation on the premise that SSH-harness tests cannot run inside a worker. That premise confuses tests/support/ssh_remote.rs (a loopback TCP SSH server) with sandbox_or_skip tests. I ran remote_observation::authenticated_batch_failure_is_atomic_and_restartable here successfully: 1 SSH case passed, no skip. Complete the changed areas' required tests and filters from AGENTS.md, including the remaining read/ integration targets and CLI lifecycle tests not listed in the evidence, and record actual command results and named real-sandbox skips. No broad regression run or workflow dispatch is requested; preserve already-green evidence on unchanged code.
+
+Reviewer checks, all through Devenv with MANYHANDS_REQUIRE_SANDBOX=0: cargo test --all-features --locked --lib repository::liveness::tests::an_installation_id_outranks_the_host_name_and_a_start_time_unmasks_a_reused_pid -- --exact (1 passed); the same command selecting repository::recovery::attribution_tests::the_installation_migration_is_additive_keeps_its_id_and_refuses_a_lost_column (1 passed); selecting repository::liveness::tests::the_system_probe_sees_this_process_and_not_a_free_pid (1 passed); cargo test --all-features --locked --test remote_observation authenticated_batch_failure_is_atomic_and_restartable -- --exact (1 SSH case passed). No tests skipped in these commands. The external rustc harness demonstrated the own-PID discrepancy above. macOS/Windows code was inspected, not compiled or executed here. CI remains the approver's check.
+
+Next: implementer fixes the two liveness/claim issues, completes the required verification evidence, and returns for review.
+
+— reviewer, Dijkstra
