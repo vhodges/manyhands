@@ -2,10 +2,12 @@
 slug: vh-cvej3
 queue: implementation
 priority: 20
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-26T07:45:43Z
 id: 01M7TEA2R82FH9GZC8AFJ1435N
 title: Stable installation id for operation liveness (hostname is not stable)
 type: defect
-status: changes_requested
+status: implementing
 project: manyhands
 manyhands_managed: true
 manyhands_kind: ticket
