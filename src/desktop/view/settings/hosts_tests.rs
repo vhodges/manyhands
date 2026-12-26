@@ -38,7 +38,7 @@ use crate::desktop::{
     services::{JobKind, requests::Intent, worker::WorkerEvent},
     test_support::fixtures::{Fixture, NoPassphrase, SSH_HOST, SSH_PORT},
     view::{
-        confirm::{CONFIRM, PINNED_KEY, REQUESTED_KEY},
+        confirm::{CONFIRM, PINNED_KEY, REPLACE, REQUESTED_KEY},
         harness::{CHECK_HOST, Shell, wait_until},
     },
 };
@@ -358,8 +358,8 @@ fn the_replacement_preview_shows_both_fingerprints_and_escape_keeps_the_pin(
 }
 
 /// Approving a host that has a pin is refused at its preview as
-/// `host_replacement_required`, and the dialog shows both pins, with no
-/// Confirm.
+/// `host_replacement_required`, and the dialog shows both pins and Replace, with
+/// no Confirm until Replace prepares the replacement.
 #[gpui_kit::test]
 fn approving_a_pinned_host_shows_both_pins(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
@@ -381,8 +381,71 @@ fn approving_a_pinned_host_shows_both_pins(cx: &mut TestAppContext) {
         Some(format!("{PINNED_KEY}: {}", key_line(ALGORITHM, OLD)))
     );
     assert!(!shell.present("confirm-ok", cx));
+    assert_eq!(shell.label("confirm-replace", cx).as_deref(), Some(REPLACE));
+    // Replace prepares the refusal's `host.replace` in the same dialog.
+    shell.click("confirm-replace", cx);
+    assert!(shell.present("confirm-dialog", cx));
+    assert!(!shell.present("confirm-replace", cx));
+    assert_eq!(shell.label("confirm-ok", cx).as_deref(), Some(CONFIRM));
+    let details = shell.rows("confirm-detail", cx);
+    assert!(
+        details.contains(&format!("{REQUESTED_KEY}: {}", key_line(ALGORITHM, NEW))),
+        "{details:?}"
+    );
+    assert!(
+        details.contains(&format!("{PINNED_KEY}: {}", key_line(ALGORITHM, OLD))),
+        "{details:?}"
+    );
     shell.keys("escape", cx);
     assert_eq!(pins(&shell)[0].pinned_fingerprint, OLD);
+}
+
+/// An approval submitted, then refused as stale because another process
+/// pinned a different key, and prepared again as `host_replacement_required`:
+/// Replace starts a request of its own, so Confirm replaces the pin rather
+/// than resending the approval with the replacement's confirmation.
+#[gpui_kit::test]
+async fn replace_after_a_stale_approval_submits_the_replacement(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let root = fixture.create_repository("a");
+    fixture.publish_over_ssh(&root);
+    let shell = hosts(fixture, Some(&root), cx);
+    confirm_trust(&shell, approve(&root, NEW), cx);
+    assert!(shell.present("confirm-ok", cx));
+    shell.fixture.pin_host(ALGORITHM, OLD);
+    shell.click("confirm-ok", cx);
+    let again = (0..200).any(|_| {
+        shell.run(cx);
+        thread::sleep(Duration::from_millis(25));
+        shell.present("confirm-prepare-again", cx)
+    });
+    assert!(again, "the approval was not answered as stale");
+    shell.click("confirm-prepare-again", cx);
+    shell.run(cx);
+    assert_eq!(
+        shell.label("confirm-code", cx).as_deref(),
+        Some(ResultCode::HostReplacementRequired.as_str())
+    );
+    shell.click("confirm-replace", cx);
+    shell.click("confirm-ok", cx);
+    let approved = shell.requests(cx, |request| {
+        matches!(request.intent, Intent::HostApprove { .. })
+    });
+    let replaced = shell.requests(cx, |request| {
+        matches!(request.intent, Intent::HostReplace { .. })
+    });
+    assert_eq!((approved.len(), replaced.len()), (1, 1));
+    // The replacement is a request of its own, with its own confirmation:
+    // the approval's request is not resent. (Its execution needs the
+    // transport, which bin tests cannot initialize.)
+    assert_ne!(approved[0], replaced[0]);
+    let operations = shell.operations(cx);
+    operations.read_with(cx, |operations, _| {
+        let request = operations.request(replaced[0]).expect("the replacement");
+        assert_eq!(request.attempt, 1);
+        assert!(request.confirmation.is_some());
+    });
 }
 
 /// While a dialog is open the page's handlers do nothing.
@@ -814,4 +877,44 @@ fn focus_control(shell: &Shell, id: &str, cx: &mut TestAppContext) -> FocusHandl
         .visual(cx)
         .update(|window, cx| window.focus(&focus, cx));
     focus
+}
+
+/// A recovery for another repository that arrives while a check is
+/// connecting loses nothing: choosing the repository drops the running
+/// check, which belonged to the first, so the recovery's own check starts.
+#[gpui_kit::test]
+async fn a_recovery_for_another_repository_while_connecting_still_checks_its_host(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let a = fixture.create_repository("a");
+    let b = fixture.create_repository("b");
+    fixture.publish_over_ssh(&a);
+    fixture.publish_over_ssh(&b);
+    let shell = hosts(fixture, Some(&a), cx);
+    let held = shell.backend.hold_job(JobKind::ObserveHost);
+    shell.click("hosts-check", cx);
+    held.wait_reached();
+
+    let target = b.clone();
+    shell.visual(cx).update(|window, cx| {
+        shell.workspace.update(cx, |workspace, cx| {
+            workspace.check_host_in_settings(target, authority(), window, cx)
+        })
+    });
+    shell.run(cx);
+    assert_eq!(
+        shell.label("hosts-root", cx),
+        Some(chosen_line(b.to_str().unwrap()))
+    );
+    held.release();
+    until_observed(&shell, cx).await;
+    let observed = shell
+        .backend
+        .jobs_seen()
+        .iter()
+        .filter(|kind| **kind == JobKind::ObserveHost)
+        .count();
+    assert_eq!(observed, 2, "the recovery's check ran as well");
 }

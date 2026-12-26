@@ -163,6 +163,29 @@ impl World {
         }
     }
 
+    /// Waits until the launch polls of `roots` are applied and nothing is
+    /// read or in flight, then pauses their polling, as `idle` does: the
+    /// fake poll stores no deadline, so a policy read that lands later would
+    /// make a repository due again and poll it, at a moment that depends on
+    /// the load.
+    pub async fn rest(&self, roots: &[&str], cx: &mut TestAppContext) {
+        World::settle(cx, "the launch polls to be applied", |cx| {
+            !self.services.worker().in_flight(|_| true)
+                && !self
+                    .services
+                    .scheduler()
+                    .read_with(cx, |scheduler, _| scheduler.is_reading())
+                && roots
+                    .iter()
+                    .all(|root| self.phase(root, cx) == Some(Phase::Idle))
+        })
+        .await;
+        for root in roots {
+            self.fixture.pause_polling(std::path::Path::new(root));
+        }
+        World::quiet(cx).await;
+    }
+
     /// Lets everything that can run now run, and the worker answer what it
     /// has, without waiting for anything new.
     pub async fn quiet(cx: &mut TestAppContext) {
