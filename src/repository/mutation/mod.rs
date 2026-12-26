@@ -66,6 +66,7 @@ pub(super) mod local_control;
 mod observe;
 pub(super) mod outcome;
 mod progress;
+mod prune;
 mod publication_gate;
 mod records;
 mod reenter;
