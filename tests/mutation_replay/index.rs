@@ -863,11 +863,11 @@ fn a_rebuild_that_is_cancelled_or_carries_a_confirmation_replaces_nothing() {
     }
 }
 
-/// Overwrites the page that is the root of the index the request records
-/// are looked up by. The file is still a database, its schema reads, and
-/// opening and migrating it succeed: only a lookup of a record finds it
-/// malformed.
-fn corrupt_request_records(world: &World) {
+/// Overwrites the page that is the root of `object` of the request
+/// records: their key's index, or the table. The file is still a
+/// database, its schema reads, and opening and migrating it succeed: only
+/// a lookup or a write of a record can find it malformed.
+fn corrupt_request_records(world: &World, object: &str) {
     let connection = items::index(world.data.path());
     let _: String = connection
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
@@ -879,8 +879,8 @@ fn corrupt_request_records(world: &World) {
         .unwrap();
     let root_page: i64 = connection
         .query_row(
-            "SELECT rootpage FROM sqlite_master WHERE name = 'sqlite_autoindex_request_records_1'",
-            [],
+            "SELECT rootpage FROM sqlite_master WHERE name = ?1",
+            [object],
             |row| row.get(0),
         )
         .unwrap();
@@ -892,38 +892,37 @@ fn corrupt_request_records(world: &World) {
     fs::write(&path, bytes).unwrap();
 }
 
-/// The limit of the restore. Corruption that opening and migrating the
-/// index do not meet is not found by the test a rebuild replaces a
-/// corrupt index on, so nothing is replaced, here or by the domain's own
-/// rebuild. The answer says the index is unavailable: it is not a state
-/// that waiting ends.
+/// Corruption that opening and migrating the index do not meet is found
+/// by the integrity check a rebuild makes: the index is set aside and a
+/// rebuild runs on an empty one. Both the key's index and the table of
+/// the request records are damaged in turn: a lookup of a new request
+/// reads no row from the damaged table, and the request's record fails
+/// only at its insert.
 #[test]
-fn a_rebuild_of_a_database_whose_corruption_opening_it_does_not_meet_is_index_unavailable() {
-    let world = World::new();
-    corrupt_request_records(&world);
-    let before = fs::read(world.data.path().join(INDEX_FILE)).unwrap();
+fn a_rebuild_of_a_database_whose_corruption_opening_it_does_not_meet_replaces_it() {
+    for object in ["sqlite_autoindex_request_records_1", "request_records"] {
+        let world = World::new();
+        corrupt_request_records(&world, object);
+        let before = fs::read(world.data.path().join(INDEX_FILE)).unwrap();
 
-    let refused = world.execute(REQUEST_1, rebuild(&world));
-    assert_eq!(
-        (refused.outcome, refused.code, refused.failure_class()),
-        (
-            Outcome::Blocked,
-            ResultCode::IndexUnavailable,
-            Some(FailureClass::Blocked)
-        )
-    );
-    assert_eq!(recovery_actions(&refused), ["index.rebuild"]);
-    assert_eq!(refused.operation_id, None);
-    assert!(
-        fs::read(world.data.path().join(INDEX_FILE)).unwrap() == before,
-        "the index file was replaced"
-    );
-
-    // The world's own scan needs a database it can read: the file is
-    // removed by hand, which is the way out of this state.
-    remove_index(&world);
-    let rebuilt = world.execute(REQUEST_1, rebuild(&world));
-    assert_current(&world, "index rebuild", &rebuilt);
+        let rebuilt = world.execute(REQUEST_1, rebuild(&world));
+        assert_current(&world, "index rebuild", &rebuilt);
+        let aside: Vec<_> = fs::read_dir(world.data.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(&format!("{INDEX_FILE}.corrupt-")))
+            })
+            .collect();
+        assert_eq!(
+            aside.len(),
+            1,
+            "{object}: the damaged index is renamed aside"
+        );
+        assert!(fs::read(&aside[0]).unwrap() == before, "{object}");
+    }
 }
 
 /// The rows of `index refresh` and `index rebuild` in the conformance
