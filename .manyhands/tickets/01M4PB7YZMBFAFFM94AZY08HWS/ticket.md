@@ -7,7 +7,7 @@ worker_since: 2026-12-26T00:09:35Z
 id: 01M4PB7YZMBFAFFM94AZY08HWS
 title: An interrupted save is closed as rejected although it wrote its file
 type: defect
-status: merge_approved
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
