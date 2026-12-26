@@ -823,7 +823,8 @@ lists each:
 - Amended 2026-10-30 by C4 (the final review's rulings). A file system
   refusal after `conflict resolve` has written a path answers
   `internal_error`, exit 4, with no `next:` line; `conflict show` names
-  `retry_resolution`, the way on.
+  `retry_resolution`, the way on. Amended 2026-12-25 by vh-eq3b1: human
+  output now prints the `next: manyhands-cli conflict show` line.
 
 **Owed after merge.** The Windows Ctrl-C console handler is first compiled
 and checked natively, as a manual check. Native CI runs on main with its

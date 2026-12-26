@@ -71,7 +71,6 @@ test-group = "ssh-interruption"
 # Known load flakes (Cycle 03 design F-7, R-5); each passes alone. Retried
 # only with a ticket, which removes its entry once fixed (AGENTS.md).
 # Desktop scheduler and keyboard tests: ticket vh-ewntb.
-# Closure checkpoint test: ticket vh-tcnyx.
 [[profile.regression.overrides]]
 filter = """
   test(=desktop::services::scheduler::attention_answer_tests::check_now_failure_becomes_attention)
@@ -80,22 +79,16 @@ filter = """
   | test(=desktop::services::scheduler::loop_tests::user_job_waits_for_retirement)
   | test(=desktop::view::keyboard_tests::shell::polling_journey::polling_keyboard)
   | test(=desktop::view::keyboard_tests::editing::edit_the_mode_key_save_and_done_by_keyboard_alone)
-  | test(=repository::closure::checkpoint::tests::confirmed_identity_overridden_by_include_writes_no_checkpoint)
 """
 retries = 2
 
 # Flakes found by Wave 08 Cycle 04's full Build run 50577753475 (owner
 # decision 23, 2026-12-20); each passed before and elsewhere. Retried only
 # with a ticket, which removes its entry once fixed (AGENTS.md).
-# The desktop save-banner tests: ticket vh-tpds8 (the save's answer is lost;
-# it also fails on Linux when the two share a process).
 # The factory's imported-login row on Linux aarch64: ticket vh-3sb0p.
 [[profile.regression.overrides]]
 filter = """
-  binary_id(manyhands::bin/manyhands) & (
-    test(=desktop::view::item::edit_tests::save::discovery_pending_offers_resume_in_a_banner)
-    | test(=desktop::view::lifecycle::lock_gates_tests::a_save_banners_resume_waits_while_locked))
-  | binary_id(manyhands) & test(=factory::host_tests::the_login_reaches_the_harness)
+  binary_id(manyhands) & test(=factory::host_tests::the_login_reaches_the_harness)
 """
 retries = 2
 

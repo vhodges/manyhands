@@ -29,7 +29,15 @@ pub const CASES: &[ssh_harness::Case] = &[
         c4_collaboration_replies_from_both_clones,
     ),
     ("c4_collaboration_item_sync", c4_collaboration_item_sync),
+    (
+        "c4_collaboration_item_sync_refused_first_publication",
+        c4_collaboration_item_sync_refused_first_publication,
+    ),
     ("c4_collaboration_repo_sync", c4_collaboration_repo_sync),
+    (
+        "c4_collaboration_sync_meets_a_held_lease",
+        c4_collaboration_sync_meets_a_held_lease,
+    ),
     (
         "c4_collaboration_resume_publishes_a_stopped_comment",
         c4_collaboration_resume_publishes_a_stopped_comment,
@@ -501,6 +509,34 @@ fn c4_collaboration_comment_refused_then_saved_once() -> Result<(), FixtureError
     Ok(())
 }
 
+/// A context's first publication, refused by the server, and the same
+/// `item sync` request sent again once the server takes the branch: the
+/// request publishes it.
+fn c4_collaboration_item_sync_refused_first_publication() -> Result<(), FixtureError> {
+    let p = CliPair::new()?;
+    let a = &p.a;
+    save(a, R1, "Saved in clone A.\n");
+    let tip = a.tip(CONTEXT)?.ok_or(FixtureError)?;
+    assert_eq!(p.served(CONTEXT)?, None);
+    // The server holds the branch as its unborn, checked-out one.
+    fixed(p.bare()?.set_head(CONTEXT))?;
+    p.server.reject_primary_updates(true)?;
+    let refused = item_sync(a, ITEM, R2, "push_rejected", 3);
+    assert_eq!(refused["outcome"], "blocked");
+    assert_eq!(p.served(CONTEXT)?, None);
+
+    p.server.reject_primary_updates(false)?;
+    fixed(p.bare()?.set_head(PRIMARY))?;
+    let pushes = remote_world::accepted(&p.server);
+    let published = item_sync(a, ITEM, R2, "ok", 0);
+    assert_eq!(published["outcome"], "success");
+    assert_eq!(published["operation_id"], refused["operation_id"]);
+    assert_eq!(oid(&published["effects"]["commit_oid"]), tip);
+    assert_eq!(p.served(CONTEXT)?, Some(tip));
+    assert_eq!(remote_world::accepted(&p.server), pushes + 1);
+    Ok(())
+}
+
 /// One comment of a clone's list: its ID, parent, depth and author.
 type Listed = (String, Option<String>, u64, String);
 
@@ -714,6 +750,133 @@ fn c4_collaboration_item_sync() -> Result<(), FixtureError> {
     assert_eq!(a.tip(CONTEXT)?, Some(merge));
     assert_eq!(p.served(CONTEXT)?, Some(merge));
     assert_eq!(remote_world::accepted(&p.server), pushes + 1);
+    Ok(())
+}
+
+/// A synchronization whose download meets the repository's lease, taken by
+/// another process while the transfer is held, answers `busy` (exit 5) with
+/// `request.retry`, as a poll's does (C5 decision 24), not `internal_error`.
+/// Each of `item sync`, `repo sync` and a lifecycle's context child (`ticket
+/// close`) has its row; the same request then runs once the lease is let go.
+fn c4_collaboration_sync_meets_a_held_lease() -> Result<(), FixtureError> {
+    use fs4::fs_std::FileExt;
+    let p = CliPair::new()?;
+    let (a, b) = (&p.a, &p.b);
+    add(a, R1, C1, None, "first root", "ok", 0);
+    save_the_ticket(b, R2);
+    remote_world::advance(&a.repo()?, PRIMARY, "clone-a-file")?;
+    repo_sync(a, R5, "ok", 0);
+    let lease = fixed(
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(b.repo()?.commondir().join("manyhands-operation.lock")),
+    )?;
+    let busy = |args: &[&str]| -> Result<Value, FixtureError> {
+        let hold = p.server.hold_transfer_after(1)?;
+        let mut argv: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        argv.push(OsStr::new("--json"));
+        let running = polling::Reaped(Some(fixed(
+            cli::cli_command(&argv, &b.env)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn(),
+        )?));
+        hold.wait_until_held()?;
+        assert!(fixed(FileExt::try_lock_exclusive(&lease))?);
+        hold.release()?;
+        let mut running = running;
+        let out = cli::collect_cli(running.0.take().ok_or(FixtureError)?);
+        fixed(FileExt::unlock(&lease))?;
+        scan_output(&out);
+        assert_eq!(out.status, 5, "{}", text(&out.stderr));
+        let value = cli::json(&out);
+        assert_eq!(value["code"], "busy", "{value}");
+        assert_eq!(value["recovery"][0]["action"], "request.retry", "{value}");
+        Ok(value)
+    };
+    busy(&[
+        "item",
+        "sync",
+        "--repo",
+        b.root(),
+        "--id",
+        ITEM,
+        "--request-id",
+        R3,
+    ])?;
+    // The request answered `busy` keeps its reservation and goes on when
+    // sent again; the repository's sync is then another's row.
+    item_sync(b, ITEM, R3, "ok", 0);
+    // The first row's download left its objects here: a second needs new ones.
+    remote_world::advance(&a.repo()?, PRIMARY, "clone-a-file-2")?;
+    repo_sync(a, R6, "ok", 0);
+    busy(&["repo", "sync", "--repo", b.root(), "--request-id", R4])?;
+    let again = run(
+        &b.env,
+        &[
+            "repo",
+            "sync",
+            "--repo",
+            b.root(),
+            "--request-id",
+            R4,
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(again.status, 0, "{}", text(&again.stderr));
+    // A lifecycle's context child: `ticket close` confirmed while its
+    // synchronization's download meets the lease answers `busy` too, and the
+    // same request closes once the lease is let go.
+    remote_world::advance(&a.repo()?, PRIMARY, "clone-a-file-4")?;
+    repo_sync(a, "01ARZ3NDEKTSV4RRFFQ69G5FR9", "ok", 0);
+    let preview = b.json(
+        &[
+            "ticket",
+            "close",
+            "--repo",
+            b.root(),
+            "--id",
+            ITEM,
+            "--prepare",
+        ],
+        &[],
+        "ok",
+        0,
+    );
+    let confirmation = preview["data"]["confirmation_id"]
+        .as_str()
+        .ok_or(FixtureError)?
+        .to_owned();
+    let close = [
+        "ticket",
+        "close",
+        "--repo",
+        b.root(),
+        "--id",
+        ITEM,
+        "--request-id",
+        "01ARZ3NDEKTSV4RRFFQ69G5FRA",
+        "--confirm",
+        confirmation.as_str(),
+    ];
+    busy(&close)?;
+    let closed = run(&b.env, &[&close[..], &["--json"][..]].concat(), &[]);
+    assert_eq!(closed.status, 0, "{}", text(&closed.stderr));
+    // The control: a download the server cuts short, with the lease free, is
+    // a transport failure and keeps its own answer, not `busy` (the
+    // library's `a_fetch_failing_on_a_held_lease_is_busy_and_a_protocol_failure_is_not`
+    // pins `ProtocolFailure`'s `internal_error`).
+    remote_world::advance(&a.repo()?, PRIMARY, "clone-a-file-3")?;
+    repo_sync(a, "01ARZ3NDEKTSV4RRFFQ69G5FR7", "ok", 0);
+    p.server.disconnect_after_transfer_bytes(1);
+    let cut = repo_sync(b, "01ARZ3NDEKTSV4RRFFQ69G5FR8", "transport_unavailable", 5);
+    assert_ne!(cut["code"], "busy", "{cut}");
+    p.server.clear_fault();
     Ok(())
 }
 
