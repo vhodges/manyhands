@@ -7,7 +7,7 @@ worker_since: 2026-12-26T15:43:51Z
 id: 01M5E7EPQ11P487GBG2Q9MTVF6
 title: Registering an enabled repository must not require a Git identity
 type: defect
-status: merge_approved
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
