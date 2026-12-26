@@ -731,6 +731,18 @@ fn promote_inner<L: Lifecycle>(
             Ok(ConfigurationInspection::Valid(_))
         );
         if !configured && validated.integration_oid().is_some() {
+            // A candidate main does not hold is never reported, and when the
+            // recorded primary cannot be read to tell, it fails closed.
+            let unapplied = validated.step() == Step::Integrating
+                && validated.integration_kind() == Some(IntegrationKind::Merged);
+            let unapplied = unapplied
+                && git2::Repository::open(&root)
+                    .ok()
+                    .zip(recorded_primary(&root, &validated).ok())
+                    .is_none_or(|(repo, primary)| unapplied_candidate(&repo, &primary, &validated));
+            if unapplied {
+                return Err(L::Error::recovery_required());
+            }
             return Ok(recovery::<L>(service, &root, &mut validated));
         }
         // A branch record that has its publication child has no live

@@ -3196,6 +3196,35 @@ fn integrating_retry_with_a_different_merge_on_main_reports_no_integration() {
     assert_eq!(f.primary(), other);
 }
 #[test]
+fn integrating_retry_with_invalid_configuration_and_an_unapplied_candidate_reports_no_integration()
+{
+    let f = Fixture::new();
+    let req = f.request();
+    let stale = stop_at_integrating(&f, &req);
+    let base = stale.base_oid.unwrap();
+    let parent = f.repo.find_commit(base).unwrap().parent_id(0).unwrap();
+    let moved = commit_on(&f.repo, parent, "ordinary.txt", b"diverged\n");
+    f.repo
+        .reference("refs/heads/main", moved, true, "diverge")
+        .unwrap();
+    checkout(&f.repo, moved);
+    fs::write(
+        f.root.path().join(".manyhands/config.toml"),
+        "invalid configuration",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            f.run(req.clone()),
+            Err(DocumentPromotionError::RecoveryRequired)
+        ));
+        let kept = f.stored(req.operation_id);
+        assert_eq!(kept.step, record::PromotionStep::Integrating);
+        assert_eq!(kept.integration_oid, stale.integration_oid);
+    }
+    assert_eq!(f.primary(), moved);
+}
+#[test]
 fn an_apply_that_needs_recovery_reports_no_integration() {
     let f = Fixture::new();
     let req = f.request();
