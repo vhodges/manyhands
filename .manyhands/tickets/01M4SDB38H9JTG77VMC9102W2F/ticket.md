@@ -7,7 +7,7 @@ worker_since: 2026-12-26T20:02:15Z
 id: 01M4SDB38H9JTG77VMC9102W2F
 title: Enabling a repository can erase another process's Git configuration change
 type: defect
-status: review_ready
+status: changes_requested
 project: manyhands
 team: core
 manyhands_managed: true
