@@ -159,7 +159,7 @@ const ROWS: &[Row] = &[
     Row { name: "ssh_key_rejected", args: &[], input: b"", code: "key_rejected", exit: 3, how: How::Remote("a_server_accepting_without_the_selected_key_is_key_rejected") },
     Row { name: "ssh_unlock_required", args: &[], input: b"", code: "unlock_required", exit: 3, how: How::Remote("json_approve_with_a_protected_key_is_unlock_required") },
     Row { name: "ssh_unlock_failed", args: &[], input: b"", code: "unlock_failed", exit: 3, how: How::Remote("a_rejected_key_after_the_right_passphrase_is_unlock_failed") },
-    Row { name: "ssh_wrong_passphrase", args: &[], input: b"", code: "transport_unavailable", exit: 5, how: How::Remote("a_wrong_passphrase_is_today_transport_unavailable_with_the_hint") },
+    Row { name: "ssh_wrong_passphrase", args: &[], input: b"", code: "unlock_failed", exit: 3, how: How::Remote("a_wrong_passphrase_is_unlock_failed") },
     row!("protected_generation", &["key", "generate", "--input", "-", "--request-id", REQUEST], super::keys::PROTECTED, "unlock_required", 3),
     row!("imported_delete", &["key", "delete", "--key-id", "{key}", "--prepare"], b"", "key_not_deletable", 2),
     row!("selected_key_remove", &["key", "remove", "--key-id", "{key}", "--request-id", super::remotes::LAST], b"", "selected_key_in_use", 3),

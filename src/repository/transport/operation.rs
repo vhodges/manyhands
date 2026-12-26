@@ -492,6 +492,17 @@ impl RepositoryService {
         if !handle_is_prepared {
             return Err(context.with_kind(SshTransportErrorKind::ConfigurationInvalid));
         }
+        // Place 5: a protected key submitted without its passphrase is refused,
+        // as a server's authentication would, and the call may then ask.
+        #[cfg(test)]
+        if redirected
+            && passphrase.is_none()
+            && agent.is_none()
+            && key_file_is_encrypted(&prepared.registration.private_key_path)
+        {
+            *may_prompt = true;
+            return Err(context.with_kind(SshTransportErrorKind::KeyRejected));
+        }
         let attempt = CallbackAttempt::default();
         let mut connection = remote
             .connect_auth(
@@ -631,23 +642,49 @@ fn changed_under_secret(kind: &SshTransportErrorKind) -> bool {
             | SshTransportErrorKind::HostTrustChanged
     )
 }
+#[cfg(test)]
+fn key_file_is_encrypted(path: &std::path::Path) -> bool {
+    read_openssh_key(path).is_some_and(|key| key.is_encrypted())
+}
+fn read_openssh_key(path: &std::path::Path) -> Option<ssh_key::PrivateKey> {
+    use std::io::Read;
+    const MAX_KEY_FILE: u64 = 256 * 1024;
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_KEY_FILE).read_to_end(&mut bytes))
+        .ok()?;
+    ssh_key::PrivateKey::from_openssh(bytes.as_slice()).ok()
+}
 /// Whether `passphrase` provably fails to decrypt the OpenSSH key at `path`.
 /// A key the application cannot read or parse, or one that is not encrypted,
 /// is not proven wrong: the connection decides, as before.
 fn passphrase_fails_key(path: &std::path::Path, passphrase: &str) -> bool {
-    use std::io::Read;
-    const MAX_KEY_FILE: u64 = 256 * 1024;
-    let mut bytes = zeroize::Zeroizing::new(Vec::new());
-    if std::fs::File::open(path)
-        .and_then(|file| file.take(MAX_KEY_FILE).read_to_end(&mut bytes))
-        .is_err()
-    {
-        return false;
-    }
-    match ssh_key::PrivateKey::from_openssh(bytes.as_slice()) {
-        Ok(key) if key.is_encrypted() => key.decrypt(passphrase.as_bytes()).is_err(),
+    match read_openssh_key(path) {
+        Some(key) if key.is_encrypted() && decryption_is_decisive(&key) => {
+            key.decrypt(passphrase.as_bytes()).is_err()
+        }
         _ => false,
     }
+}
+/// Whether a failed `decrypt` of `key` can only mean a wrong passphrase. The
+/// library reports a cipher it was not built with as the same error, so only
+/// a bcrypt key under a cipher it supports is decisive; any other keeps the
+/// connection's answer.
+fn decryption_is_decisive(key: &ssh_key::PrivateKey) -> bool {
+    use ssh_key::Cipher::*;
+    key.kdf().is_bcrypt()
+        && matches!(
+            key.cipher(),
+            Aes128Cbc
+                | Aes192Cbc
+                | Aes256Cbc
+                | Aes128Ctr
+                | Aes192Ctr
+                | Aes256Ctr
+                | Aes128Gcm
+                | Aes256Gcm
+                | ChaCha20Poly1305
+        )
 }
 /// What a failed connection says about the passphrase it used.
 fn passphrase_use_failure(cached: bool, kind: &SshTransportErrorKind) -> PassphraseUseFailure {
