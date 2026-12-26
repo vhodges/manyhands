@@ -7,7 +7,7 @@ worker_since: 2026-12-26T05:23:03Z
 id: 01M70CF14M3YC6SR8T9JJ6XQBG
 title: Cache session passphrases per key, so one key does not evict another
 type: gap
-status: review_ready
+status: review_passed
 project: manyhands
 team: core
 manyhands_managed: true
