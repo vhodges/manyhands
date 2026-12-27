@@ -4451,6 +4451,119 @@ fn poll_materialization_document_and_ticket_once_reopen_and_later_poll() {
     }
 }
 
+/// The lifecycle-to-repoll sequence of vh-hrbr4: the poll checks an item out,
+/// a close, promote or `context cleanup` retires its context (they share
+/// `retire_context`), and the item's branch appears again at a new tip. The
+/// next poll starts a new intent from that tip. It does not take up the
+/// retired one's operation, owner and target.
+#[test]
+fn poll_materialization_after_context_retirement_starts_a_new_intent() {
+    use crate::repository::cleanup::ContextCleanup;
+    for kind in [AuthoringKind::Document, AuthoringKind::Ticket] {
+        let f = MaterializationFixture::new(kind, false);
+        assert_eq!(
+            f.run(&f.local.service).unwrap(),
+            PollMaterializationOutcome::Materialized
+        );
+        f.assert_complete();
+        let first = f.request.clone();
+        let cleanup = ContextCleanup::acquire(&f.local.root).unwrap();
+        assert_eq!(
+            cleanup.remove_context_worktree(&f.local.service, kind, &first.item_id, first.oid),
+            crate::repository::cleanup::WorktreeRemoval::Removed
+        );
+        assert_eq!(
+            cleanup.delete_context_branch(kind, &first.item_id, first.oid),
+            crate::repository::cleanup::BranchDeletion::Deleted
+        );
+        let evidence = cleanup
+            .delete_tracking_ref(
+                Some(&f.local.plan),
+                kind,
+                &first.item_id,
+                Some(first.oid),
+                first.operation_id,
+                first.oid,
+            )
+            .unwrap();
+        state::with_transaction(&f.local.service, &f.local.root, |tx, id| {
+            crate::repository::cleanup::retire_context(tx, id, &evidence)
+        })
+        .unwrap();
+        drop(evidence);
+        drop(cleanup);
+        assert_eq!(f.intent(), None, "{kind:?}: retirement settles the row");
+
+        // The branch appears again, at a tip the first poll never saw.
+        let repository = &f.local.repository;
+        let parent = repository.find_commit(first.oid).unwrap();
+        let sig =
+            git2::Signature::new("Fixture", "fixture@example.invalid", &git2::Time::new(2, 0))
+                .unwrap();
+        let second_oid = repository
+            .commit(None, &sig, &sig, "again", &parent.tree().unwrap(), &[&parent])
+            .unwrap();
+        f.local.tracking(
+            &SynchronizationTarget::Context {
+                kind,
+                item_id: first.item_id.clone(),
+            },
+            second_oid,
+        );
+        let second = PollMaterializationRequest {
+            operation_id: crate::repository::OperationId::new(),
+            kind,
+            item_id: first.item_id.clone(),
+            oid: second_oid,
+        };
+        // The first poll's operation is over; the next poll reserves its own.
+        f.db()
+            .execute(
+                "UPDATE remote_operation_records SET phase='completed' WHERE operation_ulid=?1",
+                [first.operation_id.to_string()],
+            )
+            .unwrap();
+        assert!(matches!(
+            f.local
+                .service
+                .reserve_remote_poll(
+                    &f.local.root,
+                    second.operation_id,
+                    &super::super::RemoteOperationTarget::for_poll(&f.local.plan),
+                    super::super::RemoteOperationPriority::Poll
+                )
+                .unwrap(),
+            super::super::reservation::RemotePollReservationOutcome::Reservation(
+                super::super::RemoteReservationOutcome::Reserved(_)
+            )
+        ));
+        assert_eq!(
+            f.local
+                .service
+                .materialize_context(&f.local.root, &f.local.plan, &f.configuration, &second)
+                .unwrap(),
+            PollMaterializationOutcome::Materialized
+        );
+        assert_eq!(
+            f.intent(),
+            Some((
+                second.operation_id.to_string(),
+                second_oid.to_string(),
+                "complete".into()
+            )),
+            "{kind:?}"
+        );
+        assert_eq!(
+            repository
+                .find_branch(&f.branch(), git2::BranchType::Local)
+                .unwrap()
+                .get()
+                .target(),
+            Some(second_oid)
+        );
+    }
+}
+
 fn interrupted_owned_worktree(kind: AuthoringKind) -> (MaterializationFixture, git2::Repository) {
     let f = MaterializationFixture::new(kind, false);
     let service = RepositoryService::open_at_with_failure_point_for_testing(
