@@ -25,4 +25,4 @@ Wanted:
 
 Tests: that test is the regression test. If other callers change, add one table-driven library unit test of the classification (link, not a regular file, oversized). Run the area's own tests for src/repository.rs (AGENTS.md), and `repository_enablement`, whose omission from that row is why this showed only in the nightly.
 
-Filed with the owner's go-ahead on 2026-12-27, from the nightly's diagnosis. Its stale-test companion from the same run is filed separately.
+Filed with the owner's go-ahead on 2026-12-27, from the nightly's diagnosis. The same run's five stale tests are vh-q7sk2.
