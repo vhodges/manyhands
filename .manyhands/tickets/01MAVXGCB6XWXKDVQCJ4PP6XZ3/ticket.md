@@ -3,7 +3,7 @@ slug: vh-23txt
 id: 01MAVXGCB6XWXKDVQCJ4PP6XZ3
 title: 'AGENTS.md: run the tests that name a changed answer, and repository_enablement for src/repository.rs'
 type: task
-status: review
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
