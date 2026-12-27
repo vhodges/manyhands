@@ -2423,7 +2423,7 @@ fn authentication_failure(mode: usize) -> Result<(), FixtureError> {
     match mode {
         0 => assert_eq!(kind, SshTransportErrorKind::UnlockCancelled),
         1 => assert_eq!(kind, SshTransportErrorKind::ProviderUnavailable),
-        2 => assert_eq!(kind, SshTransportErrorKind::TransportUnavailable),
+        2 => assert_eq!(kind, SshTransportErrorKind::UnlockFailed),
         3 => {
             assert!(matches!(
                 kind,
