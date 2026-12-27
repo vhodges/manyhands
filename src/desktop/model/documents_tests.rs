@@ -78,6 +78,7 @@ fn document(path: &str, id: Option<&str>) -> ItemDto {
                 code: ProblemCode::MissingField,
                 path: Some(path.to_owned()),
                 target_id: None,
+                reason: None,
             }],
         },
         index: index(),
@@ -769,6 +770,7 @@ fn broken(path: &str, codes: &[ProblemCode]) -> TreeNode {
             code: *code,
             path: Some(path.to_owned()),
             target_id: None,
+            reason: None,
         })
         .collect();
     TreeNode::Document(item)

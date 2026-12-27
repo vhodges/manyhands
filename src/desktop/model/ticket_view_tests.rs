@@ -586,6 +586,7 @@ fn field_row(
             code: *code,
             path: None,
             target_id: None,
+            reason: None,
         })
         .collect();
     TicketRow::from_item(&item)

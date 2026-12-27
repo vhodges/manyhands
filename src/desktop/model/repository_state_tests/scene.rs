@@ -50,6 +50,7 @@ pub(super) fn problem(code: ProblemCode) -> ProblemDto {
         code,
         path: None,
         target_id: None,
+        reason: None,
     }
 }
 

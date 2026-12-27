@@ -80,6 +80,7 @@ fn nonconforming_item() -> ItemDto {
             code: ProblemCode::MissingFrontMatter,
             path: Some("docs/é\nfile.md".into()),
             target_id: None,
+            reason: None,
         }],
         ..content_item()
     }
@@ -1304,6 +1305,7 @@ fn repository_and_remote_metadata_escape_controls_at_field_boundaries() {
         code: ProblemCode::RetryRequired,
         path: Some(CONTROL_FIELD.into()),
         target_id: None,
+        reason: None,
     });
     escaped_metadata(
         repository_inspection(&RepositoryInspectionDto {

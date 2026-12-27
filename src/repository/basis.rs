@@ -39,6 +39,11 @@ pub(super) struct Basis {
     pub(super) worktree: PathBuf,
     /// The blob of the configuration file in the head's tree.
     pub(super) config_blob: Option<Oid>,
+    /// For an item's worktree, the local authoring branches the repository
+    /// root holds for the item, by name. An invalid worktree's observation
+    /// depends on them (they say what kind of item it is for), so one made
+    /// or deleted moves the basis. Empty for the primary.
+    pub(super) item_branches: Vec<String>,
     /// The commit an item context's own walk found for its item, which an
     /// observation at the same head and owned paths need not look for again.
     /// It is not compared: it follows from the head and the files.
@@ -199,6 +204,7 @@ pub(super) struct Checkout {
     pub(super) branch: Option<String>,
     pub(super) worktree: PathBuf,
     pub(super) config_blob: Option<Oid>,
+    pub(super) item_branches: Vec<String>,
 }
 
 /// What comparing a stored basis with the current one found.
@@ -222,6 +228,7 @@ impl Basis {
             || self.branch != other.branch
             || self.worktree != other.worktree
             || self.config_blob != other.config_blob
+            || self.item_branches != other.item_branches
             || !self
                 .files
                 .iter()
@@ -262,6 +269,7 @@ impl Basis {
             branch: self.branch.clone(),
             worktree: text(self.worktree.as_os_str()),
             config_blob: self.config_blob.map(|oid| oid.to_string()),
+            item_branches: self.item_branches.clone(),
             item_commit: self.item_commit.map(|commit| {
                 (
                     commit.oid.to_string(),
@@ -377,6 +385,7 @@ impl Basis {
             branch: stored.branch,
             worktree: PathBuf::from(stored.worktree),
             config_blob: stored_optional_oid(stored.config_blob)?,
+            item_branches: stored.item_branches,
             item_commit,
             files,
             dirs,
@@ -613,6 +622,7 @@ impl<'stored> Recording<'stored> {
             branch: checkout.branch,
             worktree: checkout.worktree,
             config_blob: checkout.config_blob,
+            item_branches: checkout.item_branches,
             item_commit,
             files: self.files.into_values().collect(),
             dirs: self.dirs.into_values().collect(),
@@ -805,6 +815,9 @@ struct StoredBasis {
     worktree: String,
     #[serde(rename = "config")]
     config_blob: Option<String>,
+    /// Absent from a basis stored before it was recorded: no branches.
+    #[serde(rename = "branches", default)]
+    item_branches: Vec<String>,
     /// Its object ID, commit time in seconds and ordinal.
     #[serde(rename = "commit")]
     item_commit: Option<(String, i64, i64)>,

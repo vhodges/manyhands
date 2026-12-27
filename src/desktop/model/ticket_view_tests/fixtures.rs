@@ -133,6 +133,7 @@ pub(super) fn nonconforming() -> TicketRow {
         code: ProblemCode::MalformedFrontMatter,
         path: None,
         target_id: None,
+        reason: None,
     }];
     TicketRow::from_item(&broken)
 }

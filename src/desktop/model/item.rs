@@ -25,6 +25,7 @@ use crate::desktop::services::ReadResult;
 pub(crate) const KIND_PRIMARY: &str = "Primary";
 pub(crate) const KIND_ACTIVE: &str = "Active item worktree";
 pub(crate) const KIND_UNVERIFIED: &str = "Unverified";
+pub(crate) const KIND_INVALID: &str = "Needs repair";
 pub(crate) const NO_BRANCH: &str = "no branch";
 pub(crate) const NOT_REPRESENTABLE: &str = "Not representable";
 pub(crate) const UNKNOWN_AUTHOR: &str = "unknown author";
@@ -111,6 +112,7 @@ pub(crate) fn context_kind_label(kind: ItemContextKind) -> &'static str {
         ItemContextKind::Primary => KIND_PRIMARY,
         ItemContextKind::Active => KIND_ACTIVE,
         ItemContextKind::Unverified => KIND_UNVERIFIED,
+        ItemContextKind::Invalid => KIND_INVALID,
     }
 }
 

@@ -11,7 +11,7 @@ use git2::Repository;
 use rusqlite::{Connection, OpenFlags};
 use time::OffsetDateTime;
 
-use crate::canonical;
+use crate::{canonical, results::ContextProblemReason};
 
 #[cfg(test)]
 use super::activity::MAX_ACTIVITY_HISTORY_COMMITS;
@@ -180,10 +180,26 @@ pub(super) struct ContextObservation {
     pub(super) basis: Basis,
     pub(super) started_at_ns: i64,
     pub(super) valid: bool,
+    /// For an item worktree that is not a valid item context, why, and what
+    /// kind of item its authoring branch says it holds; `None` otherwise.
+    pub(super) invalid: Option<InvalidContext>,
     pub(super) left_dirty: bool,
     /// The primary's activity map as the observation left it; `None` for an
     /// item context.
     pub(super) activity: Option<ObservedActivity>,
+}
+
+/// What an observation found wrong with an item worktree.
+///
+/// `item_kind` is the kind of the item's authoring branch: the branch the
+/// worktree has checked out when it is this item's, otherwise the one local
+/// branch `manyhands/<kind>/<ID>` the root repository holds. It is `None`
+/// when no branch, or both, say what the item is, and reads then present no
+/// entry for the directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct InvalidContext {
+    pub(super) reason: ContextProblemReason,
+    pub(super) item_kind: Option<crate::repository::AuthoringKind>,
 }
 
 /// The primary's activity map after its observation brought it to the head.
@@ -924,29 +940,35 @@ fn recorded_root(listed: &ListedContext) -> PathBuf {
 
 /// The Git half of a context's basis.
 fn context_checkout(repository: &Repository, root: &Path, listed: &ListedContext) -> Checkout {
-    let checkout = |repository: &Repository, worktree: PathBuf| {
+    let checkout = |repository: &Repository, worktree: PathBuf, item_branches: Vec<String>| {
         let head = observe_head(repository, &mut Vec::new());
         Checkout {
             head: head.oid,
             branch: head.branch,
             worktree,
             config_blob: head_configuration_blob(repository),
+            item_branches,
         }
     };
     match &listed.key {
-        ContextKey::Primary => checkout(repository, root.to_owned()),
+        ContextKey::Primary => checkout(repository, root.to_owned(), Vec::new()),
         ContextKey::Item(item_id) => {
             let worktree = repository
                 .find_worktree(&item_id.to_string())
                 .map(|worktree| worktree.path().to_owned())
                 .unwrap_or_default();
+            let item_branches = local_authoring_branches(repository, item_id)
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect();
             match Repository::open(&listed.worktree) {
-                Ok(item) => checkout(&item, worktree),
+                Ok(item) => checkout(&item, worktree, item_branches),
                 Err(_) => Checkout {
                     head: None,
                     branch: None,
                     worktree,
                     config_blob: None,
+                    item_branches,
                 },
             }
         }
@@ -1053,6 +1075,7 @@ fn read_primary(
         basis: Basis::default(),
         started_at_ns: 0,
         valid: true,
+        invalid: None,
         left_dirty: false,
         activity: None,
     }
@@ -1100,28 +1123,37 @@ fn read_item_context(
     worktree: &Path,
     recording: &mut Recording,
 ) -> ContextObservation {
-    let invalid = |head: RootHeadObservation, message: &str| ContextObservation {
-        configuration: None,
-        context: RootContextObservation {
-            kind: DiscoveryContextKind::Invalid,
-            branch: head.branch.clone(),
-            worktree: worktree.to_owned(),
-            item_id: Some(item_id.clone()),
-        },
-        head,
-        sources: Vec::new(),
-        validation: canonical::ValidatedContext {
+    let invalid = |head: RootHeadObservation,
+                   reason: ContextProblemReason,
+                   message: &str,
+                   problems: InvalidProblems| {
+        let item_kind = invalid_item_kind(root_repository, item_id, head.branch.as_deref());
+        let mut observed_problems = vec![context_problem(worktree, message)];
+        observed_problems.extend(problems.source);
+        ContextObservation {
+            configuration: None,
+            context: RootContextObservation {
+                kind: DiscoveryContextKind::Invalid,
+                branch: head.branch.clone(),
+                worktree: worktree.to_owned(),
+                item_id: Some(item_id.clone()),
+            },
+            head,
+            sources: Vec::new(),
+            validation: canonical::ValidatedContext {
+                items: Vec::new(),
+                problems: problems.validation,
+            },
             items: Vec::new(),
-            problems: Vec::new(),
-        },
-        items: Vec::new(),
-        folders: Vec::new(),
-        problems: vec![context_problem(worktree, message)],
-        basis: Basis::default(),
-        started_at_ns: 0,
-        valid: false,
-        left_dirty: false,
-        activity: None,
+            folders: Vec::new(),
+            problems: observed_problems,
+            basis: Basis::default(),
+            started_at_ns: 0,
+            valid: false,
+            invalid: Some(InvalidContext { reason, item_kind }),
+            left_dirty: false,
+            activity: None,
+        }
     };
     let unobserved = || RootHeadObservation {
         branch: None,
@@ -1130,13 +1162,17 @@ fn read_item_context(
     let Ok(expected_path) = worktree.canonicalize() else {
         return invalid(
             unobserved(),
+            ContextProblemReason::Unreadable,
             "the deterministic worktree path cannot be canonicalized",
+            InvalidProblems::default(),
         );
     };
     let Ok(registered_worktree) = root_repository.find_worktree(&item_id.to_string()) else {
         return invalid(
             unobserved(),
+            ContextProblemReason::NotRegistered,
             "the worktree is not registered by the repository root",
+            InvalidProblems::default(),
         );
     };
     let Ok(registered_at_expected) =
@@ -1144,19 +1180,25 @@ fn read_item_context(
     else {
         return invalid(
             unobserved(),
+            ContextProblemReason::Unreadable,
             "the registered worktree path cannot be canonicalized",
+            InvalidProblems::default(),
         );
     };
     if !registered_at_expected {
         return invalid(
             unobserved(),
+            ContextProblemReason::Misplaced,
             "the registered worktree path does not match the deterministic path",
+            InvalidProblems::default(),
         );
     }
     let Ok(repository) = Repository::open(&expected_path) else {
         return invalid(
             unobserved(),
+            ContextProblemReason::Unreadable,
             "the registered worktree repository cannot be opened",
+            InvalidProblems::default(),
         );
     };
     if !repository.workdir().is_some_and(|workdir| {
@@ -1164,7 +1206,9 @@ fn read_item_context(
     }) {
         return invalid(
             unobserved(),
+            ContextProblemReason::Misplaced,
             "the registered worktree has an unexpected canonical workdir",
+            InvalidProblems::default(),
         );
     }
     let mut context_problems = Vec::new();
@@ -1172,21 +1216,27 @@ fn read_item_context(
     let Some((kind, branch_id)) = head.branch.as_deref().and_then(parse_authoring_branch) else {
         return invalid(
             head,
+            ContextProblemReason::WrongBranch,
             "the worktree does not have a conforming authoring branch",
+            InvalidProblems::default(),
         );
     };
     if branch_id != *item_id {
         return invalid(
             head,
+            ContextProblemReason::WrongBranch,
             "the worktree path does not match its checked-out authoring branch",
+            InvalidProblems::default(),
         );
     }
     let mut sources = Vec::new();
+    let mut unparsed = Vec::new();
     collect_authoring_item_sources(
         &expected_path,
         kind,
         item_id,
         &mut sources,
+        &mut unparsed,
         &mut context_problems,
         &GitIgnores::of(&repository),
         recording,
@@ -1197,9 +1247,26 @@ fn read_item_context(
         .iter()
         .any(|item| authoring_item_matches(item, kind, item_id))
     {
+        // The problems behind the rejection are kept: the validation's, and
+        // the conformity problem of each source left out before it.
+        let mut kept = InvalidProblems {
+            validation: validation.problems.clone(),
+            source: Vec::new(),
+        };
+        kept.validation.extend(unparsed);
+        kept.source.extend(context_problems.into_iter().filter_map(|problem| match problem {
+            RootObservationProblem::Source { path, message } => Some(source_problem(
+                path.strip_prefix(&expected_path)
+                    .map_or(path.clone(), |relative| worktree.join(relative)),
+                message,
+            )),
+            _ => None,
+        }));
         return invalid(
             head,
+            ContextProblemReason::ItemMissing,
             "the authoring branch's identified item is missing or invalid",
+            kept,
         );
     }
     let items = observe_items(
@@ -1236,6 +1303,7 @@ fn read_item_context(
         },
         started_at_ns: 0,
         valid: true,
+        invalid: None,
         left_dirty: false,
         activity: None,
     }
@@ -1541,6 +1609,55 @@ pub(super) fn commit_touches_paths(
         })
 }
 
+/// The problems an invalid item context keeps besides its own
+/// `context_problem`: what its authoring branch's validation found, and the
+/// sources it could not read.
+#[derive(Default)]
+struct InvalidProblems {
+    validation: Vec<canonical::ValidationProblem>,
+    source: Vec<RootObservationProblem>,
+}
+
+/// The names of the authoring branches of `item_id`, one for each kind, that
+/// the repository holds as local branches.
+fn local_authoring_branches(
+    repository: &Repository,
+    item_id: &canonical::ItemId,
+) -> Vec<(AuthoringKind, String)> {
+    [AuthoringKind::Ticket, AuthoringKind::Document]
+        .into_iter()
+        .map(|kind| {
+            (
+                kind,
+                format!("manyhands/{}/{item_id}", super::authoring_kind_name(kind)),
+            )
+        })
+        .filter(|(_, name)| {
+            repository
+                .find_branch(name, git2::BranchType::Local)
+                .is_ok()
+        })
+        .collect()
+}
+
+/// The kind of item an invalid item context is for, as `InvalidContext`
+/// says.
+fn invalid_item_kind(
+    repository: &Repository,
+    item_id: &canonical::ItemId,
+    checked_out: Option<&str>,
+) -> Option<AuthoringKind> {
+    if let Some((kind, branch_id)) = checked_out.and_then(parse_authoring_branch)
+        && branch_id == *item_id
+    {
+        return Some(kind);
+    }
+    match local_authoring_branches(repository, item_id).as_slice() {
+        [(kind, _)] => Some(*kind),
+        _ => None,
+    }
+}
+
 fn parse_authoring_branch(
     branch: &str,
 ) -> Option<(crate::repository::AuthoringKind, canonical::ItemId)> {
@@ -1774,6 +1891,7 @@ fn collect_authoring_item_sources(
     kind: crate::repository::AuthoringKind,
     item_id: &canonical::ItemId,
     sources: &mut Vec<(PathBuf, String)>,
+    unparsed: &mut Vec<canonical::ValidationProblem>,
     problems: &mut Vec<RootObservationProblem>,
     ignores: &GitIgnores<'_>,
     recording: &mut Recording,
@@ -1810,9 +1928,15 @@ fn collect_authoring_item_sources(
                 ignores,
                 recording,
             );
-            documents.retain(|(path, source)| {
-                canonical::parse_item(path, source)
-                    .is_ok_and(|item| canonical_item_id(&item) == item_id)
+            // A document that does not parse is left out here, since its ID
+            // cannot be told; its problem is kept for the context to show
+            // should it be rejected for lacking its item.
+            documents.retain(|(path, source)| match canonical::parse_item(path, source) {
+                Ok(item) => canonical_item_id(&item) == item_id,
+                Err(problem) => {
+                    unparsed.push(problem);
+                    false
+                }
             });
             sources.append(&mut documents);
         }
@@ -3265,8 +3389,9 @@ fn item_merges_state(connection: &Connection) -> Result<ItemMergesState, Reposit
 
 /// The columns the item reads need: who closed a ticket, an item's unknown
 /// front matter, when a registration was last refreshed, a ticket's short
-/// code, and its queue, priority, assignee and worker record.
-const ITEM_READ_COLUMNS: [(&str, &str, &str); 9] = [
+/// code, and its queue, priority, assignee and worker record; why an item
+/// worktree is not a valid context, and what kind of item it is for.
+const ITEM_READ_COLUMNS: [(&str, &str, &str); 11] = [
     ("discovered_items", "closed_by", "TEXT"),
     ("discovered_items", "unknown_metadata", "TEXT"),
     ("repositories", "refreshed_at", "INTEGER"),
@@ -3276,6 +3401,8 @@ const ITEM_READ_COLUMNS: [(&str, &str, &str); 9] = [
     ("discovered_items", "assignee", "TEXT"),
     ("discovered_items", "worker", "TEXT"),
     ("discovered_items", "worker_since", "INTEGER"),
+    ("problems", "reason", "TEXT"),
+    ("contexts", "item_kind", "TEXT"),
 ];
 
 /// The tables and indexes the relationship reads need, each by its kind and

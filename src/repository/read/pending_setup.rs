@@ -34,6 +34,7 @@ pub(super) fn read_setup_or_problem(
                     code: ProblemCode::SetupUnreadable,
                     path: None,
                     target_id: None,
+                    reason: None,
                 }),
             ))
         }

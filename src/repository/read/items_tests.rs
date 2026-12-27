@@ -653,7 +653,8 @@ const COMMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA5";
 fn about(code: ProblemCode, target_id: Option<&str>) -> ProblemDto {
     ProblemDto {
         target_id: target_id.map(str::to_owned),
-        ..problem(code, "p")
+        ..problem(code, "p"),
+        reason: None,
     }
 }
 

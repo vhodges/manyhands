@@ -29,6 +29,8 @@ use support::items::{
     refresh_completely, ticket_path, ticket_source, ticket_source_with, write,
 };
 
+#[path = "read_items/invalid_context.rs"]
+mod invalid_context;
 #[path = "read_items/local_sync.rs"]
 mod local_sync;
 mod support;

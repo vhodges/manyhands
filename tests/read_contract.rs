@@ -2145,6 +2145,7 @@ fn every_problem_matches_the_problem_schema() {
                 code,
                 path,
                 target_id,
+                reason: None,
             })
             .unwrap();
             schema::check_published("problem.schema.json", &problem).unwrap();
