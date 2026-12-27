@@ -5,7 +5,7 @@ priority: 5
 id: 01MAVX37KN9AQY7JKCKK92VEH7
 title: A symlinked repository configuration is refused as an I/O error since vh-9gry9
 type: defect
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
