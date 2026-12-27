@@ -2790,6 +2790,48 @@ impl RepositoryService {
         })
     }
 
+    /// Ends this process's hold of the reservation of the synchronization
+    /// `operation_id`, which stopped with an error that repeats, without
+    /// ending the operation: the row is `interrupted`, so that it is listed
+    /// as resumable and no longer excludes another synchronization. Its
+    /// evidence, checkpoint and any reconciliation it owes are kept. The
+    /// operation list then says why it stopped: failure code
+    /// `repository_unavailable`, the repository's tree failing its check,
+    /// and `detail`, the check's own words on what to fix (`operation
+    /// resume` takes it up once that tree is repaired). A row
+    /// that is not this process's, not holding the reservation or not past
+    /// its first checkpoint is left as it is.
+    pub(super) fn interrupt_stopped_synchronization(
+        &self,
+        root: &Path,
+        operation_id: OperationId,
+        detail: &str,
+    ) -> Result<(), RepositoryError> {
+        let holder = crate::repository::recovery::Holder::this_process();
+        state::with_transaction(self, root, |tx, id| {
+            let Some(record) = state::read_operation(tx, id, operation_id)? else {
+                return Ok(());
+            };
+            if !is_sync(&record.target) || record.sync_checkpoint.is_none() {
+                return Ok(());
+            }
+            let interrupted = tx.execute(
+                "UPDATE remote_operation_records SET phase='interrupted',outcome='repository_unavailable',yield_requested=0,updated_at=max(updated_at,?2) WHERE id=?1 AND host=?3 AND pid=?4 AND phase IN ('reserved','advertising','persisting','fetch_prepared','fetch_observed','local_prepared','local_fast_forwarded','push_prepared','push_returned','push_verified','reconciling')",
+                params![record.id, now(), holder.host, holder.pid],
+            )
+            .map_err(|_| state::recovery_required())?;
+            if interrupted == 1 {
+                let detail: String = detail.chars().take(1024).collect();
+                tx.execute(
+                    "INSERT OR REPLACE INTO remote_operation_failure_details(repository_id,operation_ulid,detail) VALUES(?1,?2,?3)",
+                    params![id, operation_id.to_string(), detail],
+                )
+                .map_err(|_| state::recovery_required())?;
+            }
+            Ok(())
+        })
+    }
+
     /// Reacquisition is deliberately separate from ordinary restart: it proves
     /// the exact durable operation, target, generation and conflict digest.
     #[cfg(test)] // Window-zero form, used by the journal tests only.
@@ -3397,6 +3439,11 @@ impl RepositoryService {
                 .checked_add(1)
                 .ok_or_else(state::recovery_required)?;
             tx.execute("UPDATE remote_operation_records SET phase='reconciling',reconciliation_required=1,completed_step=NULL,outcome=NULL,yield_requested=0,owner_epoch=?2,updated_at=max(updated_at,?3),host=?4,pid=?5,installation=(SELECT id FROM registry_installation),pid_started=?6 WHERE id=?1",params![record.id,epoch,now(),holder.host,holder.pid,holder.pid_started]).map_err(|_| state::recovery_required())?;
+            tx.execute(
+                "DELETE FROM remote_operation_failure_details WHERE repository_id=?1 AND operation_ulid=?2",
+                params![id, operation_id.to_string()],
+            )
+            .map_err(|_| state::recovery_required())?;
             let record = state::read_operation(tx, id, operation_id)?
                 .ok_or_else(state::recovery_required)?;
             Ok(RemoteReservationOutcome::Reserved(token(self, id, &record)))

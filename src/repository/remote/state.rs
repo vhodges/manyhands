@@ -155,6 +155,9 @@ pub(in super::super) fn migrate(transaction: &Transaction<'_>) -> Result<(), Rep
     }
     migrate_synchronization(transaction)?;
     migrate_merge_evidence(transaction)?;
+    transaction
+        .execute_batch(FAILURE_DETAIL_SCHEMA)
+        .map_err(|_| recovery_required())?;
     // Legacy poll envelopes have no kind. Null remains readable as observe for
     // old writers; service-created polls always store an explicit kind.
     let has_poll_kind = transaction
@@ -1170,6 +1173,18 @@ const REMOTE_OPERATION_SCHEMA: &str = r#"        CREATE TABLE IF NOT EXISTS remo
             CHECK((context_ref IS NULL)=(kind IS NULL)), CHECK((kind IS NULL)=(item_id IS NULL)),
             CHECK((action IN ('poll','synchronize_primary'))=(context_ref IS NULL)),
             CHECK((action='poll')=(local_branch IS NULL))
+        );
+"#;
+/// What a synchronization that stopped on an error that repeats says to
+/// fix, kept beside its row so that the row's own envelope is unchanged.
+/// It goes with the row, and is dropped when the operation is taken up
+/// again.
+const FAILURE_DETAIL_SCHEMA: &str = r#"        CREATE TABLE IF NOT EXISTS remote_operation_failure_details (
+            repository_id INTEGER NOT NULL,
+            operation_ulid TEXT NOT NULL,
+            detail TEXT NOT NULL CHECK(length(detail) BETWEEN 1 AND 1024),
+            PRIMARY KEY(repository_id,operation_ulid),
+            FOREIGN KEY(repository_id,operation_ulid) REFERENCES remote_operation_records(repository_id,operation_ulid) ON DELETE CASCADE
         );
 "#;
 const REMOTE_OPERATION_INDEXES: &str = r#"        CREATE INDEX IF NOT EXISTS remote_operations_repository ON remote_operation_records(repository_id,phase,created_at);
