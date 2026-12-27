@@ -7,7 +7,7 @@ worker_since: 2026-12-27T17:42:11Z
 id: 01M67BN4C1SY2HQBGNE9NBYMW8
 title: A comment stopped for an untrusted host should offer the host action
 type: task
-status: review_ready
+status: changes_requested
 project: manyhands
 team: core
 manyhands_managed: true
