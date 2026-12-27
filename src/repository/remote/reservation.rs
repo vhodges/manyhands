@@ -3276,7 +3276,13 @@ impl RepositoryService {
                 || checkpoint != C::FetchPrepared
                     && (evidence.expected_oid.is_none()
                         || evidence.local_oid.is_none()
-                        || evidence.primary_tracking_oid.is_none())
+                        || (evidence.primary_tracking_oid.is_none()
+                            && !(record.target.action()
+                                == RemoteOperationAction::SynchronizePrimary
+                                && matches!(
+                                    checkpoint,
+                                    C::PushPrepared | C::PushReturned | C::PushVerified
+                                ))))
                 || matches!(
                     checkpoint,
                     C::PushPrepared | C::PushReturned | C::PushVerified
