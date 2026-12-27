@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -338,6 +338,7 @@ fn chosen(
         serving,
         candidates,
         state,
+        backoff: &BTreeSet::new(),
     })
 }
 
@@ -1267,7 +1268,11 @@ fn a_ticket_with_an_unended_run_is_not_chosen() {
         ),
         ("a run that ended not_started", 2, true),
         ("a run that exited", 3, false),
-        ("a run that failed in the harness", 4, false),
+        (
+            "a run that failed in the harness (the host's setup of it)",
+            4,
+            true,
+        ),
         ("a run that was interrupted", 5, false),
         ("a run from before the migration", 6, false),
         ("a run not ended", 7, true),
@@ -1281,7 +1286,8 @@ fn a_ticket_with_an_unended_run_is_not_chosen() {
 
     // Only a run whose harness ran moves the baseline: the reviewer's runs
     // that failed to prepare, to start or to be this run's do not; those that
-    // failed in the harness or the pack do.
+    // failed in the pack do (a `harness_failed` end is the host's setup of the
+    // harness failing, before it ran).
     for (n, reason) in [
         (4, "prepare_failed"),
         (5, "pack_failed"),
@@ -1381,4 +1387,88 @@ fn a_ticket_with_an_unended_run_is_not_chosen() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// A worker in backoff (K-8) makes no choice, as one with a run not ended
+/// makes none (K-9): it begins nothing, and, not being idle either, its hold
+/// is let go of by no release. The ticket it holds is not taken by another
+/// worker; the others choose as they did.
+#[test]
+fn a_worker_in_backoff_chooses_nothing() {
+    let configuration = config(&["alpha"], &[("implementer", &["Ada", "Bob"])]);
+    let serving = serves("implementer", &["alpha"], &plain("implementer"));
+    let found = lists(&[(
+        "implementer",
+        "alpha",
+        vec![
+            candidate("alpha", 1, Some(1), 0),
+            candidate("alpha", 2, Some(5), 0),
+        ],
+    )]);
+    let mut wrong = Vec::new();
+    for (label, backoff, held, want) in [
+        (
+            "no one in backoff (control): each takes a ticket",
+            vec![],
+            vec![],
+            vec![
+                take("Ada", "implementer", candidate("alpha", 1, Some(1), 0)),
+                take("Bob", "implementer", candidate("alpha", 2, Some(5), 0)),
+            ],
+        ),
+        (
+            "Ada in backoff: she chooses nothing, and Bob takes the first",
+            vec!["Ada"],
+            vec![],
+            vec![take(
+                "Bob",
+                "implementer",
+                candidate("alpha", 1, Some(1), 0),
+            )],
+        ),
+        (
+            "Ada in backoff holding the first ticket: nothing for her, and Bob does not take the ticket she holds",
+            vec!["Ada"],
+            vec![("Ada", "alpha", 1)],
+            vec![take(
+                "Bob",
+                "implementer",
+                candidate("alpha", 2, Some(5), 0),
+            )],
+        ),
+        (
+            "everyone in backoff: no choice at all",
+            vec!["Ada", "Bob"],
+            vec![],
+            vec![],
+        ),
+    ] {
+        let holders: Vec<(&'static str, u8, &'static str)> = held
+            .iter()
+            .map(|(worker, repository, n): &(&str, &str, u8)| {
+                let _ = repository;
+                ("alpha", *n, *worker)
+            })
+            .collect();
+        let state = Fake {
+            held: held
+                .iter()
+                .map(|(worker, repository, n)| (*worker, *repository, *n))
+                .collect(),
+            holders,
+            ..Fake::default()
+        };
+        let names: BTreeSet<String> = backoff.iter().map(|worker| (*worker).to_owned()).collect();
+        let got = choose(&ChoiceInput {
+            config: &configuration,
+            serving: &serving,
+            candidates: &found,
+            state: &state,
+            backoff: &names,
+        });
+        if got != want {
+            wrong.push(format!("{label}: got {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

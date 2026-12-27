@@ -1,7 +1,7 @@
 #![allow(dead_code)] // Composed by the later promotion runner and Cycle 10.
 use super::{
     AuthoringKind, OperationId, RemoteRefPlan, RepositoryError, RepositoryLease,
-    RepositoryOperation, authoring_kind_segment, item_context, pull_request_links,
+    RepositoryOperation, authoring_kind_segment, item_context, path_identity, pull_request_links,
     remote::{state, sync},
     repository_lease, validate_context_worktree_identity,
 };
@@ -259,9 +259,9 @@ impl ContextCleanup {
         };
         let expected_admin = self.registration(id);
         if !linked.is_worktree()
-            || linked.path().canonicalize().ok() != expected_admin.canonicalize().ok()
-            || linked.commondir().canonicalize().ok()
-                != self.repository.commondir().canonicalize().ok()
+            || !path_identity::same(linked.path(), &expected_admin).unwrap_or(false)
+            || !path_identity::same(linked.commondir(), self.repository.commondir())
+                .unwrap_or(false)
         {
             return Err(Finding::Mismatch);
         }
@@ -324,6 +324,28 @@ impl ContextCleanup {
             Ok(git2::WorktreeLockStatus::Locked(_)) => Err(Finding::Locked),
             Err(_) => Err(Finding::Mismatch),
         }
+    }
+    /// The item's context is marked owed an indexing, under the cleanup's
+    /// lease, before the cleanup removes its worktree or deletes its branch:
+    /// as a synchronization marks the context its local update moves before
+    /// Git is touched (R-SDD-49). With no remote the cleanup reserves
+    /// nothing, so a store may have cleared the marks of the close's or the
+    /// promotion's earlier steps; a process lost after the removal would
+    /// otherwise leave the removed context's rows reading current. A mark
+    /// that cannot be written refuses the effect, with nothing changed. The
+    /// context's rows are marked whether its worktree is still listed or
+    /// already gone.
+    pub(super) fn mark_context_owed(
+        &self,
+        service: &super::RepositoryService,
+        id: &ItemId,
+    ) -> Result<(), RepositoryError> {
+        super::mark_lifecycle_contexts_dirty(
+            &service.registry_path,
+            &self.root,
+            &[super::discovery::ContextKey::Item(id.clone())],
+            RepositoryOperation::RepositorySnapshot,
+        )
     }
     /// A lifecycle's removal of its context's worktree, resumed at
     /// `worktree_removing`, under the one full check the cleanup makes
@@ -715,8 +737,9 @@ fn require_cleanup_clean(
             .find_submodule(path)
             .and_then(|module| module.open())
             .map_err(|_| Precheck::Changed)?;
-        if child.workdir().and_then(|p| p.canonicalize().ok())
-            != Some(child_path.canonicalize().map_err(|_| Precheck::Changed)?)
+        if !child
+            .workdir()
+            .is_some_and(|workdir| path_identity::same(workdir, &child_path).unwrap_or(false))
             || child.head().ok().and_then(|head| head.target()) != Some(entry.id)
             || child.is_worktree()
         {
@@ -864,7 +887,6 @@ pub(super) fn branch_is_checked_out(
         Err(_) => return Err(()),
         Ok(_) => plain_metadata(&inventory, true)?,
     }
-    let common = repository.commondir().canonicalize().map_err(|_| ())?;
     for entry in std::fs::read_dir(&inventory).map_err(|_| ())? {
         let entry = entry.map_err(|_| ())?;
         let admin = entry.path();
@@ -880,21 +902,17 @@ pub(super) fn branch_is_checked_out(
             }
             // Absolute links remain absolute; relative metadata links are
             // interpreted at their registration, as Git's commondir is.
-            admin.join(text).canonicalize().map_err(|_| ())
+            Ok(admin.join(text))
         };
-        if read_link("commondir")? != common {
+        if !path_identity::same(&read_link("commondir")?, repository.commondir()).map_err(|_| ())? {
             return Err(());
         }
         let name = entry.file_name();
         let worktree = repository
             .find_worktree(name.to_str().ok_or(())?)
             .map_err(|_| ())?;
-        if read_link("gitdir")?
-            != worktree
-                .path()
-                .join(".git")
-                .canonicalize()
-                .map_err(|_| ())?
+        if !path_identity::same(&read_link("gitdir")?, &worktree.path().join(".git"))
+            .map_err(|_| ())?
         {
             return Err(());
         }

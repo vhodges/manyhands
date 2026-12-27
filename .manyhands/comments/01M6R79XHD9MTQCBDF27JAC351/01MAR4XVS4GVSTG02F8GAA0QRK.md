@@ -1,0 +1,17 @@
+---
+id: 01MAR4XVS4GVSTG02F8GAA0QRK
+item_id: 01M6R79XHD9MTQCBDF27JAC351
+created_at: 2026-12-26T03:05:12.794133962Z
+created_by: Dijkstra <noreply@manyhands.invalid>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Review: changes requested. Read AGENTS.md, the ticket and complete comment history, the full main...HEAD implementation/test diff, shared lifecycle storage, reconciliation and outcome construction, and the latest implementer evidence. The two exits identified in the previous review are now guarded, and both new focused regressions pass. No implementation files changed.
+
+Important — invalid live configuration still bypasses the unapplied-candidate guard (src/repository/promotion/run.rs:726-735). Reproduction by code inspection: stop a close/promote at BeforeIntegrationRef so the durable row is integrating with candidate A and main has not taken A; move main, then make the live .manyhands/config.toml invalid (or unreadable); retry. The !configured && validated.integration_oid().is_some() branch returns Ok(recovery(...)) before the reconciliation at lines 898 onward. run_observed returns Ok results immediately, so none of the new checks run. recovery -> refresh -> make_outcome still constructs Merged from A, and the public binding reports integration Complete with the unapplied OID. The immutable base still supplies the recorded primary for verification even when live configuration is invalid. Guard this early exit (and fail closed if that recorded authority cannot be read) or enforce verified reachability at a shared outcome boundary. Preserve post-integration recovery when main really contains the candidate. Add a regression for invalid live configuration with an unapplied Integrating candidate, asserting a pre-integration recovery stop/no reported integration and retention of the row; retain the existing already-integrated invalid-configuration behavior. This is the ticket's existing requirement that Integrating never report a merge main does not contain.
+
+Reviewer checks: git diff --check main...HEAD passed. Through Devenv with MANYHANDS_REQUIRE_SANDBOX=0, each exact library test passed (1 passed, 0 failed, 0 ignored): repository::promotion::run_tests::integrating_retry_with_a_different_merge_on_main_reports_no_integration; repository::promotion::run_tests::an_apply_that_needs_recovery_reports_no_integration; repository::promotion::run_tests::integrated_configuration_failure_is_ok_pending_even_when_configuration_is_invalid. The last confirms the already-applied behavior to preserve; it does not cover an unapplied candidate with invalid configuration. No sandbox tests were selected or skipped in these reviewer runs. The new finding is established by code inspection, not an added reproduction test.
+
+Evidence notes: the latest implementer comment records the required SSH filters as passed. It still omits names of any skipped sandbox tests and does not report mutation_confirmation for the current tree (the AGENTS.md mutation-area row names that target); clarify actual skips and which existing evidence remains applicable when updating verification. CI remains for the person setting merge_approved. Next: close the early configuration-recovery reporting hole, add its regression, update affected verification evidence, and return to review_ready.
+
+— reviewer, Dijkstra

@@ -9,10 +9,12 @@
 use git2::Repository;
 
 use super::super::dispatcher::EventKind;
-use super::super::{RunOutcome, RunProgress, RunStep, StepChange, delete_run_refs};
+use super::super::{RunAction, RunOutcome, RunProgress, RunStep, StepChange, delete_run_refs};
 use super::{
-    Brought, Published, Repo, Report, RunEnv, after::reload, bring_in, forgets_the_waits,
-    letting_go, park, poll_run, publish, store_failed, waits_on,
+    Brought, Published, Repo, Report, RunEnv,
+    act::{acting, published_status},
+    after::reload,
+    bring_in, forgets_the_waits, letting_go, park, poll_run, publish, store_failed, waits_on,
 };
 use crate::canonical::ItemId;
 use crate::repository::repository_error_code;
@@ -220,8 +222,13 @@ pub(super) fn integrated(
     finish_published(env, run, repo, report);
 }
 
-/// The `published` row: what the run waited for is over, and the run goes to
-/// letting go with outcome `published`.
+/// The `published` row: what the run waited for is over. The ticket's status in
+/// its file at the published branch tip and the action the repository's
+/// workflow, as approved for the tick, attaches to it are read (R-13, R-14),
+/// once. With no workflow the run waits here, told once under `run:` with
+/// `workflow_missing`. With no action the run goes to letting go with outcome
+/// `published`; with one it goes to `acting` with the action recorded in the
+/// same step, and does it (K-4).
 pub(super) fn finish_published(
     env: &mut RunEnv<'_>,
     run: &RunProgress,
@@ -229,18 +236,39 @@ pub(super) fn finish_published(
     report: &mut Report,
 ) {
     crash!(report.step(RunStep::Published));
+    let Some(workflow) = env.workflows.get(&repo.name) else {
+        waits_on(report, repo, &run.ticket, "workflow_missing");
+        return;
+    };
+    let Ok(status) = published_status(repo, &run.ticket) else {
+        waits_on(report, repo, &run.ticket, "repository_unreadable");
+        return;
+    };
+    let action = status.and_then(|status| workflow.action_for(&status));
     forgets_the_waits(report, repo, &run.ticket);
-    let advanced = env.store.advance(
-        run.run,
-        RunStep::LettingGo,
-        env.clock.now(),
-        &StepChange {
-            outcome: Some(RunOutcome::Published),
-            ..StepChange::default()
-        },
-    );
+    let mut change = StepChange {
+        outcome: Some(RunOutcome::Published),
+        ..StepChange::default()
+    };
+    let step = match action {
+        Some(action) => {
+            change.action = Some(RunAction::Act {
+                action,
+                result: None,
+                reason: None,
+                cleanup: None,
+            });
+            RunStep::Acting
+        }
+        None => RunStep::LettingGo,
+    };
+    let advanced = env.store.advance(run.run, step, env.clock.now(), &change);
     if store_failed(report, advanced).is_some() {
-        letting_go(env, run.run, report);
+        if step == RunStep::Acting {
+            acting(env, run.run, report);
+        } else {
+            letting_go(env, run.run, report);
+        }
     }
 }
 

@@ -86,7 +86,7 @@ impl RepositoryRow {
         &self.tooltip
     }
 
-    #[cfg(all(test, feature = "desktop-test-support"))]
+    #[cfg(all(test, feature = "desktop-test-support", unix))]
     pub(crate) fn menu(&self) -> &[MenuItem] {
         &self.menu
     }

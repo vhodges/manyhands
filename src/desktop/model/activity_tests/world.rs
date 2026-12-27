@@ -235,6 +235,7 @@ pub(in super::super) fn operation(
     family: OperationFamily,
 ) -> OperationDto {
     OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(OPERATION.to_owned()),
         family,
         owner: OperationOwner::Repository,
@@ -247,6 +248,7 @@ pub(in super::super) fn operation(
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: Default::default(),
     }
 }

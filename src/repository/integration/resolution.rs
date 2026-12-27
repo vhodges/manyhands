@@ -268,6 +268,10 @@ pub(in super::super) fn stage_result(
         .blob(result)
         .map_err(|_| Error::RecoveryRequired)?;
     for stage in 1..=3 {
+        // An add/add has no stage 1 to remove.
+        if index.get_path(relative, stage).is_none() {
+            continue;
+        }
         index
             .remove(relative, stage)
             .map_err(|_| Error::RecoveryRequired)?;

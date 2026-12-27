@@ -760,6 +760,7 @@ async fn cleanup_lifecycle(
     // its answer is a cleanup's data.
     let operation = OperationId::parse(LISTED).unwrap();
     let listed = OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(LISTED.to_owned()),
         family: OperationFamily::Remote,
         owner: OperationOwner::Repository,
@@ -772,6 +773,7 @@ async fn cleanup_lifecycle(
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: OperationAttributionDto {
             command: Some("context cleanup".to_owned()),
             ..Default::default()
@@ -1146,6 +1148,7 @@ async fn a_cleanup_says_cleaning_up_in_the_drafts_row(cx: &mut TestAppContext) {
 
     // The record: the cleanup's row is listed, with its command.
     let listed = OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(LISTED.to_owned()),
         family: OperationFamily::Remote,
         owner: OperationOwner::Repository,
@@ -1158,6 +1161,7 @@ async fn a_cleanup_says_cleaning_up_in_the_drafts_row(cx: &mut TestAppContext) {
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: OperationAttributionDto {
             command: Some("context cleanup".to_owned()),
             ..Default::default()

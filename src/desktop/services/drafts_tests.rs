@@ -7,10 +7,12 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{Entity, TestAppContext};
+#[cfg(unix)]
+use manyhands::drafts::{BaseContext, ContextKind};
 use manyhands::{
     drafts::{
-        BaseContext, ContextKind, Draft, DraftBase, DraftErrorKind, DraftFields, DraftId,
-        DraftStore, DraftTarget, Entry, ItemKind, Listing,
+        Draft, DraftBase, DraftErrorKind, DraftFields, DraftId, DraftStore, DraftTarget, Entry,
+        ItemKind, Listing,
     },
     repository::ItemDtoKind,
 };
@@ -284,6 +286,7 @@ fn ticket_body(body: &str) -> DraftFields {
 }
 
 /// The item as read when the draft began, titled `title`.
+#[cfg(unix)]
 fn ticket_base(title: &str) -> DraftBase {
     DraftBase {
         observation: Some("observation".to_owned()),

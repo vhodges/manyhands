@@ -454,6 +454,9 @@ fn retire_locally(
         run::boundary(service, root, FailurePoint::DuringWorktreeRemoval)?;
         cancelled(rec)?;
         configured(root, primary, remote.as_deref())?;
+        // Marked again on every attempt: a store since the last may have
+        // cleared the mark `context_moving` wrote.
+        cleanup.mark_context_owed(service, &item)?;
         let removal = if fresh && old_context {
             cleanup.remove_fresh_context_worktree(service, AuthoringKind::Ticket, &item, oid)
         } else {
@@ -481,6 +484,7 @@ fn retire_locally(
         run::boundary(service, root, FailurePoint::BeforeBranchDeletion)?;
         cancelled(rec)?;
         configured(root, primary, remote.as_deref())?;
+        cleanup.mark_context_owed(service, &item)?;
         match cleanup.delete_context_branch(AuthoringKind::Ticket, &item, oid) {
             BranchDeletion::Deleted => {
                 #[cfg(test)]

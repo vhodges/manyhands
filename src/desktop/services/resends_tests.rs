@@ -256,6 +256,7 @@ fn a_republishs_answer_keeps_or_ends_what_waits_on_it() {
 /// The rows of `root`: one closure parent of `operation`, of the ticket.
 fn rows(operations: &mut Operations, root: &Path, operation: OperationId) {
     let row = OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(operation.to_string()),
         family: OperationFamily::Remote,
         owner: OperationOwner::Repository,
@@ -268,6 +269,7 @@ fn rows(operations: &mut Operations, root: &Path, operation: OperationId) {
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: Default::default(),
     };
     operations.locks_mut().rows_read(
@@ -504,6 +506,7 @@ fn resume_dead_check_now() {
     let resends = Resends::default();
     let operation = OperationId::new();
     let poll_row = |state: &str| OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(operation.to_string()),
         family: OperationFamily::Remote,
         owner: OperationOwner::Repository,
@@ -516,6 +519,7 @@ fn resume_dead_check_now() {
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: Default::default(),
     };
 
@@ -662,6 +666,7 @@ fn lp3_a_resend_is_rebuilt_from_the_row_s_verb() {
         n += 1;
         let operation = OperationId::new();
         let row = OperationDto {
+            owes_only_index_hand_off: false,
             operation_id: Some(operation.to_string()),
             family: OperationFamily::Remote,
             owner: OperationOwner::Repository,
@@ -678,6 +683,7 @@ fn lp3_a_resend_is_rebuilt_from_the_row_s_verb() {
             worktree: None,
             updated_at: None,
             failure_code: None,
+            failure_detail: None,
             attribution: OperationAttributionDto {
                 command: command.map(str::to_owned),
                 ..Default::default()
@@ -749,6 +755,7 @@ fn lp3_a_resend_is_rebuilt_from_the_row_s_verb() {
     // a second withdraw.
     let operation = OperationId::new();
     let row = OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(operation.to_string()),
         family: OperationFamily::Remote,
         owner: OperationOwner::Repository,
@@ -761,6 +768,7 @@ fn lp3_a_resend_is_rebuilt_from_the_row_s_verb() {
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: OperationAttributionDto {
             command: Some("ticket withdraw-closure".to_owned()),
             ..Default::default()
@@ -804,6 +812,7 @@ fn lp3_a_resend_is_rebuilt_from_the_row_s_verb() {
     // found too, and never sent a second time.
     let operation = OperationId::new();
     let row = OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(operation.to_string()),
         family: OperationFamily::Remote,
         owner: OperationOwner::Repository,
@@ -816,6 +825,7 @@ fn lp3_a_resend_is_rebuilt_from_the_row_s_verb() {
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: OperationAttributionDto {
             command: Some("context cleanup".to_owned()),
             ..Default::default()
@@ -895,6 +905,7 @@ fn a_cleanup_s_operation_is_its_answers() {
     let named = cleanup(&mut operations, 1, Some(NAMED));
     let unnamed = cleanup(&mut operations, 2, None);
     let row = OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(LISTED.to_owned()),
         family: OperationFamily::Remote,
         owner: OperationOwner::Repository,
@@ -907,6 +918,7 @@ fn a_cleanup_s_operation_is_its_answers() {
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: manyhands::repository::OperationAttributionDto {
             command: Some("context cleanup".to_owned()),
             ..Default::default()

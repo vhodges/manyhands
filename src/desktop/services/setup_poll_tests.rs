@@ -69,6 +69,7 @@ fn inspection(
         identity_state: IdentityAvailability::Available,
         remotes,
         operations: Vec::new(),
+        pull_requests: vec![],
         publication: Some(manyhands::repository::Publication::On),
     }
 }

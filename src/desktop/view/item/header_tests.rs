@@ -1625,6 +1625,7 @@ fn the_header_offers_clean_up(cx: &mut TestAppContext) {
             })
         };
         let row = |step: &str, with_id: bool| OperationDto {
+            owes_only_index_hand_off: false,
             operation_id: with_id.then(|| OperationId::new().to_string()),
             family: OperationFamily::Remote,
             owner: OperationOwner::Repository,
@@ -1637,6 +1638,7 @@ fn the_header_offers_clean_up(cx: &mut TestAppContext) {
             worktree: None,
             updated_at: None,
             failure_code: None,
+            failure_detail: None,
             attribution: Default::default(),
         };
         let failed = || {

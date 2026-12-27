@@ -1,7 +1,7 @@
 //! Version 1 canonical configuration and Markdown domain contracts.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
     path::{Component, Path, PathBuf},
     str::FromStr,
@@ -20,7 +20,7 @@ pub use fields::{
 
 pub const CONFIG_PATH: &str = ".manyhands/config.toml";
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ItemId(ulid::Ulid);
 
 impl ItemId {
@@ -720,7 +720,7 @@ pub fn validate_context(sources: impl IntoIterator<Item = (PathBuf, String)>) ->
         .iter()
         .map(|(_, _, comment)| (comment.id.clone(), comment.item_id.clone()))
         .collect::<BTreeMap<_, _>>();
-    let mut invalid_comments = BTreeSet::new();
+    let mut invalid_comments = HashSet::<ItemId>::new();
 
     for (_, path, comment) in &comments {
         if !documents_and_tickets.contains(&comment.item_id) {
@@ -777,26 +777,62 @@ pub fn validate_context(sources: impl IntoIterator<Item = (PathBuf, String)>) ->
         }
     }
 
-    loop {
-        let newly_invalid = comments
-            .iter()
-            .filter_map(|(_, path, comment)| {
-                let parent_id = comment.parent_id.as_ref()?;
-                (!invalid_comments.contains(&comment.id) && invalid_comments.contains(parent_id))
-                    .then_some((path, comment))
-            })
-            .collect::<Vec<_>>();
-        if newly_invalid.is_empty() {
-            break;
+    // Every reply under an invalid comment is invalid. A breadth-first walk
+    // outward from the invalid comments over hashed adjacency visits each
+    // comment once, so it takes expected linear time for a chain of any
+    // length. The walk records each comment's depth below the invalid ones;
+    // problems are then reported by depth, each depth in the order of
+    // `comments`, with no comparison sort.
+    let positions = comments
+        .iter()
+        .enumerate()
+        .map(|(position, (_, _, comment))| (&comment.id, position))
+        .collect::<HashMap<_, _>>();
+    let mut replies = vec![Vec::new(); comments.len()];
+    for (position, (_, _, comment)) in comments.iter().enumerate() {
+        if let Some(parent) = comment
+            .parent_id
+            .as_ref()
+            .and_then(|parent_id| positions.get(parent_id))
+        {
+            replies[*parent].push(position);
         }
-        for (path, comment) in newly_invalid {
-            invalid_comments.insert(comment.id.clone());
-            problems.push(item_problem(
-                path,
-                ValidationCode::MissingParent,
-                "comment parent_id refers to a nonconforming or unavailable comment",
-            ));
+    }
+    let mut depths = vec![None::<usize>; comments.len()];
+    let mut walk = Vec::new();
+    for (position, (_, _, comment)) in comments.iter().enumerate() {
+        if invalid_comments.contains(&comment.id) {
+            depths[position] = Some(0);
+            walk.push(position);
         }
+    }
+    let mut next = 0;
+    let mut deepest = 0;
+    while let Some(&position) = walk.get(next) {
+        next += 1;
+        let depth = depths[position].unwrap_or_default() + 1;
+        for &reply in &replies[position] {
+            if depths[reply].is_none() {
+                depths[reply] = Some(depth);
+                deepest = depth;
+                walk.push(reply);
+            }
+        }
+    }
+    let mut levels = vec![Vec::new(); deepest + 1];
+    for (position, depth) in depths.iter().enumerate() {
+        if let Some(depth @ 1..) = depth {
+            levels[*depth].push(position);
+        }
+    }
+    for position in levels.into_iter().flatten() {
+        let (_, path, comment) = &comments[position];
+        invalid_comments.insert(comment.id.clone());
+        problems.push(item_problem(
+            path,
+            ValidationCode::MissingParent,
+            "comment parent_id refers to a nonconforming or unavailable comment",
+        ));
     }
 
     let items = candidates

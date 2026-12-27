@@ -304,7 +304,10 @@ fn the_store_is_private_and_migrates_once() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(rows, ["definition_approvals", "dispatcher", "runs"]);
+    assert_eq!(
+        rows,
+        ["definition_approvals", "dispatcher", "runs", "rails"]
+    );
 }
 
 /// Approving several entries is one transaction: a failing entry leaves none.

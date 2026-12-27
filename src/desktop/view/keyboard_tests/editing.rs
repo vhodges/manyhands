@@ -15,7 +15,9 @@
 //! used end to end, by keyboard alone. Each waits on the worker, so each
 //! allows parking.
 
-use gpui_kit::{ElementId, Entity, Focusable, TestAppContext, test::TestWindowExt};
+#[cfg(unix)]
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{ElementId, Entity, Focusable, TestAppContext};
 use manyhands::results::ResultCode;
 
 use super::{

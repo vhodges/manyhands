@@ -5,8 +5,8 @@ use manyhands::{
 use time::{Duration, format_description::well_known::Rfc3339};
 
 use super::{
-    NO_SHORT_CODE, SegmentCounts, TicketView, age_label, derive, filter_values, footnote, hint,
-    sole_match, ticket_tooltip,
+    NO_SHORT_CODE, SegmentCounts, TicketView, WORKED_PREFIX, age_label, derive, filter_values,
+    footnote, hint, sole_match, ticket_tooltip, worker_label,
 };
 use crate::desktop::model::{
     item::{NO_BRANCH, context_kind_label},
@@ -837,4 +837,34 @@ fn filter_values_are_every_tickets_values_and_the_choice() {
         "the choice is kept while there is no read"
     );
     assert!(filter_values(None, queue, &FieldChoice::Any).is_empty());
+}
+
+/// A ticket a factory worker holds says who and since when, from the worker
+/// record the library read; one with no record says nothing.
+#[test]
+fn a_row_with_a_worker_record_names_the_worker_and_the_time() {
+    let primary = context(ItemContextKind::Primary, Some("main"), "/repo");
+    let mut item = item(&a());
+    item.fields.worker = Some("Hopper <noreply@manyhands.invalid>".to_owned());
+    item.fields.worker_since = Some("2026-12-14T15:13:04Z".to_owned());
+    let mut row = TicketRow::from_item(&item);
+    row.context = primary.clone();
+    assert_eq!(row.worker.as_deref(), item.fields.worker.as_deref());
+    assert_eq!(
+        worker_label(&row).as_deref(),
+        Some("Hopper, since 15:13 UTC")
+    );
+    assert!(
+        ticket_tooltip(&row, REPO).contains(&"Being worked: Hopper, since 15:13 UTC".to_owned())
+    );
+
+    row.worker_since = None;
+    assert_eq!(worker_label(&row).as_deref(), Some("Hopper"));
+    row.worker = None;
+    assert_eq!(worker_label(&row), None);
+    assert!(
+        !ticket_tooltip(&row, REPO)
+            .iter()
+            .any(|line| line.starts_with(WORKED_PREFIX))
+    );
 }

@@ -1,17 +1,21 @@
 //! The factory's dispatcher verbs (Wave 07 Cycle 06, design Part H):
-//! `factory setup`, `factory run`, `factory stop` and `factory status`.
+//! `factory setup`, `factory run`, `factory stop`, `factory status` and, from
+//! Cycle 06c, `factory clear` and, from Cycle 07b, `factory follow`.
 //!
-//! `factory stop` and `factory status` are catalogued as reads, as
-//! `factory approve` is. Neither creates anything: the factory directory's
-//! store, `store.sqlite3` in the factory directory, is opened only when its
-//! file exists (K-1). Each handler
-//! takes what the machine supplies as a parameter, the lock path (`status`)
-//! and the process probe (`status` and `stop`), so the unit tests give them
-//! temporary paths and a fake probe and no CLI row reaches the machine's lock
-//! (R-15).
+//! `factory stop`, `factory status` and `factory clear` are catalogued as
+//! reads, as `factory approve` is. `status` writes nothing; `stop` and `clear`
+//! each write one request row to the factory's store (`clear` migrating the
+//! store when it writes), which the running dispatcher carries out at a later
+//! tick. None creates the factory directory's store, `store.sqlite3`: it is
+//! opened only when its file exists (K-1). Each handler takes what the
+//! machine supplies as a parameter, the lock path (`status`) and the process
+//! probe (`status`, `stop` and `clear`), so the unit tests give them temporary
+//! paths and a fake probe and no CLI row reaches the machine's lock (R-15).
 
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeSet,
+    ffi::{OsStr, OsString},
     io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
@@ -19,16 +23,29 @@ use std::{
 };
 
 use clap::ArgMatches;
+#[cfg(target_os = "linux")]
+use manyhands::factory::{
+    CheckState, HarnessSpec, Interrupt, LoginRefusal, LoginSettings, NixSetting, SandboxHost,
+    SandboxSettings, SignedIn, Tools, check_directory_itself, keep, login_kind, make_directory,
+    sign_in,
+};
 use manyhands::{
+    canonical::ItemId,
     factory::{
-        Candidate, ConfigProblem, Consent as SetupConsent, ConsentRequest, Dispatcher,
-        DispatcherOptions, Event, FactoryConfig, FactoryLock, FactoryStatus, FactoryStore,
-        LOCK_PATH, LockError, PromptGate, ServicePolls, ServiceSteps, SetupOptions, SetupReport,
-        SetupStop, StopKind, StopReason, check_directory, quote_text, read_factory_config, running,
-        setup, status,
+        Candidate, CheckInput, CheckReport, ClearListing, ClearRefusal, ConfigProblem,
+        ConfigProblemCode, Consent as SetupConsent, ConsentRequest, Dispatcher, DispatcherOptions,
+        Event, FOLLOW_IDLE, FactoryConfig, FactoryLock, FactoryStatus, FactoryStore, FollowEnd,
+        FollowFault, FollowSession, HarnessCheck, HarnessCheckInput, INBOUND_MILLIS, LOCK_PATH,
+        LockError, MarkStatus, NIX_DAEMON_SOCKET, NixTrust, Part, PromptGate, RefusedRoots,
+        ServicePolls, ServiceSteps, SetupCheck, SetupFacts, SetupOptions, SetupReport, SetupStop,
+        StopKind, StopReason, TicketDetail, Until, Unused, WorkerHost, WorkerProgram,
+        a_harness_is_usable, check, check_directory, choose_run, follow, gather_setup_facts,
+        machine_harness_checks, nix_trust, quote_text, read_factory_config, refuse_home_sources,
+        refuse_sandbox_paths, request_clear, runnable_harnesses, running, setup, setup_checks,
+        setup_ready, status_of, tools_found,
     },
     repository::{
-        CancellationToken, ProcessProbe, ReadError, RepositoryService, SystemClock,
+        CancellationToken, ProcessProbe, REGISTRY_FILE, ReadError, RepositoryService, SystemClock,
         keys::{PassphraseResponse, SessionCredentialProvider, SessionCredentials, UnlockRequest},
     },
     results::{Envelope, ResultCode, Scope},
@@ -47,20 +64,6 @@ use crate::{
 /// The machine's lock file where it can be tested (K-11).
 pub fn lock_path() -> Option<&'static Path> {
     cfg!(unix).then(|| Path::new(LOCK_PATH))
-}
-
-/// `command_unavailable`, with the sentence the human form adds.
-fn unavailable(session: &Session, command: &str, sentence: String) -> Output {
-    failure_output(
-        session.json,
-        &Envelope::failure(
-            command,
-            Scope::default(),
-            render::UNAVAILABLE_CODE,
-            Vec::new(),
-        ),
-        Some(sentence),
-    )
 }
 
 /// A refusal in the ordinary envelope, with the lines the human form adds.
@@ -88,6 +91,19 @@ fn run_refusal(
     reason: Option<String>,
     problems: &[ConfigProblem],
 ) -> Output {
+    refusal_with_data("factory run", json, code, path, reason, problems)
+}
+
+/// [`run_refusal`] for `command`: `factory check` answers its refusals with
+/// `factory run`'s data too.
+fn refusal_with_data(
+    command: &str,
+    json: bool,
+    code: ResultCode,
+    path: Option<String>,
+    reason: Option<String>,
+    problems: &[ConfigProblem],
+) -> Output {
     let data = StopDto {
         code: code.as_str(),
         path,
@@ -101,7 +117,7 @@ fn run_refusal(
     };
     extra.push_str(&problem_lines(problems));
     let envelope =
-        Envelope::<serde_json::Value>::failure("factory run", Scope::default(), code, Vec::new())
+        Envelope::<serde_json::Value>::failure(command, Scope::default(), code, Vec::new())
             .with_data(serde_json::to_value(&data).unwrap_or(serde_json::Value::Null));
     failure_output(json, &envelope, (!extra.is_empty()).then_some(extra))
 }
@@ -450,9 +466,41 @@ pub fn factory_setup(
 /// whether Ctrl-C was pressed, and answers why the run stopped.
 pub type Run<'a> = dyn FnMut(&dyn Fn() -> bool) -> StopReason + 'a;
 
+/// What the sandbox check is asked about this machine and this factory
+/// (design Part H).
+#[cfg(target_os = "linux")]
+pub struct SandboxQuery<'a> {
+    /// The factory directory, as an absolute path.
+    pub directory: &'a Path,
+    pub config: &'a FactoryConfig,
+    /// The dispatcher's `PATH`, where the tools are looked for.
+    pub path: &'a OsStr,
+    /// The operator's home; `None` when it cannot be determined.
+    pub home: Option<&'a Path>,
+    /// The operator's Manyhands data directory.
+    pub data_directory: &'a Path,
+}
+
+/// Why the sandbox cannot start: the check that failed, and why in plain
+/// words. Neither names a path or repeats a probe's finding: both are
+/// published (K-13's published-reasons rule).
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct SandboxRefusal {
+    pub check: &'static str,
+    pub reason: String,
+}
+
+/// The sandbox check of `factory run`: the settings of the host when the
+/// sandbox can start, else why not.
+#[cfg(target_os = "linux")]
+pub type SandboxCheck<'a> =
+    dyn FnMut(&SandboxQuery<'_>) -> Result<SandboxSettings, SandboxRefusal> + 'a;
+
 /// What `factory run` is given by the machine: where its events go, how it
-/// waits, and the window in which Ctrl-C is seen, so that its unit tests give
-/// it a buffer, no sleep and a window that is shut or open (R-15).
+/// waits, the window in which Ctrl-C is seen, and the check that the sandbox
+/// can start, so that its unit tests give it a buffer, no sleep, a window
+/// that is shut or open and a sandbox that passes or refuses (R-15, R-20).
 pub struct RunEnvironment<'a> {
     /// The locked standard output, in production.
     pub out: &'a mut dyn Write,
@@ -461,6 +509,10 @@ pub struct RunEnvironment<'a> {
     /// Opens the interrupt window around the dispatcher's run, and hands the
     /// run the question whether Ctrl-C was pressed.
     pub window: &'a dyn Fn(&mut Run<'_>) -> StopReason,
+    /// Whether the sandbox can start, asked before the lock unless the run is
+    /// a dry run.
+    #[cfg(target_os = "linux")]
+    pub sandbox: &'a mut SandboxCheck<'a>,
 }
 
 /// What `factory run` needs of a directory it will run in: its
@@ -487,9 +539,210 @@ fn run_directory(directory: &Path, json: bool) -> Result<FactoryConfig, Output> 
     Ok(config)
 }
 
+/// The dispatcher's `PATH`, where the sandbox's tools and the harnesses'
+/// programs are looked for.
+fn machine_path() -> OsString {
+    std::env::var_os("PATH").unwrap_or_default()
+}
+
+/// The operator's home folder; `None` when it cannot be determined.
+fn machine_home() -> Option<PathBuf> {
+    manyhands::repository::keys::user_home()
+}
+
+/// What `sandbox_paths` may not be, as `refuse_sandbox_paths` judges it; an
+/// unknown home is an empty path, which no entry is or holds.
+fn refused_roots(directory: &Path, home: Option<&Path>, data_directory: &Path) -> RefusedRoots {
+    RefusedRoots {
+        factory_directory: directory.to_owned(),
+        home: home.map(Path::to_owned).unwrap_or_default(),
+        data_directory: Some(data_directory.to_owned()),
+    }
+}
+
+/// The harnesses this machine can run (K-12), which the dispatcher, a dry run
+/// and `factory status` are given: those of `config` whose program the sandbox
+/// finds, for the `sandbox_paths` that `refuse_sandbox_paths` allowed (none
+/// when it refused the file). Off Linux nothing is run, so nothing is checked.
+fn runnable_set(
+    config: &FactoryConfig,
+    directory: &Path,
+    data_directory: &Path,
+    home: Option<&Path>,
+    path: &OsStr,
+) -> Option<BTreeSet<String>> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let roots = refused_roots(directory, home, data_directory);
+    let allowed = refuse_sandbox_paths(config, &roots).unwrap_or_default();
+    Some(runnable_harnesses(
+        config,
+        &allowed,
+        path,
+        &directory.join("logins"),
+        &|harness| refuse_home_sources(harness, &roots).is_ok(),
+    ))
+}
+
+/// Why `check` is the first that did not pass, in plain words that name no
+/// path and repeat no finding: a probe's finding can hold a host's address
+/// (K-13's published-reasons rule), so only its name is said.
+#[cfg(target_os = "linux")]
+fn refusal_of(check: &manyhands::factory::Check) -> SandboxRefusal {
+    let reason = match check.state {
+        CheckState::Missing => format!("{} was not found on PATH", check.name),
+        CheckState::Skipped => format!("the {} check was skipped", check.name),
+        CheckState::Failed | CheckState::Ok => format!("the {} check failed", check.name),
+    };
+    SandboxRefusal {
+        check: check.name,
+        reason,
+    }
+}
+
+/// The production check that the sandbox can start (design Part H, K-1): the
+/// Nix daemon is asked once, only when `nix_daemon` is true and the tools are
+/// found (R-25); `start` runs `factory check`'s checks from `bwrap` through
+/// `nix_store`, and the first that did not pass is the refusal. Then the
+/// host's settings, from the tools found, the allowed `sandbox_paths`, the
+/// harnesses of `factory.toml`, the dispatcher's environment and the user it
+/// runs as.
+#[cfg(target_os = "linux")]
+fn sandbox_settings(
+    query: &SandboxQuery<'_>,
+    program: &Path,
+    passed: &[(OsString, OsString)],
+    nix: &mut dyn FnMut(bool, &OsStr) -> NixTrust,
+    start: &mut dyn FnMut(&CheckInput) -> CheckReport,
+) -> Result<SandboxSettings, SandboxRefusal> {
+    use std::os::unix::fs::MetadataExt;
+    let config = query.config;
+    let Some(home) = query.home else {
+        return Err(SandboxRefusal {
+            check: "sandbox",
+            reason: "the operator's home folder could not be found".to_owned(),
+        });
+    };
+    let roots = refused_roots(query.directory, query.home, query.data_directory);
+    let allowed = refuse_sandbox_paths(config, &roots).ok();
+    let trust = if config.nix_daemon && tools_found(query.path) {
+        nix(config.nix_daemon, query.path)
+    } else {
+        NixTrust::NoDaemon
+    };
+    let input = CheckInput {
+        directory: query.directory.to_owned(),
+        path: query.path.to_owned(),
+        program: WorkerProgram::production(program.to_owned()),
+        nix_daemon: config.nix_daemon,
+        nix: trust,
+        sandbox_paths: config.sandbox_paths.clone(),
+        allowed: allowed.clone(),
+        home: home.to_owned(),
+        data_directory: Some(query.data_directory.to_owned()),
+        passed: passed.to_vec(),
+        limit: Duration::from_secs(60),
+        inbound_millis: INBOUND_MILLIS,
+    };
+    let report = start(&input);
+    if let Some(problem) = report.first_problem() {
+        return Err(refusal_of(problem));
+    }
+    let tools = Tools::find(query.path).map_err(|missing| SandboxRefusal {
+        check: missing.name(),
+        reason: format!("{} was not found on PATH", missing.name()),
+    })?;
+    let own = std::fs::metadata("/proc/self").map_err(|_| SandboxRefusal {
+        check: "sandbox",
+        reason: "the operator's user could not be read".to_owned(),
+    })?;
+    Ok(SandboxSettings {
+        directory: query.directory.to_owned(),
+        tools,
+        program: WorkerProgram::production(program.to_owned()),
+        harnesses: config
+            .harnesses
+            .iter()
+            .map(|harness| (harness.name.clone(), harness.clone()))
+            .collect(),
+        operator_home: home.to_owned(),
+        home_sources: config
+            .harnesses
+            .iter()
+            .filter_map(|harness| {
+                let sources = refuse_home_sources(harness, &roots).ok()?;
+                Some((harness.name.clone(), sources))
+            })
+            .collect(),
+        read_only: allowed.unwrap_or_default(),
+        nix: if config.nix_daemon && trust == NixTrust::Untrusted {
+            NixSetting::Untrusted
+        } else {
+            NixSetting::Off
+        },
+        uid: own.uid(),
+        gid: own.gid(),
+        passed: passed.to_vec(),
+        clock: Arc::new(SystemClock),
+        sleep: Box::new(std::thread::sleep),
+        pack_deadline: Duration::from_secs(600),
+    })
+}
+
+/// The sandbox host of a run that is not a dry run: the machine's check is
+/// asked, and a refusal is the answer `sandbox_unavailable`, with the
+/// configuration's `invalid_sandbox_path` problems when `sandbox_paths` is the
+/// cause. A dry run needs no host and asks nothing.
+#[cfg(target_os = "linux")]
+fn sandbox_host(
+    environment: &mut RunEnvironment<'_>,
+    query: &SandboxQuery<'_>,
+    dry_run: bool,
+    json: bool,
+) -> Result<Option<Box<dyn WorkerHost>>, Output> {
+    if dry_run {
+        return Ok(None);
+    }
+    match (environment.sandbox)(query) {
+        Ok(settings) => Ok(Some(Box::new(SandboxHost::new(settings)))),
+        Err(refusal) => {
+            let problems = if refusal.check == "sandbox_paths" {
+                let roots = refused_roots(query.directory, query.home, query.data_directory);
+                refuse_sandbox_paths(query.config, &roots)
+                    .err()
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            Err(run_refusal(
+                json,
+                ResultCode::SandboxUnavailable,
+                None,
+                Some(refusal.reason),
+                &problems,
+            ))
+        }
+    }
+}
+
+/// When the dispatcher stops besides a stop request, an interrupt and a
+/// failure: after one run that reached the host for `--once`, when nothing is
+/// left to do for `--until-idle`, and only for a cause otherwise (K-12).
+fn until_of(once: bool, until_idle: bool) -> Until {
+    if once {
+        Until::OneRun
+    } else if until_idle {
+        Until::Idle
+    } else {
+        Until::Stopped
+    }
+}
+
 /// `factory run`, past the platform check, in the order of K-10 step 1:
-/// the flags, `factory.toml` and the directory, the time, the lock, the store
-/// and the data directory; each answer is the ordinary envelope, before any
+/// the flags, `factory.toml` and the directory, the sandbox's start check
+/// (unless `--dry-run`), the time, the lock, the store and the data
+/// directory; each answer is the ordinary envelope, before any
 /// event, and creates nothing. Then the dispatcher runs in one interrupt
 /// window and its events go to the environment's output, each one a line,
 /// flushed. The answer has no standard output, and the exit status of the
@@ -523,17 +776,6 @@ fn answer_run(
             &[],
         );
     }
-    for (flag, given) in [("--once", once), ("--until-idle", until_idle)] {
-        if given {
-            return run_refusal(
-                json,
-                render::UNAVAILABLE_CODE,
-                None,
-                Some(format!("factory run {flag} arrives with Cycle 06b.")),
-                &[],
-            );
-        }
-    }
     let Some(directory) = service.factory_directory() else {
         return run_plain(json, ResultCode::InvalidPath);
     };
@@ -541,6 +783,36 @@ fn answer_run(
         Ok(config) => config,
         Err(output) => return output,
     };
+    // Before the lock (K-14, R-12): a sandbox that cannot start is refused
+    // while no dispatcher state has been touched, and a dry run asks nothing
+    // of it. Both the host and a dry run are given the harnesses this
+    // machine can run.
+    let absolute = std::path::absolute(directory).unwrap_or_else(|_| directory.to_owned());
+    let path = machine_path();
+    let home = machine_home();
+    let harnesses = runnable_set(
+        &config,
+        &absolute,
+        service.data_directory(),
+        home.as_deref(),
+        &path,
+    );
+    #[cfg(target_os = "linux")]
+    let mut host = {
+        let query = SandboxQuery {
+            directory: &absolute,
+            config: &config,
+            path: &path,
+            home: home.as_deref(),
+            data_directory: service.data_directory(),
+        };
+        match sandbox_host(environment, &query, dry_run, json) {
+            Ok(host) => host,
+            Err(output) => return output,
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut host: Option<Box<dyn WorkerHost>> = None;
     let Some(lock_file) = lock else {
         return run_plain(json, ResultCode::PlatformUnsupported);
     };
@@ -582,7 +854,7 @@ fn answer_run(
     let prompts = gate.handle();
     let mut credentials = SessionCredentials::new(gate);
     let mut polls = ServicePolls::new(&own, &mut credentials);
-    let directory = std::path::absolute(directory).unwrap_or_else(|_| directory.to_owned());
+    let directory = absolute;
     let options = DispatcherOptions {
         directory: &directory,
         config: &config,
@@ -591,12 +863,31 @@ fn answer_run(
         dry_run,
         prompts: Some(prompts),
     };
-    let RunEnvironment { out, sleep, window } = environment;
-    let Ok(mut dispatcher) =
-        Dispatcher::new(&own, &store, options, Some(&held), &mut polls, &mut **sleep)
-    else {
+    let RunEnvironment {
+        out, sleep, window, ..
+    } = environment;
+    // With a host the publisher polls in place of the dispatcher's own polls,
+    // which nothing then asks (design R-8).
+    let mut unused = Unused;
+    let built = match host.as_deref_mut() {
+        Some(host) => Dispatcher::new(
+            &own,
+            &store,
+            options,
+            Some(&held),
+            &mut unused,
+            &mut **sleep,
+        )
+        .map(|dispatcher| dispatcher.with_host(host, &mut polls)),
+        None => Dispatcher::new(&own, &store, options, Some(&held), &mut polls, &mut **sleep),
+    };
+    let Ok(mut dispatcher) = built else {
         return internal();
     };
+    if let Some(harnesses) = harnesses {
+        dispatcher = dispatcher.with_harnesses(harnesses);
+    }
+    dispatcher = dispatcher.until(until_of(once, until_idle));
     let reason = window(&mut |interrupted| {
         dispatcher.run(
             &mut |event| write_event(&mut **out, json, event),
@@ -610,8 +901,13 @@ fn answer_run(
     }
 }
 
-/// `factory run [--dry-run]`: runs the dispatcher in the foreground and
-/// writes one event per line on standard output until it is stopped. A key's
+/// `factory run [--dry-run | --once | --until-idle]`: runs the dispatcher in
+/// the foreground and writes one event per line on standard output until it is
+/// stopped, after one run that reached the host for `--once`, or when nothing
+/// is left to do for `--until-idle` ([`until_of`]). Before
+/// the lock, unless `--dry-run`, the sandbox's start check runs, and its
+/// failure is the answer `sandbox_unavailable` ([`answer_run`] has the order
+/// of the answers). A key's
 /// passphrase is asked for at most once, in the first tick, on the terminal
 /// device, even with `--json` (decision 11).
 pub fn factory_run(
@@ -628,6 +924,29 @@ pub fn factory_run(
     let stdout = io::stdout();
     let mut out = stdout.lock();
     let mut sleep = std::thread::sleep;
+    // The production check of the sandbox: the tools, `sandbox_paths`, the
+    // Nix daemon's trust and the checks of `factory check` (K-1, R-20).
+    #[cfg(target_os = "linux")]
+    let Ok(program) = std::env::current_exe() else {
+        return run_plain(session.json, ResultCode::InternalError);
+    };
+    #[cfg(target_os = "linux")]
+    let passed: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    #[cfg(target_os = "linux")]
+    let mut nix = |nix_daemon: bool, path: &OsStr| {
+        nix_trust(
+            nix_daemon,
+            Path::new(NIX_DAEMON_SOCKET),
+            path,
+            &mut std::thread::sleep,
+            &SystemClock,
+        )
+    };
+    #[cfg(target_os = "linux")]
+    let mut start = |input: &CheckInput| check(input, &mut std::thread::sleep, &SystemClock);
+    #[cfg(target_os = "linux")]
+    let mut sandbox =
+        |query: &SandboxQuery<'_>| sandbox_settings(query, &program, &passed, &mut nix, &mut start);
     answer_run(
         service,
         session,
@@ -638,6 +957,8 @@ pub fn factory_run(
             out: &mut out,
             sleep: &mut sleep,
             window: &|work: &mut Run<'_>| interrupt::during(|token| work(&|| token.is_cancelled())),
+            #[cfg(target_os = "linux")]
+            sandbox: &mut sandbox,
         },
     )
 }
@@ -706,8 +1027,8 @@ fn stop_text(data: &FactoryStopDto) -> Human {
 }
 
 /// `factory stop [--now]`: asks the running dispatcher to stop, by one row in
-/// its store. It reads whether one runs and nothing else. In this release
-/// `--now` stops as `stop` does, after the tick in progress.
+/// its store. It reads whether one runs and nothing else. `--now` also ends the
+/// runs in progress, each with a grace of 60 seconds (K-9).
 pub fn factory_stop(
     service: &RepositoryService,
     session: &Session,
@@ -749,6 +1070,7 @@ pub struct RepositoryDto {
     pub state: &'static str,
     pub skip: Option<&'static str>,
     pub last_poll: Option<LastPollDto>,
+    pub clone_change: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -780,7 +1102,110 @@ pub struct PausedDto {
 #[derive(Debug, Serialize)]
 pub struct ToldDto {
     pub subject: String,
+    pub recipient: String,
     pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StatusRunDto {
+    pub run: i64,
+    pub repository: String,
+    pub ticket: String,
+    pub worker: String,
+    pub agent: String,
+    pub kind: &'static str,
+    pub step: &'static str,
+    pub began_at: String,
+    pub elapsed_seconds: i64,
+    pub counted_runs: u32,
+    pub last_result: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MarkDto {
+    pub run: i64,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StatusTicketDto {
+    pub repository: String,
+    pub ticket: String,
+    pub flagged: Option<MarkDto>,
+    pub parked: Option<MarkDto>,
+    pub stuck: Option<MarkDto>,
+    pub counted_runs: u32,
+    pub last_result: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BackoffDto {
+    pub worker: String,
+    pub reason: String,
+    pub until: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StatusClearDto {
+    pub request: i64,
+    pub ticket: String,
+    pub requested_at: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FlagSubjectDto {
+    pub kind: String,
+    pub value: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FlagDto {
+    pub run: i64,
+    pub rule: String,
+    pub reason: String,
+    pub subject: Option<FlagSubjectDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ParkDto {
+    pub run: i64,
+    pub reason: String,
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CountsDto {
+    pub runs: u32,
+    pub no_commit_in_a_row: u32,
+    pub counted_after: i64,
+    pub last_result: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RunDetailDto {
+    pub run: i64,
+    pub kind: &'static str,
+    pub agent: String,
+    pub worker: String,
+    pub step: &'static str,
+    pub ended: Option<String>,
+    pub outcome: Option<String>,
+    pub action: Option<String>,
+    pub result: Option<String>,
+    pub reason: Option<String>,
+    pub began_at: String,
+    pub ended_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TicketDetailDto {
+    pub repositories: Vec<String>,
+    pub holder: Option<String>,
+    pub flag: Option<FlagDto>,
+    pub park: Option<ParkDto>,
+    pub stuck: Option<MarkDto>,
+    pub counts: CountsDto,
+    pub runs: Vec<RunDetailDto>,
 }
 
 /// The data of `factory status`: what `FactoryStatus` holds, each member
@@ -801,6 +1226,12 @@ pub struct FactoryStatusDto {
     pub workers: Vec<WorkerDto>,
     pub paused: Vec<PausedDto>,
     pub told: Vec<ToldDto>,
+    pub runs: Vec<StatusRunDto>,
+    pub tickets: Vec<StatusTicketDto>,
+    pub backoffs: Vec<BackoffDto>,
+    pub clears: Vec<StatusClearDto>,
+    /// The detail `--id` asks for; null without it.
+    pub ticket: Option<TicketDetailDto>,
 }
 
 fn candidate_data(candidate: &Candidate) -> CandidateDto {
@@ -845,6 +1276,7 @@ pub fn status_data(status: &FactoryStatus) -> FactoryStatusDto {
                     code: code.clone(),
                     at: at.clone(),
                 }),
+                clone_change: repository.clone_change.clone(),
             })
             .collect(),
         others: status.others.clone(),
@@ -869,11 +1301,118 @@ pub fn status_data(status: &FactoryStatus) -> FactoryStatusDto {
             })
             .collect(),
         told: status
-            .told
+            .told_to
             .iter()
-            .map(|(subject, reason)| ToldDto {
+            .map(|(subject, recipient, reason)| ToldDto {
                 subject: subject.clone(),
+                recipient: recipient.clone(),
                 reason: reason.clone(),
+            })
+            .collect(),
+        runs: status
+            .runs
+            .iter()
+            .map(|run| StatusRunDto {
+                run: run.run,
+                repository: run.repository.clone(),
+                ticket: run.ticket.clone(),
+                worker: run.worker.clone(),
+                agent: run.agent.clone(),
+                kind: run.kind.as_str(),
+                step: run.step.as_str(),
+                began_at: run.began_at.clone(),
+                elapsed_seconds: run.elapsed_seconds,
+                counted_runs: run.counted_runs,
+                last_result: run.last_result.clone(),
+            })
+            .collect(),
+        tickets: status
+            .tickets
+            .iter()
+            .map(|ticket| StatusTicketDto {
+                repository: ticket.repository.clone(),
+                ticket: ticket.ticket.clone(),
+                flagged: ticket.flagged.as_ref().map(mark_data),
+                parked: ticket.parked.as_ref().map(mark_data),
+                stuck: ticket.stuck.as_ref().map(mark_data),
+                counted_runs: ticket.counted_runs,
+                last_result: ticket.last_result.clone(),
+            })
+            .collect(),
+        backoffs: status
+            .backoffs
+            .iter()
+            .map(|backoff| BackoffDto {
+                worker: backoff.worker.clone(),
+                reason: backoff.reason.clone(),
+                until: backoff.until.clone(),
+            })
+            .collect(),
+        clears: status
+            .clears
+            .iter()
+            .map(|clear| StatusClearDto {
+                request: clear.request,
+                ticket: clear.ticket.clone(),
+                requested_at: clear.requested_at.clone(),
+            })
+            .collect(),
+        ticket: status.ticket.as_ref().map(detail_data),
+    }
+}
+
+fn mark_data(mark: &MarkStatus) -> MarkDto {
+    MarkDto {
+        run: mark.run,
+        reason: mark.reason.clone(),
+    }
+}
+
+/// A ticket's detail as the answer publishes it.
+fn detail_data(detail: &TicketDetail) -> TicketDetailDto {
+    TicketDetailDto {
+        repositories: detail.repositories.clone(),
+        holder: detail.holder.clone(),
+        flag: detail.flag.as_ref().map(|flag| FlagDto {
+            run: flag.run,
+            rule: flag.rule.clone(),
+            reason: flag.reason.clone(),
+            subject: flag.subject.as_ref().map(|subject| FlagSubjectDto {
+                kind: subject.kind.clone(),
+                value: subject.value.clone(),
+            }),
+        }),
+        park: detail.park.as_ref().map(|park| ParkDto {
+            run: park.run,
+            reason: park.reason.clone(),
+            path: park.path.clone(),
+        }),
+        stuck: detail.stuck.as_ref().map(|stuck| MarkDto {
+            run: stuck.run,
+            reason: stuck.reason.clone(),
+        }),
+        counts: CountsDto {
+            runs: detail.counts.runs,
+            no_commit_in_a_row: detail.counts.no_commit_in_a_row,
+            counted_after: detail.counts.counted_after,
+            last_result: detail.counts.last_result.clone(),
+        },
+        runs: detail
+            .runs
+            .iter()
+            .map(|run| RunDetailDto {
+                run: run.run,
+                kind: run.kind.as_str(),
+                agent: run.agent.clone(),
+                worker: run.worker.clone(),
+                step: run.step.as_str(),
+                ended: run.ended.clone(),
+                outcome: run.outcome.clone(),
+                action: run.action.clone(),
+                result: run.result.clone(),
+                reason: run.reason.clone(),
+                began_at: run.began_at.clone(),
+                ended_at: run.ended_at.clone(),
             })
             .collect(),
     }
@@ -881,6 +1420,89 @@ pub fn status_data(status: &FactoryStatus) -> FactoryStatusDto {
 
 fn quoted_or_null(text: Option<&str>) -> String {
     text.map_or_else(|| "null".to_owned(), quote_text)
+}
+
+/// A mark in words: `<name>=null`, or `<name>_run=<run> <name>_reason=<reason>`.
+fn mark_text(name: &str, mark: Option<&MarkStatus>) -> String {
+    mark.map_or_else(
+        || format!("{name}=null"),
+        |mark| {
+            format!(
+                "{name}_run={} {name}_reason={}",
+                mark.run,
+                quote_text(&mark.reason)
+            )
+        },
+    )
+}
+
+/// A ticket's detail as the lines of a `detail` block.
+fn detail_text(detail: &TicketDetail) -> String {
+    let mut out = format!(
+        "detail holder={} runs={} no_commit_in_a_row={} counted_after={} last_result={}\n",
+        quoted_or_null(detail.holder.as_deref()),
+        detail.counts.runs,
+        detail.counts.no_commit_in_a_row,
+        detail.counts.counted_after,
+        quoted_or_null(detail.counts.last_result.as_deref()),
+    );
+    for repository in &detail.repositories {
+        out.push_str(&format!(
+            "detail_repository name={}\n",
+            quote_text(repository)
+        ));
+    }
+    if let Some(flag) = &detail.flag {
+        let subject = flag.subject.as_ref().map_or_else(
+            || "subject=null".to_owned(),
+            |subject| {
+                format!(
+                    "subject_kind={} subject={}",
+                    quote_text(&subject.kind),
+                    quote_text(&subject.value)
+                )
+            },
+        );
+        out.push_str(&format!(
+            "detail_flag run={} rule={} reason={} {subject}\n",
+            flag.run,
+            quote_text(&flag.rule),
+            quote_text(&flag.reason),
+        ));
+    }
+    if let Some(park) = &detail.park {
+        out.push_str(&format!(
+            "detail_park run={} reason={} path={}\n",
+            park.run,
+            quote_text(&park.reason),
+            quoted_or_null(park.path.as_deref()),
+        ));
+    }
+    if let Some(stuck) = &detail.stuck {
+        out.push_str(&format!(
+            "detail_stuck run={} reason={}\n",
+            stuck.run,
+            quote_text(&stuck.reason)
+        ));
+    }
+    for run in &detail.runs {
+        out.push_str(&format!(
+            "detail_run run={} kind={} agent={} worker={} step={} ended={} outcome={} action={} result={} reason={} began_at={} ended_at={}\n",
+            run.run,
+            run.kind.as_str(),
+            quote_text(&run.agent),
+            quote_text(&run.worker),
+            run.step.as_str(),
+            quoted_or_null(run.ended.as_deref()),
+            quoted_or_null(run.outcome.as_deref()),
+            quoted_or_null(run.action.as_deref()),
+            quoted_or_null(run.result.as_deref()),
+            quoted_or_null(run.reason.as_deref()),
+            quote_text(&run.began_at),
+            quoted_or_null(run.ended_at.as_deref()),
+        ));
+    }
+    out
 }
 
 /// `status` in words, one line for each fact: a word and `name=value` pairs,
@@ -920,11 +1542,12 @@ pub fn status_text(status: &FactoryStatus) -> Human {
             None => "last_poll=null".to_owned(),
         };
         out.push_str(&format!(
-            "repository name={} url={} state={} skip={} {poll}\n",
+            "repository name={} url={} state={} skip={} clone_change={} {poll}\n",
             quote_text(&repository.name),
             quote_text(&repository.url),
             repository.state.as_str(),
             repository.skip.map_or("null", |skip| skip.as_str()),
+            quoted_or_null(repository.clone_change.as_deref()),
         ));
     }
     for root in &status.others {
@@ -960,12 +1583,60 @@ pub fn status_text(status: &FactoryStatus) -> Human {
             reason.as_str()
         ));
     }
-    for (subject, reason) in &status.told {
+    for (subject, recipient, reason) in &status.told_to {
         out.push_str(&format!(
-            "told subject={} reason={}\n",
+            "told subject={} recipient={} reason={}\n",
             quote_text(subject),
+            quote_text(recipient),
             quote_text(reason)
         ));
+    }
+    for run in &status.runs {
+        out.push_str(&format!(
+            "run run={} repository={} ticket={} worker={} agent={} kind={} step={} began_at={} elapsed_seconds={} counted_runs={} last_result={}\n",
+            run.run,
+            quote_text(&run.repository),
+            quote_text(&run.ticket),
+            quote_text(&run.worker),
+            quote_text(&run.agent),
+            run.kind.as_str(),
+            run.step.as_str(),
+            quote_text(&run.began_at),
+            run.elapsed_seconds,
+            run.counted_runs,
+            quoted_or_null(run.last_result.as_deref()),
+        ));
+    }
+    for ticket in &status.tickets {
+        out.push_str(&format!(
+            "ticket repository={} ticket={} {} {} {} counted_runs={} last_result={}\n",
+            quote_text(&ticket.repository),
+            quote_text(&ticket.ticket),
+            mark_text("flagged", ticket.flagged.as_ref()),
+            mark_text("parked", ticket.parked.as_ref()),
+            mark_text("stuck", ticket.stuck.as_ref()),
+            ticket.counted_runs,
+            quoted_or_null(ticket.last_result.as_deref()),
+        ));
+    }
+    for backoff in &status.backoffs {
+        out.push_str(&format!(
+            "backoff worker={} reason={} until={}\n",
+            quote_text(&backoff.worker),
+            quote_text(&backoff.reason),
+            quote_text(&backoff.until)
+        ));
+    }
+    for clear in &status.clears {
+        out.push_str(&format!(
+            "clear request={} ticket={} requested_at={}\n",
+            clear.request,
+            quote_text(&clear.ticket),
+            quote_text(&clear.requested_at)
+        ));
+    }
+    if let Some(detail) = &status.ticket {
+        out.push_str(&detail_text(detail));
     }
     let mut notes = Vec::new();
     if !status.set_up {
@@ -974,10 +1645,186 @@ pub fn status_text(status: &FactoryStatus) -> Human {
     Human { stdout: out, notes }
 }
 
-/// `factory status`: what the factory is, from its directory, its store and
-/// its data, without a lock and without polling. With no factory directory it
-/// answers `ok` with nothing set up. `--watch` and `--id` arrive with Cycle
-/// 06b.
+/// The harnesses this machine can run, from `factory.toml` as it reads at
+/// `directory` (K-12): a file with problems gives none, and its problems are
+/// the status's own.
+fn status_harnesses(service: &RepositoryService, directory: &Path) -> Option<BTreeSet<String>> {
+    read_factory_config(directory).ok().and_then(|config| {
+        let absolute = std::path::absolute(directory).unwrap_or_else(|_| directory.to_owned());
+        runnable_set(
+            &config,
+            &absolute,
+            service.data_directory(),
+            machine_home().as_deref(),
+            &machine_path(),
+        )
+    })
+}
+
+/// One reading of `factory status` at `now`: what the factory is, from its
+/// directory, its store and its data, without a lock and without polling.
+/// With no factory directory to read it answers `invalid_path`; with `--id` it
+/// answers the ticket's detail, or `item_not_found` when the store holds
+/// nothing of the ticket (K-11, R-26).
+fn status_reading(
+    service: &RepositoryService,
+    json: bool,
+    args: &ArgMatches,
+    lock: Option<&Path>,
+    probe: &dyn ProcessProbe,
+    now: OffsetDateTime,
+    harnesses: Option<&BTreeSet<String>>,
+) -> Output {
+    let command = "factory status";
+    let ticket = match args.get_one::<String>("id") {
+        Some(id) => match id.parse::<ItemId>() {
+            Ok(ticket) => Some(ticket),
+            Err(_) => {
+                return failure_output(json, &ReadError::invalid_id().to_envelope(command), None);
+            }
+        },
+        None => None,
+    };
+    let scope = || Scope {
+        item_id: ticket.as_ref().map(ToString::to_string),
+        ..Scope::default()
+    };
+    let Some(directory) = service.factory_directory() else {
+        return failure_output(
+            json,
+            &ReadError::new(ResultCode::InvalidPath)
+                .with_scope(scope())
+                .to_envelope(command),
+            None,
+        );
+    };
+    let status = status_of(directory, lock, probe, ticket.as_ref(), now, harnesses);
+    if ticket.is_some() && status.ticket.is_none() {
+        return failure_output(
+            json,
+            &ReadError::new(ResultCode::ItemNotFound)
+                .with_scope(scope())
+                .to_envelope(command),
+            None,
+        );
+    }
+    let envelope = Envelope::read_success(command, scope(), status_data(&status));
+    envelope_output(json, &envelope, |_| status_text(&status))
+}
+
+/// What a watch is given besides what it reads: where it prints, how it
+/// waits and whether Ctrl-C was pressed.
+pub struct WatchEnvironment<'a> {
+    pub out: &'a mut dyn Write,
+    pub sleep: &'a mut dyn FnMut(Duration),
+    pub interrupted: &'a dyn Fn() -> bool,
+}
+
+/// How long `--watch` waits between readings (K-11).
+const WATCH_INTERVAL: Duration = Duration::from_secs(1);
+
+/// `rendered` with the number after each `elapsed_seconds` left out, so that
+/// two readings that differ in nothing else compare equal (R-27).
+fn without_elapsed(rendered: &[u8], json: bool) -> String {
+    let text = String::from_utf8_lossy(rendered);
+    let key = if json {
+        "\"elapsed_seconds\":"
+    } else {
+        "elapsed_seconds="
+    };
+    let mut kept = String::with_capacity(text.len());
+    let mut rest: &str = &text;
+    while let Some(at) = rest.find(key) {
+        let (before, after) = rest.split_at(at + key.len());
+        kept.push_str(before);
+        rest = after.trim_start_matches(|c: char| c.is_ascii_digit() || c == '-');
+    }
+    kept.push_str(rest);
+    kept
+}
+
+/// `--watch`: prints the first reading, then reads again every second and
+/// prints each reading whose rendering, without its elapsed seconds, differs
+/// from the last one printed, until Ctrl-C, which ends it with `ok`. A reading
+/// that is not `ok` is printed and ends the watch with its code: what it
+/// says on standard error is the watch's own answer. A reading that cannot be
+/// printed ends it as an internal error (K-11, R-27).
+fn watch(
+    read: &mut dyn FnMut() -> Output,
+    sleep: &mut dyn FnMut(Duration),
+    interrupted: &dyn Fn() -> bool,
+    out: &mut dyn Write,
+    json: bool,
+) -> Output {
+    let ended = |status: i32, stderr: Vec<u8>| Output {
+        stdout: Vec::new(),
+        stderr,
+        status,
+    };
+    let print = |out: &mut dyn Write, text: &[u8]| out.write_all(text).and_then(|()| out.flush());
+    let mut last: Option<String> = None;
+    loop {
+        let reading = read();
+        if reading.status != 0 {
+            let status = if print(out, &reading.stdout).is_ok() {
+                reading.status
+            } else {
+                render::exit_status(ResultCode::InternalError.failure_class())
+            };
+            return ended(status, reading.stderr);
+        }
+        let shown = without_elapsed(&reading.stdout, json);
+        if last.as_ref() != Some(&shown) {
+            if print(out, &reading.stdout).is_err() {
+                let status = render::exit_status(ResultCode::InternalError.failure_class());
+                return ended(status, Vec::new());
+            }
+            last = Some(shown);
+        }
+        if interrupted() {
+            return ended(0, Vec::new());
+        }
+        sleep(WATCH_INTERVAL);
+        if interrupted() {
+            return ended(0, Vec::new());
+        }
+    }
+}
+
+/// `factory status --watch` over `environment`: the readings are the
+/// handler's own, each at the time `now` gives.
+fn answer_watch(
+    service: &RepositoryService,
+    json: bool,
+    args: &ArgMatches,
+    lock: Option<&Path>,
+    probe: &dyn ProcessProbe,
+    now: &dyn Fn() -> OffsetDateTime,
+    environment: &mut WatchEnvironment<'_>,
+) -> Output {
+    let WatchEnvironment {
+        out,
+        sleep,
+        interrupted,
+    } = environment;
+    // The harnesses are read once for the whole watch, not at each reading.
+    let harnesses = service
+        .factory_directory()
+        .and_then(|directory| status_harnesses(service, directory));
+    watch(
+        &mut || status_reading(service, json, args, lock, probe, now(), harnesses.as_ref()),
+        &mut **sleep,
+        &**interrupted,
+        &mut **out,
+        json,
+    )
+}
+
+/// `factory status [--id <ticket>] [--watch]`: what the factory is, from its
+/// directory, its store and its data, without a lock and without polling, and
+/// writing nothing. `--id` adds one ticket's detail; `--watch` prints the
+/// status again each time it changes, apart from its elapsed seconds, until
+/// Ctrl-C (K-11).
 pub fn factory_status(
     service: &RepositoryService,
     session: &Session,
@@ -985,29 +1832,1189 @@ pub fn factory_status(
     lock: Option<&Path>,
     probe: &dyn ProcessProbe,
 ) -> Output {
-    for flag in ["--watch", "--id"] {
-        let given = match flag {
-            "--watch" => args.get_flag("watch"),
-            _ => args.contains_id("id"),
-        };
-        if given {
-            return unavailable(
-                session,
-                "factory status",
-                format!("factory status {flag} arrives with Cycle 06b."),
-            );
+    if !args.get_flag("watch") {
+        let harnesses = service
+            .factory_directory()
+            .and_then(|directory| status_harnesses(service, directory));
+        return status_reading(
+            service,
+            session.json,
+            args,
+            lock,
+            probe,
+            OffsetDateTime::now_utc(),
+            harnesses.as_ref(),
+        );
+    }
+    interrupt::reset();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    let mut sleep = std::thread::sleep;
+    interrupt::during(|token| {
+        answer_watch(
+            service,
+            session.json,
+            args,
+            lock,
+            probe,
+            &OffsetDateTime::now_utc,
+            &mut WatchEnvironment {
+                out: &mut out,
+                sleep: &mut sleep,
+                interrupted: &|| token.is_cancelled(),
+            },
+        )
+    })
+}
+
+/// One part `factory clear` listed, with the run it belongs to.
+#[derive(Debug, Serialize)]
+pub struct ClearDto {
+    pub part: &'static str,
+    pub run: i64,
+}
+
+/// What `factory clear` listed in one repository.
+#[derive(Debug, Serialize)]
+pub struct ClearRepositoryDto {
+    pub repository: String,
+    pub clears: Vec<ClearDto>,
+}
+
+/// The data of `factory clear`.
+#[derive(Debug, Serialize)]
+pub struct FactoryClearDto {
+    pub ticket: String,
+    pub repositories: Vec<ClearRepositoryDto>,
+    /// The request this answer wrote; none when it wrote none.
+    pub request: Option<i64>,
+    /// A dispatcher is running by the store's record and its process.
+    pub dispatcher_running: bool,
+}
+
+fn clear_data(
+    ticket: &ItemId,
+    listing: &ClearListing,
+    request: Option<i64>,
+    dispatcher_running: bool,
+) -> FactoryClearDto {
+    FactoryClearDto {
+        ticket: ticket.to_string(),
+        repositories: listing
+            .repositories
+            .iter()
+            .map(|listed| ClearRepositoryDto {
+                repository: listed.repository.as_str().to_owned(),
+                clears: listed
+                    .clears
+                    .iter()
+                    .map(|(part, run)| ClearDto {
+                        part: part.as_str(),
+                        run: *run,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        request,
+        dispatcher_running,
+    }
+}
+
+/// The answer of `factory clear` for the factory at `directory`: `ok` with the
+/// request it recorded, `already_applied` with nothing to clear, or
+/// `item_not_found` when the store holds nothing of the ticket (K-10, R-21).
+fn clear_answer(
+    directory: Option<&Path>,
+    id: &str,
+    probe: &dyn ProcessProbe,
+    now: &dyn Fn() -> OffsetDateTime,
+) -> Result<Envelope<FactoryClearDto>, ReadError> {
+    let ticket: ItemId = id.parse().map_err(|_| ReadError::invalid_id())?;
+    let scope = || Scope {
+        item_id: Some(ticket.to_string()),
+        ..Scope::default()
+    };
+    let directory =
+        directory.ok_or_else(|| ReadError::new(ResultCode::InvalidPath).with_scope(scope()))?;
+    match request_clear(directory, &ticket, now(), probe) {
+        Ok(requested) => Ok(Envelope::read_success(
+            "factory clear",
+            scope(),
+            clear_data(
+                &ticket,
+                &requested.listing,
+                Some(requested.request),
+                requested.dispatcher_running,
+            ),
+        )),
+        Err(ClearRefusal::AlreadyApplied {
+            listing,
+            dispatcher_running,
+        }) => Ok(Envelope::read_answer(
+            "factory clear",
+            scope(),
+            ResultCode::AlreadyApplied,
+            clear_data(&ticket, &listing, None, dispatcher_running),
+        )),
+        Err(ClearRefusal::ItemNotFound) => {
+            Err(ReadError::new(ResultCode::ItemNotFound).with_scope(scope()))
+        }
+        Err(ClearRefusal::Failed(_)) => {
+            Err(ReadError::new(ResultCode::InternalError).with_scope(scope()))
         }
     }
+}
+
+/// `factory clear` in words: one line for the request and one for each part,
+/// written as `factory status` writes its facts.
+fn clear_text(data: &FactoryClearDto) -> Human {
+    let request = data
+        .request
+        .map_or_else(|| "null".to_owned(), |request| request.to_string());
+    let mut out = format!(
+        "clear ticket={} request={request} dispatcher_running={}\n",
+        quote_text(&data.ticket),
+        data.dispatcher_running
+    );
+    let mut notes = Vec::new();
+    for repository in &data.repositories {
+        for clear in &repository.clears {
+            out.push_str(&format!(
+                "part repository={} part={} run={}\n",
+                quote_text(&repository.repository),
+                clear.part,
+                clear.run
+            ));
+        }
+    }
+    if data.request.is_none() {
+        notes.push("Nothing of this ticket can be cleared.".to_owned());
+    } else if !data.dispatcher_running {
+        notes.push(
+            "No dispatcher is running: the request waits for the next factory run.".to_owned(),
+        );
+    }
+    Human { stdout: out, notes }
+}
+
+/// `factory clear --id <ticket>`: lists what can be cleared of the ticket in
+/// the factory's store, with the run each part belongs to, and records a
+/// request for the running dispatcher to carry out (Cycle 06c, K-10). It takes
+/// no lock and reads no key; the store is the only thing it writes.
+pub fn factory_clear(
+    service: &RepositoryService,
+    session: &Session,
+    args: &ArgMatches,
+    probe: &dyn ProcessProbe,
+) -> Output {
+    let Some(id) = args.get_one::<String>("id") else {
+        return failure_output(session.json, &internal().to_envelope("factory clear"), None);
+    };
+    match clear_answer(
+        service.factory_directory(),
+        id,
+        probe,
+        &OffsetDateTime::now_utc,
+    ) {
+        Ok(envelope) => envelope_output(session.json, &envelope, clear_text),
+        Err(error) => failure_output(session.json, &error.to_envelope("factory clear"), None),
+    }
+}
+
+/// What `factory follow` takes of the machine, so that its unit tests give it
+/// their own: where it prints, how it waits, whether Ctrl-C was pressed and
+/// whether a dispatcher runs by the store's record.
+pub struct FollowEnvironment<'a> {
+    pub out: &'a mut dyn Write,
+    pub sleep: &'a mut dyn FnMut(Duration),
+    pub interrupted: &'a dyn Fn() -> bool,
+    pub running: &'a dyn Fn(&FactoryStore) -> bool,
+}
+
+/// The data of `factory follow`: the run followed and its worker, the text of
+/// the log this envelope adds, as the log has it, and whether the run had
+/// ended when the answer was given.
+#[derive(Debug, Serialize)]
+pub struct FactoryFollowDto {
+    pub run: Option<i64>,
+    pub worker: Option<String>,
+    pub text: String,
+    pub ended: bool,
+}
+
+/// The worker `factory.toml` names as `name`, in the file's spelling, or the
+/// answer that says it names none (a file that does not read answers with its
+/// problems, as the other verbs of the factory do).
+fn named_worker(directory: &Path, name: &str, json: bool) -> Result<String, Output> {
+    let command = "factory follow";
+    let config = match read_factory_config(directory) {
+        Ok(config) => config,
+        Err(problems)
+            if matches!(
+                problems.as_slice(),
+                [ConfigProblem {
+                    code: ConfigProblemCode::MissingFile,
+                    ..
+                }]
+            ) =>
+        {
+            FactoryConfig::without_file()
+        }
+        Err(problems) => {
+            return Err(refusal_with_data(
+                command,
+                json,
+                ResultCode::InvalidConfiguration,
+                None,
+                None,
+                &problems,
+            ));
+        }
+    };
+    config
+        .agents
+        .iter()
+        .flat_map(|agent| &agent.workers)
+        .find(|worker| worker.eq_ignore_ascii_case(name))
+        .cloned()
+        .ok_or_else(|| {
+            refusal(
+                json,
+                command,
+                ResultCode::UsageError,
+                Some("factory.toml names no such worker.\n".to_owned()),
+            )
+        })
+}
+
+/// `factory follow` past the choice of the directory: picks the run, prints
+/// its log and follows it (K-10, R-21, R-30). A part is the rendered lines in
+/// human mode and one `factory_follow` envelope in JSON mode.
+fn answer_follow(
+    service: &RepositoryService,
+    json: bool,
+    args: &ArgMatches,
+    environment: &mut FollowEnvironment<'_>,
+) -> Output {
+    let command = "factory follow";
+    let scope = Scope::default;
     let Some(directory) = service.factory_directory() else {
-        return failure_output(
+        return refusal(json, command, ResultCode::InvalidPath, None);
+    };
+    let worker = match args.get_one::<String>("worker") {
+        Some(name) => match named_worker(directory, name, json) {
+            Ok(worker) => Some(worker),
+            Err(output) => return output,
+        },
+        None => None,
+    };
+    let internal = || refusal(json, command, ResultCode::InternalError, None);
+    let followed = match FactoryStore::open_existing(directory) {
+        Ok(Some(store)) => match choose_run(&store, worker.as_deref()) {
+            Ok(Some(followed)) => Some((store, followed)),
+            Ok(None) => None,
+            Err(_) => return internal(),
+        },
+        Ok(None) => None,
+        Err(_) => return internal(),
+    };
+    let Some((store, followed)) = followed else {
+        let data = FactoryFollowDto {
+            run: None,
+            worker: None,
+            text: String::new(),
+            ended: true,
+        };
+        let envelope = Envelope::read_success(command, scope(), data);
+        return envelope_output(json, &envelope, |_| Human {
+            stdout: String::new(),
+            notes: vec!["There is no run to follow.".to_owned()],
+        });
+    };
+    let FollowEnvironment {
+        out,
+        sleep,
+        interrupted,
+        running,
+    } = environment;
+    let dto = |text: String, ended: bool| FactoryFollowDto {
+        run: Some(followed.run),
+        worker: Some(followed.worker.clone()),
+        text,
+        ended,
+    };
+    let print_envelope = |out: &mut dyn Write, text: String, ended: bool| {
+        let envelope = Envelope::read_success(command, scope(), dto(text, ended));
+        let printed = envelope_output(true, &envelope, |_| Human {
+            stdout: String::new(),
+            notes: Vec::new(),
+        });
+        out.write_all(&printed.stdout).and_then(|()| out.flush())
+    };
+    let result = follow(
+        directory,
+        &store,
+        &followed,
+        &mut FollowSession {
+            out: &mut |part: Part| {
+                if json {
+                    print_envelope(&mut **out, part.text, false)
+                } else {
+                    let mut lines = String::new();
+                    for line in &part.lines {
+                        lines.push_str(line);
+                        lines.push('\n');
+                    }
+                    out.write_all(lines.as_bytes()).and_then(|()| out.flush())
+                }
+            },
+            sleep: &mut **sleep,
+            interrupted: &**interrupted,
+            running: &|| running(&store),
+        },
+    );
+    let ended = |note: Option<String>| Output {
+        stdout: Vec::new(),
+        stderr: note
+            .map(|note| format!("note: {note}\n").into_bytes())
+            .unwrap_or_default(),
+        status: 0,
+    };
+    match result {
+        Ok(FollowEnd::Interrupted) => ended(None),
+        Ok(FollowEnd::Ended) => {
+            if json && print_envelope(&mut **out, String::new(), true).is_err() {
+                return internal_output();
+            }
+            ended(None)
+        }
+        Ok(FollowEnd::Idle) => {
+            if json && print_envelope(&mut **out, String::new(), false).is_err() {
+                return internal_output();
+            }
+            ended((!json).then(|| {
+                format!(
+                    "No dispatcher is running and the log has not grown for {} seconds: the run had not ended.",
+                    FOLLOW_IDLE.as_secs()
+                )
+            }))
+        }
+        Err(FollowFault::NotRegular) => refusal(
+            json,
+            command,
+            ResultCode::InvalidPath,
+            Some("The run's log is not a regular file.\n".to_owned()),
+        ),
+        Err(FollowFault::Output(_)) => internal_output(),
+        Err(FollowFault::Log(_) | FollowFault::Store(_)) => internal(),
+    }
+}
+
+/// The end of a follow whose output could not be written: an internal error,
+/// with nothing more to print, as a watch's is.
+fn internal_output() -> Output {
+    Output {
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        status: render::exit_status(ResultCode::InternalError.failure_class()),
+    }
+}
+
+/// `factory follow [--worker <name>]`: prints the log of a run and follows it
+/// until the run has ended and its log is read to the end, or no dispatcher
+/// runs and the log stands still for ten seconds, or Ctrl-C (K-10). It reads
+/// the factory's store and the log, and writes nothing.
+pub fn factory_follow(
+    service: &RepositoryService,
+    session: &Session,
+    args: &ArgMatches,
+    probe: &dyn ProcessProbe,
+) -> Output {
+    interrupt::reset();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    let mut sleep = std::thread::sleep;
+    interrupt::during(|token| {
+        answer_follow(
+            service,
             session.json,
-            &ReadError::new(ResultCode::InvalidPath).to_envelope("factory status"),
+            args,
+            &mut FollowEnvironment {
+                out: &mut out,
+                sleep: &mut sleep,
+                interrupted: &|| token.is_cancelled(),
+                running: &|store| running(store, probe),
+            },
+        )
+    })
+}
+
+/// What `factory check` takes of the machine, so that its unit tests give it
+/// their own: the dispatcher's `PATH` and environment, the operator's home,
+/// the program that is run as the worker's stages, and the check itself.
+pub struct CheckEnvironment<'a> {
+    pub path: OsString,
+    pub passed: Vec<(OsString, OsString)>,
+    /// `None` when the home cannot be determined.
+    pub home: Option<PathBuf>,
+    pub program: PathBuf,
+    /// Asks the Nix daemon whether the operator is trusted, given
+    /// `nix_daemon` and `PATH`; asked only when `nix_daemon` is true and the
+    /// tools are found, so that no wait comes before a check that is skipped.
+    pub nix: &'a mut dyn FnMut(bool, &OsStr) -> NixTrust,
+    /// Runs the checks.
+    pub run: &'a mut dyn FnMut(&CheckInput) -> CheckReport,
+    /// Runs the harness and login checks that follow them (K-8), given
+    /// whether every sandbox check passed.
+    pub harnesses: &'a mut dyn FnMut(&HarnessCheckInput, bool) -> Vec<HarnessCheck>,
+    /// Reads what `key` and the `definitions:<name>` rows are made from
+    /// (K-3 to K-5), given the configuration and the absolute factory
+    /// directory: `None` while the factory is not set up, when the rows are
+    /// `skipped` and nothing has been opened or made.
+    pub setup: &'a dyn Fn(&FactoryConfig, &Path) -> Option<SetupFacts>,
+}
+
+/// The data of `factory check`.
+#[derive(Debug, Serialize)]
+pub struct FactoryCheckDto {
+    pub ready: bool,
+    pub checks: Vec<CheckDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CheckDto {
+    pub name: String,
+    pub state: &'static str,
+    pub reason: String,
+}
+
+/// The sandbox's checks, the harness and login checks, and then the setup
+/// checks (`key` and `definitions:<name>`). `ready` is the sandbox's, at least
+/// one harness whose every check is `ok` (R-13), and the setup's rule
+/// ([`setup_ready`], K-6).
+pub fn check_data(
+    report: &CheckReport,
+    harnesses: &[HarnessCheck],
+    setup: &[SetupCheck],
+) -> FactoryCheckDto {
+    FactoryCheckDto {
+        ready: report.ready && a_harness_is_usable(harnesses) && setup_ready(setup),
+        checks: report
+            .checks
+            .iter()
+            .map(|check| CheckDto {
+                name: check.name.to_owned(),
+                state: check.state.as_str(),
+                reason: check.reason.clone(),
+            })
+            .chain(harnesses.iter().map(|check| CheckDto {
+                name: check.name.clone(),
+                state: check.state.as_str(),
+                reason: check.reason.clone(),
+            }))
+            .chain(setup.iter().map(|check| CheckDto {
+                name: check.name.clone(),
+                state: check.state.as_str(),
+                reason: check.reason.clone(),
+            }))
+            .collect(),
+    }
+}
+
+/// One line per check: its name, its state and why.
+pub fn check_text(data: &FactoryCheckDto) -> Human {
+    Human {
+        stdout: data
+            .checks
+            .iter()
+            .map(|check| format!("{:<20} {:<8} {}\n", check.name, check.state, check.reason))
+            .collect(),
+        notes: Vec::new(),
+    }
+}
+
+/// `factory check`, past the platform check: the factory directory and
+/// `factory.toml` (a missing file is the defaults), the Nix trust, the
+/// `sandbox_paths`, and the checks. Each refusal is the ordinary envelope with
+/// `factory run`'s data. Nothing is created under the factory directory.
+fn answer_check(
+    service: &RepositoryService,
+    session: &Session,
+    environment: &mut CheckEnvironment<'_>,
+) -> Output {
+    let command = "factory check";
+    let json = session.json;
+    let refuse = |code: ResultCode, problems: &[ConfigProblem]| {
+        refusal_with_data(command, json, code, None, None, problems)
+    };
+    let (Some(directory), Some(home)) = (service.factory_directory(), environment.home.clone())
+    else {
+        return refuse(ResultCode::InvalidPath, &[]);
+    };
+    let config = match read_factory_config(directory) {
+        Ok(config) => config,
+        Err(problems)
+            if matches!(
+                problems.as_slice(),
+                [ConfigProblem {
+                    code: ConfigProblemCode::MissingFile,
+                    ..
+                }]
+            ) =>
+        {
+            FactoryConfig::without_file()
+        }
+        Err(problems) => return refuse(ResultCode::InvalidConfiguration, &problems),
+    };
+    let directory = std::path::absolute(directory).unwrap_or_else(|_| directory.to_owned());
+    let nix = if config.nix_daemon && tools_found(&environment.path) {
+        (environment.nix)(config.nix_daemon, &environment.path)
+    } else {
+        NixTrust::NoDaemon
+    };
+    let roots = RefusedRoots {
+        factory_directory: directory.clone(),
+        home: home.clone(),
+        data_directory: Some(service.data_directory().to_owned()),
+    };
+    let input = CheckInput {
+        directory,
+        path: environment.path.clone(),
+        program: WorkerProgram::production(environment.program.clone()),
+        nix_daemon: config.nix_daemon,
+        nix,
+        sandbox_paths: config.sandbox_paths.clone(),
+        allowed: refuse_sandbox_paths(&config, &roots).ok(),
+        home,
+        data_directory: Some(service.data_directory().to_owned()),
+        passed: environment.passed.clone(),
+        limit: Duration::from_secs(60),
+        inbound_millis: INBOUND_MILLIS,
+    };
+    let report = (environment.run)(&input);
+    // The setup checks, which follow the harness checks, read the factory's
+    // own data once it is set up (K-5) and, like them, never gate `factory
+    // run`'s start check (K-8, R-4).
+    let facts = (environment.setup)(&config, &input.directory);
+    let setup = setup_checks(&config, facts.as_ref());
+    // The harness checks follow the sandbox's and never gate `factory run`'s
+    // start check (K-8).
+    let harnesses = (environment.harnesses)(
+        &HarnessCheckInput {
+            sandbox: input,
+            harnesses: config.harnesses.clone(),
+        },
+        report.ready,
+    );
+    let envelope = Envelope::read_success(
+        command,
+        Scope::default(),
+        check_data(&report, &harnesses, &setup),
+    );
+    envelope_output(json, &envelope, check_text)
+}
+
+/// `factory check`: starts a scratch worker's sandboxes on this machine and
+/// reports, check by check, whether the sandbox hides the host and whether the
+/// Nix daemon is trusted. A read: it answers `ok` with its findings as data,
+/// and creates nothing. Linux only.
+pub fn factory_check(service: &RepositoryService, session: &Session) -> Output {
+    if !cfg!(target_os = "linux") {
+        return refusal_with_data(
+            "factory check",
+            session.json,
+            ResultCode::PlatformUnsupported,
             None,
+            None,
+            &[],
+        );
+    }
+    let Ok(program) = std::env::current_exe() else {
+        return refusal_with_data(
+            "factory check",
+            session.json,
+            ResultCode::InternalError,
+            None,
+            None,
+            &[],
         );
     };
-    let status = status(directory, lock, probe);
-    let envelope = Envelope::read_success("factory status", Scope::default(), status_data(&status));
-    envelope_output(session.json, &envelope, |_| status_text(&status))
+    let mut nix = |nix_daemon: bool, path: &OsStr| {
+        nix_trust(
+            nix_daemon,
+            Path::new(NIX_DAEMON_SOCKET),
+            path,
+            &mut std::thread::sleep,
+            &SystemClock,
+        )
+    };
+    let mut run = |input: &CheckInput| check(input, &mut std::thread::sleep, &SystemClock);
+    let mut harnesses = |input: &HarnessCheckInput, passed: bool| {
+        machine_harness_checks(input, passed, &mut std::thread::sleep, &SystemClock)
+    };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let home = manyhands::repository::keys::user_home();
+    let operator_data = service.data_directory().to_owned();
+    let setup = |config: &FactoryConfig, directory: &Path| {
+        own_setup_facts(
+            config,
+            directory,
+            &operator_data,
+            home.as_deref(),
+            &path,
+            OffsetDateTime::now_utc(),
+        )
+    };
+    answer_check(
+        service,
+        session,
+        &mut CheckEnvironment {
+            path: path.clone(),
+            passed: std::env::vars_os().collect(),
+            home: home.clone(),
+            program,
+            nix: &mut nix,
+            run: &mut run,
+            harnesses: &mut harnesses,
+            setup: &setup,
+        },
+    )
+}
+
+/// What `key` and the `definitions:<name>` rows are made from, read from the
+/// factory's own data as `factory status` reads it (K-5, R-5): `None` unless
+/// `<directory>/data/manyhands.sqlite3` and the factory's store are both
+/// files, having made nothing; then the registry is opened (which migrates and
+/// audits it, as the status's open does), the store, the harnesses this
+/// machine can run and [`gather_setup_facts`]. A failure to open either gives
+/// facts whose `key` and `serving` say the records could not be read. The
+/// operator's own data directory, `operator_data`, only names what
+/// `sandbox_paths` may not hold; it is never opened.
+fn own_setup_facts(
+    config: &FactoryConfig,
+    directory: &Path,
+    operator_data: &Path,
+    home: Option<&Path>,
+    path: &OsStr,
+    now: OffsetDateTime,
+) -> Option<SetupFacts> {
+    let data = directory.join("data");
+    if !data.join(REGISTRY_FILE).is_file() {
+        return None;
+    }
+    let unreadable = || SetupFacts {
+        key: Err(()),
+        hosts: Vec::new(),
+        serving: Err(()),
+    };
+    let store = match FactoryStore::open_existing(directory) {
+        Ok(Some(store)) => store,
+        Ok(None) => return None,
+        Err(_) => return Some(unreadable()),
+    };
+    let Ok(service) = RepositoryService::open_at(&data) else {
+        return Some(unreadable());
+    };
+    let harnesses = runnable_set(config, directory, operator_data, home, path);
+    Some(gather_setup_facts(
+        &service,
+        &store,
+        config,
+        directory,
+        now,
+        harnesses.as_ref(),
+    ))
+}
+
+// factory login ------------------------------------------------------------
+
+#[cfg(target_os = "linux")]
+/// The data of `factory login`: the harness, the kind of its login and whether
+/// a login was kept.
+#[derive(Debug, Serialize)]
+pub struct FactoryLoginDto {
+    pub harness: String,
+    pub kind: &'static str,
+    pub kept: bool,
+}
+
+/// What the sign-in and the keeping of its login are made from: the machine's
+/// tools and the factory directory (design Part E).
+#[cfg(target_os = "linux")]
+pub struct LoginInput {
+    /// The factory directory, absolute.
+    pub directory: PathBuf,
+    pub tools: Tools,
+    /// The program that runs the worker's stages.
+    pub program: PathBuf,
+    /// The allowed `sandbox_paths`.
+    pub read_only: Vec<PathBuf>,
+    pub uid: u32,
+    pub gid: u32,
+    pub passed: Vec<(OsString, OsString)>,
+}
+
+/// What a sign-in does inside the login window: it is given what the
+/// window's signals have asked so far.
+#[cfg(target_os = "linux")]
+pub type LoginWork<'a> = dyn FnMut(&dyn Fn() -> Interrupt) -> Result<SignedIn, LoginRefusal> + 'a;
+
+/// The sign-in as the environment gives it: the input, the harness, the
+/// terminal device and what the window's signals have asked so far.
+#[cfg(target_os = "linux")]
+pub type SignInOn<'a> = dyn FnMut(
+        &LoginInput,
+        &HarnessSpec,
+        &std::fs::File,
+        &dyn Fn() -> Interrupt,
+    ) -> Result<SignedIn, LoginRefusal>
+    + 'a;
+
+/// The keeping of a login as the environment gives it: the input, the harness,
+/// what the sign-in left and the token the operator pasted.
+#[cfg(target_os = "linux")]
+pub type KeepOn<'a> =
+    dyn FnMut(&LoginInput, &HarnessSpec, &SignedIn, Option<&[u8]>) -> Result<(), LoginRefusal> + 'a;
+
+/// What `factory login` takes of the machine, so that its unit tests give it
+/// their own: the environment the tools are looked for in, the terminal
+/// device, the window the signals are handled in, the sign-in and the keeping
+/// of its login (design Part E).
+#[cfg(target_os = "linux")]
+pub struct LoginEnvironment<'a> {
+    pub path: OsString,
+    pub passed: Vec<(OsString, OsString)>,
+    /// The operator's home; `None` when it cannot be determined.
+    pub home: Option<PathBuf>,
+    pub program: PathBuf,
+    /// Opens the terminal device, not to become the controlling terminal.
+    pub open_terminal: &'a dyn Fn() -> Option<std::fs::File>,
+    /// Opens the login window around the sign-in, with the terminal's mode
+    /// saved and restored inside it.
+    pub window: &'a dyn Fn(&mut LoginWork<'_>) -> Result<SignedIn, LoginRefusal>,
+    pub sign_in: &'a mut SignInOn<'a>,
+    pub keep: &'a mut KeepOn<'a>,
+}
+
+/// What the terminal is left at after a sign-in whose screen may have turned
+/// on bracketed paste, the alternate screen or mouse reporting, or hidden the
+/// cursor (R-35).
+#[cfg(target_os = "linux")]
+const TERMINAL_RESET: &[u8] = b"\x1b[?2004l\x1b[?1049l\x1b[?1000l\x1b[?1006l\x1b[?25h";
+
+/// The paste markers that `LineEditor` leaves of a bracketed paste, once it
+/// has dropped the escape characters.
+#[cfg(target_os = "linux")]
+const PASTE_START: &str = "[200~";
+#[cfg(target_os = "linux")]
+const PASTE_END: &str = "[201~";
+
+#[cfg(target_os = "linux")]
+pub fn login_text(data: &FactoryLoginDto) -> Human {
+    // A shared login is read in place: a running worker reads the new one at
+    // its next read, where the others take effect at the next run.
+    let when = if data.kind == "shared" {
+        "a running worker reads it at its next read"
+    } else {
+        "it takes effect at the next run"
+    };
+    Human {
+        stdout: format!(
+            "Signed in to {} ({} login kept); {when}.\n",
+            data.harness, data.kind
+        ),
+        notes: Vec::new(),
+    }
+}
+
+/// What the human form of `factory login` says in place of the registry's
+/// message for `unlock_failed` and `busy`, which are about a key and a
+/// repository (the JSON keeps the registry's). A run of the harness can hold
+/// only a shared login, so only that kind's `busy` names one; a token or an
+/// imported login says that the login could not be kept.
+#[cfg(target_os = "linux")]
+fn login_headline(code: ResultCode, kind: &str) -> Option<&'static str> {
+    match (code, kind) {
+        (ResultCode::UnlockFailed, _) => Some("The sign-in did not finish."),
+        (ResultCode::Busy, "shared") => Some(
+            "A sign-in of this harness is in progress, or a run of this harness holds its login.",
+        ),
+        (ResultCode::Busy, _) => {
+            Some("A sign-in of this harness is in progress, or its login could not be kept.")
+        }
+        _ => None,
+    }
+}
+
+/// `envelope` of `factory login` as the answer, with the human form's own
+/// headline for its code and the login's `kind` where it has one.
+#[cfg(target_os = "linux")]
+fn login_failure(
+    json: bool,
+    kind: &str,
+    mut envelope: Envelope<serde_json::Value>,
+    extra: Option<String>,
+) -> Output {
+    if !json && let Some(headline) = login_headline(envelope.code, kind) {
+        headline.clone_into(&mut envelope.message);
+    }
+    failure_output(json, &envelope, extra)
+}
+
+#[cfg(target_os = "linux")]
+/// An answer of `factory login` with `factory_login` data: `kept` false for
+/// every refusal that carries it.
+fn login_answer(
+    json: bool,
+    code: ResultCode,
+    data: &FactoryLoginDto,
+    reason: Option<&str>,
+) -> Output {
+    let envelope =
+        Envelope::<serde_json::Value>::failure("factory login", Scope::default(), code, Vec::new())
+            .with_data(serde_json::to_value(data).unwrap_or(serde_json::Value::Null));
+    login_failure(
+        json,
+        data.kind,
+        envelope,
+        reason.map(|reason| format!("{reason}\n")),
+    )
+}
+
+/// The answer to a refusal of the sign-in or of the keeping of its login.
+#[cfg(target_os = "linux")]
+fn login_refusal(json: bool, refusal: LoginRefusal, data: &FactoryLoginDto) -> Output {
+    match refusal {
+        LoginRefusal::Busy(reason) => login_failure(
+            json,
+            data.kind,
+            Envelope::failure(
+                "factory login",
+                Scope::default(),
+                ResultCode::Busy,
+                Vec::new(),
+            ),
+            Some(format!("{reason}\n")),
+        ),
+        LoginRefusal::Cancelled => login_answer(json, ResultCode::Cancelled, data, None),
+        LoginRefusal::Failed(reason) => {
+            login_answer(json, ResultCode::UnlockFailed, data, Some(reason))
+        }
+    }
+}
+
+/// The token the operator pasted, as K-7 has it: surrounding ASCII white
+/// space removed, then what a terminal's bracketed paste leaves of its
+/// markers, then white space again, which a paste may have left inside them.
+#[cfg(target_os = "linux")]
+fn pasted_token(answer: &str) -> &str {
+    let answer = answer.trim_ascii();
+    let answer = answer.strip_prefix(PASTE_START).unwrap_or(answer);
+    let answer = answer.strip_suffix(PASTE_END).unwrap_or(answer);
+    answer.trim_ascii()
+}
+
+/// The terminal's mode as it was before the sign-in, which is put back, and
+/// the sequences that reset what the sign-in's screen may have turned on,
+/// which are written, when this is dropped: on return and on unwind (R-28).
+#[cfg(target_os = "linux")]
+struct TerminalRestored<'a> {
+    mode: Option<crate::terminal::TerminalMode>,
+    device: &'a std::fs::File,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for TerminalRestored<'_> {
+    fn drop(&mut self) {
+        use std::io::Write;
+        if let Some(mode) = &self.mode {
+            let _ = mode.restore();
+        }
+        let _ = self.device.write_all(TERMINAL_RESET);
+    }
+}
+
+/// Runs `work` with the mode of `device` saved before and put back after it,
+/// whether it returns or panics.
+#[cfg(target_os = "linux")]
+fn with_terminal_restored<R>(device: &std::fs::File, work: impl FnOnce() -> R) -> R {
+    let _restored = TerminalRestored {
+        mode: crate::terminal::TerminalMode::save(device).ok(),
+        device,
+    };
+    work()
+}
+
+/// `factory login`, past the platform check, in the order of design Part E.
+#[cfg(target_os = "linux")]
+fn answer_login(
+    service: &RepositoryService,
+    session: &mut Session,
+    args: &ArgMatches,
+    environment: &mut LoginEnvironment<'_>,
+) -> Output {
+    use std::os::unix::fs::MetadataExt;
+
+    let command = "factory login";
+    let json = session.json;
+    let Some(directory) = service.factory_directory() else {
+        return refusal_with_data(command, json, ResultCode::InvalidPath, None, None, &[]);
+    };
+    let config = match read_factory_config(directory) {
+        Ok(config) => config,
+        Err(problems)
+            if matches!(
+                problems.as_slice(),
+                [ConfigProblem {
+                    code: ConfigProblemCode::MissingFile,
+                    ..
+                }]
+            ) =>
+        {
+            FactoryConfig::without_file()
+        }
+        Err(problems) => {
+            return refusal_with_data(
+                command,
+                json,
+                ResultCode::InvalidConfiguration,
+                None,
+                None,
+                &problems,
+            );
+        }
+    };
+    if let Err(refused) = check_directory_itself(directory) {
+        return refusal_with_data(
+            command,
+            json,
+            ResultCode::InvalidPath,
+            Some(refused.path.to_string_lossy().into_owned()),
+            Some(refused.reason),
+            &[],
+        );
+    }
+    let name = args
+        .get_one::<String>("harness")
+        .cloned()
+        .unwrap_or_default();
+    let Some((harness, login)) = config
+        .harnesses
+        .iter()
+        .find(|harness| harness.name == name)
+        .and_then(|harness| Some((harness, harness.login.as_ref()?)))
+    else {
+        return refusal(
+            json,
+            command,
+            ResultCode::UsageError,
+            Some("The harness is not defined, or it has no login.\n".to_owned()),
+        );
+    };
+    let data = |kept: bool| FactoryLoginDto {
+        harness: harness.name.clone(),
+        kind: login_kind(login),
+        kept,
+    };
+    let tools = match Tools::find(&environment.path) {
+        Ok(tools) => tools,
+        Err(missing) => {
+            return login_answer(
+                json,
+                ResultCode::SandboxUnavailable,
+                &data(false),
+                Some(&format!("{} was not found on PATH", missing.name())),
+            );
+        }
+    };
+    let (Some(terminal), Some(device)) = (session.terminal.as_mut(), (environment.open_terminal)())
+    else {
+        return refusal(
+            json,
+            command,
+            ResultCode::UsageError,
+            Some(
+                "factory login needs a terminal; run it at one, without --non-interactive.\n"
+                    .to_owned(),
+            ),
+        );
+    };
+    if let Err(refused) = make_directory(directory) {
+        return refusal_with_data(
+            command,
+            json,
+            ResultCode::InvalidPath,
+            Some(refused.path.to_string_lossy().into_owned()),
+            Some(refused.reason),
+            &[],
+        );
+    }
+    let Ok(own) = std::fs::metadata("/proc/self") else {
+        return refusal_with_data(command, json, ResultCode::InternalError, None, None, &[]);
+    };
+    let absolute = std::path::absolute(directory).unwrap_or_else(|_| directory.to_owned());
+    let roots = refused_roots(
+        &absolute,
+        environment.home.as_deref(),
+        service.data_directory(),
+    );
+    let input = LoginInput {
+        directory: absolute.clone(),
+        tools,
+        program: environment.program.clone(),
+        read_only: refuse_sandbox_paths(&config, &roots).unwrap_or_default(),
+        uid: own.uid(),
+        gid: own.gid(),
+        passed: environment.passed.clone(),
+    };
+
+    // The sign-in, on the terminal device, with its mode saved before and put
+    // back on every path, and the screen's modes reset after.
+    let LoginEnvironment {
+        window,
+        sign_in,
+        keep,
+        ..
+    } = environment;
+    let outcome = window(&mut |interrupt| {
+        with_terminal_restored(&device, || sign_in(&input, harness, &device, interrupt))
+    });
+    let signed_in = match outcome {
+        Ok(signed_in) => signed_in,
+        Err(refusal) => return login_refusal(json, refusal, &data(false)),
+    };
+
+    // A token login: the token is the operator's to paste, with echo off.
+    let token = match (&signed_in, login) {
+        (SignedIn::Token, manyhands::factory::Login::Token { command: words, .. }) => {
+            let prompt = format!(
+                "Paste the long-lived token `{}` printed after you signed in (not the code from the sign-in page): ",
+                words.join(" ")
+            );
+            match terminal.ask(&prompt, false) {
+                Ok(Some(answer)) if !pasted_token(&answer).is_empty() => Some(answer),
+                _ => return login_refusal(json, LoginRefusal::Cancelled, &data(false)),
+            }
+        }
+        _ => None,
+    };
+    let token_bytes = token.as_ref().map(|answer| pasted_token(answer).as_bytes());
+    match keep(&input, harness, &signed_in, token_bytes) {
+        Ok(()) => {
+            let envelope = Envelope::read_success(command, Scope::default(), data(true));
+            envelope_output(json, &envelope, login_text)
+        }
+        Err(refusal) => login_refusal(json, refusal, &data(false)),
+    }
+}
+
+/// The library's settings for `input`: the machine's clock and sleeper and
+/// the 10 seconds `keep` waits for a shared login's lock.
+#[cfg(target_os = "linux")]
+fn login_settings<'a>(
+    input: &LoginInput,
+    interrupt: &'a dyn Fn() -> Interrupt,
+) -> LoginSettings<'a> {
+    LoginSettings {
+        directory: input.directory.clone(),
+        tools: input.tools.clone(),
+        program: WorkerProgram::production(input.program.clone()),
+        read_only: input.read_only.clone(),
+        uid: input.uid,
+        gid: input.gid,
+        passed: input.passed.clone(),
+        clock: Arc::new(SystemClock),
+        sleep: Box::new(std::thread::sleep),
+        lock_wait: Duration::from_secs(10),
+        interrupt,
+    }
+}
+
+/// `factory login --harness <name>`: signs the harness in, at the operator's
+/// terminal, in a login sandbox, and keeps what the sign-in leaves (K-7).
+/// Linux only. It prompts, even with `--json`, and with `--non-interactive`
+/// answers `usage_error`.
+pub fn factory_login(
+    service: &RepositoryService,
+    session: &mut Session,
+    args: &ArgMatches,
+) -> Output {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (service, args);
+        refusal_with_data(
+            "factory login",
+            session.json,
+            ResultCode::PlatformUnsupported,
+            None,
+            None,
+            &[],
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(program) = std::env::current_exe() else {
+            return refusal_with_data(
+                "factory login",
+                session.json,
+                ResultCode::InternalError,
+                None,
+                None,
+                &[],
+            );
+        };
+        let open_terminal = || {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                // Opening it must not make it the CLI's controlling terminal.
+                .custom_flags(libc::O_NOCTTY)
+                .open("/dev/tty")
+                .ok()
+        };
+        let window = |work: &mut LoginWork<'_>| {
+            interrupt::during_login(|state| {
+                work(&|| match state() {
+                    interrupt::LoginSignal::None => Interrupt::None,
+                    interrupt::LoginSignal::End => Interrupt::End,
+                    interrupt::LoginSignal::EndNow => Interrupt::EndNow,
+                })
+            })
+        };
+        let mut sign_in_on = |input: &LoginInput,
+                              harness: &HarnessSpec,
+                              device: &std::fs::File,
+                              interrupt: &dyn Fn() -> Interrupt| {
+            sign_in(&mut login_settings(input, interrupt), harness, device)
+        };
+        let mut keep_on = |input: &LoginInput,
+                           harness: &HarnessSpec,
+                           signed_in: &SignedIn,
+                           token: Option<&[u8]>| {
+            keep(
+                &mut login_settings(input, &|| Interrupt::None),
+                harness,
+                signed_in,
+                token,
+            )
+        };
+        answer_login(
+            service,
+            session,
+            args,
+            &mut LoginEnvironment {
+                path: std::env::var_os("PATH").unwrap_or_default(),
+                passed: std::env::vars_os().collect(),
+                home: manyhands::repository::keys::user_home(),
+                program,
+                open_terminal: &open_terminal,
+                window: &window,
+                sign_in: &mut sign_in_on,
+                keep: &mut keep_on,
+            },
+        )
+    }
 }
 
 #[cfg(test)]

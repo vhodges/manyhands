@@ -135,6 +135,7 @@ fn set_request(world: &RemoteWorld, operation_id: OperationId) -> WorkerRecordRe
             worker: ada(),
             since: since(),
         }),
+        status: None,
     }
 }
 
@@ -225,6 +226,8 @@ fn the_record_is_written_and_removed() {
         Some("2026-12-08T10:00:00Z")
     );
     assert_eq!(item.problems, Vec::new());
+    // With no status asked, the ticket's own stays.
+    assert_eq!(item.status.as_deref(), Some("open"));
 
     // The same request again finds the file as it asks and commits nothing.
     assert_eq!(
@@ -320,6 +323,34 @@ fn the_record_changes_only_its_keys() {
             .unwrap(),
     );
     assert_eq!(fs::read_to_string(&file).unwrap(), before_text);
+}
+
+/// A take's status goes in the commit that holds the record, and a clear
+/// that names none leaves it.
+#[test]
+fn a_status_is_written_with_the_record_in_one_commit() {
+    let world = world_with_ticket();
+    let before = tip(&world);
+    let request = WorkerRecordRequest {
+        status: Some("implementing".into()),
+        ..set_request(&world, OperationId::new())
+    };
+    let oid = written(world.service.write_worker_record(request).unwrap());
+    let repository = Repository::open(&world.root).unwrap();
+    let commit = repository.find_commit(oid).unwrap();
+    assert_eq!(commit.parent_ids().collect::<Vec<_>>(), vec![before]);
+    let item = shown(&world);
+    assert_eq!(item.status.as_deref(), Some("implementing"));
+    assert_eq!(item.fields.worker, Some(ada()));
+
+    let cleared = written(
+        world
+            .service
+            .write_worker_record(clear_request(&world, OperationId::new()))
+            .unwrap(),
+    );
+    assert_eq!(tip(&world), cleared);
+    assert_eq!(shown(&world).status.as_deref(), Some("implementing"));
 }
 
 fn kind_of(error: Result<WorkerRecordOutcome, super::RepositoryError>) -> RepositoryErrorKind {

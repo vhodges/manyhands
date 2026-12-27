@@ -16,7 +16,7 @@ use crate::canonical;
 #[cfg(test)]
 use super::activity::MAX_ACTIVITY_HISTORY_COMMITS;
 use super::{
-    AuthoringKind, DiscoveryContextKind, MAX_DOCUMENT_DIRECTORY_DEPTH,
+    AuthoringKind, DiscoveryContextKind, GuardedFile, MAX_DOCUMENT_DIRECTORY_DEPTH,
     MAX_DOCUMENT_DIRECTORY_ENTRIES, MAX_MANAGED_DIRECTORY_ENTRIES, REGISTRY_BUSY_TIMEOUT,
     RegistryConnectionPhase, RepositoryError,
     activity::{PrimaryActivityMap, item_commit_activity},
@@ -738,7 +738,7 @@ fn list_item_contexts(
         let Some(file_type) = entry.file_type() else {
             problems.push(context_problem(
                 path,
-                "the worktree entry type cannot be read",
+                format!("the worktree entry type {CANNOT_BE_READ}"),
             ));
             continue;
         };
@@ -981,10 +981,8 @@ fn read_primary(
     activity: Option<&mut PrimaryActivityMap>,
 ) -> ContextObservation {
     let mut problems = Vec::new();
-    let configuration = observe_configuration(root, &mut problems, recording);
-    let configuration_source = recording
-        .read(&root.join(canonical::CONFIG_PATH))
-        .and_then(Result::ok);
+    let (configuration, configuration_source) =
+        observe_configuration(root, &mut problems, recording);
     let head = observe_head(repository, &mut problems);
     let kind = match (&configuration, &head.branch) {
         (RootConfiguration::Valid(configuration), Some(branch))
@@ -1079,8 +1077,17 @@ fn configuration_blob_oid(
     live_source: Option<&[u8]>,
 ) -> Option<git2::Oid> {
     let id = head_configuration_blob(repository)?;
-    let blob = repository.find_blob(id).ok()?;
-    (live_source == Some(blob.content())).then_some(id)
+    // The file as Git leaves it: a checkout through `core.autocrlf` holds
+    // other bytes than the blob's.
+    let head = repository.head().ok()?.peel_to_commit().ok()?.id();
+    super::integration::filtered::disk_holds_blob(
+        repository,
+        head,
+        id,
+        canonical::CONFIG_PATH,
+        live_source?,
+    )
+    .then_some(id)
 }
 
 /// The item context whose worktree is `worktree`, the directory named for
@@ -1132,30 +1139,29 @@ fn read_item_context(
             "the worktree is not registered by the repository root",
         );
     };
-    let Ok(registered_path) = registered_worktree.path().canonicalize() else {
+    let Ok(registered_at_expected) =
+        super::path_identity::same(registered_worktree.path(), &expected_path)
+    else {
         return invalid(
             unobserved(),
             "the registered worktree path cannot be canonicalized",
         );
     };
-    if registered_path != expected_path {
+    if !registered_at_expected {
         return invalid(
             unobserved(),
             "the registered worktree path does not match the deterministic path",
         );
     }
-    let Ok(repository) = Repository::open(&registered_path) else {
+    let Ok(repository) = Repository::open(&expected_path) else {
         return invalid(
             unobserved(),
             "the registered worktree repository cannot be opened",
         );
     };
-    if repository
-        .workdir()
-        .and_then(|workdir| workdir.canonicalize().ok())
-        .as_deref()
-        != Some(expected_path.as_path())
-    {
+    if !repository.workdir().is_some_and(|workdir| {
+        super::path_identity::is_at(workdir, &expected_path).unwrap_or(false)
+    }) {
         return invalid(
             unobserved(),
             "the registered worktree has an unexpected canonical workdir",
@@ -1620,50 +1626,81 @@ fn observe_configuration(
     root: &Path,
     problems: &mut Vec<RootObservationProblem>,
     recording: &mut Recording,
-) -> RootConfiguration {
+) -> (RootConfiguration, Option<Vec<u8>>) {
     let path = root.join(canonical::CONFIG_PATH);
     let parent = root.join(".manyhands");
     match recording.stat(&parent) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
-        Ok(_) => return invalid_configuration(problems, "the configuration directory is unsafe"),
+        Ok(_) => {
+            return (
+                invalid_configuration(problems, "the configuration directory is unsafe"),
+                None,
+            );
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return missing_configuration(problems);
+            return (missing_configuration(problems), None);
         }
         Err(error) => {
-            return invalid_configuration(
-                problems,
-                format!("the configuration directory cannot be inspected: {error}"),
+            return (
+                invalid_configuration(
+                    problems,
+                    format!("the configuration directory cannot be inspected: {error}"),
+                ),
+                None,
             );
         }
     }
     match recording.stat(&path) {
         Ok(metadata) if metadata.file_type().is_file() && !metadata.file_type().is_symlink() => {}
-        Ok(_) => return invalid_configuration(problems, "the configuration file is unsafe"),
+        Ok(_) => {
+            return (
+                invalid_configuration(problems, "the configuration file is unsafe"),
+                None,
+            );
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return missing_configuration(problems);
+            return (missing_configuration(problems), None);
         }
         Err(error) => {
-            return invalid_configuration(
-                problems,
-                format!("the repository configuration cannot be inspected: {error}"),
+            return (
+                invalid_configuration(
+                    problems,
+                    format!("the repository configuration cannot be inspected: {error}"),
+                ),
+                None,
             );
         }
     }
-    // A walk that reads nothing has no configuration to tell.
-    let Some(read) = recording.read_to_string(&path) else {
-        return RootConfiguration::Missing;
+    // Read through the guarded reader, not by the path the stat above saw:
+    // a pipe put there since would hold the read, and the lock with it.
+    let Some(read) = recording.read_configuration(root) else {
+        return (RootConfiguration::Missing, None);
+    };
+    let unreadable = |problems: &mut Vec<RootObservationProblem>| {
+        invalid_configuration(
+            problems,
+            "the repository configuration is not a readable regular file of at most 64 KiB",
+        )
     };
     match read {
-        Ok(source) => match canonical::parse_repository_config(&source) {
-            Ok(configuration) => RootConfiguration::Valid(configuration),
-            Err(problem) => invalid_configuration_problem(problems, problem),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            missing_configuration(problems)
+        Ok(Some(GuardedFile::Found { bytes, .. })) => {
+            let configuration = match std::str::from_utf8(&bytes) {
+                Ok(source) => match canonical::parse_repository_config(source) {
+                    Ok(configuration) => RootConfiguration::Valid(configuration),
+                    Err(problem) => invalid_configuration_problem(problems, problem),
+                },
+                Err(_) => unreadable(problems),
+            };
+            (configuration, Some(bytes))
         }
-        Err(error) => invalid_configuration(
-            problems,
-            format!("the repository configuration cannot be read: {error}"),
+        Ok(Some(GuardedFile::Missing)) => (missing_configuration(problems), None),
+        Ok(Some(GuardedFile::NotAFile) | None) => (unreadable(problems), None),
+        Err(error) => (
+            invalid_configuration(
+                problems,
+                format!("the repository configuration cannot be read: {error}"),
+            ),
+            None,
         ),
     }
 }
@@ -1859,7 +1896,7 @@ fn collect_managed_out_of_path_sources(
                 recording.keep(&entry);
                 problems.push(source_problem(
                     path,
-                    "the directory entry type cannot be read",
+                    format!("the directory entry type {CANNOT_BE_READ}"),
                 ));
                 continue;
             };
@@ -2006,7 +2043,7 @@ fn collect_documents(
                 recording.keep(&entry);
                 problems.push(source_problem(
                     path,
-                    "the directory entry type cannot be read",
+                    format!("the directory entry type {CANNOT_BE_READ}"),
                 ));
                 continue;
             };
@@ -2128,7 +2165,7 @@ fn collect_tickets(
             recording.keep(&entry);
             problems.push(source_problem(
                 path,
-                "the directory entry type cannot be read",
+                format!("the directory entry type {CANNOT_BE_READ}"),
             ));
             continue;
         };
@@ -2177,7 +2214,7 @@ fn collect_comments(
             recording.keep(&entry);
             problems.push(source_problem(
                 path,
-                "the directory entry type cannot be read",
+                format!("the directory entry type {CANNOT_BE_READ}"),
             ));
             continue;
         };
@@ -2226,7 +2263,7 @@ fn collect_comment_directory(
             recording.keep(&entry);
             problems.push(source_problem(
                 path,
-                "the directory entry type cannot be read",
+                format!("the directory entry type {CANNOT_BE_READ}"),
             ));
             continue;
         };
@@ -2333,7 +2370,7 @@ fn read_managed_directory(
     recording: &mut Recording,
 ) -> Vec<Entry> {
     let budget = MAX_MANAGED_DIRECTORY_ENTRIES.saturating_sub(*entries);
-    let mut directory = match recording.list(path, budget) {
+    let directory = match recording.list(path, budget) {
         Ok(Listing::Read(directory)) => directory,
         Ok(Listing::Carried {
             entries: carried,
@@ -2345,7 +2382,7 @@ fn read_managed_directory(
         Err(error) => {
             problems.push(source_problem(
                 path,
-                format!("the directory cannot be read: {error}"),
+                format!("the directory {CANNOT_BE_READ}: {error}"),
             ));
             return Vec::new();
         }
@@ -2354,10 +2391,7 @@ fn read_managed_directory(
     let mut counted = 0;
     let mut ended = true;
     let mut empty = true;
-    loop {
-        let Some(entry) = directory.next() else {
-            break;
-        };
+    for entry in directory {
         empty = false;
         if *entries >= MAX_MANAGED_DIRECTORY_ENTRIES {
             problems.push(source_problem(
@@ -2377,7 +2411,7 @@ fn read_managed_directory(
                 ended = false;
                 problems.push(source_problem(
                     path,
-                    format!("a directory entry cannot be read: {error}"),
+                    format!("a directory entry {CANNOT_BE_READ}: {error}"),
                 ));
             }
         }
@@ -2412,7 +2446,7 @@ fn directory_exists(
         Err(error) => {
             problems.push(source_problem(
                 path,
-                format!("the directory cannot be read: {error}"),
+                format!("the directory {CANNOT_BE_READ}: {error}"),
             ));
             false
         }
@@ -2439,7 +2473,7 @@ fn read_document_directory(
     recording: &mut Recording,
 ) -> DirectoryListing {
     let budget = MAX_DOCUMENT_DIRECTORY_ENTRIES.saturating_sub(*entries);
-    let mut directory = match recording.list(path, budget) {
+    let directory = match recording.list(path, budget) {
         Ok(Listing::Read(directory)) => directory,
         Ok(Listing::Carried {
             entries: carried,
@@ -2457,7 +2491,7 @@ fn read_document_directory(
         Err(error) => {
             problems.push(source_problem(
                 path,
-                format!("the directory cannot be read: {error}"),
+                format!("the directory {CANNOT_BE_READ}: {error}"),
             ));
             return DirectoryListing {
                 entries: Vec::new(),
@@ -2473,10 +2507,7 @@ fn read_document_directory(
     // An entry that could not be read, or that met the limit, is an
     // entry all the same.
     let mut empty = true;
-    loop {
-        let Some(entry) = directory.next() else {
-            break;
-        };
+    for entry in directory {
         empty = false;
         if *entries >= MAX_DOCUMENT_DIRECTORY_ENTRIES {
             problems.push(source_problem(
@@ -2495,7 +2526,7 @@ fn read_document_directory(
                 ended = false;
                 problems.push(source_problem(
                     path,
-                    format!("a directory entry cannot be read: {error}"),
+                    format!("a directory entry {CANNOT_BE_READ}: {error}"),
                 ));
             }
         }
@@ -2538,7 +2569,7 @@ fn collect_source(
         Err(error) => {
             problems.push(source_problem(
                 path,
-                format!("the source cannot be inspected: {error}"),
+                format!("the source {CANNOT_BE_INSPECTED}: {error}"),
             ));
             return;
         }
@@ -2561,11 +2592,19 @@ fn collect_source(
         Some(Ok(source)) => sources.push((relative, source)),
         Some(Err(error)) => problems.push(source_problem(
             path,
-            format!("the canonical source cannot be read as UTF-8: {error}"),
+            format!("the canonical source {CANNOT_BE_READ} as UTF-8: {error}"),
         )),
         None => {}
     }
 }
+
+/// The wording of a problem that a read may meet again and not stand: the
+/// text `TRANSIENT_PROBLEM_SQL` matches in the guidance of a `source` or
+/// `context` problem. Every site below that records an I/O failure of
+/// reading builds its message from these, so rewording one cannot drift
+/// from the match.
+pub(super) const CANNOT_BE_READ: &str = "cannot be read";
+pub(super) const CANNOT_BE_INSPECTED: &str = "cannot be inspected";
 
 fn source_problem(path: impl Into<PathBuf>, message: impl Into<String>) -> RootObservationProblem {
     RootObservationProblem::Source {
@@ -2608,6 +2647,29 @@ pub(super) fn open_registry_read_only(registry_path: &Path) -> Result<Connection
         .busy_timeout(REGISTRY_BUSY_TIMEOUT)
         .map_err(RepositoryError::sqlite)?;
     Ok(connection)
+}
+
+/// Reads the whole index file through SQLite's `PRAGMA quick_check`, for a
+/// rebuild: damage in pages that opening and migrating never read is found
+/// here. Only what the check reports as damage, or an error that is
+/// structural corruption, is corruption; a busy or locked database answers
+/// with its own error, which is returned as it is, so a healthy database
+/// cannot fail the test.
+pub(super) fn check_registry_integrity(connection: &Connection) -> Result<(), RepositoryError> {
+    let mut statement = connection
+        .prepare("PRAGMA quick_check")
+        .map_err(RepositoryError::sqlite)?;
+    let mut rows = statement.query([]).map_err(RepositoryError::sqlite)?;
+    while let Some(row) = rows.next().map_err(RepositoryError::sqlite)? {
+        let message: String = row.get(0).map_err(RepositoryError::sqlite)?;
+        if message != "ok" {
+            return Err(RepositoryError::sqlite(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                Some(message),
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4601,9 +4663,25 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
 
     #[test]
     fn the_invalid_context_kind_round_trips_through_every_kind_reader() {
-        let root = Path::new("/repository");
+        // An absolute path of the platform: `/repository` has no drive on Windows.
+        let root_text = if cfg!(windows) {
+            r"C:\repository"
+        } else {
+            "/repository"
+        };
+        let root = Path::new(root_text);
         let item_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-        let worktree = format!("/repository/.manyhands/worktrees/{item_id}");
+        let worktree = root
+            .join(".manyhands/worktrees")
+            .join(item_id)
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let other_worktree = root
+            .join(".manyhands/worktrees/other")
+            .to_str()
+            .unwrap()
+            .to_owned();
         assert_eq!(
             crate::repository::context_kind_name(DiscoveryContextKind::Invalid),
             "invalid"
@@ -4630,13 +4708,14 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
         let mut connection = Connection::open_in_memory().unwrap();
         migrate_registry(&mut connection).unwrap();
         connection
-            .execute_batch(
+            .execute(
                 "INSERT INTO repositories (id, root_path, enabled_at, accessibility, refresh_required)
-                 VALUES (1, '/repository', 1, 'accessible', 0);",
+                 VALUES (1, ?1, 1, 'accessible', 0)",
+                [root_text],
             )
             .unwrap();
         let snapshot = |connection: &Connection| {
-            crate::repository::read_repository_snapshot(connection, root, "/repository")
+            crate::repository::read_repository_snapshot(connection, root, root_text)
         };
         for branch in [
             None,
@@ -4665,8 +4744,8 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
         }
         for (item, path) in [
             (None, worktree.as_str()),
-            (Some(item_id), "/repository"),
-            (Some(item_id), "/repository/.manyhands/worktrees/other"),
+            (Some(item_id), root_text),
+            (Some(item_id), other_worktree.as_str()),
         ] {
             connection.execute("DELETE FROM contexts", []).unwrap();
             connection
@@ -6506,6 +6585,53 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                 .iter()
                 .any(|problem| matches!(problem, RootObservationProblem::Configuration(_)))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_configurations_are_problems_and_the_observation_returns() {
+        use std::os::unix::ffi::OsStrExt;
+
+        for (name, make) in [
+            (
+                "a pipe",
+                (|path: &Path| {
+                    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+                    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+                }) as fn(&Path),
+            ),
+            ("one over the bound", |path: &Path| {
+                let mut source = "format_version = 1\nprimary_branch = \"main\"\n".to_owned();
+                source.push_str(&"# padding\n".repeat(7000));
+                assert!(source.len() > 64 * 1024);
+                fs::write(path, source).unwrap();
+            }),
+        ] {
+            let (directory, repository) = repository_on_main();
+            let config = directory.path().join(canonical::CONFIG_PATH);
+            fs::create_dir_all(config.parent().unwrap()).unwrap();
+            make(&config);
+
+            // A read that waits on the pipe never returns: observe on a
+            // thread and give it a bounded time.
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let root = directory.path().to_owned();
+            std::thread::spawn(move || {
+                let observation = observe_root(&repository, &root);
+                let _ = sender.send((
+                    matches!(observation.configuration, RootConfiguration::Invalid(_)),
+                    observation.context.kind,
+                    observation.configuration_source,
+                ));
+            });
+            let (invalid, kind, source) = receiver
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap_or_else(|_| panic!("the observation of {name} did not return"));
+
+            assert!(invalid, "{name}");
+            assert_eq!(kind, DiscoveryContextKind::Unverified, "{name}");
+            assert!(source.is_none(), "{name}");
+        }
     }
 
     #[cfg(unix)]

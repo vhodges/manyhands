@@ -391,8 +391,8 @@ fn enable_an_enabled_but_unregistered_repository_registers_it() {
         ])
     );
     assert_eq!(
-        preview["data"]["details"]["identity"]["written_locally"],
-        false
+        preview["data"]["details"]["identity"],
+        serde_json::Value::Null
     );
     f.execute("enable", &preview);
     assert_onboarded(&f);

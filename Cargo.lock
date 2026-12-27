@@ -4673,11 +4673,12 @@ dependencies = [
 
 [[package]]
 name = "manyhands"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "clap",
  "directories",
+ "flate2",
  "fs4",
  "futures",
  "git2",
@@ -4688,11 +4689,13 @@ dependencies = [
  "libgit2-sys",
  "libssh2-sys",
  "percent-encoding",
+ "regex",
  "rusqlite",
  "russh",
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha1",
  "signature 2.2.0",
  "ssh-key 0.6.7",
  "tempfile",

@@ -196,7 +196,10 @@ fn entries(
                     pending.push((path, entry.id()));
                 }
             } else {
-                if verify_objects {
+                // A gitlink names a commit of the submodule's own object
+                // database: compare its path, mode and OID, and do not look
+                // it up here.
+                if verify_objects && value.mode != 0o160000 {
                     entry
                         .to_object(repository)
                         .map_err(|_| ProofRefusal::MissingObject)?;

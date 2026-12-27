@@ -59,7 +59,7 @@ Write it only when the owner asks. It covers:
 - **Where:** the ticket, worktree, branch and HEAD.
 - **Authority:** what the owner approved, and the execution method. Also what
   the approval does not cover: pushing beyond the ticket branch, PRs, merging,
-  closing, cleanup and native CI dispatch.
+  closing, cleanup and dispatching Build or Regression.
 - **Read first:** in order, AGENTS.md, the ticket, the Cycle document, the
   design and the plan.
 - **State at handoff:** the merged prerequisites, with their SHAs, and
@@ -68,8 +68,9 @@ Write it only when the owner asks. It covers:
   - Devenv for Cargo;
   - files and modules that are off-limits;
   - named test edits only;
-  - targeted tests between tasks, and AGENTS.md's local test gate once at the
-    end; the full suite and native CI run after merge;
+  - targeted tests between tasks, and AGENTS.md's local CI tier and the
+    area's own tests once at review-ready, with a green CI run on the branch;
+    the regression suite runs nightly;
   - `--features desktop` on its own for desktop work;
   - the `merge-tree` check before review-ready;
   - the commit trailer;

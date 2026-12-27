@@ -92,6 +92,7 @@ pub(crate) fn pending_row(
         OperationAction, OperationDto, OperationFamily, OperationNextAction, OperationOwner,
     };
     OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(operation.to_owned()),
         family: OperationFamily::Local,
         owner: OperationOwner::Repository,
@@ -104,6 +105,7 @@ pub(crate) fn pending_row(
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: Default::default(),
     }
 }
@@ -113,6 +115,20 @@ pub(crate) fn pending_row(
 pub(crate) fn pending_list(operation: &str) -> manyhands::repository::OperationListDto {
     manyhands::repository::OperationListDto {
         items: vec![pending_row(operation, "created", None)],
+        complete: true,
+    }
+}
+
+/// The complete list of a pending retirement row of `operation`, which names
+/// its item `item` as the library's read side does.
+pub(crate) fn pending_list_of_item(
+    operation: &str,
+    item: &str,
+) -> manyhands::repository::OperationListDto {
+    let mut row = pending_row(operation, "created", None);
+    row.item_id = Some(item.to_owned());
+    manyhands::repository::OperationListDto {
+        items: vec![row],
         complete: true,
     }
 }
