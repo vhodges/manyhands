@@ -157,6 +157,21 @@ pub fn repository_inspection(data: &RepositoryInspectionDto) -> Human {
             .stdout
             .push_str(&format!("Operation: {}", operation_line(operation)));
     }
+    for outstanding in &data.pull_requests {
+        let link = forge::PullRequestLink {
+            source: outstanding.pull_request.source.clone(),
+            target: outstanding.pull_request.target.clone(),
+            forge: None,
+            url: outstanding.pull_request.url.clone(),
+        };
+        output.stdout.push_str(&format!(
+            "Pull request: {} {} {}: {}\n",
+            outstanding.kind.as_str(),
+            field(&outstanding.id),
+            optional(outstanding.slug.as_deref()),
+            field(&link.human_line())
+        ));
+    }
     output
 }
 
@@ -314,8 +329,13 @@ pub fn operation_list(data: &OperationListDto) -> Human {
 }
 
 pub fn operation_show(data: &OperationDto) -> Human {
+    let detail = data
+        .failure_detail
+        .as_deref()
+        .map(|detail| format!("Failure detail: {}\n", field(detail)))
+        .unwrap_or_default();
     text(format!(
-        "Operation ID: {}\nFamily: {}\nOwner: {}\nAction: {}\nState: {}\nCompleted step: {}\nNext action: {}\nItem ID: {}\nKey ID: {}\nWorktree: {}\nUpdated at: {}\nFailure code: {}\n",
+        "Operation ID: {}\nFamily: {}\nOwner: {}\nAction: {}\nState: {}\nCompleted step: {}\nNext action: {}\nItem ID: {}\nKey ID: {}\nWorktree: {}\nUpdated at: {}\nFailure code: {}\n{}",
         optional(data.operation_id.as_deref()),
         data.family.as_str(),
         data.owner.as_str(),
@@ -327,7 +347,8 @@ pub fn operation_show(data: &OperationDto) -> Human {
         optional(data.key_id.as_deref()),
         optional(data.worktree.as_deref()),
         optional(data.updated_at.as_deref()),
-        optional(data.failure_code.map(|value| value.as_str()))
+        optional(data.failure_code.map(|value| value.as_str())),
+        detail
     ))
 }
 
@@ -534,6 +555,13 @@ pub fn comment_list(data: &CommentListDto) -> Human {
                 .stdout
                 .push_str(&nonconforming(&comment.path, &comment.problems));
         }
+    }
+    for problem in &data.problems {
+        output.stdout.push_str(&format!(
+            "Problem: {} {}\n",
+            problem.code.as_str(),
+            optional(problem.path.as_deref())
+        ));
     }
     index_note(&mut output, data.index.state.as_str());
     incomplete(&mut output, data.complete);

@@ -67,6 +67,8 @@ mod prompt;
 mod render;
 #[path = "manyhands-cli/retirement.rs"]
 mod retirement;
+#[path = "manyhands-cli/skills.rs"]
+mod skills;
 #[path = "manyhands-cli/startup.rs"]
 mod startup;
 #[path = "manyhands-cli/terminal.rs"]

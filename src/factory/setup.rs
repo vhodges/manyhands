@@ -467,11 +467,7 @@ pub fn setup(options: &SetupOptions<'_>, steps: &mut dyn SetupSteps) -> SetupRep
             return report;
         }
         Err(error) => {
-            report.stop = Some(SetupStop::InvalidPath(refusal(
-                options.lock,
-                RefusalKind::Io,
-                &format!("cannot be used as the lock: {}", lock_words(error)),
-            )));
+            report.stop = Some(lock_stop(options.lock, error));
             return report;
         }
     };
@@ -552,6 +548,23 @@ pub(super) fn io_words(error: &io::Error) -> String {
 /// A git failure: git's own message, without its class and code.
 pub(super) fn git_words(error: &git2::Error) -> String {
     format!("git: {}", error.message())
+}
+
+/// The stop for a lock that cannot be taken, other than one that is held. A
+/// platform with no such lock is `platform_unsupported` (decision 15, R-15);
+/// any other error names the lock's path.
+pub(super) fn lock_stop(path: &Path, error: LockError) -> SetupStop {
+    match error {
+        LockError::Unsupported => SetupStop::Failed {
+            code: ResultCode::PlatformUnsupported,
+            reason: format!("the factory cannot run here: {}", lock_words(error)),
+        },
+        error => SetupStop::InvalidPath(refusal(
+            path,
+            RefusalKind::Io,
+            &format!("cannot be used as the lock: {}", lock_words(error)),
+        )),
+    }
 }
 
 /// Why the lock cannot be used, in words.
@@ -1054,8 +1067,11 @@ fn check_clone(
     if repository.is_worktree() {
         return Err(invalid(format!("{} is a linked worktree", clone.display())));
     }
+    // Two failures are not "the same" (R-2).
     let same = |left: Option<&Path>, right: &Path| {
-        left.and_then(|left| fs::canonicalize(left).ok()) == fs::canonicalize(right).ok()
+        left.is_some_and(|left| {
+            crate::repository::path_identity::same(left, right).unwrap_or(false)
+        })
     };
     if !same(repository.workdir(), clone) || !same(Some(repository.path()), &git_directory) {
         return Err(invalid(format!(

@@ -3616,6 +3616,26 @@ fn factory_setup_and_first_poll() -> Result<(), FixtureError> {
         );
         factory::setup(&options, &mut steps)
     };
+    if !cfg!(unix) {
+        // A platform with no factory lock stops setup there as
+        // `platform_unsupported` (decision 15, E-19); the rest needs the lock.
+        assert!(
+            matches!(
+                &report.stop,
+                Some(factory::SetupStop::Failed {
+                    code: manyhands::results::ResultCode::PlatformUnsupported,
+                    ..
+                })
+            ),
+            "{report:?}"
+        );
+        assert_eq!(
+            report.code(),
+            manyhands::results::ResultCode::PlatformUnsupported
+        );
+        ssh_privacy::clean(format!("{report:?}").as_bytes(), &store_probes)?;
+        return Ok(());
+    }
     assert!(report.stop.is_none());
     assert_eq!(report.code(), manyhands::results::ResultCode::Ok);
     assert_eq!(report.repositories.len(), 1);
@@ -3934,6 +3954,26 @@ fn factory_publishes_and_closes_over_ssh() -> Result<(), FixtureError> {
         );
         factory::setup(&options, &mut steps)
     };
+    if !cfg!(unix) {
+        // A platform with no factory lock stops setup there as
+        // `platform_unsupported` (decision 15, E-19); the rest needs the lock.
+        assert!(
+            matches!(
+                &report.stop,
+                Some(factory::SetupStop::Failed {
+                    code: manyhands::results::ResultCode::PlatformUnsupported,
+                    ..
+                })
+            ),
+            "{report:?}"
+        );
+        assert_eq!(
+            report.code(),
+            manyhands::results::ResultCode::PlatformUnsupported
+        );
+        ssh_privacy::clean(format!("{report:?}").as_bytes(), &store_probes)?;
+        return Ok(());
+    }
     assert!(report.stop.is_none());
     assert_eq!(report.code(), manyhands::results::ResultCode::Ok);
     ssh_privacy::clean(format!("{report:?}").as_bytes(), &store_probes)?;

@@ -39,15 +39,16 @@ use crate::desktop::{
         tabs::TabKey,
     },
     services::requests::RequestState,
-    test_support::fixtures::Fixture,
     view::{
         footer::Control,
         harness::{Shell, key},
         item::ChipField,
         settings::{SettingsRoute, Shown, polling_support::Rig},
-        workspace::{QuitPhase, Region},
+        workspace::QuitPhase,
     },
 };
+#[cfg(unix)]
+use crate::desktop::{test_support::fixtures::Fixture, view::workspace::Region};
 
 #[path = "settings_sheet_tests/behind.rs"]
 mod behind;

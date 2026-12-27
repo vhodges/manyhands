@@ -4,7 +4,7 @@
 use crate::{canonical::ItemId, repository::*, results::ResultCode};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -110,10 +110,10 @@ fn git_image(
         &[] as &[&std::ffi::OsStr],
     )
     .map_err(|_| inaccessible())?;
-    let common = fs::canonicalize(root.commondir()).map_err(|_| inaccessible())?;
-    if fs::canonicalize(worktree.commondir()).map_err(|_| inaccessible())? != common
-        || fs::canonicalize(worktree.workdir().ok_or_else(changed)?).map_err(|_| inaccessible())?
-            != facts.worktree
+    let common = path_identity::canonical(root.commondir()).map_err(|_| inaccessible())?;
+    if !path_identity::same(worktree.commondir(), root.commondir()).map_err(|_| inaccessible())?
+        || !path_identity::is_at(worktree.workdir().ok_or_else(changed)?, &facts.worktree)
+            .map_err(|_| inaccessible())?
         || facts.branch
             != format!(
                 "refs/heads/manyhands/{}/{}",
@@ -130,9 +130,10 @@ fn git_image(
         .iter()
         .flatten()
         .any(|name| {
-            root.find_worktree(name)
-                .ok()
-                .is_some_and(|w| w.path() == facts.worktree)
+            // A registration that cannot be read is not this worktree's.
+            root.find_worktree(name).ok().is_some_and(|w| {
+                path_identity::registered_at(w.path(), &facts.worktree).unwrap_or(false)
+            })
         });
     if !registered {
         return Err(changed());
@@ -211,8 +212,10 @@ fn git_image(
     }
     // Only routing configuration enters the input. Effective user.name/email
     // are deliberately excluded, as are uncommitted primary authoring files.
-    let configuration =
-        fs::read(repo.root().join(".manyhands/config.toml")).map_err(|_| inaccessible())?;
+    let configuration = crate::repository::read_configuration_bytes(repo.root())
+        .ok()
+        .flatten()
+        .ok_or_else(inaccessible)?;
     let routing = crate::canonical::parse_repository_config(
         std::str::from_utf8(&configuration)
             .map_err(|_| ReadError::new(ResultCode::InvalidConfiguration))?,

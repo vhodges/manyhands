@@ -20,6 +20,12 @@ fn files(closed: bool) -> Files {
 fn commit(repo: &git2::Repository, files: &Files, parents: &[git2::Oid]) -> git2::Oid {
     let mut index = git2::Index::new().unwrap();
     for (path, (bytes, mode)) in files {
+        // A gitlink's bytes are the hex OID of a commit this repository lacks.
+        let id = if *mode == 0o160000 {
+            git2::Oid::from_str(std::str::from_utf8(bytes).unwrap()).unwrap()
+        } else {
+            repo.blob(bytes).unwrap()
+        };
         let entry = git2::IndexEntry {
             ctime: git2::IndexTime::new(0, 0),
             mtime: git2::IndexTime::new(0, 0),
@@ -29,7 +35,7 @@ fn commit(repo: &git2::Repository, files: &Files, parents: &[git2::Oid]) -> git2
             uid: 0,
             gid: 0,
             file_size: bytes.len() as u32,
-            id: repo.blob(bytes).unwrap(),
+            id,
             flags: 0,
             flags_extended: 0,
             path: path.clone(),
@@ -77,11 +83,20 @@ fn retirement_proof_ancestor_requires_positive_completion() {
         "nonregular",
         "duplicate",
         "wrong_id",
+        "gitlink",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let repo = git2::Repository::init(dir.path()).unwrap();
-        let local = commit(&repo, &files(false), &[]);
+        let gitlink = |oid: &str| (oid.as_bytes().to_vec(), 0o160000);
+        let mut local_files = files(false);
         let mut primary = files(true);
+        if case == "gitlink" {
+            // Unchanged submodule whose commit is not in this object database.
+            let first = "1111111111111111111111111111111111111111";
+            local_files.insert(b"sub".to_vec(), gitlink(first));
+            primary.insert(b"sub".to_vec(), gitlink(first));
+        }
+        let local = commit(&repo, &local_files, &[]);
         match case {
             "open" => primary = files(false),
             "status_only" => {
@@ -113,7 +128,7 @@ fn retirement_proof_ancestor_requires_positive_completion() {
         }
         let primary = commit(&repo, &primary, &[local]);
         let expected = match case {
-            "closed" => Ok(Ancestor),
+            "closed" | "gitlink" => Ok(Ancestor),
             "open" | "status_only" => Err(TicketOpen),
             _ => Err(InvalidPrimaryItem),
         };
@@ -152,6 +167,8 @@ fn retirement_proof_folded_full_changed_entry_matrix() {
         "inherited",
         "raw_path",
         "typechange",
+        "gitlink_same",
+        "gitlink_changed",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let repo = git2::Repository::init(dir.path()).unwrap();
@@ -162,6 +179,9 @@ fn retirement_proof_folded_full_changed_entry_matrix() {
             .unwrap()
             .replace("Body", "Original body")
             .into_bytes();
+        if case.starts_with("gitlink") {
+            base_files.insert(b"sub".to_vec(), ("1".repeat(40).into_bytes(), 0o160000));
+        }
         let base = commit(&repo, &base_files, &[]);
         let mut local_files = files(false);
         local_files.insert(b"extra".to_vec(), (b"carried".to_vec(), 0o100644));
@@ -239,6 +259,16 @@ fn retirement_proof_folded_full_changed_entry_matrix() {
             "typechange" => {
                 local_files.get_mut(b"code".as_slice()).unwrap().1 = 0o120000;
             }
+            // Gitlink commits are absent from this repository, as in a
+            // submodule: only path, mode and OID are compared.
+            "gitlink_same" | "gitlink_changed" => {
+                let first = "1".repeat(40).into_bytes();
+                local_files.insert(b"sub".to_vec(), (first.clone(), 0o160000));
+                primary_files.insert(b"sub".to_vec(), (first, 0o160000));
+                if case == "gitlink_changed" {
+                    local_files.insert(b"sub".to_vec(), ("2".repeat(40).into_bytes(), 0o160000));
+                }
+            }
             _ => {}
         }
         let local = commit(&repo, &local_files, &[base]);
@@ -246,7 +276,13 @@ fn retirement_proof_folded_full_changed_entry_matrix() {
         assert!(!repo.graph_descendant_of(primary, local).unwrap());
         let success = matches!(
             case,
-            "folded" | "normalized" | "deleted" | "rename" | "inherited" | "ticket_exec_equal"
+            "folded"
+                | "normalized"
+                | "deleted"
+                | "rename"
+                | "inherited"
+                | "ticket_exec_equal"
+                | "gitlink_same"
         );
         assert_eq!(
             prove(&repo, local, primary),

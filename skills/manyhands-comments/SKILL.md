@@ -19,7 +19,7 @@ manyhands-cli --json comment list --repo <repo-root> --id <ITEM_ID>
 
 `data.items[]` is one flat list, each entry with `id`, `parent_id` (null for a root comment), `author` (`Name <email>`), `created_at`, `body`, `depth` (0 for a root, 1 for a reply, 2 for a reply to a reply) and `path`, and `problems` (empty for a sound comment). A reply follows its parent. `data.context` names the item's branch and worktree, and `data.index.state` says whether the index is current. An item with none gives an empty list; an ID that is not an item gives `item_not_found`. There is no verb to show a single comment.
 
-Read with `--json`. The human output prints only the thread (id, author, time, indented by depth) and no body.
+Read with `--json`. The human output prints only the thread (id, author, time, indented by depth up to 8 levels, then `[depth N]`) and no body.
 
 If every comment shows a problem `missing_comment_item`, with `index.state` `stale`, the item has an unresolved conflict. The entries then show `id` null and `body` null, and the CLI's problem text says "Restore the item the comment belongs to, or remove the comment": ignore the "remove". The comments are not lost. Find the conflict (a sync answered `recovery_required` with `data.conflict`; if that answer is gone, `operation list` shows the operation ID and its `item_id`) and resolve it first, in [sharing and sync](../manyhands-sharing-and-sync/SKILL.md).
 
@@ -91,9 +91,9 @@ Send it with the `comment add` command above.
 
 ## What the answer tells you
 
-Read `outcome`, `code` and `effects` first. `data` holds `comment_id`, `parent_id`, `created_by`, `publication` and `pending_reason`.
+Read `outcome`, `code` and `effects` first. The first column of the table lists the `outcome` first, then the `code` (for example `partial`, `unlock_required`: outcome `partial`, code `unlock_required`), then the exit. `data` holds `comment_id`, `parent_id`, `created_by`, `publication` and `pending_reason`.
 
-| You see | It means | What to do |
+| `outcome`, `code`, exit | It means | What to do |
 | --- | --- | --- |
 | `success`, `ok`, `effects.publication` `published` | The comment is saved on the item's branch and the branch is pushed. | Done. If main had moved, `effects.integration` is `complete`: Manyhands saved the comment, then merged main into the item's branch before the push (a "Merge primary into ..." commit) and pushed that too. |
 | `success`, `ok`, `publication` `pending`, `pending_reason` `no_publication_remote`, exit 0 | The comment is saved. The repository has no publication remote, so nothing was pushed. | Say so. The comment is shared later by `item sync`, but only once a publication remote has been added and selected, and the person chooses its SSH URL ([repositories](../manyhands-repositories/SKILL.md)). Do not add it again. |

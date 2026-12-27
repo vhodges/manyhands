@@ -512,3 +512,108 @@ fn every_mutation_sits_in_one_autonomy_column() {
         );
     }
 }
+
+/// `skills list`, `check` and `install` over the published set: the `skills`
+/// schema, the preview that writes nothing, the confirmed copy and the
+/// `already_applied` that follows.
+#[test]
+fn skills_install_previews_then_copies_then_is_already_applied() {
+    use crate::support::cli::{CliEnv, json, run_cli};
+    use std::ffi::OsStr;
+
+    // The working directory is made in its canonical form: the preview names
+    // it as the process reports it (on Windows a `TEMP` of the 8.3 short form
+    // `C:\Users\RUNNER~1\...` is reported as it was given), and the golden's
+    // redaction below must match it.
+    let temp = crate::support::canonical_tempdir();
+    let env = CliEnv::new(temp.path().join("absent-data")).in_dir(temp.path().to_owned());
+    let source = skills_directory();
+    let call = |args: &[&str]| {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        let run = run_cli(&args, &env);
+        assert_eq!(run.status, 0, "{args:?}");
+        let value = json(&run);
+        schema::check_published("envelope.schema.json", &value).unwrap();
+        schema::check_published("skills.schema.json", &value["data"]).unwrap();
+        value
+    };
+    let source = source.to_str().unwrap();
+
+    let listed = call(&["skills", "list", "--source", source, "--json"]);
+    let names: Vec<_> = skill_dirs()
+        .iter()
+        .map(|dir| dir.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    let listed_names: Vec<_> = listed["data"]["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|skill| skill["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(listed_names, names);
+    assert_eq!(listed["data"]["destination"], Value::Null);
+
+    let install = [
+        "skills", "install", "--source", source, "--target", "claude", "--json",
+    ];
+    let preview = call(&install);
+    assert_eq!(preview["data"]["applied"], false);
+    assert_eq!(preview["data"]["current"], false);
+    assert_eq!(preview["data"]["skills"][0]["state"], "missing");
+    assert!(
+        !temp.path().join(".claude").exists(),
+        "a preview writes nothing"
+    );
+
+    let confirmed = call(&[&install[..], &["--confirm"]].concat());
+    assert_eq!(confirmed["data"]["applied"], true);
+    assert_eq!(confirmed["code"], "ok");
+    for name in &names {
+        assert!(
+            temp.path()
+                .join(".claude/skills")
+                .join(name)
+                .join("SKILL.md")
+                .is_file()
+        );
+    }
+
+    let again = call(&[&install[..], &["--confirm"]].concat());
+    assert_eq!(again["code"], "already_applied");
+    assert_eq!(again["data"]["applied"], false);
+    assert_eq!(again["data"]["current"], true);
+
+    // The golden is of a small made source, so that it stays put as the
+    // published skills change.
+    let small = temp.path().join("small");
+    fs::create_dir_all(small.join("one/references")).unwrap();
+    fs::write(small.join("one/SKILL.md"), "one").unwrap();
+    fs::write(small.join("one/references/a.md"), "a").unwrap();
+    // The preview names the source as given and the working directory as the
+    // process reports it, so the source is given in the working directory's
+    // spelling: the redaction below then matches both.
+    let root = crate::support::canonical_path(temp.path());
+    let small = root.join("small");
+    let preview = call(&[
+        "skills",
+        "install",
+        "--source",
+        small.to_str().unwrap(),
+        "--dest",
+        "elsewhere",
+        "--json",
+    ]);
+    let root = root.to_str().unwrap();
+    crate::support::cli::assert_cli_golden("skills_install_preview", &preview, &[(root, "<cwd>")]);
+
+    let check = call(&[
+        "skills",
+        "check",
+        "--source",
+        source,
+        "--dest",
+        ".claude/skills",
+        "--json",
+    ]);
+    assert_eq!(check["data"]["current"], true);
+}

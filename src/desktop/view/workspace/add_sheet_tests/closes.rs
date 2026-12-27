@@ -21,14 +21,15 @@ use crate::desktop::{
         JobKind, ReadKind,
         requests::{DesktopRequestId, Intent, Lane, RequestState},
     },
-    test_support::{delaying::JobGate, fixtures::Fixture},
+    test_support::delaying::JobGate,
     view::{
         footer::Control,
         harness::{Shell, key},
-        item::ChipField,
         workspace::{QuitPhase, add_sheet::AddClose},
     },
 };
+#[cfg(unix)]
+use crate::desktop::{test_support::fixtures::Fixture, view::item::ChipField};
 
 /// Text typed in Create's Location, the form the rows do not submit.
 const TYPED: &str = "/typed/by/hand";

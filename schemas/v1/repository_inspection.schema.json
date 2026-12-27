@@ -14,6 +14,7 @@
     "identity_state",
     "remotes",
     "operations",
+    "pull_requests",
     "publication"
   ],
   "properties": {
@@ -56,6 +57,41 @@
       "type": "array",
       "items": {
         "$ref": "operation.schema.json"
+      }
+    },
+    "pull_requests": {
+      "description": "The items whose pull request link this clone gave and which is still outstanding, by the rule ticket show and document show give pull_request by: a closing or withdrawn ticket, and a document the primary does not hold; no closed ticket and no document the primary holds. Ordered by kind (document, then ticket) and ID. Empty for a root that is not registered; when it cannot be read it is empty and configuration.problems holds pull_requests_unreadable.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "slug", "pull_request"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["document", "ticket"]
+          },
+          "slug": {
+            "type": ["string", "null"]
+          },
+          "pull_request": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "target", "forge", "url"],
+            "properties": {
+              "source": { "type": "string" },
+              "target": { "type": "string" },
+              "forge": {
+                "type": ["string", "null"],
+                "enum": ["bitbucket-cloud", "bitbucket-data-center", "github", "gitlab", null]
+              },
+              "url": { "type": ["string", "null"] }
+            }
+          }
+        }
       }
     },
     "publication": {

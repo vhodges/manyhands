@@ -12,17 +12,23 @@ use std::{
 
 /// Longest message either side may send. An identities list for a very full
 /// agent is far smaller.
+#[cfg(unix)]
 const MAX_MESSAGE: usize = 256 * 1024;
 /// Longest private key file read to learn its public half.
+#[cfg(unix)]
 const MAX_KEY_FILE: u64 = 256 * 1024;
 /// A local socket answers at once, so waiting longer means a dead agent.
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longer than listing: an agent that confirms each use may wait for a person.
 const SIGN_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[cfg(unix)]
 const REQUEST_IDENTITIES: u8 = 11;
+#[cfg(unix)]
 const IDENTITIES_ANSWER: u8 = 12;
+#[cfg(unix)]
 const SIGN_REQUEST: u8 = 13;
+#[cfg(unix)]
 const SIGN_RESPONSE: u8 = 14;
 
 /// Why the agent cannot be used for the selected key. Every reason leads to
@@ -34,17 +40,23 @@ pub(super) enum AgentUnavailable {
     #[cfg_attr(unix, allow(dead_code))]
     Unsupported,
     /// SSH_AUTH_SOCK was not set (or was empty).
+    #[cfg(unix)]
     Unset,
     /// The socket could not be connected to.
+    #[cfg(unix)]
     Unreachable,
     /// The agent's answer was malformed, oversized or did not arrive.
+    #[cfg(unix)]
     Protocol,
     /// The selected key's file could not be read as an OpenSSH private key.
+    #[cfg(unix)]
     KeyUnreadable,
     /// The selected key is of a type this slice does not sign for (RSA, and
     /// anything not ed25519 or ECDSA).
+    #[cfg(unix)]
     KeyTypeUnsupported,
     /// The agent does not hold the selected key.
+    #[cfg(unix)]
     KeyAbsent,
 }
 
@@ -186,16 +198,19 @@ fn selected_key_blob(path: &Path) -> Result<Vec<u8>, AgentUnavailable> {
 }
 
 /// The algorithm name a public key blob begins with.
+#[cfg(unix)]
 fn key_algorithm(blob: &[u8]) -> Option<&[u8]> {
     let mut rest = blob;
     take_string(&mut rest)
 }
 
+#[cfg(unix)]
 fn put_string(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend((bytes.len() as u32).to_be_bytes());
     out.extend(bytes);
 }
 
+#[cfg(unix)]
 fn take_string<'a>(body: &mut &'a [u8]) -> Option<&'a [u8]> {
     let length = u32::from_be_bytes(body.get(..4)?.try_into().ok()?) as usize;
     let value = body.get(4..)?.get(..length)?;

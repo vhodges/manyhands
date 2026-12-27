@@ -12,8 +12,9 @@
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
-    fs,
+    fs::{self, File},
     net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6, TcpListener, TcpStream, UdpSocket},
+    os::fd::{AsRawFd, FromRawFd},
     os::unix::{
         fs::{PermissionsExt, symlink},
         net::{SocketAddr as UnixAddress, UnixListener},
@@ -27,7 +28,7 @@ use tempfile::TempDir;
 
 use super::{
     ExchangeBounds, WorkerFolders,
-    process::{KeyringCall, keyring_call},
+    process::{KeyringCall, inheritable, keyring_call},
     sandbox::{Arch, TEST_WORKER_ARGS, seccomp_program},
     stage::{
         PROBES, ProbeReport, ProbeTargets, prohibit_arguments, request_path_from, run_stage,
@@ -1220,7 +1221,32 @@ fn launch_hands_bubblewrap_its_descriptors() {
     // gone, nothing of the token is in an output, and `ip` inherited no pipe.
     clear();
     fs::write(&secret, token).unwrap();
+    // Two descriptors this test leaves inheritable, as a parent that holds
+    // some open does (on GitHub's runners the agent's, 142 and 145): the
+    // stage closes them before `ip` runs and before bubblewrap starts.
+    // Their numbers are above the ones the shell uses below (a threaded run can
+    // leave 10 and 11 free for a plain open), so that finding one in the child's
+    // listing can only mean the stage left it open.
+    let inherited: Vec<File> = (0..2)
+        .map(|_| {
+            let file = File::open("/dev/null").unwrap();
+            // SAFETY: `fcntl` with `F_DUPFD` takes a descriptor `file` holds open
+            // and an integer, and touches no memory.
+            let high = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 100) };
+            assert!(high >= 100, "no descriptor above 100");
+            // SAFETY: `high` was just made by `F_DUPFD` and is owned by nothing else.
+            unsafe { File::from_raw_fd(high) }
+        })
+        .collect();
+    let held: Vec<String> = inherited
+        .iter()
+        .map(|file| file.as_raw_fd().to_string())
+        .collect();
+    for file in &inherited {
+        inheritable(file).unwrap();
+    }
     let output = run(&secret_program(&reads_the_pipe));
+    drop(inherited);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         fs::read(&payload).unwrap(),
@@ -1237,10 +1263,18 @@ fn launch_hands_bubblewrap_its_descriptors() {
     assert!(
         listed
             .split_whitespace()
-            // 255 is the shell's own copy of its script.
-            .all(|fd| ["0", "1", "2", "255"].contains(&fd)),
+            // The shell's own: bash's copy of its script (255), and dash's
+            // (10) and of its standard error (11); the runner's `/bin/sh`
+            // is dash, this machine's is bash.
+            .all(|fd| ["0", "1", "2", "10", "11", "255"].contains(&fd)),
         "`ip` inherited descriptors: {listed:?}"
     );
+    for number in &held {
+        assert!(
+            !listed.split_whitespace().any(|fd| fd == number),
+            "`ip` inherited the test's descriptor {number}: {listed:?}"
+        );
+    }
     for text in [&output.stdout, &output.stderr] {
         assert!(!String::from_utf8_lossy(text).contains(token));
     }

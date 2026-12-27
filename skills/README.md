@@ -46,7 +46,16 @@ Pick the target for your agent runtime. Each runtime reads skills from the place
 | Claude Code | `<project>/.claude/skills/` | `~/.claude/skills/` |
 | Codex | `<project>/.agents/skills/` | `~/.agents/skills/` |
 
-Run the copy from the directory that contains `skills/` (the repository root, or the root of the unpacked release archive's folder). On Linux and macOS, for example for one person in Claude Code:
+The CLI does the copy for you. From the directory that contains `skills/` (or anywhere, for a release: it finds `skills/` next to its own executable), `skills install` shows what it would change, and writes only with `--confirm`:
+
+```sh
+manyhands-cli skills install --target claude --scope user
+manyhands-cli skills install --target claude --scope user --confirm
+```
+
+`--target` is `claude` (`.claude/skills`) or `agents` (`.agents/skills`), `--scope` is `project` (under the current directory, the default) or `user` (under the home directory), and `--dest <dir>` names any other directory instead. `--source <dir>` says where the skills are when the CLI cannot find them. Each skill that is missing or differs is replaced whole, and a directory with another name is never touched. `manyhands-cli skills list` shows the set and its files, and `manyhands-cli skills check --target claude --scope user` says in `current` whether what is installed matches it. The manual copy below does the same.
+
+Run the manual copy from the directory that contains `skills/` (the repository root, or the root of the unpacked release archive's folder). On Linux and macOS, for example for one person in Claude Code:
 
 ```sh
 mkdir -p ~/.claude/skills

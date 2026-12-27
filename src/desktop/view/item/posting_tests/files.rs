@@ -212,6 +212,7 @@ pub(super) fn shared(comment: &ItemId) -> Envelope<MutationDataDto> {
         publication: PublicationEffect::Published,
         pending_reason: None::<CommentPendingReason>,
         conflict: None,
+        primary_merge_conflict: None,
     }))
 }
 
@@ -234,6 +235,7 @@ pub(super) fn saved_conflict(comment: &ItemId) -> Envelope<MutationDataDto> {
                 operation_id: "01M4CC0VN1KTQFSVR99378TDHV".to_owned(),
                 next_action: ConflictNextAction::ALL[0],
             }),
+            primary_merge_conflict: None,
         },
     ))
 }

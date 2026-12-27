@@ -47,8 +47,9 @@ contents:
   - what changed;
   - each acceptance item and its test;
   - the commands run, and their results;
-  - what was not run: the full `cargo test` suite and native CI, which run
-    after merge;
+  - the green CI run on the branch, with its link (or that CI ignores every
+    change);
+  - what was not run: the regression suite, which runs nightly;
   - the review rounds, with their finding counts;
   - proposed follow-ups;
   - the `merge-tree` result.
@@ -76,7 +77,7 @@ Check:
    changed without the ticket saying so.
 4. AGENTS.md: shared library code must not depend on GPUI or GPUI Kit;
    desktop code uses gpui-kit only; Cargo.lock is committed with dependency
-   changes; each new integration test target is in the CI test list.
+   changes; each new integration test target is in AGENTS.md's area table.
 5. Quality: does it read like the surrounding code (naming, comment density,
    idiom)? Look for dead code and duplication.
 
@@ -104,10 +105,12 @@ Write it to a scratch file and pass it with `--body-file`.
 <what is deliberately out of scope>
 
 ## Verification
-- `cargo fmt --check`, `check` and `clippy` across the whole tree: <result>
-- Targeted tests: <commands and results>
-- Not run here: the full `cargo test` suite and native CI, which run after
-  merge.
+- The static gates across the whole tree, with the toolchain and no-GPUI
+  checks: <result>
+- `cargo test --locked --test e2e` and the area's own tests: <commands and
+  results>
+- CI: <the green run's link, or "CI ignores every change">
+- Not run here: the regression suite, which runs nightly.
 
 ## Review
 <rounds, finding counts, and what changed as a result>

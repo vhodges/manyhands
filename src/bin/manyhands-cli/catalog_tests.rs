@@ -143,6 +143,10 @@ const DESIGN: &[(&str, &[&str])] = &[
             "factory login",
             // Wave 07 Cycle 07b: the following of a run's log.
             "factory follow",
+            // vh-0vtgn: the installation of the published skills.
+            "skills list",
+            "skills install",
+            "skills check",
         ],
     ),
 ];
@@ -187,6 +191,7 @@ fn catalog_repository_rules_and_planned_metadata_match_the_design() {
                         | ("id", "new")
                         | ("request", "show" | "cancel")
                         | ("queue", "list" | "show")
+                        | ("skills", _)
                         | (
                             "factory",
                             "approve"

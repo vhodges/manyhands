@@ -854,3 +854,59 @@ fn an_agent_body_is_what_follows_its_front_matter() {
         assert_eq!(agent_body(text), expected, "{text:?}");
     }
 }
+
+/// `take_status` is a status of the workflow that the agent may set and that
+/// is not reserved; an agent without it keeps today's behaviour.
+#[test]
+fn a_take_status_is_a_status_the_agent_may_set() {
+    let with = |lines: &str| file(&format!("harness: claude\n{lines}take:\n  - queue: [q]\n"));
+    let may = "may_set: [implementing, waiting]\n";
+    type Case<'a> = (&'a str, String, Option<(&'a str, &'a str)>);
+    let cases: [Case; 6] = [
+        ("none", with(may), None),
+        (
+            "may set",
+            with(&format!("{may}take_status: implementing\n")),
+            None,
+        ),
+        (
+            "not in may_set",
+            with(&format!("{may}take_status: review_ready\n")),
+            Some(("invalid_value", "take_status")),
+        ),
+        (
+            "unknown",
+            with(&format!("{may}take_status: nowhere\n")),
+            Some(("unknown_status", "take_status")),
+        ),
+        (
+            "approval",
+            with("may_set: [merge_approved]\ntake_status: merge_approved\n"),
+            Some(("reserved_status", "take_status")),
+        ),
+        (
+            "not text",
+            with(&format!("{may}take_status: [implementing]\n")),
+            Some(("invalid_value", "take_status")),
+        ),
+    ];
+    for (name, text, problem) in cases {
+        let entry = checked_entry("taker", &text);
+        let found: Vec<_> = match &entry.parsed {
+            Ok(_) => Vec::new(),
+            Err(problems) => pairs(problems, "taker"),
+        };
+        // An approval status in `may_set` is itself reserved, so it is the
+        // first problem; the take status adds its own.
+        let wanted = problem.map(|(code, key)| (code, Some(key.to_owned())));
+        assert!(
+            found.last().cloned() == wanted || (wanted.is_none() && found.is_empty()),
+            "{name}: {found:?}"
+        );
+    }
+    let kept = checked_entry("taker", &with(&format!("{may}take_status: waiting\n")));
+    assert_eq!(
+        kept.parsed.expect("valid").take_status.as_deref(),
+        Some("waiting")
+    );
+}

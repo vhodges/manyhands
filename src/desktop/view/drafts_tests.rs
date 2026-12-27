@@ -280,18 +280,20 @@ fn each_row_reads_its_state_and_offers_what_its_policy_allows(cx: &mut TestAppCo
     let (newer, _) = stray(&fixture, Some(NEWER));
     let (damaged, _) = stray(&fixture, Some(b"not a draft"));
     let (folder, _) = stray(&fixture, None);
-    let mut unreadable = vec![
+    let unreadable = vec![
         (newer, "saved by a newer Manyhands"),
         (damaged, "damaged"),
         (folder, "not a file"),
     ];
     #[cfg(unix)]
-    {
+    let unreadable = {
         use std::os::unix::fs::PermissionsExt;
+        let mut unreadable = unreadable;
         let (closed_off, path) = stray(&fixture, Some(b"{}"));
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
         unreadable.push((closed_off, "not accessible"));
-    }
+        unreadable
+    };
 
     // The registry's cache held, as a refresh writing it would: every row's
     // reads stay busy through their retries, and each offers Retry. Let go,

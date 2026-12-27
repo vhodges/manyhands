@@ -5,7 +5,7 @@ description: "Use when starting any task with Manyhands or manyhands-cli (ticket
 
 # Manyhands overview
 
-Minimum CLI version: 0.2.0
+Minimum CLI version: 0.2.2
 
 Read this first, then open the task skill from the table at the end. Every other Manyhands skill links back to the references here instead of repeating them.
 
@@ -19,11 +19,13 @@ Read this first, then open the task skill from the table at the end. Every other
 
 Read [concepts](references/concepts.md) for the model behind these lines.
 
+These skills are installed from a published set with `manyhands-cli skills install`; `manyhands-cli skills check` says whether the installed copy still matches it.
+
 ## Before you start
 
 1. Run `manyhands-cli --version` and compare it with the minimum above. If it is older, tell the person before doing anything else. A newer CLI is never a warning.
 2. Trust `manyhands-cli <resource> <verb> --help` and the JSON input schemas over this skill. The schemas (`schemas/input/v1/`) are in the Manyhands source tree and may be absent from an installed copy; then use the field tables and examples in the skills, and rerun a failed command without `--json`, because human output names the missing or unknown field. If any of these disagrees with a skill, follow it and say so.
-3. Know the repository's main checkout root. Pass it as `--repo` on every repository command (the `key` and `id` verbs, `host list`, `host inspect`, `request show`, `request cancel`, `repo list`, `queue list`, `queue show` and every `factory` verb take none: they work over every registration of a data directory or the factory directory, and `--repo` is a usage error). A linked worktree path is refused for writes.
+3. Know the repository's main checkout root. Pass it as `--repo` on every repository command (the `key` and `id` verbs, `host list`, `host inspect`, `request show`, `request cancel`, `repo list`, `queue list`, `queue show`, every `skills` verb and every `factory` verb take none: they work over every registration of a data directory or the factory directory, and `--repo` is a usage error). A linked worktree path is refused for writes.
 
 ## The rules that matter most
 

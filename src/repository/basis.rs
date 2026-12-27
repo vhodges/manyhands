@@ -184,8 +184,8 @@ impl Entry {
 
 /// What `Recording::list` gives for a directory.
 pub(super) enum Listing {
-    /// The directory, listed now.
-    Read(fs::ReadDir),
+    /// The directory, listed now. Boxed: a `ReadDir` is large on Windows.
+    Read(Box<fs::ReadDir>),
     /// A directory whose stat has not moved since the stored basis listed
     /// it: the entries the walk used then, in name order, and how many
     /// entries the listing counted.
@@ -545,7 +545,7 @@ impl<'stored> Recording<'stored> {
                 empty: false,
             },
         );
-        Ok(Listing::Read(directory))
+        Ok(Listing::Read(Box::new(directory)))
     }
 
     /// Says what a listing read now counted: how many entries, whether it
@@ -591,11 +591,17 @@ impl<'stored> Recording<'stored> {
         Some(read)
     }
 
-    /// As `read_to_string`, for a file read as bytes.
-    pub(super) fn read(&mut self, path: &Path) -> Option<io::Result<Vec<u8>>> {
-        let read = self.read_with(path, |path| fs::read(path))?;
-        if let Ok(content) = &read {
-            self.hash(path, content);
+    /// The repository configuration through the guarded reader, with its
+    /// stat recorded first and the hash of what was read after. `None`,
+    /// having recorded the stat, when the recording reads nothing.
+    pub(super) fn read_configuration(
+        &mut self,
+        root: &Path,
+    ) -> Option<io::Result<Option<super::GuardedFile>>> {
+        let path = root.join(crate::canonical::CONFIG_PATH);
+        let read = self.read_with(&path, |_| super::guarded_configuration_file(root))?;
+        if let Ok(Some(super::GuardedFile::Found { bytes, .. })) = &read {
+            self.hash(&path, bytes);
         }
         Some(read)
     }
@@ -1145,7 +1151,7 @@ mod tests {
 
     #[test]
     fn observation_and_basis_detect_every_kind_of_change() {
-        let mut rows: Vec<Row> = vec![
+        let rows: Vec<Row> = vec![
             (
                 "an_edit_during_observation_keeps_the_previous_rows_and_marks_the_context_dirty",
                 Of::Primary,
@@ -1227,12 +1233,16 @@ mod tests {
             ),
         ];
         #[cfg(unix)]
-        rows.push((
-            "an mtime-preserving copy",
-            Of::Primary,
-            mtime_preserving_copy,
-            Shows::Moved,
-        ));
+        let rows = {
+            let mut rows = rows;
+            rows.push((
+                "an mtime-preserving copy",
+                Of::Primary,
+                mtime_preserving_copy,
+                Shows::Moved,
+            ));
+            rows
+        };
 
         for (row, of, change, shows) in rows {
             let fixture = Fixture::new();

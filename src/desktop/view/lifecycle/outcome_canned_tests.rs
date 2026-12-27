@@ -3188,6 +3188,7 @@ pub(super) fn list_lifecycle_row(
         ItemDtoKind::Document => (OperationAction::Promote, DOCUMENT, action.command()),
     };
     let listed = OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(RESUMED_OPERATION.to_owned()),
         family: OperationFamily::Remote,
         owner: OperationOwner::Repository,
@@ -3200,6 +3201,7 @@ pub(super) fn list_lifecycle_row(
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: OperationAttributionDto {
             command: Some(command.to_owned()),
             ..Default::default()

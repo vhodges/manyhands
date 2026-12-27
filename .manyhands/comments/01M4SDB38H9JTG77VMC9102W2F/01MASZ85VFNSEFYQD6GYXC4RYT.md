@@ -1,0 +1,19 @@
+---
+id: 01MASZ85VFNSEFYQD6GYXC4RYT
+item_id: 01M4SDB38H9JTG77VMC9102W2F
+created_at: 2026-12-26T20:04:28.232752644Z
+created_by: Dijkstra <noreply@manyhands.invalid>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Re-reviewed the full branch diff, all ticket comments, and commit bcaedd86c, focusing on the ambiguous post-commit identity recovery and the shared LocalConfigEdit writer. The original whole-file configuration restore is removed. The latest test now proves that an intervening change to both identity values survives retry; the earlier overwrite in that scenario is fixed. No implementation files changed.
+
+Important I3 — retry silently completes an unfulfilled supplied-identity request (`src/repository.rs:7252-7256`, `install_missing_local_identity` at 13649ff, success/handoff at 7289-7328). Consider a repository already holding a different local identity: enable with a supplied replacement identity, interrupt at BeforeEnablementIdentityInstall, then retry the same operation. Both old values exist, so the helper writes nothing and the operation completes as AlreadyEnabled, permanently retaining the old identity even though no other program changed anything. If just one old value exists, the helper instead installs only the other supplied value, constructing a name/email pair the caller never requested. Later saves can therefore use the wrong author. The latest implementation comment explicitly acknowledges the first case as a policy change, but no person has approved it, and the successful result gives the caller no indication that identity installation was skipped. This is the unresolved incomplete-install outcome from I1, rather than a safe, explicit recovery outcome. Please preserve existing values without silently completing an unsatisfied request: surface an explicit conflict/recovery result when the supplied identity cannot safely be established, or pause for the owner's decision on the changed contract. Add deterministic coverage with a pre-existing different identity and interruption before install, plus a partial pre-existing identity, asserting the outcome as well as the preserved configuration. Keep the existing post-install and registration retry coverage.
+
+Related ambiguity to cover with that policy: deleting a local identity key is also another program's legitimate change (for example to inherit a global identity). After AfterInitializationCommit, deleting user.email and retrying causes this helper to reinsert the supplied email and override that fallback. An absent key alone does not prove an outstanding installation, just as a different existing value does not. Please ensure the recovery policy accounts for deliberate deletions, not only replacements. These findings are established by source tracing; this review added no reproduction files.
+
+Verification: `devenv shell -- env MANYHANDS_REQUIRE_SANDBOX=0 cargo test --all-features --locked --test repository_enablement retry_after_an_install_not_yet_recorded_keeps_a_later_identity_change -- --exact` passed (1 passed, 0 failed, 0 ignored; no sandbox-dependent tests selected or skipped). Read the implementer's broader evidence, including the previously reproduced baseline publication-selection failure and timing test that passed alone; did not repeat green suites. Branch CI remains for the person authorizing merge to check.
+
+Blocking findings: none. Important findings: I3 above. Setting changes_requested; next is an explicit, safe recovery outcome (or an owner decision) for ambiguous identity installation, with regression coverage, then re-review.
+
+— reviewer, Dijkstra

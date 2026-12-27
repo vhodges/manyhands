@@ -18,7 +18,7 @@ use std::sync::Arc;
 use git2::{Oid, Repository, RepositoryInitOptions, Signature, Time, build::RepoBuilder};
 use time::OffsetDateTime;
 
-use super::setup::clone_command;
+use super::setup::{clone_command, lock_stop};
 use super::{
     CONFIG_TEMPLATE, Consent, FactoryLock, FactoryRecords, FactoryStore, LockError,
     RecordsSnapshot, RefusalKind, RepositoryRecord, RepositoryState, RepositoryUrl, SetupOptions,
@@ -1886,4 +1886,34 @@ fn reasons_are_plain_words() {
     plain(store.describe());
     plain(&super::ObserveError::Git(git).describe());
     plain(&super::ObserveError::Store(store).describe());
+}
+
+/// A platform with no factory lock stops setup as `platform_unsupported`, as
+/// `factory run` does (decision 15, R-15); every other lock error still names
+/// the lock's path as an invalid path.
+#[test]
+fn a_platform_without_the_lock_stops_setup_as_platform_unsupported() {
+    let lock = Path::new("factory.lock");
+    match lock_stop(lock, LockError::Unsupported) {
+        SetupStop::Failed { code, reason } => {
+            assert_eq!(code, ResultCode::PlatformUnsupported);
+            assert_eq!(
+                reason,
+                "the factory cannot run here: this platform has no such lock"
+            );
+        }
+        other => panic!("stopped as {other:?}"),
+    }
+    for error in [
+        LockError::NotRegular,
+        LockError::Io(std::io::ErrorKind::PermissionDenied),
+    ] {
+        match lock_stop(lock, error) {
+            SetupStop::InvalidPath(refusal) => {
+                assert_eq!(refusal.path, lock);
+                assert_eq!(refusal.kind, RefusalKind::Io);
+            }
+            other => panic!("stopped as {other:?}"),
+        }
+    }
 }

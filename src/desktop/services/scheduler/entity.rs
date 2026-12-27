@@ -250,6 +250,13 @@ impl Scheduler {
         self.stored.get(root).copied()
     }
 
+    /// Whether any registration read is still out, for a test that waits
+    /// for what its action asked to land.
+    #[cfg(test)]
+    pub(crate) fn is_reading(&self) -> bool {
+        !self.reading.is_empty()
+    }
+
     /// The publication remote `root` is checked against.
     pub(crate) fn shared_copy(&self, root: &Root) -> Option<&SharedCopy> {
         self.shared_copies.get(root)
@@ -258,6 +265,12 @@ impl Scheduler {
     /// The wall time by the scheduler's clock, for a status line's "ago".
     pub(crate) fn utc(&self) -> OffsetDateTime {
         self.clock.utc()
+    }
+
+    /// The monotonic instant by the scheduler's clock, for a wait inside
+    /// the process that a wall-clock jump must not change.
+    pub(crate) fn mono(&self) -> Instant {
+        self.clock.mono()
     }
 
     #[cfg(test)]

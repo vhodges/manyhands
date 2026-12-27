@@ -867,3 +867,25 @@ fn placed(repo: &ResolvedRepository, mut error: ReadError) -> ReadError {
     }
     error
 }
+
+#[cfg(test)]
+mod tests {
+    use super::display_path;
+
+    /// R-11, byte for byte: what the SSH case `c4_conflict_read_display_path`
+    /// asserts of the same function, here on every platform.
+    #[test]
+    fn a_path_is_displayed_byte_for_byte() {
+        let cases: [(&[u8], &str); 3] = [
+            (
+                b"display-\x01-\\-\xc3\xa9-\xff.txt",
+                "display-\\x01-\\\\-\\xc3\\xa9-\\xff.txt",
+            ),
+            (b" printable~ASCII/kept.md", " printable~ASCII/kept.md"),
+            (b"\x7f\x1f", "\\x7f\\x1f"),
+        ];
+        for (path, displayed) in cases {
+            assert_eq!(display_path(path), displayed, "{path:?}");
+        }
+    }
+}

@@ -6,7 +6,9 @@
 //!
 //! - `launch <stage> <control> [--secret <NAME> <FILE>] [<ip> <address>/<prefix> ...] -- <bwrap> ...`
 //!   is the first process of every sandbox (the stages `prepare`, `harness`,
-//!   `login` and `pack`; addresses go to `harness` and `login` only). For a
+//!   `login` and `pack`; addresses go to `harness` and `login` only). A
+//!   harness's and a sign-in's `launch` first closes every descriptor it
+//!   inherited beyond the standard three. For a
 //!   token (a harness's sandbox only) it first reads `<FILE>` and removes it, checks the token's
 //!   form (K-7's) and keeps it for a pipe holding
 //!   `--setenv <NAME> <token>`; it then sets its own parent-death signal,
@@ -244,7 +246,10 @@ mod linux {
         ExchangeBounds, FactoryIdentity, HomePlan, HostFailure, RunRequest, WorkerFolders,
         login::{TOKEN_BOUND, is_token, read_login},
         prepare_worker,
-        process::{KeyringCall, inheritable, keyring_call, set_parent_death_signal},
+        process::{
+            KeyringCall, close_inherited_descriptors, inheritable, keyring_call,
+            set_parent_death_signal,
+        },
         sandbox::{ABSENT_VARIABLES, Arch, seccomp_program},
         worker::pack_worker_within,
     };
@@ -626,6 +631,15 @@ mod linux {
             || (stage != "harness" && secret.is_some())
         {
             return usage();
+        }
+
+        // A harness's and a sign-in's sandbox have a network and run what
+        // the agent writes: no descriptor the dispatcher's parent left open
+        // reaches `ip` or the sandbox. (The prepare and pack sandboxes run
+        // the dispatcher's own code: vh-vcc7m.) Done before the stage makes a
+        // descriptor of its own, even before the token's file is read.
+        if matches!(stage, "harness" | "login") && close_inherited_descriptors().is_err() {
+            return launch_failed(&control, stage, "inherited descriptors could not be closed");
         }
 
         // The token first: read and removed before anything else can fail, so

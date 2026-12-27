@@ -547,7 +547,7 @@ fn machine_path() -> OsString {
 
 /// The operator's home folder; `None` when it cannot be determined.
 fn machine_home() -> Option<PathBuf> {
-    directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned())
+    manyhands::repository::keys::user_home()
 }
 
 /// What `sandbox_paths` may not be, as `refuse_sandbox_paths` judges it; an
@@ -2453,7 +2453,7 @@ pub fn factory_check(service: &RepositoryService, session: &Session) -> Output {
         machine_harness_checks(input, passed, &mut std::thread::sleep, &SystemClock)
     };
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned());
+    let home = manyhands::repository::keys::user_home();
     let operator_data = service.data_directory().to_owned();
     let setup = |config: &FactoryConfig, directory: &Path| {
         own_setup_facts(
@@ -3006,7 +3006,7 @@ pub fn factory_login(
             &mut LoginEnvironment {
                 path: std::env::var_os("PATH").unwrap_or_default(),
                 passed: std::env::vars_os().collect(),
-                home: directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned()),
+                home: manyhands::repository::keys::user_home(),
                 program,
                 open_terminal: &open_terminal,
                 window: &window,

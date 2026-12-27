@@ -7,7 +7,7 @@ inputs:
   # The stable Manyhands build the factory runs, pinned by revision: move it
   # with a reviewed change of this line, then `devenv update manyhands`.
   manyhands:
-    url: github:vhodges/manyhands/19fe891d4e2c28a2e21386cd3d16dacfa57b493b
+    url: github:vhodges/manyhands/eb64075a1d2cb98f808c7c78f950b553bd40857f
 
 # If you're using non-OSS software, you can set allow_unfree to true.
 allow_unfree: true

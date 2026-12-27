@@ -72,6 +72,7 @@ pub const CASES: &[&str] = &[
     "remote_list",
     "repo_identity",
     "repo_inspect",
+    "repo_inspect_pull_requests",
     "repo_list",
     "ticket_blocked",
     "ticket_children",
