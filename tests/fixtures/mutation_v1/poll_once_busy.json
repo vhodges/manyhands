@@ -21,6 +21,11 @@
         "request_id": "01ARZ3NDEKTSV4RRFFQ69G5FP1"
       },
       "operation_id": null
+    },
+    {
+      "action": "operation.show",
+      "arguments": {},
+      "operation_id": "<holder_operation>"
     }
   ],
   "request_id": "01ARZ3NDEKTSV4RRFFQ69G5FP1",

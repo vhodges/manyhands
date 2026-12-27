@@ -1272,7 +1272,18 @@ fn local_primary(w: &World) -> Result<git2::Oid, FixtureError> {
 
 /// A golden of a poll's answer, with what differs from run to run replaced.
 fn golden_once(w: &World, name: &str, envelope: &Envelope<MutationDataDto>) {
-    let mut replaced: Vec<(String, &str)> = Vec::new();
+    golden_once_with(w, name, envelope, &[]);
+}
+
+/// `golden_once`, with more values to replace by their placeholders, such as
+/// the operation ID of a holder the envelope offers.
+fn golden_once_with(
+    w: &World,
+    name: &str,
+    envelope: &Envelope<MutationDataDto>,
+    also: &[(String, &'static str)],
+) {
+    let mut replaced: Vec<(String, &str)> = also.to_vec();
     let schema = match envelope.data.as_ref() {
         Some(MutationDataDto::Poll(data)) => {
             for target in &data.targets {
@@ -2188,13 +2199,30 @@ fn reserve_another(w: &World, priority: RemoteOperationPriority) -> Result<(), F
 fn once_busy() -> Result<(), FixtureError> {
     let (w, _) = behind()?;
     reserve_another(&w, RemoteOperationPriority::Manual)?;
+    let holder = fixed(w.service.active_remote_operation(&w.root))?
+        .ok_or(FixtureError)?
+        .operation_id()
+        .to_string();
     let opened = connections(&w);
     let envelope = execute_once(&w, FIRST);
     assert_eq!(envelope.code, ResultCode::Busy);
-    assert_eq!(actions(&envelope), [RecoveryActionKind::RequestRetry]);
+    // The reservation is another's, with no request: its show is offered, and
+    // no cancel.
+    assert_eq!(
+        actions(&envelope),
+        [
+            RecoveryActionKind::RequestRetry,
+            RecoveryActionKind::OperationShow
+        ]
+    );
     assert!(record(&w, FIRST).is_none());
     assert_eq!(connections(&w), opened);
-    golden_once(&w, "poll_once_busy", &envelope);
+    golden_once_with(
+        &w,
+        "poll_once_busy",
+        &envelope,
+        &[(holder, "<holder_operation>")],
+    );
     Ok(())
 }
 
@@ -2787,7 +2815,16 @@ fn once_busy_beside_a_lifecycle_child() -> Result<(), FixtureError> {
     let opened = connections(&w);
     let envelope = execute_once(&w, FIRST);
     assert_eq!(envelope.code, ResultCode::Busy);
-    assert_eq!(actions(&envelope), [RecoveryActionKind::RequestRetry]);
+    // The child's lifecycle request holds the reservation: its show and its
+    // cancel are offered after the retry.
+    assert_eq!(
+        actions(&envelope),
+        [
+            RecoveryActionKind::RequestRetry,
+            RecoveryActionKind::OperationShow,
+            RecoveryActionKind::RequestCancel
+        ]
+    );
     assert!(record(&w, FIRST).is_none());
     assert_eq!(connections(&w), opened);
     assert_eq!(row_of(&w, &child)?, phase, "the child is left");
