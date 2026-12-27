@@ -1,5 +1,7 @@
 ---
 slug: vh-s6y31
+queue: implementation
+priority: 10
 id: 01M5B163PQTE9C1T6NMHATR3KX
 title: Item reads must report the item's context problems instead of not found
 type: gap
