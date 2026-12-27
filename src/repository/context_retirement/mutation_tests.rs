@@ -59,6 +59,20 @@ fn present(f: &Fixture) -> String {
     present_with_publication_history(f, true)
 }
 
+/// Finishing a request runs the registry's first prune pass, and a pass is
+/// due at most once an hour. A test that compares registry images across a
+/// finish records a pass that ran a moment ago, so that none is due and the
+/// images differ in nothing else.
+fn record_a_recent_prune_pass(db: &Connection) {
+    db.execute(
+        "INSERT INTO request_prune_state (slot, pruned_at) \
+         VALUES (1, CAST(strftime('%s', 'now') AS INTEGER)) \
+         ON CONFLICT (slot) DO UPDATE SET pruned_at = excluded.pruned_at",
+        [],
+    )
+    .unwrap();
+}
+
 fn present_with_publication_history(f: &Fixture, previously_published: bool) -> String {
     let branch = branch(f);
     let git = git2::Repository::open(f.root.path()).unwrap();
@@ -1549,6 +1563,7 @@ fn retirement_batch_original_handoff_and_crash_table_never_restarts_cleanup() {
                 db.execute_batch("PRAGMA ignore_check_constraints=OFF")
                     .unwrap();
             }
+            record_a_recent_prune_pass(&db);
             let mut history = registry_image(&db);
             history.remove("request_records");
             let retry = execute(&f.service, id, mutation());
@@ -1905,6 +1920,7 @@ fn retirement_batch_original_handoff_and_crash_table_never_restarts_cleanup() {
         }
         let before_request = f.service.request_record(id).unwrap().unwrap();
         let disk = disk_image(f.root.path());
+        record_a_recent_prune_pass(&db);
         let mut history = registry_image(&db);
         history.remove("request_records");
         let cancelled = f.service.cancel_request(id);
