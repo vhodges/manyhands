@@ -124,8 +124,8 @@ use coordination::{
 use discovery::{
     CANNOT_BE_INSPECTED, CANNOT_BE_READ, ContextKey, ContextObservation, ListedContext,
     ObservedActivity, ObservedCommentThread, ObservedContexts, RootConfiguration, RootObservation,
-    RootObservationProblem, migrate_registry, observe_contexts, open_registry,
-    open_registry_read_only,
+    RootObservationProblem, check_registry_integrity, migrate_registry, observe_contexts,
+    open_registry, open_registry_read_only,
 };
 use factory_writes::WorkerWrite;
 pub(crate) use factory_writes::{
@@ -1364,6 +1364,9 @@ pub enum FailurePoint {
     AfterRepositoryInitialization,
     BeforeConfigurationWrite,
     BeforeInitializationCommit,
+    /// Enablement, after its initialization commit is made and before the
+    /// supplied identity is installed in Git's configuration.
+    BeforeEnablementIdentityInstall,
     /// Enablement, after its initialization commit is made and before
     /// the step that records it: the call ends there with the commit on
     /// the branch and the row holding the step before it.
@@ -1718,6 +1721,12 @@ impl RepositoryError {
         }
     }
 
+    /// What the error says went wrong, without the operation and kind that
+    /// `Display` adds.
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
     pub fn external_change(&self) -> Option<&ExternalChangeDiagnostic> {
         self.external_change.as_deref()
     }
@@ -1985,7 +1994,17 @@ impl RepositoryService {
         let root = &request.root;
         let operation = RepositoryOperation::RefreshRepository;
         self.require_index_available(operation, Some(root))?;
-        let (repository, root) = canonical_repository_root(root, operation)?;
+        let (repository, root) =
+            canonical_repository_root(root, operation).inspect_err(|error| {
+                if matches!(
+                    error.kind,
+                    RepositoryErrorKind::InvalidPath
+                        | RepositoryErrorKind::NotRepository
+                        | RepositoryErrorKind::InaccessibleRepository
+                ) {
+                    self.record_inaccessible(root);
+                }
+            })?;
         let owing = match scope {
             RefreshScope::Owing(contexts) => Some(contexts),
             RefreshScope::Whole | RefreshScope::Recorded => None,
@@ -2052,6 +2071,32 @@ impl RepositoryService {
             let _ = set_refresh_operation(&self.registry_path, owner, "failed", None, &root);
         }
         result
+    }
+
+    /// Stores a registration whose root a refresh could not open as
+    /// `inaccessible`; the next refresh that opens it stores `accessible`
+    /// again. Reads never probe, so this is where the value is observed.
+    /// Best effort: the refresh's own error is the answer, and a root that
+    /// is not registered, or an index that cannot be written, changes
+    /// nothing. A root that is gone is looked up as given, since it cannot
+    /// be canonicalized.
+    fn record_inaccessible(&self, root: &Path) {
+        let operation = RepositoryOperation::RefreshRepository;
+        let canonical = std::fs::canonicalize(root).ok();
+        let Some(key) = canonical.as_deref().unwrap_or(root).to_str() else {
+            return;
+        };
+        let Ok(_cache_guard) = cache_write_guard(&self.registry_path, root, operation) else {
+            return;
+        };
+        let Ok(connection) = open_registry(&self.registry_path, &mut |_| {}) else {
+            return;
+        };
+        let _ = connection.execute(
+            "UPDATE repositories SET accessibility = 'inaccessible'
+              WHERE root_path = ?1 AND accessibility != 'inaccessible'",
+            [key],
+        );
     }
 
     /// A refresh of the whole repository under `owner`'s claim of its row
@@ -2491,11 +2536,11 @@ impl RepositoryService {
     /// A service learns that its index is corrupt when it opens. One
     /// whose index went bad afterwards does not know, so the index is
     /// tested here whatever the service holds it to be: the replacement
-    /// opens and migrates it under the exclusive index lock and replaces
-    /// it only if that finds it structurally corrupt. An index that
-    /// opens and migrates is left as it is, also when it cannot be read
-    /// for another reason: corruption that opening does not meet, or a
-    /// file this process may not open.
+    /// opens and migrates it under the exclusive index lock, reads the
+    /// whole file with `PRAGMA quick_check`, and replaces it only if that
+    /// finds it structurally corrupt. An index that passes is left as it
+    /// is, also when it cannot be read for another reason: a busy or
+    /// locked file, or a file this process may not open.
     ///
     /// A rebuild does this itself. The mutation boundary does it first
     /// because it records a request before the request's operation
@@ -2506,10 +2551,22 @@ impl RepositoryService {
         if self.requires_corrupt_cache_replacement()? {
             return self.replace_corrupt_cache(operation, &root);
         }
-        // Not known to be corrupt, and unreadable all the same. Opening
+        // Not known to be corrupt, and unreadable all the same: damage
+        // that opening did not meet is found by the integrity check. Opening
         // the index for writing creates a file that is gone; a file that
         // is there and is not a database is replaced.
         self.reconcile_corrupt_cache_replacement(operation, &root)
+    }
+
+    /// The test of the index that precedes recording a rebuild request,
+    /// when the index is not known to be unavailable: as
+    /// `restore_index_for_rebuild`, except that a root a rebuild would
+    /// refuse is left for the rebuild to refuse, in its own words.
+    pub(crate) fn test_index_for_rebuild(&self, root: &Path) -> Result<(), RepositoryError> {
+        if canonical_repository_root(root, RepositoryOperation::RebuildRepository).is_err() {
+            return Ok(());
+        }
+        self.restore_index_for_rebuild(root)
     }
 
     pub fn repository_snapshot(&self, root: &Path) -> Result<RepositorySnapshot, RepositoryError> {
@@ -3229,7 +3286,7 @@ impl RepositoryService {
                 }
                 (ContextIntent::Edit, Some(source)) => {
                     let expected_source =
-                        if record.completed_step == Some(LocalStep::DocumentMoveObserved) {
+                        if *source != destination && source_removed_by(record.completed_step) {
                             Some(ExpectedPathObservation::Missing)
                         } else {
                             request.expected_source.clone()
@@ -3375,13 +3432,15 @@ impl RepositoryService {
                     &context.root,
                 )?;
                 self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
-                write_owned_document(
-                    &context.worktree,
-                    &destination,
-                    serialized.as_bytes(),
-                    operation,
-                    &context.root,
-                )?;
+                self.with_write_intent(&context.root, operation, record, || {
+                    write_owned_document(
+                        &context.worktree,
+                        &destination,
+                        serialized.as_bytes(),
+                        operation,
+                        &context.root,
+                    )
+                })?;
                 self.advance_lifecycle(
                     &context.root,
                     operation,
@@ -3392,12 +3451,11 @@ impl RepositoryService {
             if moving {
                 let source = source.as_ref().expect("move has a source");
                 if source_present {
-                    let expected_source =
-                        if record.completed_step == Some(LocalStep::DocumentMoveObserved) {
-                            Some(ExpectedPathObservation::Missing)
-                        } else {
-                            request.expected_source.clone()
-                        };
+                    let expected_source = if source_removed_by(record.completed_step) {
+                        Some(ExpectedPathObservation::Missing)
+                    } else {
+                        request.expected_source.clone()
+                    };
                     if let Some(expected_source) = &expected_source {
                         ensure_expected_owned_observation(
                             &context.worktree,
@@ -3409,7 +3467,9 @@ impl RepositoryService {
                     }
                     effects.begin();
                     self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
-                    remove_owned_file(&context.worktree, source, operation, &context.root)?;
+                    self.with_write_intent(&context.root, operation, record, || {
+                        remove_owned_file(&context.worktree, source, operation, &context.root)
+                    })?;
                     self.advance_lifecycle(
                         &context.root,
                         operation,
@@ -3541,6 +3601,17 @@ impl RepositoryService {
             });
         }
         let effects = CallEffects::default();
+        // Before any context is provisioned, as for a document's save: a
+        // ticket save never makes another kind's context.
+        if !matches!(request.target.kind, AuthoringKind::Ticket) {
+            let error = authoring_error(
+                operation,
+                &root,
+                RepositoryErrorKind::MissingAuthoringTarget,
+                "ticket saves require a ticket target",
+            );
+            return self.finish_authoring_lifecycle(&root, operation, record, &effects, Err(error));
+        }
         // Every ticket save, relationship and short-code write comes here.
         if let Err(error) = refuse_closed_ticket(
             self,
@@ -3571,14 +3642,6 @@ impl RepositoryService {
             };
             // A whole editing context is reusable by any later operation.
             effects.undone();
-            if !matches!(context.kind, AuthoringKind::Ticket) {
-                return Err(authoring_error(
-                    operation,
-                    &context.root,
-                    RepositoryErrorKind::MissingAuthoringTarget,
-                    "ticket saves require a ticket target",
-                ));
-            }
             self.reject_pending_synchronization_merge(&context, operation)?;
             let repository = Repository::open(&context.worktree).map_err(|error| {
                 RepositoryError::git(operation, Some(context.root.clone()), error)
@@ -3780,13 +3843,15 @@ impl RepositoryService {
                 effects.begin();
                 ensure_safe_owned_parent(&context.worktree, &path, operation, &context.root)?;
                 self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
-                write_owned_document(
-                    &context.worktree,
-                    &path,
-                    serialized.as_bytes(),
-                    operation,
-                    &context.root,
-                )?;
+                self.with_write_intent(&context.root, operation, record, || {
+                    write_owned_document(
+                        &context.worktree,
+                        &path,
+                        serialized.as_bytes(),
+                        operation,
+                        &context.root,
+                    )
+                })?;
                 self.advance_lifecycle(
                     &context.root,
                     operation,
@@ -4807,6 +4872,45 @@ impl RepositoryService {
         Ok(matches!(step, Some(None)))
     }
 
+    /// Runs `change`, a write or removal of an owned file, after recording
+    /// that it is about to change the file, so that a row whose file may
+    /// have been written is never step-less. A refusal of the repeat then
+    /// leaves the row pending instead of closing it as rejected. When the
+    /// change is refused for its path before it touches anything, the
+    /// intent is taken back and the row is as it was.
+    fn with_write_intent(
+        &self,
+        root: &Path,
+        operation: RepositoryOperation,
+        record: RecoveryRecord,
+        change: impl FnOnce() -> Result<(), RepositoryError>,
+    ) -> Result<(), RepositoryError> {
+        if record.id == 0 {
+            return change();
+        }
+        let _cache_guard = cache_write_guard(&self.registry_path, root, operation)?;
+        let connection = self
+            .open_migrated_registry(operation)
+            .map_err(|error| error.for_operation(operation, root))?;
+        let recorded = recovery::record_write_intent(&connection, record.id)
+            .map_err(|error| error.for_operation(operation, root))?;
+        // The registry's lock is not held while the file system is.
+        drop(_cache_guard);
+        let result = change();
+        if recorded
+            && let Err(error) = &result
+            && matches!(
+                error.kind,
+                RepositoryErrorKind::InvalidPath | RepositoryErrorKind::ExternalChange
+            )
+        {
+            let _cache_guard = cache_write_guard(&self.registry_path, root, operation)?;
+            recovery::withdraw_write_intent(&connection, record.id)
+                .map_err(|error| error.for_operation(operation, root))?;
+        }
+        result
+    }
+
     fn advance_lifecycle(
         &self,
         root: &Path,
@@ -4823,8 +4927,9 @@ impl RepositoryService {
             | LocalStep::DocumentMoveObserved
             | LocalStep::AuthoringCheckpointObserved => true,
             // Each of a comment's own steps is recorded before the write
-            // it names, or with no write.
-            LocalStep::CommentDestinationPrepared
+            // it names, or with no write. So is an authoring write's intent.
+            LocalStep::AuthoringWriteIntent
+            | LocalStep::CommentDestinationPrepared
             | LocalStep::CommentCheckpointIntent
             | LocalStep::CommentRegistrationPending
             | LocalStep::BranchObserved
@@ -5709,34 +5814,50 @@ impl RepositoryService {
         root: &Path,
     ) -> Result<(), RepositoryError> {
         let _cache_guard = cache_write_guard(&self.registry_path, root, operation)?;
-        let availability = match open_registry(&self.registry_path, &mut |_| {})
-            .and_then(|mut connection| migrate_registry(&mut connection))
-        {
-            Ok(()) => IndexAvailability::Ready,
-            Err(error) if is_structural_sqlite_corruption(&error) => {
-                self.run_corrupt_cache_hook(&self.corrupt_cache_critical_hook, operation, root)?;
-                self.check_failure(FailurePoint::BeforeCorruptCacheReplacement, operation, root)?;
-                transport::trust::publish_reapproval_marker(
-                    self.registry_path
-                        .parent()
-                        .expect("registry data directory"),
-                )
-                .map_err(|error| RepositoryError::io(operation, Some(root.to_owned()), error))?;
-                recovery::publish_remote_history_marker(
-                    self.registry_path
-                        .parent()
-                        .expect("registry data directory"),
-                )
-                .map_err(|_| remote::state::recovery_required())?;
-                replace_corrupt_registry(&self.registry_path, root)?;
-                let mut connection = open_registry(&self.registry_path, &mut |_| {})
-                    .map_err(|error| error.for_operation(operation, root))?;
+        let availability =
+            match open_registry(&self.registry_path, &mut |_| {}).and_then(|mut connection| {
+                // A rebuild asks for the whole file to be read: damage that
+                // opening does not meet counts as corruption. It is read
+                // before migrating, whose audits turn any read error into
+                // a recovery requirement.
+                check_registry_integrity(&connection)?;
                 migrate_registry(&mut connection)
-                    .map_err(|error| error.for_operation(operation, root))?;
-                IndexAvailability::Ready
-            }
-            Err(error) => return Err(error.for_operation(operation, root)),
-        };
+            }) {
+                Ok(()) => IndexAvailability::Ready,
+                Err(error) if is_structural_sqlite_corruption(&error) => {
+                    self.run_corrupt_cache_hook(
+                        &self.corrupt_cache_critical_hook,
+                        operation,
+                        root,
+                    )?;
+                    self.check_failure(
+                        FailurePoint::BeforeCorruptCacheReplacement,
+                        operation,
+                        root,
+                    )?;
+                    transport::trust::publish_reapproval_marker(
+                        self.registry_path
+                            .parent()
+                            .expect("registry data directory"),
+                    )
+                    .map_err(|error| {
+                        RepositoryError::io(operation, Some(root.to_owned()), error)
+                    })?;
+                    recovery::publish_remote_history_marker(
+                        self.registry_path
+                            .parent()
+                            .expect("registry data directory"),
+                    )
+                    .map_err(|_| remote::state::recovery_required())?;
+                    replace_corrupt_registry(&self.registry_path, root)?;
+                    let mut connection = open_registry(&self.registry_path, &mut |_| {})
+                        .map_err(|error| error.for_operation(operation, root))?;
+                    migrate_registry(&mut connection)
+                        .map_err(|error| error.for_operation(operation, root))?;
+                    IndexAvailability::Ready
+                }
+                Err(error) => return Err(error.for_operation(operation, root)),
+            };
         self.set_index_availability(availability, operation, root)
     }
 
@@ -6493,7 +6614,8 @@ impl RepositoryService {
             )
         })?;
         let path = root.join(canonical::CONFIG_PATH);
-        let before = std::fs::read(&path)
+        let before = read_configuration_bytes(&root)
+            .and_then(|bytes| bytes.ok_or_else(|| std::io::ErrorKind::NotFound.into()))
             .map_err(|error| RepositoryError::io(operation, Some(root.clone()), error))?;
         effects.begin();
         replace_bytes_atomically(&path, source.as_bytes(), &root)
@@ -6544,7 +6666,6 @@ impl RepositoryService {
                                 restore.for_operation(operation, &root),
                             )),
                             exclude: None,
-                            identity: None,
                             head: None,
                             branch: None,
                             directory: None,
@@ -7154,6 +7275,20 @@ impl RepositoryService {
                     // Repair only an absent entry, from current HEAD: never
                     // regress later commits or overwrite subsequent staging.
                     let _ = refresh_missing_configuration_index(&repository, &root);
+                    // The commit may have been made and the identity not
+                    // installed (a failure or a kill between them): a retry
+                    // that supplies one fills in a name or email the local
+                    // configuration lacks, by one rename under Git's lock,
+                    // touching no other setting and replacing no value: an
+                    // install that finished before the step was recorded
+                    // looks the same, and the value may be another
+                    // program's since.
+                    if record.completed_step == Some(LocalStep::ConfigurationWritten)
+                        && let Some(identity) = &request.identity
+                    {
+                        validate_identity(identity, RepositoryOperation::Enable)?;
+                        install_missing_local_identity(&repository, &root, identity)?;
+                    }
                 }
                 ensure_worktree_exclusion(&repository, &root)?;
                 if record.completed_step == Some(LocalStep::AuthoritativeObserved) {
@@ -7271,21 +7406,25 @@ impl RepositoryService {
         };
 
         let config_path = root.join(canonical::CONFIG_PATH);
-        let config_before = read_bytes_if_exists(&config_path, RepositoryOperation::Enable, &root)?;
+        let config_before = read_configuration_bytes(&root).map_err(|error| {
+            RepositoryError::io(RepositoryOperation::Enable, Some(root.clone()), error)
+        })?;
         let exclude_path = repository.commondir().join("info/exclude");
         let exclude_before =
             read_bytes_if_exists(&exclude_path, RepositoryOperation::Enable, &root)?;
         let original_head_target = unborn
             .then(|| snapshot_unborn_head(&repository, &root))
             .transpose()?;
-        let local_config_path = repository.commondir().join("config");
-        let local_config_before =
-            read_bytes_if_exists(&local_config_path, RepositoryOperation::Enable, &root)?;
         let mut created_manyhands_directory = false;
+        // The identity is set in a private copy of the local configuration
+        // under Git's lock on it, and installed by one rename after the
+        // commit. Until then `.git/config` is not touched, so a failure has
+        // nothing to restore and cannot erase what another program wrote.
+        let mut local_config_edit = None;
         let result = (|| {
             effects.begin();
             if write_identity {
-                write_local_identity(&repository, &root, &identity)?;
+                local_config_edit = Some(stage_local_identity(&repository, &root, &identity)?);
             }
             if unborn {
                 let reference = format!("refs/heads/{}", request.primary_branch);
@@ -7309,7 +7448,7 @@ impl RepositoryService {
                 record,
                 LocalStep::ConfigurationWritten,
             )?;
-            let tree_id = initialization_tree(&repository, &config_path, unborn, &root)?;
+            let tree_id = initialization_tree(&repository, unborn, &root)?;
             let tree = repository.find_tree(tree_id).map_err(|error| {
                 RepositoryError::git(RepositoryOperation::Enable, Some(root.clone()), error)
             })?;
@@ -7360,7 +7499,6 @@ impl RepositoryService {
                     config_before.as_deref(),
                     &exclude_path,
                     exclude_before.as_deref(),
-                    write_identity.then_some((&local_config_path, local_config_before.as_deref())),
                     created_manyhands_directory.then_some(config_path.parent().unwrap()),
                     unborn.then_some((
                         &repository,
@@ -7377,6 +7515,16 @@ impl RepositoryService {
                 };
             }
         };
+        // The commit is authoritative, so a failure here is not rolled back:
+        // the row stays pending and a retry resumes.
+        if let Some(edit) = local_config_edit.take() {
+            self.check_failure(
+                FailurePoint::BeforeEnablementIdentityInstall,
+                RepositoryOperation::Enable,
+                &root,
+            )?;
+            edit.install()?;
+        }
         // The commit is authoritative; this must stay outside the rollback
         // closure. Like save, index publication is best effort and runs under
         // our existing lease, before any post-commit interruption or handoff.
@@ -9789,7 +9937,7 @@ fn stored_relative_path(value: &str, root: &Path) -> Result<PathBuf, RepositoryE
     let path = PathBuf::from(value);
     if !path.as_os_str().is_empty()
         && !path.is_absolute()
-        && !value.contains('\\')
+        && !(cfg!(windows) && value.contains('\\'))
         && !value
             .split('/')
             .any(|component| component.is_empty() || component == "." || component == "..")
@@ -10943,6 +11091,20 @@ fn ensure_expected_owned_observation(
     Ok(())
 }
 
+/// Whether a document move that recorded `step` had removed its source by
+/// then, so that a repeat expects the source missing whatever it observed at
+/// first. The caller checks that the save moves.
+fn source_removed_by(step: Option<LocalStep>) -> bool {
+    matches!(
+        step,
+        Some(
+            LocalStep::DocumentMoveObserved
+                | LocalStep::AuthoringCheckpointObserved
+                | LocalStep::AuthoritativeObserved
+        )
+    )
+}
+
 fn ensure_replayed_owned_destination(
     root: &Path,
     relative: &Path,
@@ -11452,7 +11614,8 @@ fn refresh_missing_configuration_index(
     };
     let path = root.join(canonical::CONFIG_PATH);
     if regular_nonexecutable_file(&std::fs::symlink_metadata(&path)?)
-        && std::fs::read(path)? == repository.find_blob(blob)?.content()
+        && read_configuration_bytes(root).ok().flatten().as_deref()
+            == Some(repository.find_blob(blob)?.content())
     {
         refresh_configuration_index(repository, head.id(), IndexRefreshPolicy::AddMissing)?;
     }
@@ -12734,7 +12897,7 @@ fn committed_configuration_matches_worktree(
         .tree()
         .and_then(|tree| tree.get_path(Path::new(canonical::CONFIG_PATH)))
         .map_err(|_| ())?;
-    let source = std::fs::read(root.join(canonical::CONFIG_PATH)).map_err(|_| ())?;
+    let source = read_configuration_bytes(root).ok().flatten().ok_or(())?;
     // As Git reads it: a checkout through `core.autocrlf` leaves other bytes
     // than the blob's.
     Ok(integration::filtered::disk_holds_blob(
@@ -12754,11 +12917,32 @@ fn read_configuration_for(
     root: &Path,
     operation: RepositoryOperation,
 ) -> Result<ConfigurationInspection, RepositoryError> {
-    let path = root.join(canonical::CONFIG_PATH);
-    let source = match std::fs::read_to_string(&path) {
-        Ok(source) => source,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(ConfigurationInspection::Missing);
+    let source = match guarded_configuration_file(root) {
+        Ok(Some(GuardedFile::Found { bytes, .. })) => {
+            String::from_utf8(bytes).map_err(|error| {
+                RepositoryError::io(
+                    operation,
+                    Some(root.to_owned()),
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+                )
+            })?
+        }
+        Ok(Some(GuardedFile::Missing)) => return Ok(ConfigurationInspection::Missing),
+        // A link, a file that is not a regular file, or one over the bound:
+        // something at the path that the person can fix, as the path check
+        // reports it, not a fault of Manyhands.
+        Ok(Some(GuardedFile::NotAFile) | None) => {
+            return Err(RepositoryError::new(
+                operation,
+                Some(root.to_owned()),
+                RepositoryErrorKind::DirtyConfigurationPath,
+                format!(
+                    "{} must be a regular file of at most {} KiB that is not a link; \
+                     replace it or reset it to HEAD",
+                    canonical::CONFIG_PATH,
+                    MAX_READ_CONFIGURATION_BYTES / 1024
+                ),
+            ));
         }
         Err(error) => {
             return Err(RepositoryError::io(operation, Some(root.to_owned()), error));
@@ -12823,6 +13007,21 @@ fn read_configuration_guarded(
         Ok(config) => ConfigurationInspection::Valid(config),
         Err(problem) => ConfigurationInspection::Invalid(problem),
     })
+}
+
+/// The configuration's bytes through the guarded reader, for the paths that
+/// change a repository: `None` when nothing is at the path, and an error for
+/// what the guarded reader will not take (a link, a pipe, a device, a file
+/// over `MAX_READ_CONFIGURATION_BYTES`).
+fn read_configuration_bytes(root: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match guarded_configuration_file(root)? {
+        Some(GuardedFile::Found { bytes, .. }) => Ok(Some(bytes)),
+        Some(GuardedFile::Missing) => Ok(None),
+        Some(GuardedFile::NotAFile) | None => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the repository configuration is not a readable regular file of at most 64 KiB",
+        )),
+    }
 }
 
 #[cfg(unix)]
@@ -13167,7 +13366,6 @@ fn replace_bytes_atomically(
 
 fn initialization_tree(
     repository: &Repository,
-    config_path: &Path,
     unborn: bool,
     root: &Path,
 ) -> Result<git2::Oid, RepositoryError> {
@@ -13185,9 +13383,11 @@ fn initialization_tree(
             RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error)
         })?;
     }
-    let source = std::fs::read(config_path).map_err(|error| {
-        RepositoryError::io(RepositoryOperation::Enable, Some(root.to_owned()), error)
-    })?;
+    let source = read_configuration_bytes(root)
+        .and_then(|bytes| bytes.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound)))
+        .map_err(|error| {
+            RepositoryError::io(RepositoryOperation::Enable, Some(root.to_owned()), error)
+        })?;
     let blob = repository.blob(&source).map_err(|error| {
         RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error)
     })?;
@@ -13219,17 +13419,14 @@ fn restore_enablement(
     config_before: Option<&[u8]>,
     exclude_path: &Path,
     exclude_before: Option<&[u8]>,
-    identity: Option<(&Path, Option<&[u8]>)>,
     created_manyhands_directory: Option<&Path>,
     unborn: Option<(&Repository, Option<&str>, &str)>,
 ) -> Result<(), Box<RestoreFailures>> {
     let config = restore_file(config_path, config_before).err();
     let exclude = restore_file(exclude_path, exclude_before).err();
-    let identity = identity.and_then(|(path, before)| restore_file(path, before).err());
     let mut failures = RestoreFailures {
         config,
         exclude,
-        identity,
         head: None,
         branch: None,
         directory: None,
@@ -13288,7 +13485,6 @@ impl std::error::Error for RestoreFileError {
 struct RestoreFailures {
     config: Option<RestoreFileError>,
     exclude: Option<RestoreFileError>,
-    identity: Option<RestoreFileError>,
     head: Option<git2::Error>,
     branch: Option<git2::Error>,
     directory: Option<std::io::Error>,
@@ -13298,7 +13494,6 @@ impl RestoreFailures {
     fn is_empty(&self) -> bool {
         self.config.is_none()
             && self.exclude.is_none()
-            && self.identity.is_none()
             && self.head.is_none()
             && self.branch.is_none()
             && self.directory.is_none()
@@ -13313,9 +13508,6 @@ impl fmt::Display for RestoreFailures {
         }
         if let Some(error) = &self.exclude {
             write!(formatter, "; exclude restoration failed: {error}")?;
-        }
-        if let Some(error) = &self.identity {
-            write!(formatter, "; local identity restoration failed: {error}")?;
         }
         if let Some(error) = &self.head {
             write!(formatter, "; symbolic HEAD restoration failed: {error}")?;
@@ -13337,11 +13529,6 @@ impl std::error::Error for RestoreFailures {
             .map(|error| error as &(dyn std::error::Error + 'static))
             .or_else(|| {
                 self.exclude
-                    .as_ref()
-                    .map(|error| error as &(dyn std::error::Error + 'static))
-            })
-            .or_else(|| {
-                self.identity
                     .as_ref()
                     .map(|error| error as &(dyn std::error::Error + 'static))
             })
@@ -13479,6 +13666,90 @@ fn write_local_identity(
         .map_err(|error| {
             RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error)
         })
+}
+
+fn stage_local_identity(
+    repository: &Repository,
+    root: &Path,
+    identity: &CommitIdentity,
+) -> Result<bridges::identity::LocalConfigEdit, RepositoryError> {
+    let mut edit = bridges::identity::LocalConfigEdit::begin(repository, root)?;
+    set_staged_identity(&mut edit, root, identity)?;
+    Ok(edit)
+}
+
+fn set_staged_identity(
+    edit: &mut bridges::identity::LocalConfigEdit,
+    root: &Path,
+    identity: &CommitIdentity,
+) -> Result<(), RepositoryError> {
+    let git =
+        |error| RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error);
+    edit.config()
+        .set_str("user.name", &identity.name)
+        .map_err(git)?;
+    edit.config()
+        .set_str("user.email", &identity.email)
+        .map_err(git)?;
+    Ok(())
+}
+
+/// Completes a supplied identity on a retry whose install is unproven. The
+/// step that left it so cannot tell "not installed" from "installed, then
+/// changed by another program", so nothing is replaced and nothing is
+/// guessed: both keys equal to the supplied values is the finished install,
+/// both absent is the install that never ran (both are set under Git's lock,
+/// in one rename), and any other state is refused with the keys named and
+/// nothing written. A key another program deleted on purpose is therefore
+/// reinstalled only when its partner is gone too; this is the known limit.
+fn install_missing_local_identity(
+    repository: &Repository,
+    root: &Path,
+    identity: &CommitIdentity,
+) -> Result<(), RepositoryError> {
+    let git =
+        |error| RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error);
+    let mut edit = bridges::identity::LocalConfigEdit::begin(repository, root)?;
+    let wanted = [
+        ("user.name", &identity.name),
+        ("user.email", &identity.email),
+    ];
+    let mut present = Vec::new();
+    let mut absent = Vec::new();
+    let mut differing = Vec::new();
+    for (key, value) in wanted {
+        match edit.config().get_string(key) {
+            Ok(held) if &held == value => present.push(key),
+            Ok(_) => differing.push(key),
+            Err(error) if error.code() == git2::ErrorCode::NotFound => absent.push(key),
+            Err(error) => return Err(git(error)),
+        }
+    }
+    if absent.is_empty() && differing.is_empty() {
+        return Ok(());
+    }
+    if present.is_empty() && differing.is_empty() {
+        for (key, value) in wanted {
+            edit.config().set_str(key, value).map_err(git)?;
+        }
+        return edit.install();
+    }
+    Err(RepositoryError::new(
+        RepositoryOperation::Enable,
+        Some(root.to_owned()),
+        RepositoryErrorKind::RecoveryRequired,
+        format!(
+            "the local Git configuration holds {}, which does not match the supplied identity \
+             that this enablement could not finish installing; nothing was changed. Set \
+             user.name and user.email as intended, then retry",
+            differing
+                .iter()
+                .map(|key| format!("a different {key}"))
+                .chain(absent.iter().map(|key| format!("no {key}")))
+                .collect::<Vec<_>>()
+                .join(" and "),
+        ),
+    ))
 }
 
 fn publication_remote_eligible(
@@ -13680,7 +13951,7 @@ fn ensure_configuration_path_clean(
         std::fs::symlink_metadata(root.join(canonical::CONFIG_PATH))
             .ok()
             .filter(regular_nonexecutable_file)
-            .and_then(|_| std::fs::read(root.join(canonical::CONFIG_PATH)).ok())
+            .and_then(|_| read_configuration_bytes(root).ok().flatten())
             .is_some_and(|bytes| {
                 // As Git reads it: a checkout through `core.autocrlf` leaves
                 // other bytes than the blob's.
@@ -14531,6 +14802,95 @@ fn committed_configuration_blob_oid(
 mod tests {
     use super::*;
 
+    /// Every write, sync, recovery and enablement read of the configuration
+    /// goes through `read_configuration_bytes`: a pipe, a link or an
+    /// oversize file is refused (the read of a pipe returns), nothing at the
+    /// path is `None`, and a valid file reads byte for byte.
+    #[cfg(unix)]
+    #[test]
+    fn configuration_bytes_refuse_what_the_guarded_reader_refuses() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = path_identity::test_support::canonical_tempdir();
+        let config = root.path().join(canonical::CONFIG_PATH);
+        assert!(read_configuration_bytes(root.path()).unwrap().is_none());
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        assert!(read_configuration_bytes(root.path()).unwrap().is_none());
+
+        let valid = b"format_version = 1\nprimary_branch = \"main\"\n".to_vec();
+        std::fs::write(&config, &valid).unwrap();
+        assert_eq!(read_configuration_bytes(root.path()).unwrap(), Some(valid));
+
+        std::fs::remove_file(&config).unwrap();
+        std::fs::write(
+            &config,
+            vec![b'#'; MAX_READ_CONFIGURATION_BYTES as usize + 1],
+        )
+        .unwrap();
+        assert!(read_configuration_bytes(root.path()).is_err());
+
+        std::fs::remove_file(&config).unwrap();
+        std::fs::write(root.path().join("elsewhere.toml"), b"x").unwrap();
+        std::os::unix::fs::symlink(root.path().join("elsewhere.toml"), &config).unwrap();
+        assert!(read_configuration_bytes(root.path()).is_err());
+
+        std::fs::remove_file(&config).unwrap();
+        let path = std::ffi::CString::new(config.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let target = root.path().to_owned();
+        std::thread::spawn(move || {
+            let _ = sender.send(read_configuration_bytes(&target).is_err());
+        });
+        assert!(
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the read of a pipe did not return")
+        );
+    }
+
+    /// What the guarded reader refuses reaches every caller of
+    /// `read_configuration_for` as a dirty configuration path, not as I/O.
+    #[cfg(unix)]
+    #[test]
+    fn configuration_for_classifies_what_the_guarded_reader_refuses() {
+        type Setup = fn(&Path, &Path);
+        let cases: [(&str, Setup); 4] = [
+            ("link", |root, config| {
+                std::fs::write(root.join("elsewhere.toml"), b"x").unwrap();
+                std::os::unix::fs::symlink(root.join("elsewhere.toml"), config).unwrap();
+            }),
+            ("directory", |_, config| {
+                std::fs::create_dir(config).unwrap()
+            }),
+            ("oversized", |_, config| {
+                std::fs::write(
+                    config,
+                    vec![b'#'; MAX_READ_CONFIGURATION_BYTES as usize + 1],
+                )
+                .unwrap();
+            }),
+            ("not UTF-8", |_, config| {
+                std::fs::write(config, [0xff, 0xfe]).unwrap()
+            }),
+        ];
+        for (name, setup) in cases {
+            let root = path_identity::test_support::canonical_tempdir();
+            let config = root.path().join(canonical::CONFIG_PATH);
+            std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+            setup(root.path(), &config);
+            let error = read_configuration_for(root.path(), RepositoryOperation::Inspect)
+                .err()
+                .unwrap_or_else(|| panic!("{name}: the read succeeded"));
+            let expected = if name == "not UTF-8" {
+                RepositoryErrorKind::Io
+            } else {
+                RepositoryErrorKind::DirtyConfigurationPath
+            };
+            assert_eq!(error.kind, expected, "{name}");
+        }
+    }
+
     /// Amended 2026-10-30 by C4 (dogfooding). A comment's problems are
     /// those of its own path, its item and its parent chain, with any file
     /// that claims one of their IDs. A plain document, a malformed file,
@@ -15026,7 +15386,6 @@ mod tests {
                     "restore failed",
                 ))),
                 exclude: None,
-                identity: None,
                 head: None,
                 branch: None,
                 directory: None,
@@ -15522,7 +15881,6 @@ mod tests {
             Some(b"exclude"),
             None,
             None,
-            None,
         )
         .unwrap_err();
         assert!(failures.config.is_some());
@@ -15583,7 +15941,6 @@ mod tests {
             &config,
             None,
             &exclude,
-            None,
             None,
             Some(config.parent().unwrap()),
             None,

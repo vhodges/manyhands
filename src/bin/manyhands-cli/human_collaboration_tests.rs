@@ -297,7 +297,7 @@ fn a_conflict_prints_its_conflict_and_the_command_that_shows_it() {
          effects: publication=pending integration=pending\n\
          conflict: operation <operation> stopped on a conflict; next action: resolve\n\
          next: manyhands-cli conflict show --repo '/work/repo' --operation-id <operation>\n\
-         next: request.retry request_id=01ARZ3NDEKTSV4RRFFQ69G5FX1\n\
+         hint: send request 01ARZ3NDEKTSV4RRFFQ69G5FX1 again with its original command and input\n\
          next: repo.inspect root=<root>\n"
     );
 }
@@ -453,6 +453,34 @@ fn an_original_request_is_named_and_a_written_resolution_may_be_superseded() {
             stderr(&plain)
         )
     );
+}
+
+#[test]
+fn a_resolve_that_failed_after_writing_points_at_conflict_show() {
+    let mut envelope = Envelope::<MutationDataDto>::failure(
+        RESOLVE,
+        Scope {
+            repository: Some("/r o".into()),
+            ..Scope::default()
+        },
+        ResultCode::InternalError,
+        Vec::new(),
+    );
+    envelope.request_id = Some("01ARZ3NDEKTSV4RRFFQ69G5FX1".into());
+    let operation = "01ARZ3NDEKTSV4RRFFQ69G5FX2";
+    let seen = Seen {
+        stopped_after_write: Some(operation.into()),
+        ..Seen::default()
+    };
+    assert_eq!(
+        stderr(&output(&envelope, false, &seen)),
+        format!(
+            "{}next: manyhands-cli conflict show --repo '/r o' --operation-id {operation}\n",
+            stderr(&output(&envelope, false, &Seen::default()))
+        )
+    );
+    // Without the operation nothing is added.
+    assert!(!stderr(&output(&envelope, false, &Seen::default())).contains("next:"));
 }
 
 #[test]
@@ -1096,7 +1124,7 @@ fn a_busy_republish_says_a_refused_sync_may_hold_the_reservation_before_the_retr
              code: busy\n\
              request: {R1}\n\
              {BUSY_REPUBLISH_NOTE}\
-             next: request.retry request_id={R1}\n"
+             hint: send request {R1} again with its original command and input\n"
         )
     );
 }
