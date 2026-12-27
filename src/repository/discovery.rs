@@ -1230,17 +1230,17 @@ fn read_item_context(
         );
     }
     let mut sources = Vec::new();
-    let mut unparsed = Vec::new();
+    let mut kept = InvalidProblems::default();
     collect_authoring_item_sources(
         &expected_path,
         kind,
         item_id,
         &mut sources,
-        &mut unparsed,
-        &mut context_problems,
+        &mut kept,
         &GitIgnores::of(&repository),
         recording,
     );
+    let source_problems = std::mem::take(&mut kept.source);
     let validation = canonical::validate_context(sources.clone());
     if !validation
         .items
@@ -1249,13 +1249,9 @@ fn read_item_context(
     {
         // The problems behind the rejection are kept: the validation's, and
         // the conformity problem of each source left out before it.
-        let mut kept = InvalidProblems {
-            validation: validation.problems.clone(),
-            source: Vec::new(),
-        };
-        kept.validation.extend(unparsed);
+        kept.validation.extend(validation.problems.clone());
         kept.source
-            .extend(context_problems.into_iter().filter_map(|problem| {
+            .extend(source_problems.into_iter().filter_map(|problem| {
                 match problem {
                     RootObservationProblem::Source { path, message } => Some(source_problem(
                         path.strip_prefix(&expected_path)
@@ -1272,6 +1268,7 @@ fn read_item_context(
             kept,
         );
     }
+    context_problems.extend(source_problems);
     let items = observe_items(
         &repository,
         &expected_path,
@@ -1894,11 +1891,14 @@ fn collect_authoring_item_sources(
     kind: crate::repository::AuthoringKind,
     item_id: &canonical::ItemId,
     sources: &mut Vec<(PathBuf, String)>,
-    unparsed: &mut Vec<canonical::ValidationProblem>,
-    problems: &mut Vec<RootObservationProblem>,
+    kept: &mut InvalidProblems,
     ignores: &GitIgnores<'_>,
     recording: &mut Recording,
 ) {
+    // The source problems found are `kept.source`; the unparsed documents'
+    // are `kept.validation`.
+    let unparsed = &mut kept.validation;
+    let problems = &mut kept.source;
     match kind {
         crate::repository::AuthoringKind::Ticket => {
             let tickets = root.join(".manyhands/tickets");
