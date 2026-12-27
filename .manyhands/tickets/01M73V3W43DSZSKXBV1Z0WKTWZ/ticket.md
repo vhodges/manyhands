@@ -7,7 +7,7 @@ worker_since: 2026-12-27T21:54:47Z
 id: 01M73V3W43DSZSKXBV1Z0WKTWZ
 title: Put the error kind in a Check now's result envelope
 type: gap
-status: implementing
+status: review_ready
 project: manyhands
 team: core
 manyhands_managed: true
