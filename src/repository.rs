@@ -23,7 +23,7 @@ use git2::{
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use time::OffsetDateTime;
 
-use crate::canonical;
+use crate::canonical::{self, metadata::MetadataPatch};
 
 mod activity;
 mod basis;
@@ -32,11 +32,12 @@ mod cleanup;
 mod closure;
 pub use closure::{
     BranchAnswer, BranchClosureOutcome, BranchRecording, CloseTicketRequest, ClosureAction,
-    ClosureBlocker, ClosureExpectation, ClosureRecording, ClosureWithdrawalPreflight,
+    ClosureBlocker, ClosureExpectation, ClosureRecording, ClosureTips, ClosureWithdrawalPreflight,
     PlannedClosure, PreviewTicketClosureRequest, TicketClosureError, TicketClosureOutcome,
     TicketClosurePreflight, TicketClosurePreview, TicketClosureResult,
 };
 mod comment_publication;
+mod context_materialize;
 mod context_release;
 mod context_retirement;
 pub use context_release::{ContextReleaseOutcome, ReleaseContextRequest};
@@ -44,7 +45,18 @@ pub use context_retirement::{
     ContextRetirementOutcome, ContextRetirementReport, ReenterContextRetirementRequest,
     RetireContextRequest, RetirementAbandonMetadata, RetirementDisposition, RetirementRemoval,
 };
+pub use definition_write::{
+    ApprovalByWrite, DefinitionChange, DefinitionWriteOutcome, DefinitionWriteRequest,
+};
 mod coordination;
+mod definition_write;
+#[cfg(test)]
+mod definition_write_tests;
+mod factory_writes;
+#[cfg(test)]
+mod factory_writes_tests;
+#[cfg(test)]
+mod remote_closure_comment_tests;
 pub use comment_publication::*;
 mod blocker;
 #[cfg(test)]
@@ -53,6 +65,8 @@ mod command_index_tests;
 mod comment_publication_tests;
 #[cfg(test)]
 mod context_index_tests;
+#[cfg(test)]
+mod context_materialize_tests;
 mod discovery;
 #[cfg(test)]
 mod git_fixtures;
@@ -65,7 +79,7 @@ pub use blocker::{Blocker, Sleeper, WaitPolicy};
 pub(crate) use blocker::{BlockerRow, LiveHolder};
 mod liveness;
 #[doc(hidden)]
-pub use liveness::{ProcessProbe, this_host};
+pub use liveness::{ProcessProbe, SystemProbe, this_host};
 mod local_sync;
 mod mutation;
 #[cfg(unix)]
@@ -73,7 +87,11 @@ mod native_resolution;
 #[cfg(windows)]
 #[path = "repository/native_resolution/windows.rs"]
 mod native_resolution;
+pub(crate) mod path_identity;
 mod promotion;
+pub(crate) use promotion::run::transient_code;
+mod publication;
+pub use publication::Publication;
 mod pull_request_links;
 mod read;
 mod recovery;
@@ -104,12 +122,18 @@ use coordination::{
     cache_read_guard, cache_write_guard, leases_are_free, repository_lease,
 };
 use discovery::{
-    ContextKey, ContextObservation, ListedContext, ObservedActivity, ObservedCommentThread,
-    ObservedContexts, RootConfiguration, RootObservation, RootObservationProblem, migrate_registry,
-    observe_contexts, open_registry, open_registry_read_only,
+    CANNOT_BE_INSPECTED, CANNOT_BE_READ, ContextKey, ContextObservation, ListedContext,
+    ObservedActivity, ObservedCommentThread, ObservedContexts, RootConfiguration, RootObservation,
+    RootObservationProblem, check_registry_integrity, migrate_registry, observe_contexts,
+    open_registry, open_registry_read_only,
+};
+use factory_writes::WorkerWrite;
+pub(crate) use factory_writes::{
+    BringIn, BringInApplied, BringInPlan, WorkerRecordOutcome, WorkerRecordRequest,
+    WorkerRecordValue,
 };
 pub use keys::{
-    GeneratedKeyDeletionPreflight, PrivateKeySourceState, PublicKeyMetadataState,
+    GeneratedKeyDeletionPreflight, KeyReadiness, PrivateKeySourceState, PublicKeyMetadataState,
     RegisterSharedKeyOutcome, RegisterSharedKeyRequest, SharedKeyId, SharedKeyIdParseError,
     SharedKeyOwnership, SharedKeyRegistration, SharedKeySelectionOutcome,
     UnregisterSharedKeyOutcome,
@@ -172,13 +196,18 @@ pub(crate) use remote::conflict_read::{
 #[cfg(test)]
 #[allow(unused_imports)] // Used by the source-included isolated SSH test runner.
 pub(crate) use remote::observation_tests;
+/// The poll's test seam, for the dispatcher's tests in `crate::factory` (Wave 07
+/// Cycle 06, design R-7).
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use remote::synthetic_fetch;
 const INDEX_OWNER_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const INDEX_OWNER_STALE_AFTER: i64 = 3;
 const REGISTRY_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_DOCUMENT_DIRECTORY_DEPTH: usize = 16;
-const MAX_DOCUMENT_DIRECTORY_ENTRIES: usize = 1024;
+const MAX_DOCUMENT_DIRECTORY_ENTRIES: usize = 100_000;
 const MAX_MANAGED_DIRECTORY_DEPTH: usize = 1;
-const MAX_MANAGED_DIRECTORY_ENTRIES: usize = 1024;
+const MAX_MANAGED_DIRECTORY_ENTRIES: usize = 100_000;
 type LifecycleLeaseHook = (LifecycleLeasePhase, Box<dyn FnOnce() + Send>);
 type PollBoundaryHook = Box<dyn FnMut(FailurePoint, Option<usize>) + Send>;
 #[cfg(unix)]
@@ -239,10 +268,16 @@ fn authoring_write_target(target: &AuthoringTarget, paths: &[&Path]) -> String {
 /// the form the file holds them: `deps` sorted by ID text with each ID
 /// once, `parent` one string, and neither key for a clear or an empty list.
 /// A key that is replaced keeps its place and a new one follows the others.
+/// The ticket fields (`queue`, `priority`, `assignee`) follow `deps`, and
+/// the metadata patch is applied last of all.
 ///
 /// The short code is written once: only where the metadata has no `slug`
 /// key or has it as null. Any other value, valid or not, stays.
-fn apply_ticket_write_options(unknown: &mut serde_yaml::Mapping, options: TicketWriteOptions) {
+fn apply_ticket_write_options(
+    unknown: &mut serde_yaml::Mapping,
+    options: TicketWriteOptions,
+    worker: WorkerWrite,
+) {
     if let Some(slug) = options.slug
         && unknown.get("slug").is_none_or(serde_yaml::Value::is_null)
     {
@@ -257,11 +292,45 @@ fn apply_ticket_write_options(unknown: &mut serde_yaml::Mapping, options: Ticket
             unknown.insert("parent".into(), parent.to_string().into());
         }
     }
-    let dependencies = match options.deps {
-        RelationshipWrite::Unchanged => return,
-        RelationshipWrite::Clear => Vec::new(),
-        RelationshipWrite::Set(dependencies) => dependencies,
-    };
+    match options.deps {
+        RelationshipWrite::Unchanged => {}
+        RelationshipWrite::Clear => write_dependencies(unknown, Vec::new()),
+        RelationshipWrite::Set(dependencies) => write_dependencies(unknown, dependencies),
+    }
+    write_field(unknown, "queue", options.fields.queue, |queue| queue.into());
+    write_field(unknown, "priority", options.fields.priority, |priority| {
+        serde_yaml::Value::Number(priority.into())
+    });
+    write_field(unknown, "assignee", options.fields.assignee, |assignee| {
+        assignee.into()
+    });
+    worker.apply(unknown);
+    options.metadata.apply(unknown);
+}
+
+/// Writes one of the ticket fields: `Set` inserts the key (a key already
+/// there keeps its place, a new one is appended), `Clear` removes it and
+/// `Unchanged` leaves whatever the file has, valid or not.
+fn write_field<T>(
+    unknown: &mut serde_yaml::Mapping,
+    key: &str,
+    write: RelationshipWrite<T>,
+    value: impl FnOnce(T) -> serde_yaml::Value,
+) {
+    match write {
+        RelationshipWrite::Unchanged => {}
+        RelationshipWrite::Clear => {
+            unknown.shift_remove(key);
+        }
+        RelationshipWrite::Set(set) => {
+            unknown.insert(key.into(), value(set));
+        }
+    }
+}
+
+/// Writes `deps` sorted by ID text with each ID once, or no key for an
+/// empty list.
+fn write_dependencies(unknown: &mut serde_yaml::Mapping, dependencies: Vec<canonical::ItemId>) {
     let mut dependencies: Vec<String> = dependencies.iter().map(ToString::to_string).collect();
     dependencies.sort();
     dependencies.dedup();
@@ -286,6 +355,18 @@ fn repair_intent_error(operation: RepositoryOperation, root: &Path) -> Repositor
     )
 }
 
+/// The error of a save that was given the intent of a materialization: a
+/// worktree is made on an existing branch by `context materialize`, which
+/// writes no item.
+fn materialize_intent_error(operation: RepositoryOperation, root: &Path) -> RepositoryError {
+    RepositoryError::new(
+        operation,
+        Some(root.to_owned()),
+        RepositoryErrorKind::OperationMismatch,
+        "a context is materialized by context materialize, not by a save",
+    )
+}
+
 /// Refuses a save that was given the intent of a repair, before its
 /// operation begins.
 fn refuse_repair_intent(
@@ -296,6 +377,7 @@ fn refuse_repair_intent(
     match intent {
         ContextIntent::Create | ContextIntent::Edit => Ok(()),
         ContextIntent::Repair => Err(repair_intent_error(operation, root)),
+        ContextIntent::Materialize => Err(materialize_intent_error(operation, root)),
     }
 }
 
@@ -309,6 +391,9 @@ fn refuse_repair_intent(
 /// A branch record that holds the ticket (R-17) is asked first, in either
 /// mode, from the registry: `recovery_required` naming the record. A direct
 /// record is no hold, and its closure is the guard's.
+///
+/// A materialization (`ContextIntent::Materialize`) is asked too, for either
+/// kind of item, and has its own checks: see `context_materialize`.
 fn refuse_closed_ticket(
     service: &RepositoryService,
     repository: &Repository,
@@ -317,9 +402,11 @@ fn refuse_closed_ticket(
     target: &AuthoringTarget,
     record: RecoveryRecord,
 ) -> Result<(), RepositoryError> {
+    let materialize = matches!(target.intent, ContextIntent::Materialize);
     if !record.is_new
-        || !matches!(target.kind, AuthoringKind::Ticket)
-        || !matches!(target.intent, ContextIntent::Edit)
+        || (!materialize
+            && (!matches!(target.kind, AuthoringKind::Ticket)
+                || !matches!(target.intent, ContextIntent::Edit)))
     {
         return Ok(());
     }
@@ -327,6 +414,19 @@ fn refuse_closed_ticket(
     else {
         return Ok(());
     };
+    // A materialization has holds and a guard of its own, for either kind
+    // of item, and they come before any check of the context (R-29).
+    if materialize {
+        return context_materialize::refuse_unmaterializable(
+            service,
+            repository,
+            root,
+            operation,
+            target,
+            &configuration.primary_branch,
+            configuration.integration(),
+        );
+    }
     // A branch record that holds the ticket (R-17) refuses before the guard
     // below, which reads only the primary and so finds a closing ticket
     // open. A direct record is no hold here: its closure is the guard's.
@@ -456,6 +556,9 @@ pub struct RepositoryService {
     /// What a test runs in `set_local_identity` while it holds the lock
     /// on the repository's configuration file.
     identity_lock_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Where the factory's approvals are kept, when the service has one:
+    /// the library never reads the environment for it, nor creates it.
+    factory_directory: Option<PathBuf>,
     /// What the request records read the time from.
     clock: Arc<dyn mutation::Clock>,
     /// The context trees `validate_context_tree` accepted, so that one it
@@ -680,6 +783,12 @@ pub enum LifecycleLeasePhase {
     /// A ticket repair holds the lease and its row is begun, before it asks
     /// anything of the item.
     RepairBegun,
+    /// A definition write holds the lease with its row begun, before it
+    /// reads anything of the repository.
+    DefinitionWriteBegun,
+    /// A definition write holds the lease with its intent journalled, and
+    /// has made nothing in the repository yet.
+    DefinitionWriteBeforeCommit,
 }
 
 /// The message of the commit enablement makes.
@@ -780,6 +889,11 @@ pub enum ContextIntent {
     /// requires, nor be an item's there, as an edit requires: the file
     /// that will hold it is on primary and is not yet an item.
     Repair,
+    /// The context of an item whose branch exists locally and whose
+    /// worktree does not: the worktree is made on the branch as it is
+    /// (`context materialize`). The item need not be on primary, and a
+    /// branch that is not there is not made.
+    Materialize,
 }
 
 #[derive(Clone)]
@@ -839,7 +953,8 @@ pub struct SaveTicketRequest {
     pub expected_path: ExpectedPathObservation,
 }
 
-/// What a ticket save does with one relationship key.
+/// What a ticket save does with one key it writes into its front-matter
+/// mapping.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum RelationshipWrite<T> {
     /// The key is carried through as the file has it.
@@ -878,6 +993,36 @@ pub struct TicketWriteOptions {
     /// did. Otherwise what the retry would write differs from the file by
     /// its `slug`, and the retry is refused as an external change.
     pub slug: Option<String>,
+    /// The project-defined front-matter keys to set or remove, applied after
+    /// the relationship options. An empty patch leaves them alone. The patch
+    /// is applied as given and must already have passed
+    /// `MetadataPatch::check` (the mutation layer checks it): a direct
+    /// library caller could otherwise write an owned key such as `slug`, or
+    /// a value nested too deeply.
+    pub metadata: MetadataPatch,
+    /// `queue`, `priority` and `assignee`, written after the relationship
+    /// options and before the metadata patch. The default leaves all three
+    /// as the file has them. The values are written as they are given; the
+    /// mutation layer checks them against the forms `canonical` defines.
+    pub fields: TicketFieldsWrite,
+}
+
+/// What a ticket create or save does with `queue`, `priority` and
+/// `assignee`. The default leaves all three as the file has them.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TicketFieldsWrite {
+    pub queue: RelationshipWrite<String>,
+    pub priority: RelationshipWrite<u32>,
+    pub assignee: RelationshipWrite<String>,
+}
+
+/// What a document write adds to the file beside its title and body. The
+/// default changes nothing.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DocumentWriteOptions {
+    /// The project-defined front-matter keys to set or remove. An empty
+    /// patch leaves them alone.
+    pub metadata: MetadataPatch,
 }
 
 impl TicketWriteOptions {
@@ -1085,6 +1230,17 @@ pub struct DiscoveredCommentThread {
     pub replies: Vec<DiscoveredCommentThread>,
 }
 
+impl Drop for DiscoveredCommentThread {
+    /// Drops the replies without recursion, however long a chain of them
+    /// is: the drop glue would use a stack frame for each level.
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.replies);
+        while let Some(mut thread) = pending.pop() {
+            pending.append(&mut thread.replies);
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct DiscoveryProblem {
     pub context: Option<PathBuf>,
@@ -1208,6 +1364,9 @@ pub enum FailurePoint {
     AfterRepositoryInitialization,
     BeforeConfigurationWrite,
     BeforeInitializationCommit,
+    /// Enablement, after its initialization commit is made and before the
+    /// supplied identity is installed in Git's configuration.
+    BeforeEnablementIdentityInstall,
     /// Enablement, after its initialization commit is made and before
     /// the step that records it: the call ends there with the commit on
     /// the branch and the row holding the step before it.
@@ -1216,6 +1375,17 @@ pub enum FailurePoint {
     /// `set_publication_remote`, after the commit and the step that records
     /// it, before the Git index is brought up to it.
     AfterPublicationConfigurationCommit,
+    /// A definition write, after its intent is journalled and before it
+    /// has made anything in the repository.
+    AfterDefinitionIntent,
+    /// A definition write, after its commit and before its approval.
+    AfterDefinitionCommit,
+    /// A definition write, after its approval and before the step that
+    /// records the write committed.
+    AfterDefinitionApproval,
+    /// A definition write, after the step that records it committed and
+    /// before its index entry and file are brought up to the commit.
+    AfterDefinitionCommitted,
     BeforeContextBranchCreation,
     AfterContextBranchBeforeWorktreeGitFailure,
     BeforeWorktreeCreation,
@@ -1341,6 +1511,9 @@ pub enum RepositoryOperation {
     CreateFolder,
     RepairItem,
     ContextSyncLocal,
+    /// `agent add`, `agent save`, `queue add` and `queue save`: one
+    /// definition file committed to the primary.
+    WriteDefinition,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1394,11 +1567,21 @@ pub enum RepositoryErrorKind {
     /// A new write to a ticket that its primary or context branch tip
     /// holds with closure fields (C5).
     TicketClosed,
+    /// A definition write named a file, a queue or a workflow that is not
+    /// there.
+    PathNotFound,
     RollbackIncomplete,
     Io,
     Sqlite,
     Git,
     InjectedFailure,
+    /// An enable asked for a publication setting other than the one the
+    /// registration already holds.
+    PublicationSettingDiffers,
+    /// A definition write in a repository that works by pull requests: the
+    /// configuration committed on the primary says so. Last, so that every
+    /// cast of the kinds to numbers keeps its values.
+    PullRequestMode,
 }
 
 #[doc(hidden)]
@@ -1536,6 +1719,12 @@ impl RepositoryError {
             external_change: Some(Box::new(diagnostic)),
             blocker: None,
         }
+    }
+
+    /// What the error says went wrong, without the operation and kind that
+    /// `Display` adds.
+    pub(crate) fn message(&self) -> &str {
+        &self.message
     }
 
     pub fn external_change(&self) -> Option<&ExternalChangeDiagnostic> {
@@ -1805,7 +1994,17 @@ impl RepositoryService {
         let root = &request.root;
         let operation = RepositoryOperation::RefreshRepository;
         self.require_index_available(operation, Some(root))?;
-        let (repository, root) = canonical_repository_root(root, operation)?;
+        let (repository, root) =
+            canonical_repository_root(root, operation).inspect_err(|error| {
+                if matches!(
+                    error.kind,
+                    RepositoryErrorKind::InvalidPath
+                        | RepositoryErrorKind::NotRepository
+                        | RepositoryErrorKind::InaccessibleRepository
+                ) {
+                    self.record_inaccessible(root);
+                }
+            })?;
         let owing = match scope {
             RefreshScope::Owing(contexts) => Some(contexts),
             RefreshScope::Whole | RefreshScope::Recorded => None,
@@ -1872,6 +2071,32 @@ impl RepositoryService {
             let _ = set_refresh_operation(&self.registry_path, owner, "failed", None, &root);
         }
         result
+    }
+
+    /// Stores a registration whose root a refresh could not open as
+    /// `inaccessible`; the next refresh that opens it stores `accessible`
+    /// again. Reads never probe, so this is where the value is observed.
+    /// Best effort: the refresh's own error is the answer, and a root that
+    /// is not registered, or an index that cannot be written, changes
+    /// nothing. A root that is gone is looked up as given, since it cannot
+    /// be canonicalized.
+    fn record_inaccessible(&self, root: &Path) {
+        let operation = RepositoryOperation::RefreshRepository;
+        let canonical = std::fs::canonicalize(root).ok();
+        let Some(key) = canonical.as_deref().unwrap_or(root).to_str() else {
+            return;
+        };
+        let Ok(_cache_guard) = cache_write_guard(&self.registry_path, root, operation) else {
+            return;
+        };
+        let Ok(connection) = open_registry(&self.registry_path, &mut |_| {}) else {
+            return;
+        };
+        let _ = connection.execute(
+            "UPDATE repositories SET accessibility = 'inaccessible'
+              WHERE root_path = ?1 AND accessibility != 'inaccessible'",
+            [key],
+        );
     }
 
     /// A refresh of the whole repository under `owner`'s claim of its row
@@ -2311,11 +2536,11 @@ impl RepositoryService {
     /// A service learns that its index is corrupt when it opens. One
     /// whose index went bad afterwards does not know, so the index is
     /// tested here whatever the service holds it to be: the replacement
-    /// opens and migrates it under the exclusive index lock and replaces
-    /// it only if that finds it structurally corrupt. An index that
-    /// opens and migrates is left as it is, also when it cannot be read
-    /// for another reason: corruption that opening does not meet, or a
-    /// file this process may not open.
+    /// opens and migrates it under the exclusive index lock, reads the
+    /// whole file with `PRAGMA quick_check`, and replaces it only if that
+    /// finds it structurally corrupt. An index that passes is left as it
+    /// is, also when it cannot be read for another reason: a busy or
+    /// locked file, or a file this process may not open.
     ///
     /// A rebuild does this itself. The mutation boundary does it first
     /// because it records a request before the request's operation
@@ -2326,10 +2551,22 @@ impl RepositoryService {
         if self.requires_corrupt_cache_replacement()? {
             return self.replace_corrupt_cache(operation, &root);
         }
-        // Not known to be corrupt, and unreadable all the same. Opening
+        // Not known to be corrupt, and unreadable all the same: damage
+        // that opening did not meet is found by the integrity check. Opening
         // the index for writing creates a file that is gone; a file that
         // is there and is not a database is replaced.
         self.reconcile_corrupt_cache_replacement(operation, &root)
+    }
+
+    /// The test of the index that precedes recording a rebuild request,
+    /// when the index is not known to be unavailable: as
+    /// `restore_index_for_rebuild`, except that a root a rebuild would
+    /// refuse is left for the rebuild to refuse, in its own words.
+    pub(crate) fn test_index_for_rebuild(&self, root: &Path) -> Result<(), RepositoryError> {
+        if canonical_repository_root(root, RepositoryOperation::RebuildRepository).is_err() {
+            return Ok(());
+        }
+        self.restore_index_for_rebuild(root)
     }
 
     pub fn repository_snapshot(&self, root: &Path) -> Result<RepositorySnapshot, RepositoryError> {
@@ -2567,7 +2804,10 @@ impl RepositoryService {
             validate_context_worktree(
                 &repository,
                 &context,
-                matches!(target.intent, ContextIntent::Edit),
+                matches!(
+                    target.intent,
+                    ContextIntent::Edit | ContextIntent::Materialize
+                ),
                 operation,
             )?;
             return Ok(ContextProvisionOutcome::Reused(context));
@@ -2579,6 +2819,19 @@ impl RepositoryService {
                 RepositoryErrorKind::MissingAuthoringTarget,
                 "the requested item is not a valid canonical item in the primary repository",
             ));
+        }
+        // A materialization makes its worktree on a branch that is there
+        // and conforms, and makes nothing else: it is checked before the
+        // base of the worktrees is.
+        if matches!(target.intent, ContextIntent::Materialize) {
+            context_materialize::require_conforming_branch(
+                &repository,
+                &root,
+                &branch,
+                context.kind,
+                &context.item_id,
+                operation,
+            )?;
         }
         ensure_authoring_worktree_base(&root, operation)?;
 
@@ -2606,6 +2859,16 @@ impl RepositoryService {
                 branch.into_reference()
             }
             Err(error) if error.code() == git2::ErrorCode::NotFound => {
+                // A materialization never cuts a branch: one that went since
+                // it was checked is as missing as one that never was.
+                if matches!(target.intent, ContextIntent::Materialize) {
+                    return Err(RepositoryError::new(
+                        operation,
+                        Some(root),
+                        RepositoryErrorKind::MissingAuthoringTarget,
+                        "the item has no local branch",
+                    ));
+                }
                 let head = repository
                     .head()
                     .and_then(|head| head.peel_to_commit())
@@ -2671,6 +2934,22 @@ impl RepositoryService {
         kind: AuthoringKind,
         item_id: &canonical::ItemId,
         commit: git2::Oid,
+    ) -> Result<ItemContext, RepositoryError> {
+        self.context_at_commit_or_ahead(root, kind, item_id, commit, false)
+    }
+
+    /// `context_at_commit`, which with `ahead_ok` also keeps a branch that is
+    /// ahead of `commit` (one that has `commit` in its history): the worktree
+    /// is then made at the branch's tip, and a worktree already made must be
+    /// at it. A branch that is behind `commit` or has diverged from it is
+    /// refused as the branch anywhere else is.
+    fn context_at_commit_or_ahead(
+        &self,
+        root: &Path,
+        kind: AuthoringKind,
+        item_id: &canonical::ItemId,
+        commit: git2::Oid,
+        ahead_ok: bool,
     ) -> Result<ItemContext, RepositoryError> {
         let operation = RepositoryOperation::PrepareContext;
         let (repository, root) = canonical_repository_root(root, operation)?;
@@ -2747,13 +3026,22 @@ impl RepositoryService {
             Err(error) if error.code() == git2::ErrorCode::NotFound => None,
             Err(error) => return Err(git(error)),
         };
-        if existing
-            .as_ref()
-            .is_some_and(|existing| existing.get().target() != Some(commit))
-        {
-            return Err(mismatched(
-                "the deterministic authoring branch exists at another commit",
-            ));
+        // Where the branch must be for the context to be this call's: at
+        // `commit`, or with `ahead_ok` anywhere that holds it.
+        let mut expected = commit;
+        if let Some(existing) = existing.as_ref() {
+            let at = existing.get().target();
+            let keeps = at == Some(commit)
+                || (ahead_ok
+                    && at.is_some_and(|tip| {
+                        repository.graph_descendant_of(tip, commit).unwrap_or(false)
+                    }));
+            if !keeps {
+                return Err(mismatched(
+                    "the deterministic authoring branch exists at another commit",
+                ));
+            }
+            expected = at.unwrap_or(commit);
         }
         if directory != registered {
             return Err(mismatched(
@@ -2774,7 +3062,7 @@ impl RepositoryService {
                 .head()
                 .and_then(|head| head.peel_to_commit())
                 .map_err(git)?;
-            if head.id() != commit {
+            if head.id() != expected {
                 return Err(mismatched(
                     "the deterministic worktree is not at the commit",
                 ));
@@ -2805,7 +3093,20 @@ impl RepositoryService {
         &self,
         request: SaveDocumentRequest,
     ) -> Result<SaveOutcome, RepositoryError> {
-        self.save_document_with_effective_config(request, None)
+        self.save_document_with(request, DocumentWriteOptions::default())
+    }
+
+    /// `save_document` with what the caller adds to the document's file.
+    /// The metadata patch is applied as given and must already have passed
+    /// `MetadataPatch::check` (the mutation layer checks it): a direct
+    /// library caller could otherwise write an owned key such as `title`,
+    /// or a value nested too deeply.
+    pub fn save_document_with(
+        &self,
+        request: SaveDocumentRequest,
+        options: DocumentWriteOptions,
+    ) -> Result<SaveOutcome, RepositoryError> {
+        self.save_document_with_effective_config(request, None, options)
     }
 
     #[doc(hidden)]
@@ -2814,13 +3115,18 @@ impl RepositoryService {
         request: SaveDocumentRequest,
         effective_config: &Config,
     ) -> Result<SaveOutcome, RepositoryError> {
-        self.save_document_with_effective_config(request, Some(effective_config))
+        self.save_document_with_effective_config(
+            request,
+            Some(effective_config),
+            DocumentWriteOptions::default(),
+        )
     }
 
     fn save_document_with_effective_config(
         &self,
         request: SaveDocumentRequest,
         effective_config: Option<&Config>,
+        options: DocumentWriteOptions,
     ) -> Result<SaveOutcome, RepositoryError> {
         let operation = RepositoryOperation::SaveDocument;
         self.require_index_available(operation, Some(&request.target.root))?;
@@ -2953,12 +3259,16 @@ impl RepositoryService {
                         "new documents cannot have a source path",
                     ));
                 }
-                (ContextIntent::Create, None) => canonical::Document {
-                    id: context.item_id.clone(),
-                    title: request.draft.title,
-                    body: request.draft.body,
-                    unknown: serde_yaml::Mapping::new(),
-                },
+                (ContextIntent::Create, None) => {
+                    let mut unknown = serde_yaml::Mapping::new();
+                    options.metadata.apply(&mut unknown);
+                    canonical::Document {
+                        id: context.item_id.clone(),
+                        title: request.draft.title,
+                        body: request.draft.body,
+                        unknown,
+                    }
+                }
                 (ContextIntent::Edit, None) => {
                     return Err(authoring_error(
                         operation,
@@ -2971,9 +3281,12 @@ impl RepositoryService {
                 (ContextIntent::Repair, _) => {
                     return Err(repair_intent_error(operation, &context.root));
                 }
+                (ContextIntent::Materialize, _) => {
+                    return Err(materialize_intent_error(operation, &context.root));
+                }
                 (ContextIntent::Edit, Some(source)) => {
                     let expected_source =
-                        if record.completed_step == Some(LocalStep::DocumentMoveObserved) {
+                        if *source != destination && source_removed_by(record.completed_step) {
                             Some(ExpectedPathObservation::Missing)
                         } else {
                             request.expected_source.clone()
@@ -3017,6 +3330,7 @@ impl RepositoryService {
                     }
                     document.title = request.draft.title;
                     document.body = request.draft.body;
+                    options.metadata.apply(&mut document.unknown);
                     document
                 }
             };
@@ -3118,13 +3432,15 @@ impl RepositoryService {
                     &context.root,
                 )?;
                 self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
-                write_owned_document(
-                    &context.worktree,
-                    &destination,
-                    serialized.as_bytes(),
-                    operation,
-                    &context.root,
-                )?;
+                self.with_write_intent(&context.root, operation, record, || {
+                    write_owned_document(
+                        &context.worktree,
+                        &destination,
+                        serialized.as_bytes(),
+                        operation,
+                        &context.root,
+                    )
+                })?;
                 self.advance_lifecycle(
                     &context.root,
                     operation,
@@ -3135,12 +3451,11 @@ impl RepositoryService {
             if moving {
                 let source = source.as_ref().expect("move has a source");
                 if source_present {
-                    let expected_source =
-                        if record.completed_step == Some(LocalStep::DocumentMoveObserved) {
-                            Some(ExpectedPathObservation::Missing)
-                        } else {
-                            request.expected_source.clone()
-                        };
+                    let expected_source = if source_removed_by(record.completed_step) {
+                        Some(ExpectedPathObservation::Missing)
+                    } else {
+                        request.expected_source.clone()
+                    };
                     if let Some(expected_source) = &expected_source {
                         ensure_expected_owned_observation(
                             &context.worktree,
@@ -3152,7 +3467,9 @@ impl RepositoryService {
                     }
                     effects.begin();
                     self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
-                    remove_owned_file(&context.worktree, source, operation, &context.root)?;
+                    self.with_write_intent(&context.root, operation, record, || {
+                        remove_owned_file(&context.worktree, source, operation, &context.root)
+                    })?;
                     self.advance_lifecycle(
                         &context.root,
                         operation,
@@ -3230,7 +3547,7 @@ impl RepositoryService {
         request: SaveTicketRequest,
         options: TicketWriteOptions,
     ) -> Result<SaveOutcome, RepositoryError> {
-        self.save_ticket_with_effective_config(request, options, None)
+        self.save_ticket_with_effective_config(request, options, None, WorkerWrite::Unchanged)
     }
 
     #[doc(hidden)]
@@ -3243,6 +3560,7 @@ impl RepositoryService {
             request,
             TicketWriteOptions::default(),
             Some(effective_config),
+            WorkerWrite::Unchanged,
         )
     }
 
@@ -3251,6 +3569,7 @@ impl RepositoryService {
         request: SaveTicketRequest,
         options: TicketWriteOptions,
         effective_config: Option<&Config>,
+        worker: WorkerWrite,
     ) -> Result<SaveOutcome, RepositoryError> {
         let operation = RepositoryOperation::SaveTicket;
         self.require_index_available(operation, Some(&request.target.root))?;
@@ -3282,6 +3601,17 @@ impl RepositoryService {
             });
         }
         let effects = CallEffects::default();
+        // Before any context is provisioned, as for a document's save: a
+        // ticket save never makes another kind's context.
+        if !matches!(request.target.kind, AuthoringKind::Ticket) {
+            let error = authoring_error(
+                operation,
+                &root,
+                RepositoryErrorKind::MissingAuthoringTarget,
+                "ticket saves require a ticket target",
+            );
+            return self.finish_authoring_lifecycle(&root, operation, record, &effects, Err(error));
+        }
         // Every ticket save, relationship and short-code write comes here.
         if let Err(error) = refuse_closed_ticket(
             self,
@@ -3312,14 +3642,6 @@ impl RepositoryService {
             };
             // A whole editing context is reusable by any later operation.
             effects.undone();
-            if !matches!(context.kind, AuthoringKind::Ticket) {
-                return Err(authoring_error(
-                    operation,
-                    &context.root,
-                    RepositoryErrorKind::MissingAuthoringTarget,
-                    "ticket saves require a ticket target",
-                ));
-            }
             self.reject_pending_synchronization_merge(&context, operation)?;
             let repository = Repository::open(&context.worktree).map_err(|error| {
                 RepositoryError::git(operation, Some(context.root.clone()), error)
@@ -3399,7 +3721,7 @@ impl RepositoryService {
                     {
                         unknown.insert("slug".into(), slug.clone());
                     }
-                    apply_ticket_write_options(&mut unknown, options);
+                    apply_ticket_write_options(&mut unknown, options, worker);
                     canonical::Ticket {
                         id: context.item_id.clone(),
                         title: request.draft.title,
@@ -3438,12 +3760,15 @@ impl RepositoryService {
                     ticket.project = request.draft.project;
                     ticket.team = request.draft.team;
                     ticket.body = request.draft.body;
-                    apply_ticket_write_options(&mut ticket.unknown, options);
+                    apply_ticket_write_options(&mut ticket.unknown, options, worker);
                     ticket
                 }
                 // Refused before the operation began.
                 ContextIntent::Repair => {
                     return Err(repair_intent_error(operation, &context.root));
+                }
+                ContextIntent::Materialize => {
+                    return Err(materialize_intent_error(operation, &context.root));
                 }
             };
             let serialized =
@@ -3518,13 +3843,15 @@ impl RepositoryService {
                 effects.begin();
                 ensure_safe_owned_parent(&context.worktree, &path, operation, &context.root)?;
                 self.check_failure(FailurePoint::BeforeItemWrite, operation, &context.root)?;
-                write_owned_document(
-                    &context.worktree,
-                    &path,
-                    serialized.as_bytes(),
-                    operation,
-                    &context.root,
-                )?;
+                self.with_write_intent(&context.root, operation, record, || {
+                    write_owned_document(
+                        &context.worktree,
+                        &path,
+                        serialized.as_bytes(),
+                        operation,
+                        &context.root,
+                    )
+                })?;
                 self.advance_lifecycle(
                     &context.root,
                     operation,
@@ -3594,7 +3921,14 @@ impl RepositoryService {
         request: SubmitCommentRequest,
         effective_config: Option<&Config>,
     ) -> Result<LocalCommentCheckpointOutcome, RepositoryError> {
-        self.checkpoint_comment_locally_with(request, effective_config, None, false, &mut false)
+        self.checkpoint_comment_locally_with(
+            request,
+            &MetadataPatch::default(),
+            effective_config,
+            None,
+            false,
+            &mut false,
+        )
     }
 
     /// `checkpoint_comment_locally`, which calls this with no author and
@@ -3626,6 +3960,7 @@ impl RepositoryService {
     pub(crate) fn checkpoint_comment_locally_with(
         &self,
         request: SubmitCommentRequest,
+        metadata: &MetadataPatch,
         effective_config: Option<&Config>,
         author: Option<comment_publication::CommentAuthor>,
         release_unwritten: bool,
@@ -3830,6 +4165,9 @@ impl RepositoryService {
             {
                 return Err(comment_publication::recovery_error());
             }
+            // The keys a new comment holds besides its own, which a file a
+            // retry finds must hold exactly.
+            let intended_unknown = comment_publication::intended_unknown(metadata);
             let mut comment = if exists {
                 let canonical::CanonicalItem::Comment(comment) =
                     read_owned_item(&context.worktree, &path, operation, &context.root)?
@@ -3845,7 +4183,7 @@ impl RepositoryService {
                     || comment.item_id != context.item_id
                     || comment.parent_id != request.parent_id
                     || comment.body != request.body
-                    || !comment.unknown.is_empty()
+                    || comment.unknown != intended_unknown
                 {
                     return Err(authoring_error(
                         operation,
@@ -3873,7 +4211,7 @@ impl RepositoryService {
                     },
                     created_by: None,
                     body: request.body.clone(),
-                    unknown: serde_yaml::Mapping::new(),
+                    unknown: intended_unknown.clone(),
                 }
             };
             let creation_time = comment.created_at.unix_timestamp_nanos().to_string();
@@ -4039,8 +4377,11 @@ impl RepositoryService {
                     .clone()
                     .ok_or_else(comment_publication::recovery_error)?;
                 binding.checkpoint_oid = Some(oid);
-                let (receipt, time) =
-                    self.prove_comment_receipt(&root, &binding, Some(&request.body))?;
+                let (receipt, time) = self.prove_comment_receipt(
+                    &root,
+                    &binding,
+                    Some((&request.body, &intended_unknown)),
+                )?;
                 self.store_comment_receipt(&root, &binding, receipt.checkpoint_oid, &time)?;
                 binding.created_at = Some(time);
                 binding.receipt_recorded = true;
@@ -4229,6 +4570,7 @@ impl RepositoryService {
         repository: &Repository,
         root: &Path,
         operation: RepositoryOperation,
+        publication: Publication,
     ) -> Result<(), RepositoryError> {
         self.check_failure(FailurePoint::BeforeRegistryWrite, operation, root)?;
         if let Some(hook) = self
@@ -4246,7 +4588,7 @@ impl RepositoryService {
         {
             hook();
         }
-        reconcile_registration(self, repository, root)?;
+        reconcile_registration(self, repository, root, operation, publication)?;
         if operation == RepositoryOperation::SetPublicationRemote {
             let plan = match read_configuration(root)? {
                 ConfigurationInspection::Valid(config) => config
@@ -4267,6 +4609,32 @@ impl RepositoryService {
             })?;
         }
         Ok(())
+    }
+
+    /// Refuses a registration of `root` that holds the other publication
+    /// setting than `requested`, with `PublicationSettingDiffers`. A root that
+    /// is not registered holds none. It reads the registry afresh, and is
+    /// called with the repository's lease held, so that two enables racing
+    /// for one root cannot both go on with a setting neither compared (R-5).
+    pub(crate) fn require_publication_setting(
+        &self,
+        root: &Path,
+        operation: RepositoryOperation,
+        requested: Publication,
+    ) -> Result<(), RepositoryError> {
+        let key = registry_root_key(root, operation)?;
+        let _cache_guard = cache_read_guard(&self.registry_path, root, operation)?;
+        let connection = self
+            .open_migrated_registry(operation)
+            .map_err(|error| error.for_operation(operation, root))?;
+        let stored = publication::of(&connection, key)
+            .map_err(|error| RepositoryError::sqlite(error).for_operation(operation, root))?;
+        match stored {
+            Some(stored) if stored != requested => Err(publication_setting_differs(
+                operation, root, stored, requested,
+            )),
+            _ => Ok(()),
+        }
     }
 
     fn begin_lifecycle(
@@ -4504,6 +4872,45 @@ impl RepositoryService {
         Ok(matches!(step, Some(None)))
     }
 
+    /// Runs `change`, a write or removal of an owned file, after recording
+    /// that it is about to change the file, so that a row whose file may
+    /// have been written is never step-less. A refusal of the repeat then
+    /// leaves the row pending instead of closing it as rejected. When the
+    /// change is refused for its path before it touches anything, the
+    /// intent is taken back and the row is as it was.
+    fn with_write_intent(
+        &self,
+        root: &Path,
+        operation: RepositoryOperation,
+        record: RecoveryRecord,
+        change: impl FnOnce() -> Result<(), RepositoryError>,
+    ) -> Result<(), RepositoryError> {
+        if record.id == 0 {
+            return change();
+        }
+        let _cache_guard = cache_write_guard(&self.registry_path, root, operation)?;
+        let connection = self
+            .open_migrated_registry(operation)
+            .map_err(|error| error.for_operation(operation, root))?;
+        let recorded = recovery::record_write_intent(&connection, record.id)
+            .map_err(|error| error.for_operation(operation, root))?;
+        // The registry's lock is not held while the file system is.
+        drop(_cache_guard);
+        let result = change();
+        if recorded
+            && let Err(error) = &result
+            && matches!(
+                error.kind,
+                RepositoryErrorKind::InvalidPath | RepositoryErrorKind::ExternalChange
+            )
+        {
+            let _cache_guard = cache_write_guard(&self.registry_path, root, operation)?;
+            recovery::withdraw_write_intent(&connection, record.id)
+                .map_err(|error| error.for_operation(operation, root))?;
+        }
+        result
+    }
+
     fn advance_lifecycle(
         &self,
         root: &Path,
@@ -4520,8 +4927,9 @@ impl RepositoryService {
             | LocalStep::DocumentMoveObserved
             | LocalStep::AuthoringCheckpointObserved => true,
             // Each of a comment's own steps is recorded before the write
-            // it names, or with no write.
-            LocalStep::CommentDestinationPrepared
+            // it names, or with no write. So is an authoring write's intent.
+            LocalStep::AuthoringWriteIntent
+            | LocalStep::CommentDestinationPrepared
             | LocalStep::CommentCheckpointIntent
             | LocalStep::CommentRegistrationPending
             | LocalStep::BranchObserved
@@ -4535,6 +4943,10 @@ impl RepositoryService {
             | LocalStep::RemoteChanged
             | LocalStep::PublicationConfigurationWritten
             | LocalStep::PublicationCommitted
+            // A definition write records its intent before its commit and
+            // its committed step after it.
+            | LocalStep::DefinitionIntent
+            | LocalStep::DefinitionCommitted
             | LocalStep::RepositoryInitialized
             | LocalStep::ConfigurationWritten
             | LocalStep::InitializationCommitted
@@ -4710,6 +5122,54 @@ impl RepositoryService {
             ));
         }
         Ok(())
+    }
+
+    /// Whether local work the registry holds already refuses a write of the
+    /// item `item_id`: a synchronization merge that owns its context, or a
+    /// pending local row in its way. Such a write is refused without a
+    /// connection, and a caller that would open one first leaves it to that
+    /// refusal. A pending row of `own`, the operation asking, is its retry's
+    /// own and refuses nothing. A registry that cannot be read says no.
+    fn local_work_refuses_write(
+        &self,
+        own: OperationId,
+        root: &Path,
+        kind: &AuthoringKind,
+        item_id: &canonical::ItemId,
+        operation: RepositoryOperation,
+    ) -> bool {
+        if self
+            .reject_pending_synchronization_target(root, kind, item_id, operation)
+            .is_err()
+        {
+            return true;
+        }
+        let Ok(_cache_guard) = cache_read_guard(&self.registry_path, root, operation) else {
+            return false;
+        };
+        let Ok(connection) = self.open_migrated_registry(operation) else {
+            return false;
+        };
+        let Ok(root_path) = registry_root_key(root, operation) else {
+            return false;
+        };
+        let repository_id: Option<i64> = connection
+            .query_row(
+                "SELECT id FROM repositories WHERE root_path=?1",
+                [root_path],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        repository_id.is_some_and(|id| {
+            recovery::require_no_pending_local(&connection, id, &recovery::CallScope::item(item_id))
+                .is_err_and(|error| {
+                    error
+                        .blocker()
+                        .is_none_or(|blocker| blocker.operation_id != own)
+                })
+        })
     }
 
     /// The branch record that holds the ticket (R-17), read from the
@@ -5354,34 +5814,50 @@ impl RepositoryService {
         root: &Path,
     ) -> Result<(), RepositoryError> {
         let _cache_guard = cache_write_guard(&self.registry_path, root, operation)?;
-        let availability = match open_registry(&self.registry_path, &mut |_| {})
-            .and_then(|mut connection| migrate_registry(&mut connection))
-        {
-            Ok(()) => IndexAvailability::Ready,
-            Err(error) if is_structural_sqlite_corruption(&error) => {
-                self.run_corrupt_cache_hook(&self.corrupt_cache_critical_hook, operation, root)?;
-                self.check_failure(FailurePoint::BeforeCorruptCacheReplacement, operation, root)?;
-                transport::trust::publish_reapproval_marker(
-                    self.registry_path
-                        .parent()
-                        .expect("registry data directory"),
-                )
-                .map_err(|error| RepositoryError::io(operation, Some(root.to_owned()), error))?;
-                recovery::publish_remote_history_marker(
-                    self.registry_path
-                        .parent()
-                        .expect("registry data directory"),
-                )
-                .map_err(|_| remote::state::recovery_required())?;
-                replace_corrupt_registry(&self.registry_path, root)?;
-                let mut connection = open_registry(&self.registry_path, &mut |_| {})
-                    .map_err(|error| error.for_operation(operation, root))?;
+        let availability =
+            match open_registry(&self.registry_path, &mut |_| {}).and_then(|mut connection| {
+                // A rebuild asks for the whole file to be read: damage that
+                // opening does not meet counts as corruption. It is read
+                // before migrating, whose audits turn any read error into
+                // a recovery requirement.
+                check_registry_integrity(&connection)?;
                 migrate_registry(&mut connection)
-                    .map_err(|error| error.for_operation(operation, root))?;
-                IndexAvailability::Ready
-            }
-            Err(error) => return Err(error.for_operation(operation, root)),
-        };
+            }) {
+                Ok(()) => IndexAvailability::Ready,
+                Err(error) if is_structural_sqlite_corruption(&error) => {
+                    self.run_corrupt_cache_hook(
+                        &self.corrupt_cache_critical_hook,
+                        operation,
+                        root,
+                    )?;
+                    self.check_failure(
+                        FailurePoint::BeforeCorruptCacheReplacement,
+                        operation,
+                        root,
+                    )?;
+                    transport::trust::publish_reapproval_marker(
+                        self.registry_path
+                            .parent()
+                            .expect("registry data directory"),
+                    )
+                    .map_err(|error| {
+                        RepositoryError::io(operation, Some(root.to_owned()), error)
+                    })?;
+                    recovery::publish_remote_history_marker(
+                        self.registry_path
+                            .parent()
+                            .expect("registry data directory"),
+                    )
+                    .map_err(|_| remote::state::recovery_required())?;
+                    replace_corrupt_registry(&self.registry_path, root)?;
+                    let mut connection = open_registry(&self.registry_path, &mut |_| {})
+                        .map_err(|error| error.for_operation(operation, root))?;
+                    migrate_registry(&mut connection)
+                        .map_err(|error| error.for_operation(operation, root))?;
+                    IndexAvailability::Ready
+                }
+                Err(error) => return Err(error.for_operation(operation, root)),
+            };
         self.set_index_availability(availability, operation, root)
     }
 
@@ -5584,6 +6060,7 @@ impl RepositoryService {
             request_hook: Mutex::new(None),
             acceptance_hook: Mutex::new(None),
             identity_lock_hook: Mutex::new(None),
+            factory_directory: None,
             clock: Arc::new(mutation::SystemClock),
             context_tree_validations: Mutex::new(ContextTreeValidations::default()),
             process_probe: Arc::new(liveness::SystemProbe),
@@ -5615,7 +6092,7 @@ impl RepositoryService {
         request: EnableRepositoryRequest,
         slug_prefix: Option<&str>,
     ) -> Result<EnableRepositoryOutcome, RepositoryError> {
-        self.enable_direct_with(request, slug_prefix, None, None)
+        self.enable_direct_with(request, slug_prefix, None, None, Publication::On)
     }
 
     /// `enable_with_slug_prefix`, writing `remote` and `forge` to the
@@ -5632,6 +6109,7 @@ impl RepositoryService {
         slug_prefix: Option<&str>,
         remote: Option<&str>,
         forge: Option<&canonical::ForgeSetting>,
+        publication: Publication,
     ) -> Result<EnableRepositoryOutcome, RepositoryError> {
         self.require_index_available(RepositoryOperation::Enable, Some(&request.root))?;
         self.enable_with_identity_provider(
@@ -5639,6 +6117,7 @@ impl RepositoryService {
             slug_prefix,
             remote,
             forge,
+            publication,
             &mut RepositoryIdentityConfig,
         )
     }
@@ -6071,7 +6550,7 @@ impl RepositoryService {
             // update, or come from a version that made none. The checks above
             // showed the file matches HEAD and the entry only lags behind it.
             publish_configuration_index(&repository, &root, operation)?;
-            self.reconcile_registration(&repository, &root, operation)
+            self.reconcile_registration(&repository, &root, operation, Publication::On)
                 .map_err(|error| registry_refresh_pending(operation, &root, error))?;
             if !record.is_pending
                 && (record.completed_step == Some(LocalStep::PublicationCommitted)
@@ -6135,7 +6614,8 @@ impl RepositoryService {
             )
         })?;
         let path = root.join(canonical::CONFIG_PATH);
-        let before = std::fs::read(&path)
+        let before = read_configuration_bytes(&root)
+            .and_then(|bytes| bytes.ok_or_else(|| std::io::ErrorKind::NotFound.into()))
             .map_err(|error| RepositoryError::io(operation, Some(root.clone()), error))?;
         effects.begin();
         replace_bytes_atomically(&path, source.as_bytes(), &root)
@@ -6186,7 +6666,6 @@ impl RepositoryService {
                                 restore.for_operation(operation, &root),
                             )),
                             exclude: None,
-                            identity: None,
                             head: None,
                             branch: None,
                             directory: None,
@@ -6204,7 +6683,7 @@ impl RepositoryService {
             &root,
         )?;
         publish_configuration_index(&repository, &root, operation)?;
-        match self.reconcile_registration(&repository, &root, operation) {
+        match self.reconcile_registration(&repository, &root, operation, Publication::On) {
             Ok(()) => {
                 if self.handoff_post_authoritative(
                     &root,
@@ -6581,6 +7060,7 @@ impl RepositoryService {
             None,
             None,
             None,
+            Publication::On,
             &mut SuppliedIdentityConfig { effective_config },
         )
     }
@@ -6591,6 +7071,7 @@ impl RepositoryService {
         slug_prefix: Option<&str>,
         remote: Option<&str>,
         forge: Option<&canonical::ForgeSetting>,
+        publication: Publication,
         identity_config: &mut impl IdentityConfigProvider,
     ) -> Result<EnableRepositoryOutcome, RepositoryError> {
         self.require_index_available(RepositoryOperation::Enable, Some(&request.root))?;
@@ -6629,6 +7110,7 @@ impl RepositoryService {
             slug_prefix,
             remote,
             forge,
+            publication,
             identity_config,
             repository,
             root.clone(),
@@ -6646,6 +7128,7 @@ impl RepositoryService {
         slug_prefix: Option<&str>,
         remote: Option<&str>,
         forge: Option<&canonical::ForgeSetting>,
+        publication: Publication,
         identity_config: &mut impl IdentityConfigProvider,
         repository: Repository,
         root: PathBuf,
@@ -6653,6 +7136,17 @@ impl RepositoryService {
         record: RecoveryRecord,
         effects: &CallEffects,
     ) -> Result<EnableRepositoryOutcome, RepositoryError> {
+        // Under the lease: a registration made by another enable since the
+        // request was checked has the setting it has, and this request goes
+        // no further with the other one (R-5).
+        match self.require_publication_setting(&root, RepositoryOperation::Enable, publication) {
+            Err(error) if error.kind == RepositoryErrorKind::PublicationSettingDiffers => {
+                return Err(error);
+            }
+            // A registry that cannot be read here does not stop the commit:
+            // the registration's write transaction compares again (R-5, R-6).
+            _ => {}
+        }
         let requested_config = canonical_configuration_with(
             &request.primary_branch,
             slug_prefix,
@@ -6759,7 +7253,10 @@ impl RepositoryService {
                         "the configured short code prefix differs from the requested prefix",
                     ));
                 }
+                // A registration with publication off is made whatever the
+                // remote is: nothing is published to it (R-4).
                 if let Some(remote) = config.publication_remote
+                    && publication == Publication::On
                     && !publication_remote_eligible(&repository, &root, &remote)?
                 {
                     return Err(RepositoryError::new(
@@ -6778,6 +7275,20 @@ impl RepositoryService {
                     // Repair only an absent entry, from current HEAD: never
                     // regress later commits or overwrite subsequent staging.
                     let _ = refresh_missing_configuration_index(&repository, &root);
+                    // The commit may have been made and the identity not
+                    // installed (a failure or a kill between them): a retry
+                    // that supplies one fills in a name or email the local
+                    // configuration lacks, by one rename under Git's lock,
+                    // touching no other setting and replacing no value: an
+                    // install that finished before the step was recorded
+                    // looks the same, and the value may be another
+                    // program's since.
+                    if record.completed_step == Some(LocalStep::ConfigurationWritten)
+                        && let Some(identity) = &request.identity
+                    {
+                        validate_identity(identity, RepositoryOperation::Enable)?;
+                        install_missing_local_identity(&repository, &root, identity)?;
+                    }
                 }
                 ensure_worktree_exclusion(&repository, &root)?;
                 if record.completed_step == Some(LocalStep::AuthoritativeObserved) {
@@ -6815,7 +7326,12 @@ impl RepositoryService {
                     RepositoryOperation::Enable,
                 )
                 .is_err_and(|error| error.kind == RepositoryErrorKind::RepositoryNotRegistered);
-                self.reconcile_registration(&repository, &root, RepositoryOperation::Enable)?;
+                self.reconcile_registration(
+                    &repository,
+                    &root,
+                    RepositoryOperation::Enable,
+                    publication,
+                )?;
                 if record.is_pending || newly_registered {
                     let commit_oid = repository
                         .head()
@@ -6890,21 +7406,25 @@ impl RepositoryService {
         };
 
         let config_path = root.join(canonical::CONFIG_PATH);
-        let config_before = read_bytes_if_exists(&config_path, RepositoryOperation::Enable, &root)?;
+        let config_before = read_configuration_bytes(&root).map_err(|error| {
+            RepositoryError::io(RepositoryOperation::Enable, Some(root.clone()), error)
+        })?;
         let exclude_path = repository.commondir().join("info/exclude");
         let exclude_before =
             read_bytes_if_exists(&exclude_path, RepositoryOperation::Enable, &root)?;
         let original_head_target = unborn
             .then(|| snapshot_unborn_head(&repository, &root))
             .transpose()?;
-        let local_config_path = repository.commondir().join("config");
-        let local_config_before =
-            read_bytes_if_exists(&local_config_path, RepositoryOperation::Enable, &root)?;
         let mut created_manyhands_directory = false;
+        // The identity is set in a private copy of the local configuration
+        // under Git's lock on it, and installed by one rename after the
+        // commit. Until then `.git/config` is not touched, so a failure has
+        // nothing to restore and cannot erase what another program wrote.
+        let mut local_config_edit = None;
         let result = (|| {
             effects.begin();
             if write_identity {
-                write_local_identity(&repository, &root, &identity)?;
+                local_config_edit = Some(stage_local_identity(&repository, &root, &identity)?);
             }
             if unborn {
                 let reference = format!("refs/heads/{}", request.primary_branch);
@@ -6928,7 +7448,7 @@ impl RepositoryService {
                 record,
                 LocalStep::ConfigurationWritten,
             )?;
-            let tree_id = initialization_tree(&repository, &config_path, unborn, &root)?;
+            let tree_id = initialization_tree(&repository, unborn, &root)?;
             let tree = repository.find_tree(tree_id).map_err(|error| {
                 RepositoryError::git(RepositoryOperation::Enable, Some(root.clone()), error)
             })?;
@@ -6979,7 +7499,6 @@ impl RepositoryService {
                     config_before.as_deref(),
                     &exclude_path,
                     exclude_before.as_deref(),
-                    write_identity.then_some((&local_config_path, local_config_before.as_deref())),
                     created_manyhands_directory.then_some(config_path.parent().unwrap()),
                     unborn.then_some((
                         &repository,
@@ -6996,6 +7515,16 @@ impl RepositoryService {
                 };
             }
         };
+        // The commit is authoritative, so a failure here is not rolled back:
+        // the row stays pending and a retry resumes.
+        if let Some(edit) = local_config_edit.take() {
+            self.check_failure(
+                FailurePoint::BeforeEnablementIdentityInstall,
+                RepositoryOperation::Enable,
+                &root,
+            )?;
+            edit.install()?;
+        }
         // The commit is authoritative; this must stay outside the rollback
         // closure. Like save, index publication is best effort and runs under
         // our existing lease, before any post-commit interruption or handoff.
@@ -7012,7 +7541,12 @@ impl RepositoryService {
             record,
             LocalStep::InitializationCommitted,
         )?;
-        match self.reconcile_registration(&repository, &root, RepositoryOperation::Enable) {
+        match self.reconcile_registration(
+            &repository,
+            &root,
+            RepositoryOperation::Enable,
+            publication,
+        ) {
             Ok(()) => {
                 if self.handoff_post_authoritative(
                     &root,
@@ -8222,8 +8756,9 @@ fn stored_context_basis(
 ///
 /// A problem carries no kind that says it is transient. A read that failed
 /// is stored with the code of where it was met (`source` or `context`) and
-/// the I/O error in its guidance, so it is told by that text, which these
-/// sites in `discovery.rs` write: `collect_source` ("the source cannot be
+/// the I/O error in its guidance, so it is told by that text, not by a code.
+/// The text is `CANNOT_BE_READ` and `CANNOT_BE_INSPECTED`, which these sites in
+/// `discovery.rs` build their messages from: `collect_source` ("the source cannot be
 /// inspected", "the canonical source cannot be read as UTF-8"),
 /// `read_managed_directory` and `read_document_directory` ("a directory
 /// entry cannot be read"), `directory_exists`, `read_managed_directory` and
@@ -8231,16 +8766,20 @@ fn stored_context_basis(
 /// `collect_documents`, `collect_tickets`, `collect_comments`,
 /// `collect_comment_directory` and `collect_managed_out_of_path_sources`
 /// ("the directory entry type cannot be read"), and `list_item_contexts`
-/// ("the worktree entry type cannot be read"). A change to one of those
-/// texts must keep it matched here. A `retry-required` problem
+/// ("the worktree entry type cannot be read"). Rewording one of those
+/// messages keeps it matched, as long as it keeps the constant. A `retry-required` problem
 /// (`persist_retry_problem`, `persist_rebuild_retry`) is transient too. A
 /// configuration that cannot be read is not matched here: it is stored as
 /// a configuration that is not valid, which has the primary observed again
 /// on its own.
-const TRANSIENT_PROBLEM: &str = "(problems.code = 'retry-required'
+fn transient_problem_sql() -> String {
+    format!(
+        "(problems.code = 'retry-required'
      OR (problems.code IN ('source', 'context')
-         AND (problems.guidance LIKE '%cannot be read%'
-              OR problems.guidance LIKE '%cannot be inspected%')))";
+         AND (problems.guidance LIKE '%{CANNOT_BE_READ}%'
+              OR problems.guidance LIKE '%{CANNOT_BE_INSPECTED}%')))"
+    )
+}
 
 /// What the index stores of each context of one registration, as a refresh
 /// of the whole repository reads it, by context.
@@ -8292,11 +8831,12 @@ impl StoredContexts {
             [repository_id],
             |row| row.get(0),
         )?;
+        let transient = transient_problem_sql();
         let mut statement = connection.prepare(&format!(
             "SELECT item_id, basis, indexed_at, dirty != 0,
                     EXISTS(SELECT 1 FROM problems
                             WHERE problems.context_id = contexts.id
-                              AND ({TRANSIENT_PROBLEM}
+                              AND ({transient}
                                    OR (contexts.item_id IS NULL
                                        AND (problems.path = '.manyhands/worktrees'
                                             OR problems.path LIKE '.manyhands/worktrees/%'))))
@@ -8526,11 +9066,12 @@ fn persist_context(
     let context_id = transaction.last_insert_rowid();
     for item in &observed.items {
         transaction.execute(
-            "INSERT INTO discovered_items (context_id, item_id, kind, canonical_path, title, ticket_type, status, project, team, closed_at, activity_at, activity_source, closed_by, unknown_metadata, slug) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-            params![context_id, item.id.to_string(), authoring_kind_name(item.kind), item.path.to_str(), item.title, item.ticket_type, item.status, item.project, item.team, item.closed_at.map(OffsetDateTime::unix_timestamp), item.activity_at.unix_timestamp(), activity_source_name(item.activity_source), item.closed_by, item.unknown_metadata.to_stored(), item.relationships.slug],
+            "INSERT INTO discovered_items (context_id, item_id, kind, canonical_path, title, ticket_type, status, project, team, closed_at, activity_at, activity_source, closed_by, unknown_metadata, slug, queue, priority, assignee, worker, worker_since) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            params![context_id, item.id.to_string(), authoring_kind_name(item.kind), item.path.to_str(), item.title, item.ticket_type, item.status, item.project, item.team, item.closed_at.map(OffsetDateTime::unix_timestamp), item.activity_at.unix_timestamp(), activity_source_name(item.activity_source), item.closed_by, item.unknown_metadata.to_stored(), item.relationships.slug, item.fields.queue, item.fields.priority, item.fields.assignee, item.fields.worker.as_ref().map(|record| &record.worker), item.fields.worker.as_ref().map(|record| record.since.unix_timestamp())],
         ).map_err(|error| RepositoryError::sqlite(error).for_operation(operation, root))?;
         let item_row = transaction.last_insert_rowid();
         persist_relationships(transaction, item_row, &item.relationships, root)?;
+        persist_field_problems(transaction, item_row, &item.fields, root)?;
         persist_comments(transaction, item_row, &item.comments, None, root)?;
     }
     // Nothing is deleted here: the folders of the context's earlier
@@ -8637,6 +9178,31 @@ fn persist_relationships(
     Ok(())
 }
 
+/// Stores a ticket's ignored field values under the item row just inserted
+/// for it, after its relationship problems, with no detail.
+fn persist_field_problems(
+    transaction: &rusqlite::Transaction<'_>,
+    item_row: i64,
+    fields: &canonical::TicketFields,
+    root: &Path,
+) -> Result<(), RepositoryError> {
+    for problem in &fields.problems {
+        transaction
+            .execute(
+                "INSERT INTO item_problems (item_id, code, detail) VALUES (?1, ?2, NULL)",
+                params![item_row, field_problem_code_name(*problem)],
+            )
+            .map_err(|error| {
+                RepositoryError::sqlite(error)
+                    .for_operation(RepositoryOperation::RefreshRepository, root)
+            })?;
+    }
+    Ok(())
+}
+
+/// Stores each comment of `comments`, a comment before its replies, each
+/// with its parent's ID. The replies are kept on a stack of their own, so
+/// that no depth of replies uses the call stack.
 fn persist_comments(
     transaction: &rusqlite::Transaction<'_>,
     item_id: i64,
@@ -8644,16 +9210,18 @@ fn persist_comments(
     parent: Option<&canonical::ItemId>,
     root: &Path,
 ) -> Result<(), RepositoryError> {
-    for comment in comments {
+    // The comments still to store at each depth, with their parent's ID,
+    // the deepest last.
+    let mut pending = vec![(comments.iter(), parent)];
+    while let Some((level, parent)) = pending.last_mut() {
+        let parent = *parent;
+        let Some(comment) = level.next() else {
+            pending.pop();
+            continue;
+        };
         transaction.execute("INSERT INTO discovered_comments (item_id, comment_id, parent_comment_id, canonical_path, created_at) VALUES (?1, ?2, ?3, ?4, ?5)", params![item_id, comment.id.to_string(), parent.map(ToString::to_string), comment.path.to_str(), comment.created_at.unix_timestamp()])
             .map_err(|error| RepositoryError::sqlite(error).for_operation(RepositoryOperation::RefreshRepository, root))?;
-        persist_comments(
-            transaction,
-            item_id,
-            &comment.replies,
-            Some(&comment.id),
-            root,
-        )?;
+        pending.push((comment.replies.iter(), Some(&comment.id)));
     }
     Ok(())
 }
@@ -8686,6 +9254,16 @@ fn relationship_problem_code_name(code: canonical::RelationshipProblemCode) -> &
         canonical::RelationshipProblemCode::SelfReference => "relationship-self-reference",
         canonical::RelationshipProblemCode::DuplicateDependency => "duplicate-dependency",
         canonical::RelationshipProblemCode::InvalidSlug => "invalid-slug",
+    }
+}
+
+/// The code string the index stores for an ignored field value.
+fn field_problem_code_name(code: canonical::FieldProblemCode) -> &'static str {
+    match code {
+        canonical::FieldProblemCode::InvalidQueue => "invalid-queue",
+        canonical::FieldProblemCode::InvalidPriority => "invalid-priority",
+        canonical::FieldProblemCode::InvalidAssignee => "invalid-assignee",
+        canonical::FieldProblemCode::InvalidWorker => "invalid-worker",
     }
 }
 
@@ -8823,8 +9401,12 @@ fn read_repository_snapshot(
                 .collect::<Result<Vec<_>, _>>()
         })
         .map_err(|error| snapshot_index_error_source(root, error))?;
-    let item_contexts = read::presents_item_contexts(connection, *repository_id)
+    let presentation = read::Presentation::read(connection, *repository_id)
         .map_err(|error| snapshot_index_error_source(root, error))?;
+    let stored_kinds: BTreeMap<i64, String> = contexts
+        .iter()
+        .map(|(id, kind, ..)| (*id, kind.clone()))
+        .collect();
     let contexts = contexts
         .into_iter()
         .map(|(id, stored_kind, branch, worktree, item_id, head_oid)| {
@@ -8837,7 +9419,7 @@ fn read_repository_snapshot(
             stored_context_fields(kind, branch.as_deref(), item_id.as_ref(), &worktree, root)?;
             Ok((
                 id,
-                read::presents_context(&stored_kind, item_contexts),
+                presentation.presents_context(&stored_kind),
                 DiscoveredContext {
                     kind,
                     branch,
@@ -8958,26 +9540,17 @@ fn read_repository_snapshot(
             }
         }
     }
-    // What the reads present (Table A of the fast-writes design): nothing in
-    // a context they do not present, and of an item the primary holds and
-    // its own worktree's item context holds too, the worktree's copy alone,
-    // without the primary's copy or its comments. Any other item the index
-    // holds twice is not what a store writes.
+    // What the reads present is `read::Presentation`'s rule (Table A of the
+    // fast-writes design). Any other item the index holds twice is not what a
+    // store writes.
     let presented: BTreeSet<&Path> = contexts
         .iter()
         .filter(|(_, presented, _)| *presented)
         .map(|(_, _, context)| context.worktree.as_path())
         .collect();
-    let in_own_worktree: BTreeSet<canonical::ItemId> = contexts
-        .iter()
-        .filter(|(_, presented, context)| {
-            *presented && context.kind == DiscoveryContextKind::Active
-        })
-        .filter_map(|(_, _, context)| context.item_id.clone())
-        .collect();
     items.retain(|item| {
         presented.contains(item.context.as_path())
-            && !(item.context == root && in_own_worktree.contains(&item.id))
+            && !(item.context == root && presentation.hides_primary_item(&item.id.to_string()))
     });
     for item in &items {
         if !item_ids.insert(item.id.clone()) || !insert_comment_ids(&item.comments, &mut item_ids) {
@@ -9013,39 +9586,40 @@ fn read_repository_snapshot(
         .map_err(|error| snapshot_index_error_source(root, error))?;
     let mut presented_problems = Vec::new();
     for (context_id, context, path, code, guidance, observed_at, id) in problems {
-        let stored = context_id.and_then(|context_id| {
-            contexts
-                .iter()
-                .find(|(row, _, _)| *row == context_id)
-                .map(|(_, presented, context)| (*presented, context))
-        });
+        let stored = context_id
+            .map(|context_id| {
+                contexts
+                    .iter()
+                    .find(|(row, _, _)| *row == context_id)
+                    .zip(stored_kinds.get(&context_id))
+                    .map(|((_, _, context), kind)| (kind, context))
+                    .ok_or_else(|| {
+                        snapshot_index_error(root, "stored problem names a context not stored")
+                    })
+            })
+            .transpose()?;
         // Each is presented where `index status` lists it.
         let (context, path) = match stored {
-            Some((_, context)) if context.kind == DiscoveryContextKind::Invalid => {
-                let item = context
-                    .item_id
-                    .as_ref()
-                    .expect("validated invalid context item");
-                (
-                    Some(root_path.to_owned()),
-                    Some(read::invalid_context_problem_path(
-                        &format!(".manyhands/worktrees/{item}"),
-                        path.as_deref(),
-                    )),
-                )
+            Some((kind, stored)) => {
+                match presentation.place_problem(kind, stored.worktree == root, path.as_deref()) {
+                    read::ProblemPlacement::Primary => {
+                        let item = stored
+                            .item_id
+                            .as_ref()
+                            .expect("validated invalid context item");
+                        (
+                            Some(root_path.to_owned()),
+                            Some(read::invalid_context_problem_path(
+                                &format!(".manyhands/worktrees/{item}"),
+                                path.as_deref(),
+                            )),
+                        )
+                    }
+                    read::ProblemPlacement::Hidden => continue,
+                    read::ProblemPlacement::Own => (context, path),
+                }
             }
-            Some((false, _)) => continue,
-            Some((true, stored))
-                if stored.worktree == root
-                    && path.as_deref().is_some_and(|path| {
-                        in_own_worktree
-                            .iter()
-                            .any(|item| read::is_in_item_directories(path, &item.to_string()))
-                    }) =>
-            {
-                continue;
-            }
-            _ => (context, path),
+            None => (context, path),
         };
         presented_problems.push((
             (
@@ -9141,49 +9715,122 @@ fn read_stored_comments(
     }) {
         return Err(snapshot_index_error(root, "comment parent is missing"));
     }
-    let mut ancestors = BTreeSet::new();
-    let threads = stored_comment_children(&comments, None, &mut ancestors, root)?;
-    if threads.iter().map(comment_thread_len).sum::<usize>() != comments.len() {
+    let threads = stored_comment_children(&comments, root)?;
+    if comment_threads_len(&threads) != comments.len() {
         return Err(snapshot_index_error(root, "comment tree is cyclic"));
     }
     Ok(threads)
 }
 
-fn stored_comment_children(
-    comments: &[StoredComment],
-    parent: Option<&canonical::ItemId>,
-    ancestors: &mut BTreeSet<canonical::ItemId>,
-    root: &Path,
-) -> Result<Vec<DiscoveredCommentThread>, RepositoryError> {
-    comments
-        .iter()
-        .filter(|comment| comment.parent_id.as_ref() == parent)
-        .map(|comment| {
-            if !ancestors.insert(comment.id.clone()) {
-                return Err(snapshot_index_error(root, "comment tree is cyclic"));
-            }
-            let replies = stored_comment_children(comments, Some(&comment.id), ancestors, root)?;
-            ancestors.remove(&comment.id);
-            Ok(DiscoveredCommentThread {
-                id: comment.id.clone(),
-                path: comment.path.clone(),
-                created_at: comment.created_at,
-                replies,
-            })
-        })
-        .collect()
+/// A stored comment whose replies are being read: those done, and those
+/// still to read.
+struct StoredInProgress<'comments> {
+    comment: &'comments StoredComment,
+    replies: Vec<DiscoveredCommentThread>,
+    pending: std::slice::Iter<'comments, &'comments StoredComment>,
 }
 
-fn comment_thread_len(thread: &DiscoveredCommentThread) -> usize {
-    1 + thread.replies.iter().map(comment_thread_len).sum::<usize>()
+/// The stored comments as threads, from the root comments down, each
+/// level in the order `comments` has them. A comment that is its own
+/// ancestor is an error. The comments still to read at each level are kept
+/// on a stack of their own, so that no depth of replies uses the call
+/// stack.
+fn stored_comment_children(
+    comments: &[StoredComment],
+    root: &Path,
+) -> Result<Vec<DiscoveredCommentThread>, RepositoryError> {
+    let mut by_parent = BTreeMap::<Option<canonical::ItemId>, Vec<&StoredComment>>::new();
+    for comment in comments {
+        by_parent
+            .entry(comment.parent_id.clone())
+            .or_default()
+            .push(comment);
+    }
+    let children_of = |parent: Option<&canonical::ItemId>| {
+        by_parent
+            .get(&parent.cloned())
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+    };
+    let mut ancestors = BTreeSet::new();
+    let mut roots = Vec::new();
+    let mut root_pending = children_of(None);
+    let mut open: Vec<StoredInProgress<'_>> = Vec::new();
+    loop {
+        let next = match open.last_mut() {
+            Some(top) => top.pending.next(),
+            None => root_pending.next(),
+        };
+        match next {
+            Some(&comment) => {
+                if !ancestors.insert(comment.id.clone()) {
+                    return Err(snapshot_index_error(root, "comment tree is cyclic"));
+                }
+                open.push(StoredInProgress {
+                    comment,
+                    replies: Vec::new(),
+                    pending: children_of(Some(&comment.id)),
+                });
+            }
+            None => {
+                let Some(done) = open.pop() else {
+                    return Ok(roots);
+                };
+                ancestors.remove(&done.comment.id);
+                let thread = DiscoveredCommentThread {
+                    id: done.comment.id.clone(),
+                    path: done.comment.path.clone(),
+                    created_at: done.comment.created_at,
+                    replies: done.replies,
+                };
+                match open.last_mut() {
+                    Some(parent) => parent.replies.push(thread),
+                    None => roots.push(thread),
+                }
+            }
+        }
+    }
 }
+
+/// How many comments there are in `threads`, replies included.
+fn comment_threads_len(threads: &[DiscoveredCommentThread]) -> usize {
+    let mut count = 0;
+    let mut pending = vec![threads.iter()];
+    while let Some(level) = pending.last_mut() {
+        match level.next() {
+            Some(thread) => {
+                count += 1;
+                pending.push(thread.replies.iter());
+            }
+            None => {
+                pending.pop();
+            }
+        }
+    }
+    count
+}
+
+/// Adds the ID of each comment of `comments`, a comment before its replies,
+/// to `ids`; false at the first that `ids` already has.
 fn insert_comment_ids(
     comments: &[DiscoveredCommentThread],
     ids: &mut BTreeSet<canonical::ItemId>,
 ) -> bool {
-    comments
-        .iter()
-        .all(|comment| ids.insert(comment.id.clone()) && insert_comment_ids(&comment.replies, ids))
+    let mut pending = vec![comments.iter()];
+    while let Some(level) = pending.last_mut() {
+        match level.next() {
+            Some(comment) => {
+                if !ids.insert(comment.id.clone()) {
+                    return false;
+                }
+                pending.push(comment.replies.iter());
+            }
+            None => {
+                pending.pop();
+            }
+        }
+    }
+    true
 }
 
 fn stored_item_id(value: &str, root: &Path) -> Result<canonical::ItemId, RepositoryError> {
@@ -9290,7 +9937,7 @@ fn stored_relative_path(value: &str, root: &Path) -> Result<PathBuf, RepositoryE
     let path = PathBuf::from(value);
     if !path.as_os_str().is_empty()
         && !path.is_absolute()
-        && !value.contains('\\')
+        && !(cfg!(windows) && value.contains('\\'))
         && !value
             .split('/')
             .any(|component| component.is_empty() || component == "." || component == "..")
@@ -10444,6 +11091,20 @@ fn ensure_expected_owned_observation(
     Ok(())
 }
 
+/// Whether a document move that recorded `step` had removed its source by
+/// then, so that a repeat expects the source missing whatever it observed at
+/// first. The caller checks that the save moves.
+fn source_removed_by(step: Option<LocalStep>) -> bool {
+    matches!(
+        step,
+        Some(
+            LocalStep::DocumentMoveObserved
+                | LocalStep::AuthoringCheckpointObserved
+                | LocalStep::AuthoritativeObserved
+        )
+    )
+}
+
 fn ensure_replayed_owned_destination(
     root: &Path,
     relative: &Path,
@@ -10953,7 +11614,8 @@ fn refresh_missing_configuration_index(
     };
     let path = root.join(canonical::CONFIG_PATH);
     if regular_nonexecutable_file(&std::fs::symlink_metadata(&path)?)
-        && std::fs::read(path)? == repository.find_blob(blob)?.content()
+        && read_configuration_bytes(root).ok().flatten().as_deref()
+            == Some(repository.find_blob(blob)?.content())
     {
         refresh_configuration_index(repository, head.id(), IndexRefreshPolicy::AddMissing)?;
     }
@@ -11471,13 +12133,40 @@ fn collect_managed_sources(
     Ok(())
 }
 
+const MANAGED_TRAVERSAL_LIMIT_MESSAGE: &str =
+    "the managed item directories exceed the bounded canonical source traversal limit";
+const DOCUMENT_TRAVERSAL_LIMIT_MESSAGE: &str =
+    "the docs directory exceeds the bounded canonical source traversal limit";
+
 fn managed_traversal_limit_error(root: &Path, operation: RepositoryOperation) -> RepositoryError {
     RepositoryError::new(
         operation,
         Some(root.to_owned()),
         RepositoryErrorKind::InvalidPath,
-        "the managed item directories exceed the bounded canonical source traversal limit",
+        MANAGED_TRAVERSAL_LIMIT_MESSAGE,
     )
+}
+
+/// `error` told of `root`, when it is one of the canonical source
+/// traversal's own bounds, entries or depth, and not another `InvalidPath`.
+/// The traversal walks a worktree, whose path no error carries, so the
+/// error is rebuilt with the repository's root: same operation, kind and
+/// message.
+fn traversal_limit_error_at(error: RepositoryError, root: &Path) -> Option<RepositoryError> {
+    let is_limit = error.kind == RepositoryErrorKind::InvalidPath
+        && [
+            MANAGED_TRAVERSAL_LIMIT_MESSAGE,
+            DOCUMENT_TRAVERSAL_LIMIT_MESSAGE,
+        ]
+        .contains(&error.message.as_str());
+    is_limit.then(|| {
+        RepositoryError::new(
+            error.operation,
+            Some(root.to_owned()),
+            error.kind,
+            error.message,
+        )
+    })
 }
 
 fn collect_document_sources(
@@ -11524,7 +12213,7 @@ fn document_traversal_limit_error(root: &Path, operation: RepositoryOperation) -
         operation,
         Some(root.to_owned()),
         RepositoryErrorKind::InvalidPath,
-        "the docs directory exceeds the bounded canonical source traversal limit",
+        DOCUMENT_TRAVERSAL_LIMIT_MESSAGE,
     )
 }
 
@@ -11812,11 +12501,9 @@ fn validate_context_worktree_identity(
                 error,
             )
         })?;
-    let actual = std::fs::canonicalize(worktree.path())
+    let at_expected = path_identity::same(worktree.path(), &context.worktree)
         .map_err(|error| RepositoryError::io(operation, Some(context.root.clone()), error))?;
-    let expected = std::fs::canonicalize(&context.worktree)
-        .map_err(|error| RepositoryError::io(operation, Some(context.root.clone()), error))?;
-    if actual != expected {
+    if !at_expected {
         return Err(RepositoryError::new(
             operation,
             Some(context.root.clone()),
@@ -11902,7 +12589,7 @@ fn branch_checked_out_in_another_worktree(
     operation: RepositoryOperation,
     root: &Path,
 ) -> Result<bool, RepositoryError> {
-    let expected = expected_path.canonicalize().ok();
+    let expected = path_identity::canonical(expected_path).ok();
     let names = repository
         .worktrees()
         .map_err(|error| RepositoryError::git(operation, Some(root.to_owned()), error))?;
@@ -11922,7 +12609,13 @@ fn branch_checked_out_in_another_worktree(
         // libgit2 can register a plain native path while the validated intended
         // location is canonical (verbatim on Windows). Only an existing path
         // resolving to that location is ours; absent/unavailable paths refuse.
-        let registered = path.canonicalize().map_err(|error| {
+        // `registered_at` answers "not ours" for an alias that is not a plain
+        // spelling, where this guard refuses it, so the two steps stay apart.
+        let ours = match &expected {
+            Some(expected) => path_identity::is_at(path, expected),
+            None => path_identity::canonical(path).map(|_| false),
+        }
+        .map_err(|error| {
             RepositoryError::new(
                 operation,
                 Some(root.to_owned()),
@@ -11930,33 +12623,25 @@ fn branch_checked_out_in_another_worktree(
                 error,
             )
         })?;
-        if expected.as_deref() == Some(registered.as_path()) {
+        if ours {
             // Representation equivalence cannot make an untrusted root alias
             // ours. Check the registered spelling too before exempting it from
             // the other-worktree guard; later context validation stays intact.
-            for ancestor in path.ancestors() {
-                let metadata = std::fs::symlink_metadata(ancestor).map_err(|error| {
-                    RepositoryError::new(
-                        operation,
-                        Some(root.to_owned()),
-                        RepositoryErrorKind::MismatchedAuthoringContext,
-                        error,
-                    )
-                })?;
-                let redirected = metadata.file_type().is_symlink();
-                #[cfg(windows)]
-                let redirected = {
-                    use std::os::windows::fs::MetadataExt;
-                    redirected || metadata.file_attributes() & 0x400 != 0
-                };
-                if redirected || !metadata.is_dir() {
-                    return Err(RepositoryError::new(
-                        operation,
-                        Some(root.to_owned()),
-                        RepositoryErrorKind::MismatchedAuthoringContext,
-                        "the registered authoring worktree path must contain only real directories",
-                    ));
-                }
+            let plain = path_identity::plain_spelling(path).map_err(|error| {
+                RepositoryError::new(
+                    operation,
+                    Some(root.to_owned()),
+                    RepositoryErrorKind::MismatchedAuthoringContext,
+                    error,
+                )
+            })?;
+            if !plain {
+                return Err(RepositoryError::new(
+                    operation,
+                    Some(root.to_owned()),
+                    RepositoryErrorKind::MismatchedAuthoringContext,
+                    "the registered authoring worktree path must contain only real directories",
+                ));
             }
             continue;
         }
@@ -12074,9 +12759,13 @@ fn canonical_repository_root(
             "repository has no working directory",
         )
     })?;
-    let root = std::fs::canonicalize(root)
+    // Both sides are resolved paths: `selected` was canonicalized above and
+    // libgit2 reports the working directory in its own spelling.
+    let at_root = path_identity::same(root, &selected)
         .map_err(|error| RepositoryError::io(operation, Some(selected.clone()), error))?;
-    if selected != root {
+    if !at_root {
+        let root = path_identity::canonical(root)
+            .map_err(|error| RepositoryError::io(operation, Some(selected.clone()), error))?;
         return Err(RepositoryError::new(
             operation,
             Some(root),
@@ -12085,7 +12774,7 @@ fn canonical_repository_root(
         ));
     }
 
-    Ok((repository, root))
+    Ok((repository, selected))
 }
 
 fn canonicalization_error(
@@ -12200,16 +12889,24 @@ fn committed_configuration_matches_worktree(
     repository: &Repository,
     root: &Path,
 ) -> Result<bool, ()> {
-    let tree = repository
+    let head = repository
         .head()
-        .and_then(|head| head.peel_to_tree())
+        .and_then(|head| head.peel_to_commit())
         .map_err(|_| ())?;
-    let entry = tree
-        .get_path(Path::new(canonical::CONFIG_PATH))
+    let entry = head
+        .tree()
+        .and_then(|tree| tree.get_path(Path::new(canonical::CONFIG_PATH)))
         .map_err(|_| ())?;
-    let blob = repository.find_blob(entry.id()).map_err(|_| ())?;
-    let source = std::fs::read(root.join(canonical::CONFIG_PATH)).map_err(|_| ())?;
-    Ok(blob.content() == source)
+    let source = read_configuration_bytes(root).ok().flatten().ok_or(())?;
+    // As Git reads it: a checkout through `core.autocrlf` leaves other bytes
+    // than the blob's.
+    Ok(integration::filtered::disk_holds_blob(
+        repository,
+        head.id(),
+        entry.id(),
+        canonical::CONFIG_PATH,
+        &source,
+    ))
 }
 
 fn read_configuration(root: &Path) -> Result<ConfigurationInspection, RepositoryError> {
@@ -12220,12 +12917,15 @@ fn read_configuration_for(
     root: &Path,
     operation: RepositoryOperation,
 ) -> Result<ConfigurationInspection, RepositoryError> {
-    let path = root.join(canonical::CONFIG_PATH);
-    let source = match std::fs::read_to_string(&path) {
-        Ok(source) => source,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(ConfigurationInspection::Missing);
-        }
+    let source = match read_configuration_bytes(root) {
+        Ok(Some(bytes)) => String::from_utf8(bytes).map_err(|error| {
+            RepositoryError::io(
+                operation,
+                Some(root.to_owned()),
+                std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+            )
+        })?,
+        Ok(None) => return Ok(ConfigurationInspection::Missing),
         Err(error) => {
             return Err(RepositoryError::io(operation, Some(root.to_owned()), error));
         }
@@ -12289,6 +12989,21 @@ fn read_configuration_guarded(
         Ok(config) => ConfigurationInspection::Valid(config),
         Err(problem) => ConfigurationInspection::Invalid(problem),
     })
+}
+
+/// The configuration's bytes through the guarded reader, for the paths that
+/// change a repository: `None` when nothing is at the path, and an error for
+/// what the guarded reader will not take (a link, a pipe, a device, a file
+/// over `MAX_READ_CONFIGURATION_BYTES`).
+fn read_configuration_bytes(root: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match guarded_configuration_file(root)? {
+        Some(GuardedFile::Found { bytes, .. }) => Ok(Some(bytes)),
+        Some(GuardedFile::Missing) => Ok(None),
+        Some(GuardedFile::NotAFile) | None => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the repository configuration is not a readable regular file of at most 64 KiB",
+        )),
+    }
 }
 
 #[cfg(unix)]
@@ -12427,9 +13142,10 @@ fn validate_creation_target(root: &Path) -> Result<(), RepositoryError> {
             "the selected target is no longer a real directory",
         ));
     }
-    let canonical = std::fs::canonicalize(root)
+    // Whether `root` is already its own canonical spelling.
+    let canonical = path_identity::is_at(root, root)
         .map_err(|error| canonicalization_error(RepositoryOperation::CreateAndEnable, error))?;
-    if canonical != root {
+    if !canonical {
         return Err(RepositoryError::new(
             RepositoryOperation::CreateAndEnable,
             Some(root.to_owned()),
@@ -12481,7 +13197,7 @@ impl OwnedTarget {
                 "the operation-created target was replaced before cleanup",
             ));
         }
-        if std::fs::canonicalize(&self.root)? != self.root {
+        if !path_identity::is_at(&self.root, &self.root)? {
             return Err(std::io::Error::other(
                 "the operation-created target no longer resolves to its original path",
             ));
@@ -12632,7 +13348,6 @@ fn replace_bytes_atomically(
 
 fn initialization_tree(
     repository: &Repository,
-    config_path: &Path,
     unborn: bool,
     root: &Path,
 ) -> Result<git2::Oid, RepositoryError> {
@@ -12650,9 +13365,11 @@ fn initialization_tree(
             RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error)
         })?;
     }
-    let source = std::fs::read(config_path).map_err(|error| {
-        RepositoryError::io(RepositoryOperation::Enable, Some(root.to_owned()), error)
-    })?;
+    let source = read_configuration_bytes(root)
+        .and_then(|bytes| bytes.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound)))
+        .map_err(|error| {
+            RepositoryError::io(RepositoryOperation::Enable, Some(root.to_owned()), error)
+        })?;
     let blob = repository.blob(&source).map_err(|error| {
         RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error)
     })?;
@@ -12684,17 +13401,14 @@ fn restore_enablement(
     config_before: Option<&[u8]>,
     exclude_path: &Path,
     exclude_before: Option<&[u8]>,
-    identity: Option<(&Path, Option<&[u8]>)>,
     created_manyhands_directory: Option<&Path>,
     unborn: Option<(&Repository, Option<&str>, &str)>,
 ) -> Result<(), Box<RestoreFailures>> {
     let config = restore_file(config_path, config_before).err();
     let exclude = restore_file(exclude_path, exclude_before).err();
-    let identity = identity.and_then(|(path, before)| restore_file(path, before).err());
     let mut failures = RestoreFailures {
         config,
         exclude,
-        identity,
         head: None,
         branch: None,
         directory: None,
@@ -12753,7 +13467,6 @@ impl std::error::Error for RestoreFileError {
 struct RestoreFailures {
     config: Option<RestoreFileError>,
     exclude: Option<RestoreFileError>,
-    identity: Option<RestoreFileError>,
     head: Option<git2::Error>,
     branch: Option<git2::Error>,
     directory: Option<std::io::Error>,
@@ -12763,7 +13476,6 @@ impl RestoreFailures {
     fn is_empty(&self) -> bool {
         self.config.is_none()
             && self.exclude.is_none()
-            && self.identity.is_none()
             && self.head.is_none()
             && self.branch.is_none()
             && self.directory.is_none()
@@ -12778,9 +13490,6 @@ impl fmt::Display for RestoreFailures {
         }
         if let Some(error) = &self.exclude {
             write!(formatter, "; exclude restoration failed: {error}")?;
-        }
-        if let Some(error) = &self.identity {
-            write!(formatter, "; local identity restoration failed: {error}")?;
         }
         if let Some(error) = &self.head {
             write!(formatter, "; symbolic HEAD restoration failed: {error}")?;
@@ -12802,11 +13511,6 @@ impl std::error::Error for RestoreFailures {
             .map(|error| error as &(dyn std::error::Error + 'static))
             .or_else(|| {
                 self.exclude
-                    .as_ref()
-                    .map(|error| error as &(dyn std::error::Error + 'static))
-            })
-            .or_else(|| {
-                self.identity
                     .as_ref()
                     .map(|error| error as &(dyn std::error::Error + 'static))
             })
@@ -12944,6 +13648,90 @@ fn write_local_identity(
         .map_err(|error| {
             RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error)
         })
+}
+
+fn stage_local_identity(
+    repository: &Repository,
+    root: &Path,
+    identity: &CommitIdentity,
+) -> Result<bridges::identity::LocalConfigEdit, RepositoryError> {
+    let mut edit = bridges::identity::LocalConfigEdit::begin(repository, root)?;
+    set_staged_identity(&mut edit, root, identity)?;
+    Ok(edit)
+}
+
+fn set_staged_identity(
+    edit: &mut bridges::identity::LocalConfigEdit,
+    root: &Path,
+    identity: &CommitIdentity,
+) -> Result<(), RepositoryError> {
+    let git =
+        |error| RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error);
+    edit.config()
+        .set_str("user.name", &identity.name)
+        .map_err(git)?;
+    edit.config()
+        .set_str("user.email", &identity.email)
+        .map_err(git)?;
+    Ok(())
+}
+
+/// Completes a supplied identity on a retry whose install is unproven. The
+/// step that left it so cannot tell "not installed" from "installed, then
+/// changed by another program", so nothing is replaced and nothing is
+/// guessed: both keys equal to the supplied values is the finished install,
+/// both absent is the install that never ran (both are set under Git's lock,
+/// in one rename), and any other state is refused with the keys named and
+/// nothing written. A key another program deleted on purpose is therefore
+/// reinstalled only when its partner is gone too; this is the known limit.
+fn install_missing_local_identity(
+    repository: &Repository,
+    root: &Path,
+    identity: &CommitIdentity,
+) -> Result<(), RepositoryError> {
+    let git =
+        |error| RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error);
+    let mut edit = bridges::identity::LocalConfigEdit::begin(repository, root)?;
+    let wanted = [
+        ("user.name", &identity.name),
+        ("user.email", &identity.email),
+    ];
+    let mut present = Vec::new();
+    let mut absent = Vec::new();
+    let mut differing = Vec::new();
+    for (key, value) in wanted {
+        match edit.config().get_string(key) {
+            Ok(held) if &held == value => present.push(key),
+            Ok(_) => differing.push(key),
+            Err(error) if error.code() == git2::ErrorCode::NotFound => absent.push(key),
+            Err(error) => return Err(git(error)),
+        }
+    }
+    if absent.is_empty() && differing.is_empty() {
+        return Ok(());
+    }
+    if present.is_empty() && differing.is_empty() {
+        for (key, value) in wanted {
+            edit.config().set_str(key, value).map_err(git)?;
+        }
+        return edit.install();
+    }
+    Err(RepositoryError::new(
+        RepositoryOperation::Enable,
+        Some(root.to_owned()),
+        RepositoryErrorKind::RecoveryRequired,
+        format!(
+            "the local Git configuration holds {}, which does not match the supplied identity \
+             that this enablement could not finish installing; nothing was changed. Set \
+             user.name and user.email as intended, then retry",
+            differing
+                .iter()
+                .map(|key| format!("a different {key}"))
+                .chain(absent.iter().map(|key| format!("no {key}")))
+                .collect::<Vec<_>>()
+                .join(" and "),
+        ),
+    ))
 }
 
 fn publication_remote_eligible(
@@ -13145,13 +13933,18 @@ fn ensure_configuration_path_clean(
         std::fs::symlink_metadata(root.join(canonical::CONFIG_PATH))
             .ok()
             .filter(regular_nonexecutable_file)
-            .and_then(|_| repository.find_blob(oid).ok())
-            .and_then(|blob| {
-                std::fs::read(root.join(canonical::CONFIG_PATH))
-                    .ok()
-                    .map(|bytes| bytes == blob.content())
+            .and_then(|_| read_configuration_bytes(root).ok().flatten())
+            .is_some_and(|bytes| {
+                // As Git reads it: a checkout through `core.autocrlf` leaves
+                // other bytes than the blob's.
+                integration::filtered::disk_holds_blob(
+                    repository,
+                    head.id(),
+                    oid,
+                    canonical::CONFIG_PATH,
+                    &bytes,
+                )
             })
-            .unwrap_or(false)
     });
     let index = repository
         .index()
@@ -13523,7 +14316,7 @@ fn lifecycle_contexts(item: &canonical::ItemId) -> [ContextKey; 2] {
 /// second is known to follow it. A row still mid-write, or a context stored
 /// with no time, stays owed.
 #[derive(Debug, Default)]
-struct DirtyContexts {
+pub(crate) struct DirtyContexts {
     every: bool,
     contexts: BTreeSet<ContextKey>,
 }
@@ -13814,10 +14607,32 @@ fn registry_refresh_pending(
     }
 }
 
+/// The refusal of a request for the other publication setting than the
+/// registration holds.
+fn publication_setting_differs(
+    operation: RepositoryOperation,
+    root: &Path,
+    stored: Publication,
+    requested: Publication,
+) -> RepositoryError {
+    RepositoryError::new(
+        operation,
+        Some(root.to_owned()),
+        RepositoryErrorKind::PublicationSettingDiffers,
+        format!(
+            "the registration has publication {}, and the request asks for {}",
+            stored.as_str(),
+            requested.as_str()
+        ),
+    )
+}
+
 fn reconcile_registration(
     service: &RepositoryService,
     repository: &Repository,
     root: &Path,
+    operation: RepositoryOperation,
+    publication: Publication,
 ) -> Result<(), RepositoryError> {
     let config_blob_oid = committed_configuration_blob_oid(repository, root)?;
     let enabled_at = SystemTime::now()
@@ -13842,10 +14657,16 @@ fn reconcile_registration(
     let inserted = transaction
         .execute(
             "INSERT INTO repositories (
-                root_path, enabled_at, accessibility, config_blob_oid, refresh_required
-            ) VALUES (?1, ?2, 'accessible', ?3, 1)
+                root_path, enabled_at, accessibility, config_blob_oid, refresh_required,
+                publication
+            ) VALUES (?1, ?2, 'accessible', ?3, 1, ?4)
             ON CONFLICT(root_path) DO NOTHING",
-            (&root_path, enabled_at, config_blob_oid.to_string()),
+            (
+                &root_path,
+                enabled_at,
+                config_blob_oid.to_string(),
+                publication.as_str(),
+            ),
         )
         .map_err(|error| {
             RepositoryError::sqlite(error).for_operation(RepositoryOperation::Enable, root)
@@ -13860,6 +14681,23 @@ fn reconcile_registration(
             .map_err(|error| {
                 RepositoryError::sqlite(error).for_operation(RepositoryOperation::Enable, root)
             })?;
+        // An enable compares the setting in this transaction, which the check
+        // before its commit may not have been able to read (R-5, R-6). Other
+        // operations carry `On` and leave the setting as it is. The refusal
+        // drops the transaction uncommitted.
+        if operation == RepositoryOperation::Enable {
+            let stored = publication::of(&transaction, root_path).map_err(|error| {
+                RepositoryError::sqlite(error).for_operation(RepositoryOperation::Enable, root)
+            })?;
+            if let Some(stored) = stored.filter(|stored| *stored != publication) {
+                return Err(publication_setting_differs(
+                    RepositoryOperation::Enable,
+                    root,
+                    stored,
+                    publication,
+                ));
+            }
+        }
         transaction
             .execute(
                 "UPDATE repositories
@@ -13945,6 +14783,53 @@ fn committed_configuration_blob_oid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every write, sync, recovery and enablement read of the configuration
+    /// goes through `read_configuration_bytes`: a pipe, a link or an
+    /// oversize file is refused (the read of a pipe returns), nothing at the
+    /// path is `None`, and a valid file reads byte for byte.
+    #[cfg(unix)]
+    #[test]
+    fn configuration_bytes_refuse_what_the_guarded_reader_refuses() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = path_identity::test_support::canonical_tempdir();
+        let config = root.path().join(canonical::CONFIG_PATH);
+        assert!(read_configuration_bytes(root.path()).unwrap().is_none());
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        assert!(read_configuration_bytes(root.path()).unwrap().is_none());
+
+        let valid = b"format_version = 1\nprimary_branch = \"main\"\n".to_vec();
+        std::fs::write(&config, &valid).unwrap();
+        assert_eq!(read_configuration_bytes(root.path()).unwrap(), Some(valid));
+
+        std::fs::remove_file(&config).unwrap();
+        std::fs::write(
+            &config,
+            vec![b'#'; MAX_READ_CONFIGURATION_BYTES as usize + 1],
+        )
+        .unwrap();
+        assert!(read_configuration_bytes(root.path()).is_err());
+
+        std::fs::remove_file(&config).unwrap();
+        std::fs::write(root.path().join("elsewhere.toml"), b"x").unwrap();
+        std::os::unix::fs::symlink(root.path().join("elsewhere.toml"), &config).unwrap();
+        assert!(read_configuration_bytes(root.path()).is_err());
+
+        std::fs::remove_file(&config).unwrap();
+        let path = std::ffi::CString::new(config.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let target = root.path().to_owned();
+        std::thread::spawn(move || {
+            let _ = sender.send(read_configuration_bytes(&target).is_err());
+        });
+        assert!(
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the read of a pipe did not return")
+        );
+    }
 
     /// Amended 2026-10-30 by C4 (dogfooding). A comment's problems are
     /// those of its own path, its item and its parent chain, with any file
@@ -14087,7 +14972,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn guarded_missing_file_install_rejects_a_renamed_temp_source() {
-        let root = tempfile::tempdir().unwrap();
+        // The guarded writer opens every component without following links,
+        // so the root is the canonical one.
+        let root = path_identity::test_support::canonical_tempdir();
         std::fs::create_dir(root.path().join("docs")).unwrap();
         let data = tempfile::tempdir().unwrap();
         let service = RepositoryService::open_at(data.path()).unwrap();
@@ -14258,6 +15145,7 @@ mod tests {
                 None,
                 None,
                 None,
+                Publication::On,
                 &mut provider,
             )
             .unwrap();
@@ -14438,7 +15326,6 @@ mod tests {
                     "restore failed",
                 ))),
                 exclude: None,
-                identity: None,
                 head: None,
                 branch: None,
                 directory: None,
@@ -14934,7 +15821,6 @@ mod tests {
             Some(b"exclude"),
             None,
             None,
-            None,
         )
         .unwrap_err();
         assert!(failures.config.is_some());
@@ -14995,7 +15881,6 @@ mod tests {
             &config,
             None,
             &exclude,
-            None,
             None,
             Some(config.parent().unwrap()),
             None,

@@ -14,8 +14,19 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 
+// Shared with the targets that mount this file without `support`.
+// `cli_remote` mounts this file through both modules.
+#[allow(clippy::duplicate_mod)]
+#[path = "canonical_temp.rs"]
+mod canonical_temp;
+pub use canonical_temp::canonical_tempdir;
+
 pub const ITEM: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 pub const CONTEXT: &str = "refs/heads/manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FAW";
+/// Has the registry refuse an index hand-off: it fails an `operation_records`
+/// update that completes a `refresh`. Run it with `execute_batch`; drop the
+/// `fail_handoff` trigger to let the hand-off through.
+pub const FAIL_HAND_OFF: &str = "CREATE TRIGGER fail_handoff BEFORE UPDATE ON operation_records WHEN NEW.state='completed' AND NEW.action='refresh' BEGIN SELECT RAISE(ABORT,'fixed failure'); END";
 pub const PASSWORD: &str = "sync-acceptance-passphrase-private";
 pub const BODY: &str = "canonical-Markdown-private-sync-sentinel";
 pub const HOSTILE: &str = "server-private!!"; // receive report-status packet width: 16
@@ -188,7 +199,7 @@ impl World {
         } else {
             None
         };
-        let directory = fixed(tempfile::tempdir())?;
+        let directory = canonical_tempdir();
         let root = directory.path().join("clone-a");
         let repo = clone_owned(&server, &root)?;
         fixed(fixed(repo.config())?.set_str("user.name", "Fixture"))?;

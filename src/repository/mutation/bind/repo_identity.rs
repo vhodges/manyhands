@@ -42,7 +42,10 @@ use std::path::{Path, PathBuf};
 use git2::Repository;
 
 use crate::{
-    repository::mutation::confirm::{self, Row, Seen},
+    repository::{
+        mutation::confirm::{self, Row, Seen},
+        path_identity,
+    },
     results::{ResultCode, Scope},
 };
 
@@ -161,11 +164,11 @@ fn inside_and_not_the_root(root: &Path) -> Option<Inside> {
     if repository.is_bare() {
         return None;
     }
-    let directory = repository
-        .workdir()
-        .and_then(|directory| std::fs::canonicalize(directory).ok())?;
-    if directory != selected {
-        Some(Inside::Below(directory))
+    // `selected` is resolved and the working directory is reported; one that
+    // cannot be resolved is left to the domain to refuse.
+    let workdir = repository.workdir()?;
+    if !path_identity::is_at(workdir, &selected).ok()? {
+        Some(Inside::Below(path_identity::canonical(workdir).ok()?))
     } else if repository.is_worktree() {
         Some(Inside::LinkedWorktree)
     } else {

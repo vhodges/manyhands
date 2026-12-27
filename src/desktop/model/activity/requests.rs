@@ -8,22 +8,23 @@ use std::path::Path;
 
 use manyhands::{
     canonical::ItemId,
-    repository::{AuthoringKind, ProgressStage},
+    repository::{AuthoringKind, ItemDtoKind, MutationDataDto, ProgressStage},
     results::Outcome,
 };
 
 use super::{
+    SharingFacts,
     copy::{
-        DISMISS, NOTHING_TO_CHANGE, failure_description, item_name, lines_description, lower_first,
-        scope_name, share_words,
+        DISMISS, NOTHING_TO_CHANGE, add_refusal, failure_description, item_name, lines_description,
+        lower_first, primary_ahead_words, scope_name, share_words,
     },
     intent_words::{Names, Words, intent_words, item_of},
-    lifecycle_lines::{Reach, outcome_lines},
+    lifecycle_lines::{BranchNames, LifecyclePath, Reach, outcome_lines, scope_branch},
     rows::{ActivityAction, Derived, Family, Group, ItemRef, Kind, Offer, RowKey, Subject},
 };
 use crate::desktop::{
     model::{
-        operations::{Operations, Progressing, StopOffer, stage_text, stage_words},
+        operations::{Operations, Progressing, StopOffer, primary_name, stage_text, stage_words},
         polling::retire::Verdict,
         publication::{ShareTarget, SyncOffer, SyncOutcome},
         stamp::RepoKey,
@@ -90,6 +91,9 @@ pub(crate) struct RequestInputs<'a> {
     pub title: &'a dyn Fn(&RepoKey, AuthoringKind, &ItemId) -> Option<String>,
     /// A repository's main branch, when known.
     pub primary: &'a dyn Fn(&RepoKey) -> Option<String>,
+    /// A repository's mode and remote, for the words of a share of its
+    /// primary branch.
+    pub sharing: &'a dyn Fn(&RepoKey) -> SharingFacts,
 }
 
 /// One row for each request this session holds that is not dismissed,
@@ -129,6 +133,10 @@ impl<'a> Row<'a> {
             .root()
             .map(|root| root.to_string_lossy().into_owned());
         let primary = root.as_ref().and_then(|root| (inputs.primary)(root));
+        let sharing = root
+            .as_ref()
+            .map(|root| (inputs.sharing)(root))
+            .unwrap_or_default();
         let item = item_of(&request.intent).and_then(|(kind, id)| {
             Some(ItemRef {
                 root: root.clone()?,
@@ -146,7 +154,9 @@ impl<'a> Row<'a> {
             facts: (inputs.requests)(request.id),
             names: Names {
                 repo: scope_name(request.intent.root()),
-                primary: primary.clone().unwrap_or_else(|| "main".to_owned()),
+                primary: primary_name(primary.as_deref()).to_owned(),
+                pull_request: sharing.pull_request,
+                remote: sharing.remote,
                 item: name,
             },
             root,
@@ -235,8 +245,37 @@ impl<'a> Row<'a> {
         let primary = Some(self.names.primary.as_str());
         match Progressing::of(&self.request.intent) {
             Some(kind) => stage_text(kind, stage, None, primary),
-            None => Some(stage_words(stage, primary)),
+            None => Some(stage_words(stage, primary, self.path())),
         }
+    }
+
+    /// The path the request's stages and outcome take, in LP8's order (Ruling
+    /// 6a-5, Ruling 9-4): the shown answer's data when it names a
+    /// pull-request path or a cleanup, which a finished resume still names
+    /// after its lifecycle row has dropped from the list; else its verb's,
+    /// by the repository's mode (Part F item 4), where a resume's verb is
+    /// its lifecycle row's (Ruling 7-2); a request with no answer keeps that.
+    fn path(&self) -> LifecyclePath {
+        let data = self
+            .operations
+            .lifecycle_answer(self.id())
+            .and_then(|envelope| envelope.data.as_ref())
+            .filter(|data| {
+                matches!(
+                    data,
+                    MutationDataDto::PullRequestClosure(_)
+                        | MutationDataDto::PullRequestPromotion(_)
+                        | MutationDataDto::ContextCleanup(_)
+                )
+            });
+        if let Some(path) = LifecyclePath::without_preview(data, None, None, ItemDtoKind::Ticket) {
+            return path;
+        }
+        self.operations
+            .verb_of(&self.request.intent)
+            .map_or(LifecyclePath::Direct, |verb| {
+                LifecyclePath::of_verb(verb, self.names.pull_request)
+            })
     }
 
     fn said(&self, words: &Words, owed: Option<bool>) -> Said {
@@ -265,12 +304,15 @@ impl<'a> Row<'a> {
                 said(Kind::Failure, format!("Didn't {verb}: {reason}"), None)
             }
             RequestState::Dismissed => said(Kind::Info, String::new(), None),
-            RequestState::Finished(outcome, _, _, _, message) => {
+            RequestState::Finished(outcome, code, _, _, message) => {
                 let failed = matches!(
                     outcome,
                     Outcome::Partial | Outcome::Blocked | Outcome::Error
                 );
-                let failure = failure_description(message);
+                // A pull-request add the remote refused says why in its own
+                // words (R-41), which the Add sheet's notice says too.
+                let refusal = add_refusal(&self.request.intent, *code);
+                let failure = failure_description(refusal.as_deref().unwrap_or(message));
                 if owed.is_some() {
                     let subject = self.names.item.as_deref().unwrap_or("it");
                     return said(
@@ -312,7 +354,20 @@ impl<'a> Row<'a> {
             SyncOutcome::Busy => self.facts.share_words.as_deref(),
             _ => None,
         };
-        let said = share_words(outcome, target, &subject, &self.names.repo, holder, failure);
+        let said = match outcome {
+            SyncOutcome::PrimaryAhead { commits, complete } => {
+                primary_ahead_words(&subject, self.names.remote.as_deref(), commits, *complete)
+            }
+            _ => share_words(
+                outcome,
+                target,
+                &subject,
+                &self.names.repo,
+                holder,
+                failure,
+                self.names.pull_request,
+            ),
+        };
         Said {
             kind: said.kind,
             title: said.title,
@@ -321,18 +376,21 @@ impl<'a> Row<'a> {
     }
 
     /// A finished lifecycle's outcome lines, from its answer, as one
-    /// description (B2): the merge, the sharing and the tidy-up.
+    /// description (B2): the merge, the sharing and the tidy-up. A resume
+    /// of a lifecycle reads the answer the model kept for it, as the
+    /// lifecycle's own request does (LP1, LP2).
     fn lifecycle_lines(&self) -> Option<String> {
-        if !matches!(
-            self.request.intent,
-            Intent::TicketClose { .. } | Intent::DocumentPromote { .. }
-        ) {
-            return None;
-        }
         let envelope = self.operations.lifecycle_answer(self.id())?;
-        let reach = Reach::of(envelope, None);
-        let lines = outcome_lines(envelope, &reach, &self.names.primary);
-        Some(lines_description(&lines))
+        let path = self.path();
+        let reach = Reach::of(envelope, None, path);
+        let names = BranchNames {
+            primary: &self.names.primary,
+            remote: self.names.remote.as_deref(),
+            branch: scope_branch(envelope, path == LifecyclePath::Cleanup),
+        };
+        let lines = outcome_lines(envelope, &reach, path, &names);
+        // A pull-request answer may have nothing to add to its title.
+        (!lines.is_empty()).then(|| lines_description(&lines))
     }
 
     /// The operation the request is about: its answer's, else an

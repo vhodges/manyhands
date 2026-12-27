@@ -1368,3 +1368,186 @@ fn conflict_installation_is_owned_partial_for_both_context_kinds() {
         assert_eq!(image, f.image());
     }
 }
+
+/// Both sides add the item's file after a base that lacks it: an add/add.
+/// `edit` turns each side's copy of the file, by side name, into what it adds.
+fn add_add_fixture(
+    kind: AuthoringKind,
+    edit: impl Fn(&str, String) -> String,
+) -> (Fixture, PathBuf) {
+    let f = Fixture::new(kind);
+    let c = f.context();
+    let p = git2::Repository::open(f.root.path()).unwrap();
+    let path = match kind {
+        AuthoringKind::Document => PathBuf::from("docs/local.md"),
+        AuthoringKind::Ticket => PathBuf::from(format!(".manyhands/tickets/{}/ticket.md", f.item)),
+    };
+    let text = fs::read_to_string(c.workdir().unwrap().join(&path)).unwrap();
+    fs::remove_file(c.workdir().unwrap().join(&path)).unwrap();
+    let base = commit(&c);
+    p.reference("refs/heads/main", base, true, "fixture")
+        .unwrap();
+    p.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .unwrap();
+    for (git, side) in [(&c, "local"), (&p, "incoming")] {
+        let file = git.workdir().unwrap().join(&path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, edit(side, format!("{text}{side}\n"))).unwrap();
+        commit(git);
+    }
+    (f, path)
+}
+
+fn closed(text: String, by: &str) -> String {
+    text.replacen(
+        "manyhands_managed: true\n",
+        &format!("closed_at: 2026-01-01T00:00:00Z\nclosed_by: {by}\nmanyhands_managed: true\n"),
+        1,
+    )
+}
+
+/// An add/add of one canonical item is a canonical conflict with the base
+/// absent; the closure rule is the gate's, unchanged; what is not the same
+/// canonical item stays external-only.
+#[test]
+fn canonical_add_add_resolves_and_the_external_only_cases_stay_external() {
+    use integration::validate::ConflictEligibility::{
+        EligibleCanonical, ExternalResolutionRequired,
+    };
+    type Edit = fn(&str, String) -> String;
+    let cases: [(&str, AuthoringKind, Edit, bool); 8] = [
+        ("document", AuthoringKind::Document, |_, t| t, true),
+        ("ticket", AuthoringKind::Ticket, |_, t| t, true),
+        (
+            "closed on local only",
+            AuthoringKind::Ticket,
+            |s, t| if s == "local" { closed(t, "Alice") } else { t },
+            true,
+        ),
+        (
+            "closed on incoming only",
+            AuthoringKind::Ticket,
+            |s, t| if s == "local" { t } else { closed(t, "Alice") },
+            true,
+        ),
+        (
+            "same closure",
+            AuthoringKind::Ticket,
+            |_, t| closed(t, "Alice"),
+            true,
+        ),
+        (
+            "different closures",
+            AuthoringKind::Ticket,
+            |s, t| closed(t, if s == "local" { "Alice" } else { "Bob" }),
+            false,
+        ),
+        (
+            "binary side",
+            AuthoringKind::Document,
+            |s, t| {
+                if s == "local" {
+                    t
+                } else {
+                    "\0\u{1}binary".into()
+                }
+            },
+            false,
+        ),
+        (
+            "another item's identity",
+            AuthoringKind::Ticket,
+            |s, t| {
+                if s == "local" {
+                    t
+                } else {
+                    t.replacen("id: ", "id: 01BX5ZZKBKACTAV9WEVGEMMVRZ\nold_id: ", 1)
+                }
+            },
+            false,
+        ),
+    ];
+    for (name, kind, edit, eligible) in cases {
+        let (f, _) = add_add_fixture(kind, edit);
+        if name == "different closures" {
+            // The sync's own closure check refuses it before a conflict is kept.
+            let result = run::execute(
+                &f.service,
+                &f.repo,
+                f.kind,
+                &f.item,
+                OperationId::new(),
+                &f.observe().observation,
+            );
+            assert_eq!(result.state, None, "{name}: {result:?}");
+            assert_eq!(result.code, ResultCode::RecoveryRequired, "{name}");
+            continue;
+        }
+        let id = start(&f);
+        let inspection = super::conflict::inspect(&f.service, &f.repo, id).unwrap();
+        assert_eq!(
+            inspection.eligibility,
+            if eligible {
+                EligibleCanonical
+            } else {
+                ExternalResolutionRequired
+            },
+            "{name}"
+        );
+        assert_eq!(inspection.can_start_resolution, eligible, "{name}");
+        if !eligible {
+            continue;
+        }
+        let entry = &inspection.paths[0];
+        assert!(entry.sides[0].is_none(), "{name}");
+        let sides = super::conflict::read(&f.service, &f.repo, id, &entry.token).unwrap();
+        assert!(sides.base.is_none(), "{name}");
+        // The side that holds a closure is the one to keep.
+        let source = [sides.local.unwrap(), sides.incoming.unwrap()]
+            .into_iter()
+            .max_by_key(|s| s.contains("closed_at"))
+            .unwrap();
+        let sources = [super::resolve::Source {
+            token: entry.token.clone(),
+            source,
+        }];
+        let result = super::resolve::execute(
+            &f.service,
+            &f.repo,
+            id,
+            OperationId::new(),
+            &inspection.observation,
+            &sources,
+        );
+        assert_eq!(result.code, ResultCode::Ok, "{name}: {result:?}");
+        assert_eq!(result.state, Some(LocalSyncState::Complete), "{name}");
+    }
+}
+
+/// A closure held by a side stays the result's: the immutable-field check
+/// reads the sides an add/add has.
+#[test]
+fn add_add_resolution_cannot_drop_a_sides_closure() {
+    let (f, path) = add_add_fixture(AuthoringKind::Ticket, |s, t| {
+        if s == "local" { closed(t, "Alice") } else { t }
+    });
+    let id = start(&f);
+    let (observation, mut sources) = input(&f, id);
+    let open = super::conflict::read(&f.service, &f.repo, id, &sources[0].token)
+        .unwrap()
+        .incoming
+        .unwrap();
+    sources[0].source = open;
+    let before = f.image();
+    let result = super::resolve::execute(
+        &f.service,
+        &f.repo,
+        id,
+        OperationId::new(),
+        &observation,
+        &sources,
+    );
+    assert_ne!(result.code, ResultCode::Ok, "{result:?}");
+    assert_eq!(before, f.image());
+    let _ = path;
+}

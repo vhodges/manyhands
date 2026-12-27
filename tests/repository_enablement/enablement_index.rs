@@ -45,6 +45,8 @@ fn assert_onboarding_continues(service: &RepositoryService, root: &Path) {
             deps: Vec::new(),
             parent: None,
             initials: Some("ab".to_owned()),
+            metadata: Default::default(),
+            fields: Default::default(),
         }),
     );
     assert_eq!(created.code, ResultCode::Ok, "{}", created.message);

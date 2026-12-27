@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_yaml::Value;
 
+use super::compare::priority_of;
 use super::schema::{Draft, DraftFields};
 
 fn text(value: &str) -> Value {
@@ -12,6 +13,15 @@ fn text(value: &str) -> Value {
 
 fn optional(value: &Option<String>) -> Value {
     value.as_deref().map_or(Value::Null, text)
+}
+
+/// A priority as a YAML integer when it is a valid one, otherwise as the
+/// text typed, so the exported file reads as the field; `null` when absent.
+fn priority_value(value: &Option<String>) -> Value {
+    match value.as_deref() {
+        Some(typed) => priority_of(typed).map_or_else(|| text(typed), Value::from),
+        None => Value::Null,
+    }
 }
 
 /// The draft as Markdown: a YAML front matter of its named fields, then
@@ -32,6 +42,9 @@ pub fn markdown(draft: &Draft) -> String {
             status,
             project,
             team,
+            queue,
+            priority,
+            assignee,
             deps,
             parent,
             body,
@@ -41,6 +54,9 @@ pub fn markdown(draft: &Draft) -> String {
             front.insert("status", text(status));
             front.insert("project", optional(project));
             front.insert("team", optional(team));
+            front.insert("queue", optional(queue));
+            front.insert("priority", priority_value(priority));
+            front.insert("assignee", optional(assignee));
             front.insert(
                 "deps",
                 Value::Sequence(deps.iter().map(|dep| text(dep)).collect()),

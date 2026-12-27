@@ -250,6 +250,13 @@ impl Scheduler {
         self.stored.get(root).copied()
     }
 
+    /// Whether any registration read is still out, for a test that waits
+    /// for what its action asked to land.
+    #[cfg(test)]
+    pub(crate) fn is_reading(&self) -> bool {
+        !self.reading.is_empty()
+    }
+
     /// The publication remote `root` is checked against.
     pub(crate) fn shared_copy(&self, root: &Root) -> Option<&SharedCopy> {
         self.shared_copies.get(root)
@@ -258,6 +265,12 @@ impl Scheduler {
     /// The wall time by the scheduler's clock, for a status line's "ago".
     pub(crate) fn utc(&self) -> OffsetDateTime {
         self.clock.utc()
+    }
+
+    /// The monotonic instant by the scheduler's clock, for a wait inside
+    /// the process that a wall-clock jump must not change.
+    pub(crate) fn mono(&self) -> Instant {
+        self.clock.mono()
     }
 
     #[cfg(test)]
@@ -414,6 +427,7 @@ impl Scheduler {
                     authority,
                     outcome,
                     shared_copy,
+                    inspected,
                 } => {
                     self.authorities.insert(root.clone(), authority);
                     self.keep_stored(&root, outcome);
@@ -422,13 +436,17 @@ impl Scheduler {
                         None => self.shared_copies.remove(&root),
                     };
                     if self.schedule.repo(&root).is_some() {
-                        self.schedule.set_policy(&root, policy);
+                        self.schedule.set_policy(&root, *policy);
                     } else {
-                        self.schedule.add(root.clone(), policy, last_completed);
+                        self.schedule.add(root.clone(), *policy, last_completed);
                     }
                     // A repository the library holds until recovery is
                     // listed as attention, like any other (decision 10).
                     self.schedule.sync_recovery(&root);
+                    // The same sequence orders this read and the read after
+                    // a poll's answer (R-44).
+                    self.schedule
+                        .keep_inspected(&root, sequence, inspected.map(|read| *read));
                 }
                 Read::NotPolled => self.forget_schedule(&root, cx),
                 Read::Failed => {}
@@ -578,6 +596,12 @@ impl Scheduler {
                 Heard::MainAhead { root } => {
                     let at = self.clock.utc();
                     changed |= self.schedule.main_ahead(&root, at);
+                }
+                Heard::Touched { root, item } => {
+                    let at = self.clock.utc();
+                    // Only a request that was stored changes what Activity
+                    // offers: a root with no schedule keeps nothing.
+                    changed |= self.schedule.touched(&root, item, at);
                 }
                 Heard::Retirement(retiring) => self.retiring(retiring, cx),
                 Heard::Reconfiguration(Moment::Submitted, scope) => {

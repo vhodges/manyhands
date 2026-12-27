@@ -42,6 +42,7 @@
         "submit_comment",
         "repair_item",
         "context_sync_local",
+        "write_definition",
         "synchronize_context",
         "synchronize_primary",
         "close",

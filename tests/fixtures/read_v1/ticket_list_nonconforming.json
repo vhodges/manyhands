@@ -9,6 +9,7 @@
     },
     "items": [
       {
+        "assignee": null,
         "body": null,
         "change_source": null,
         "changed_at": null,
@@ -30,6 +31,7 @@
         "observation": null,
         "parent": null,
         "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FC2/ticket.md",
+        "priority": null,
         "problems": [
           {
             "code": "malformed_front_matter",
@@ -40,6 +42,7 @@
         ],
         "project": null,
         "pull_request": null,
+        "queue": null,
         "readiness": null,
         "slug": null,
         "source": null,
@@ -47,7 +50,9 @@
         "team": null,
         "title": null,
         "type": null,
-        "unknown_metadata": {}
+        "unknown_metadata": {},
+        "worker": null,
+        "worker_since": null
       }
     ]
   },

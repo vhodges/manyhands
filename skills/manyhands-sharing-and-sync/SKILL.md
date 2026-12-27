@@ -125,6 +125,8 @@ A cleanup that has reserved the remote holds the repository until the same reque
 
 With no publication remote, `item sync` and `repo sync` answer `publication_remote_required` (exit 3, `blocked`, nothing written), and a human run prints `No publication remote is selected.` Saving works locally and has nothing to publish. Commenting, promoting and closing also work locally, and their publication stays `pending`. Tell the person that sharing waits for a remote and that adding one is [repositories](../manyhands-repositories/SKILL.md). Do not invent a remote, and do not edit Git remotes to get past it. A remote must be SSH.
 
+A registration with publication off (`repo enable --local-only`) is not a repository with no remote: `item sync`, `repo sync`, `item republish`, `item resolve-history`, `conflict resolve` and `operation resume` of a synchronization answer `publication_off` (exit 3, `blocked`, empty `recovery`, nothing written, no request recorded), even when its configuration names a remote. Sharing is not waiting there: nothing is ever shared from that clone. Tell the person, and do not add or select a remote to get past it. [Repositories](../manyhands-repositories/SKILL.md), "Local-only registrations".
+
 ## Read the answer
 
 | `code` (exit) | What happened | What to do |
@@ -138,6 +140,7 @@ With no publication remote, `item sync` and `repo sync` answer `publication_remo
 | `remote_branch_deleted` (3) | The item's branch was published once and has since been deleted on the remote. | "A deleted branch" below. |
 | `unlock_required` (3) | The key has a passphrase. | "Passphrase" below. |
 | `publication_remote_required` (3) | No publication remote. | "No remote" above. |
+| `publication_off` (3) | The registration is local-only (`repo enable --local-only`). | "No remote" above, the paragraph on publication off. |
 | `ticket_closed` (3), no `recovery` | The main branch holds the ticket's closure, so its branch is not published. | "Pull-request repositories" above. |
 | `recovery_required`, `partial` (4), `data.type` `pull_request_closure` | A close whose publication remote changed or was removed, once its commit was written (exit 3 if nothing was): the closure is on the local branch. | Once a publication remote is selected again, `item sync` of the ticket publishes it ([tickets](../manyhands-tickets/SKILL.md)). |
 | `host_approval_required`, `host_replacement_required`, `key_rejected` (3) | The host is not pinned, its key changed, or it refused the key. | The person decides: [keys and hosts](../manyhands-keys-and-hosts/SKILL.md). |

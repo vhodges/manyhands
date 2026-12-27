@@ -65,6 +65,11 @@ pub(crate) fn repository_error_code(kind: RepositoryErrorKind) -> ResultCode {
         | RepositoryErrorKind::MismatchedAuthoringContext => ResultCode::RecoveryRequired,
         RepositoryErrorKind::ExternalChange => ResultCode::ExternalChange,
         RepositoryErrorKind::InvalidIdentity => ResultCode::InvalidInput,
+        // The registration holds the other setting than the enable asked
+        // for: the request is not one that can be carried out as sent.
+        RepositoryErrorKind::PublicationSettingDiffers => ResultCode::InvalidInput,
+        // A definition write in a repository that works by pull requests.
+        RepositoryErrorKind::PullRequestMode => ResultCode::PullRequestMode,
         RepositoryErrorKind::MissingAuthoringTarget => ResultCode::ItemNotFound,
         RepositoryErrorKind::OccupiedItemPath => ResultCode::OccupiedPath,
         // What `repair_item` refuses a repair for.
@@ -74,6 +79,9 @@ pub(crate) fn repository_error_code(kind: RepositoryErrorKind) -> ResultCode {
         // The domain guard of a closed ticket (C5); the bindings refuse
         // earlier with the same code.
         RepositoryErrorKind::TicketClosed => ResultCode::TicketClosed,
+        // A definition write of a file, a queue or a workflow that is not
+        // there.
+        RepositoryErrorKind::PathNotFound => ResultCode::PathNotFound,
         // The boundary allocates operation IDs, so a mismatch is its own
         // fault.
         RepositoryErrorKind::OperationMismatch => ResultCode::InternalError,
@@ -994,6 +1002,18 @@ fn recovery(
         // A synchronization with nowhere to publish to: a publication
         // remote is selected first, which is the caller's to do.
         | ResultCode::PublicationRemoteRequired
+        // Publication is off for the registration: nothing a caller does in
+        // it changes that, and the skills say how the setting is changed.
+        | ResultCode::PublicationOff
+        // The repository works by pull requests: nothing a caller does in a
+        // request changes that, and the mode is changed with `remote select`.
+        | ResultCode::PullRequestMode
+        // The factory's refusals: it runs only on Linux, one dispatcher
+        // runs per machine, and its sandbox must start. A request does not
+        // change any of them.
+        | ResultCode::PlatformUnsupported
+        | ResultCode::FactoryRunning
+        | ResultCode::SandboxUnavailable
         // The host presented another key than the one a host approval
         // names, and nothing was pinned. No action answers that: the
         // result's data holds the key the host presented, and whether
@@ -1329,10 +1349,91 @@ impl RepositoryService {
     /// a replayed one among them.
     pub(super) fn offering<T>(&self, envelope: Envelope<T>, call: CallKind) -> Envelope<T> {
         let envelope = match call {
-            CallKind::Execute => self.offering_cancel(self.offering_resume(envelope)),
+            CallKind::Execute => {
+                self.offering_holder(self.offering_cancel(self.offering_resume(envelope)))
+            }
             CallKind::Prepare => envelope,
         };
         self.offering_abandon(envelope)
+    }
+
+    /// Names what holds the repository's reservation in a `busy` result
+    /// that another operation's reservation caused: `operation.show` of
+    /// the active remote operation, and `request.cancel` of the request
+    /// whose unfinished record holds it, after what the result offered.
+    /// The request that was refused stays offered first, since the
+    /// holder may finish by itself. Nothing is added when the
+    /// reservation is the envelope's own, or when it cannot be read.
+    fn offering_holder<T>(&self, mut envelope: Envelope<T>) -> Envelope<T> {
+        if envelope.code != ResultCode::Busy {
+            return envelope;
+        }
+        let Some(root) = envelope.scope.repository.clone() else {
+            return envelope;
+        };
+        let Some((operation, holder)) = self.active_holder(&root) else {
+            return envelope;
+        };
+        let operation_id = operation.to_string();
+        let own = envelope.operation_id.as_deref() == Some(operation_id.as_str())
+            || holder.as_deref() == envelope.request_id.as_deref() && holder.is_some();
+        if own {
+            return envelope;
+        }
+        // A result whose data names the holder, as a blocker does, already
+        // offers its show and says what to do about it.
+        if envelope.recovery.iter().any(|action| {
+            action.action == RecoveryActionKind::OperationShow
+                && action.operation_id.as_deref() == Some(operation_id.as_str())
+        }) {
+            return envelope;
+        }
+        envelope.recovery.push(RecoveryAction::for_operation(
+            RecoveryActionKind::OperationShow,
+            operation_id,
+            [],
+        ));
+        if let Some(holder) = holder {
+            envelope.recovery.push(RecoveryAction::new(
+                RecoveryActionKind::RequestCancel,
+                [(REQUEST_ARGUMENT, holder.into())],
+            ));
+        }
+        envelope
+    }
+
+    /// The active remote operation of the repository at `root`, and the
+    /// request whose unfinished record holds it, when one does. `None`
+    /// when no operation is active or anything cannot be read.
+    pub(crate) fn active_holder(&self, root: &str) -> Option<(OperationId, Option<String>)> {
+        let active = self
+            .active_remote_operation(Path::new(root))
+            .ok()
+            .flatten()?
+            .operation_id();
+        let repository_id = self
+            .resolve_repository(Path::new(root))
+            .ok()
+            .map(|repository| repository.registration_id());
+        let holder = self
+            .read_session(
+                RepositoryOperation::Read,
+                |connection| match repository_id {
+                    Some(repository_id) => {
+                        records::operation_or_parent_holder(connection, root, repository_id, active)
+                    }
+                    None => Ok(records::operation_holder(
+                        connection,
+                        OperationFamily::Remote,
+                        root,
+                        active,
+                        None,
+                    )?),
+                },
+            )
+            .ok()
+            .flatten();
+        Some((active, holder))
     }
 
     /// Keeps `request.cancel` among what an envelope offers only while

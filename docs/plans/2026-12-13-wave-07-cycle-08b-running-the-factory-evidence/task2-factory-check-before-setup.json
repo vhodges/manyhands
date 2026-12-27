@@ -1,0 +1,156 @@
+{
+ "schema_version": 1,
+ "command": "factory check",
+ "request_id": null,
+ "operation_id": null,
+ "outcome": "success",
+ "code": "ok",
+ "message": "The request completed.",
+ "scope": {
+  "repository": null,
+  "item_id": null,
+  "branch": null,
+  "worktree": null,
+  "remote": null
+ },
+ "effects": {
+  "write": "not_requested",
+  "checkpoint": "not_requested",
+  "discovery": "not_requested",
+  "publication": "not_requested",
+  "integration": "not_requested",
+  "cleanup": "not_requested",
+  "commit_oid": null
+ },
+ "data": {
+  "ready": false,
+  "checks": [
+   {
+    "name": "bwrap",
+    "state": "ok",
+    "reason": "bwrap was found on PATH"
+   },
+   {
+    "name": "pasta",
+    "state": "ok",
+    "reason": "pasta was found on PATH"
+   },
+   {
+    "name": "ip",
+    "state": "ok",
+    "reason": "ip was found on PATH"
+   },
+   {
+    "name": "nix_daemon",
+    "state": "ok",
+    "reason": "nix_daemon is false: the sandbox has no daemon"
+   },
+   {
+    "name": "sandbox_paths",
+    "state": "ok",
+    "reason": "sandbox_paths names no entry"
+   },
+   {
+    "name": "sandbox",
+    "state": "ok",
+    "reason": "a sandbox without a network started and its stage ran"
+   },
+   {
+    "name": "network",
+    "state": "ok",
+    "reason": "a sandbox with a network of its own started and its probes ran"
+   },
+   {
+    "name": "home",
+    "state": "ok",
+    "reason": "the operator's home holds only what the sandbox mounts"
+   },
+   {
+    "name": "keys",
+    "state": "ok",
+    "reason": "no key or credential of the operator's is there"
+   },
+   {
+    "name": "agent",
+    "state": "ok",
+    "reason": "the SSH agent is out of reach"
+   },
+   {
+    "name": "variables",
+    "state": "ok",
+    "reason": "the operator's environment is not passed"
+   },
+   {
+    "name": "sockets",
+    "state": "ok",
+    "reason": "the desktop and runtime sockets are out of reach"
+   },
+   {
+    "name": "keyring",
+    "state": "ok",
+    "reason": "the kernel keyring calls are refused"
+   },
+   {
+    "name": "terminal",
+    "state": "ok",
+    "reason": "the operator's terminal is out of reach"
+   },
+   {
+    "name": "loopback",
+    "state": "ok",
+    "reason": "the host's services are out of reach"
+   },
+   {
+    "name": "inbound",
+    "state": "ok",
+    "reason": "nothing outside reaches a port bound inside"
+   },
+   {
+    "name": "link_local",
+    "state": "ok",
+    "reason": "the metadata and link-local addresses are refused"
+   },
+   {
+    "name": "nix_store",
+    "state": "ok",
+    "reason": "the Nix store and daemon are as the settings say"
+   },
+   {
+    "name": "harness:claude",
+    "state": "ok",
+    "reason": "the program answered --version in a harness sandbox"
+   },
+   {
+    "name": "login:claude",
+    "state": "missing",
+    "reason": "no login is kept; run factory login --harness claude"
+   },
+   {
+    "name": "harness:codex",
+    "state": "ok",
+    "reason": "the program answered --version in a harness sandbox"
+   },
+   {
+    "name": "login:codex",
+    "state": "missing",
+    "reason": "no login is kept; run factory login --harness codex"
+   },
+   {
+    "name": "harness:opencode",
+    "state": "ok",
+    "reason": "the program answered --version in a harness sandbox"
+   },
+   {
+    "name": "login:opencode",
+    "state": "missing",
+    "reason": "no login is kept; run factory login --harness opencode"
+   },
+   {
+    "name": "key",
+    "state": "skipped",
+    "reason": "the factory is not set up: run factory setup"
+   }
+  ]
+ },
+ "recovery": []
+}

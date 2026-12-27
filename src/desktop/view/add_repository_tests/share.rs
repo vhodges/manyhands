@@ -24,6 +24,7 @@ use gpui_kit::{
         select::{SelectDelegate, SelectEvent, SelectItem},
     },
 };
+use manyhands::canonical::{ForgeKind, ForgeSetting, Integration};
 
 use super::{
     enter_in, new_mode, settings, sheet,
@@ -36,6 +37,7 @@ use crate::desktop::{
         add_repository::{
             SHARE_HELP, SHARE_THROUGH,
             share::{Share, Shares},
+            way::Way,
         },
         harness::{Shell, key},
     },
@@ -299,4 +301,341 @@ fn refused_by_the_delegate(table: &mut Table, items: &[Share]) {
         selection == [(row(0), items[0].clone())],
         &format!("origin selected (it is {selection:?})"),
     );
+}
+
+/// What an add of the chosen remote would send of its remote, mode and
+/// forge (Wave 06 Cycle 06 design Part B items 3 to 5).
+type Fields = (Option<String>, Option<Integration>, Option<ForgeSetting>);
+
+/// One row of the mode's table: why, the remote's location, the steps
+/// taken, the choice shown, whether Kind and Web address are drawn, and what
+/// an add sends.
+type Row = (
+    &'static str,
+    &'static str,
+    Vec<Step>,
+    Option<Way>,
+    bool,
+    Fields,
+);
+
+/// A step a row takes after its folder was checked.
+#[derive(Clone, Copy)]
+enum Step {
+    /// Choose the remote `origin` to share through.
+    Origin,
+    /// Choose Kind (`None`: the item None).
+    Kind(Option<ForgeKind>),
+    /// Choose the mode.
+    Way(Way),
+    /// Type the Web address.
+    Web(&'static str),
+}
+
+/// What a row finds: the choice of mode as the select shows it (`None`:
+/// the choice is not drawn), whether Kind and Web address are drawn, and
+/// what an add would send.
+struct Found {
+    way: Option<Way>,
+    kind: bool,
+    web: bool,
+    send: Fields,
+}
+
+/// Kind chosen (or none), as the Kit's list confirms an item.
+fn pick_kind(shell: &Shell, kind: Option<ForgeKind>, cx: &mut TestAppContext) {
+    let select = sheet(shell, cx).read_with(cx, |sheet, _| sheet.kind_select());
+    shell.visual(cx).update(|window, cx| {
+        select.update(cx, |select, cx| {
+            select.set_selected_value(&kind, window, cx);
+            cx.emit(SelectEvent::Confirm(Some(kind)));
+        })
+    });
+    shell.run(cx);
+}
+
+/// The mode chosen, as the Kit's list confirms an item.
+fn pick_way(shell: &Shell, way: Way, cx: &mut TestAppContext) {
+    let select = sheet(shell, cx).read_with(cx, |sheet, _| sheet.way_select());
+    shell.visual(cx).update(|window, cx| {
+        select.update(cx, |select, cx| {
+            select.set_selected_value(&way, window, cx);
+            cx.emit(SelectEvent::Confirm(Some(way)));
+        })
+    });
+    shell.run(cx);
+}
+
+/// What the sheet shows and would send, read after two draws.
+fn found(shell: &Shell, cx: &mut TestAppContext) -> Found {
+    super::support::settle(shell, cx);
+    let (way, send) = sheet(shell, cx).read_with(cx, |sheet, cx| {
+        (sheet.chosen_way(cx), sheet.enable_to_send(cx))
+    });
+    Found {
+        way: shell.present("add-way", cx).then_some(way).flatten(),
+        kind: shell.present("add-forge-kind", cx),
+        web: shell.present("add-forge-web", cx),
+        send,
+    }
+}
+
+/// The forge a pull-request add sends for `kind` and `web`.
+fn forge_of(kind: ForgeKind, web: Option<&str>) -> Option<ForgeSetting> {
+    Some(ForgeSetting {
+        kind: Some(kind),
+        web_url: web.map(str::to_owned),
+        pull_request_url: None,
+    })
+}
+
+/// A canned check of `root` with the one remote `origin` fetching from
+/// `location`, nothing set up.
+fn with_origin_at(root: &Path, location: &str) -> manyhands::repository::RepositoryInspectionDto {
+    let mut check = canned(root);
+    check.remotes = vec![remote("origin", location, true)];
+    check
+}
+
+/// The sheet's choice of how changes reach the main branch, Wave 06 Cycle
+/// 06 design Part B items 1 and 2 (R-4, R-5): preset by the remote the
+/// library recognises, Kind and Web address asked for one it does not, a
+/// choice made kept when Kind comes after, a Web address alone sending no
+/// forge, and no choice at all for Keep on this computer. Each row lands a
+/// check of its own, with the one remote `origin`.
+#[gpui_kit::test]
+fn the_mode_is_preset_by_the_remote(cx: &mut TestAppContext) {
+    const GITHUB: &str = "ssh://git@github.com/team/repo.git";
+    const BITBUCKET: &str = "ssh://git@bitbucket.org/team/repo.git";
+    const GITLAB: &str = "ssh://git@gitlab.com/team/repo.git";
+    const OTHER: &str = "ssh://git@example.invalid/team/repo.git";
+    let origin = || Some("origin".to_owned());
+    let pull = Some(Integration::PullRequest);
+    // A pull-request add of `origin`, and the forge it sends.
+    let by_pull_request = |forge| (origin(), pull, forge);
+    let none: Fields = (None, None, None);
+    // (why, the remote's location, the steps, the choice shown, whether
+    // Kind and Web address are drawn, what an add sends).
+    let rows: Vec<Row> = vec![
+        (
+            "a GitHub remote: By pull request, no forge fields",
+            GITHUB,
+            vec![Step::Origin],
+            Some(Way::PullRequest),
+            false,
+            by_pull_request(None),
+        ),
+        (
+            "a Bitbucket Cloud remote: By pull request",
+            BITBUCKET,
+            vec![Step::Origin],
+            Some(Way::PullRequest),
+            false,
+            by_pull_request(None),
+        ),
+        (
+            "a GitLab remote: By pull request",
+            GITLAB,
+            vec![Step::Origin],
+            Some(Way::PullRequest),
+            false,
+            by_pull_request(None),
+        ),
+        (
+            "a remote the library does not recognise: forge fields, Directly",
+            OTHER,
+            vec![Step::Origin],
+            Some(Way::Direct),
+            true,
+            none.clone(),
+        ),
+        (
+            "the same, Kind chosen: By pull request, with the forge",
+            OTHER,
+            vec![Step::Origin, Step::Kind(Some(ForgeKind::Github))],
+            Some(Way::PullRequest),
+            true,
+            by_pull_request(forge_of(ForgeKind::Github, None)),
+        ),
+        (
+            "the same, Kind and a Web address",
+            OTHER,
+            vec![
+                Step::Origin,
+                Step::Web("https://git.example.invalid"),
+                Step::Kind(Some(ForgeKind::Gitlab)),
+            ],
+            Some(Way::PullRequest),
+            true,
+            by_pull_request(forge_of(
+                ForgeKind::Gitlab,
+                Some("https://git.example.invalid"),
+            )),
+        ),
+        (
+            "the same, Kind chosen and then None: Directly again",
+            OTHER,
+            vec![
+                Step::Origin,
+                Step::Kind(Some(ForgeKind::Github)),
+                Step::Kind(None),
+            ],
+            Some(Way::Direct),
+            true,
+            none.clone(),
+        ),
+        (
+            "the mode chosen first, Kind after: the choice is kept",
+            OTHER,
+            vec![
+                Step::Origin,
+                Step::Way(Way::Direct),
+                Step::Kind(Some(ForgeKind::Github)),
+            ],
+            Some(Way::Direct),
+            true,
+            none.clone(),
+        ),
+        (
+            "a Web address and no Kind: Directly, no forge",
+            OTHER,
+            vec![Step::Origin, Step::Web("https://git.example.invalid")],
+            Some(Way::Direct),
+            true,
+            none.clone(),
+        ),
+        (
+            "By pull request chosen with a Web address and no Kind: no forge",
+            OTHER,
+            vec![
+                Step::Origin,
+                Step::Web("https://git.example.invalid"),
+                Step::Way(Way::PullRequest),
+            ],
+            Some(Way::PullRequest),
+            true,
+            by_pull_request(None),
+        ),
+        (
+            "a recognised remote, Directly chosen: no forge, today's add",
+            GITHUB,
+            vec![Step::Origin, Step::Way(Way::Direct)],
+            Some(Way::Direct),
+            false,
+            none.clone(),
+        ),
+        (
+            "Keep on this computer: no choice, nothing sent",
+            GITHUB,
+            vec![],
+            None,
+            false,
+            none.clone(),
+        ),
+    ];
+    let mut table = Table::new("the mode is preset by the remote");
+    let fixture = Fixture::new();
+    let plain = fixture.plain_repository("plain", Some(identity()));
+    let shell = settings(fixture, cx);
+    for (why, location, steps, way, forge, send) in rows {
+        land(
+            &shell,
+            &plain,
+            ReadResult::Ok(with_origin_at(&plain, location)),
+            cx,
+        );
+        for step in steps {
+            match step {
+                Step::Origin => confirm(&shell, Some(Some("origin")), cx),
+                Step::Kind(kind) => pick_kind(&shell, kind, cx),
+                Step::Way(way) => pick_way(&shell, way, cx),
+                Step::Web(web) => super::set(&shell, "add-forge-web", web, cx),
+            }
+        }
+        let found = found(&shell, cx);
+        table.fact(
+            why,
+            found.way == way && found.kind == forge && found.web == forge && found.send == send,
+            &format!(
+                "the choice {way:?}, forge fields {forge}, sending {send:?} (found {:?}, {}, {:?})",
+                found.way, found.kind, found.send
+            ),
+        );
+    }
+    table.done();
+}
+
+/// A canned check of `root` that is set up on `main` to share through
+/// `origin` in `mode` (`direct` or `pull_request`), the folder having the
+/// SSH remotes `origin` (at GitHub) and `backup`.
+fn configured(root: &Path, mode: &str) -> manyhands::repository::RepositoryInspectionDto {
+    let mut check = set_up(root, "main");
+    check.configuration.publication_remote = Some("origin".to_owned());
+    check.configuration.integration = Some(mode.to_owned());
+    check.remotes = vec![
+        remote("origin", "ssh://git@github.com/team/repo.git", true),
+        remote("backup", SSH, true),
+    ];
+    check
+}
+
+/// A folder that is set up shows its mode as text and offers no choice, no
+/// forge fields and, in pull-request mode, no other remote and no Keep on
+/// this computer; an add of it sends today's `RepoEnable` (R-31). The rows
+/// that send are in the Workspace's add flow.
+#[gpui_kit::test]
+fn a_configured_folder_shows_its_mode(cx: &mut TestAppContext) {
+    let mut table = Table::new("a configured folder shows its mode");
+    let fixture = Fixture::new();
+    let plain = fixture.plain_repository("plain", Some(identity()));
+    let shell = settings(fixture, cx);
+    let names = |shares: Vec<Share>| -> Vec<Option<String>> {
+        shares.into_iter().map(|share| share.remote).collect()
+    };
+    // (why, the configured mode, the line, the shares offered).
+    let rows = [
+        (
+            "a direct folder at GitHub",
+            "direct",
+            "Changes reach main directly",
+            vec![Some("origin".to_owned()), Some("backup".to_owned()), None],
+        ),
+        (
+            "a pull-request folder: its remote fixed, no Keep",
+            "pull_request",
+            "Changes reach main by pull request",
+            vec![Some("origin".to_owned())],
+        ),
+    ];
+    for (why, mode, line, shares_offered) in rows {
+        land(&shell, &plain, ReadResult::Ok(configured(&plain, mode)), cx);
+        super::support::settle(&shell, cx);
+        let (listed, chosen, send) = sheet(&shell, cx).read_with(cx, |sheet, cx| {
+            (
+                sheet.share_items().to_vec(),
+                sheet.chosen_share(cx),
+                sheet.enable_to_send(cx),
+            )
+        });
+        let text = shell.label("add-way-configured", cx);
+        let drawn = ["add-way", "add-forge-kind", "add-forge-web"]
+            .into_iter()
+            .any(|id| shell.present(id, cx));
+        table.fact(
+            &format!("{why}: its mode as text, no choice, no forge fields"),
+            text.as_deref() == Some(line) && !drawn,
+            &format!("{line:?} and nothing to choose (found {text:?}, drawn {drawn})"),
+        );
+        table.fact(
+            &format!("{why}: the shares it offers, origin chosen"),
+            names(listed.clone()) == shares_offered && chosen == Some(Some("origin".to_owned())),
+            &format!("{shares_offered:?} (found {:?}, {chosen:?})", names(listed)),
+        );
+        table.fact(
+            &format!("{why}: it sends no remote, mode or forge"),
+            send == (None, None, None),
+            &format!("nothing (found {send:?})"),
+        );
+    }
+    table.done();
 }

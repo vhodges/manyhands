@@ -14,8 +14,10 @@ use manyhands::{
     repository::ItemDtoKind,
 };
 
+#[cfg(unix)]
+use super::actions::export_failed;
 use super::{
-    actions::{EXPORTED, export_failed},
+    actions::EXPORTED,
     row_id,
     tests::{ONE, with_ticket},
 };

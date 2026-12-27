@@ -6,33 +6,48 @@
 //! Draft types derive no `Debug`; tests read them through `match` and
 //! compare text.
 
-use gpui_kit::{ElementId, TestAppContext, test::TestWindowExt};
+#[cfg(unix)]
+use gpui_kit::ElementId;
+use gpui_kit::{TestAppContext, test::TestWindowExt};
+use manyhands::{drafts::Held, repository::ItemDtoKind};
+#[cfg(unix)]
 use manyhands::{
-    drafts::{DraftError, DraftErrorKind, Held},
-    repository::{AuthoringKind, ItemDtoKind},
+    drafts::{DraftError, DraftErrorKind},
+    repository::AuthoringKind,
 };
 
+#[cfg(unix)]
+use super::tests::ticket_fields;
 use super::{
     row_id,
-    tests::{ONE, TWO, drafts_shown, open, registry, ticket, ticket_fields, with_ticket},
+    tests::{ONE, TWO, drafts_shown, open, registry, ticket, with_ticket},
 };
+#[cfg(unix)]
+use crate::desktop::model::{
+    activity::{
+        copy::{flush_title, item_name},
+        rows::Kind,
+    },
+    drafts::IDLE,
+    list_view::RETRY,
+    tabs::TabKey,
+};
+#[cfg(unix)]
+use crate::desktop::view::activity_support::rows;
 use crate::desktop::{
     model::{
         activity::{
-            copy::{REVIEW, flush_title, item_name, recovered_title},
-            rows::{ActivityAction, Kind, RowKey},
+            copy::{REVIEW, recovered_title},
+            rows::{ActivityAction, RowKey},
         },
-        drafts::IDLE,
-        list_view::RETRY,
         operations::recovered_drafts,
-        tabs::TabKey,
     },
     test_support::{
         drafts::{held, store_draft},
         fixtures::Fixture,
     },
     view::{
-        activity_support::{act, offered, refresh, row, rows},
+        activity_support::{act, offered, refresh, row},
         harness::Shell,
         operations::DISMISS,
     },

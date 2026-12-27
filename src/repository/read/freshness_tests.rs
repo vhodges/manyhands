@@ -142,11 +142,20 @@ impl IndexedRepository {
     fn states(&self, item: &ItemContext) -> [IndexState; 3] {
         let id: ItemId = item.id.parse().unwrap();
         let worktree = item.file.parent().and_then(Path::parent).unwrap();
-        let path = item.file.strip_prefix(worktree).unwrap();
+        // A path of the repository is written with forward slashes, as
+        // `show_path` documents; on Windows `strip_prefix` gives backslashes.
+        let path = item
+            .file
+            .strip_prefix(worktree)
+            .unwrap()
+            .components()
+            .map(|component| component.as_os_str().to_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("/");
         [
             self.service.show_item(&self.repo, &id).unwrap().index.state,
             self.service
-                .show_path(&self.repo, Some(worktree), path)
+                .show_path(&self.repo, Some(worktree), Path::new(&path))
                 .unwrap()
                 .index
                 .state,

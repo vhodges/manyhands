@@ -244,6 +244,48 @@ fn each_chip_and_all_details_open_the_sheet_and_focus_its_field(cx: &mut TestApp
     }
 }
 
+/// Queue, Priority, Assignee and Worker, whose chips show once the ticket
+/// has them, open the sheet on their own rows, by click and by keyboard.
+#[gpui_kit::test]
+fn each_field_chip_opens_the_details_on_its_row(cx: &mut TestAppContext) {
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(
+            root,
+            MAIN,
+            "Main",
+            "queue: implementation\npriority: 2\nassignee: Ada Lovelace <ada@example.com>\n\
+             worker: Grace Hopper <grace@example.com>\nworker_since: 2026-12-05T10:00:00Z\n",
+        );
+    });
+    open(&shell, ticket(&root, MAIN), cx);
+    let chips = [
+        (ChipField::Queue, "sheet-queue"),
+        (ChipField::Priority, "sheet-priority"),
+        (ChipField::Assignee, "sheet-assignee"),
+        (ChipField::Worker, "sheet-worker"),
+    ];
+    for (field, row) in chips {
+        shell.click(field.id(), cx);
+        assert!(has_sheet(&shell, cx), "{field:?} opens the sheet");
+        assert_eq!(
+            shell.label("sheet-heading", cx).as_deref(),
+            Some(TICKET_DETAILS)
+        );
+        assert!(focused(&shell, row, cx), "{field:?} focuses {row}");
+        shell.keys("escape", cx);
+    }
+
+    // By keyboard: Tab to each chip, then Enter.
+    for (field, row) in chips {
+        shell.keys("secondary-3", cx);
+        tab_to(&shell, field.id(), cx);
+        shell.press("enter", cx);
+        assert!(has_sheet(&shell, cx), "{field:?} opens the sheet");
+        assert!(focused(&shell, row, cx), "{field:?} focuses {row}");
+        shell.keys("escape", cx);
+    }
+}
+
 /// While viewing, the sheet says so in its first line and its footer, and
 /// nothing typed, deleted, cut or pasted into a focused field changes it,
 /// the header or the repository.
@@ -452,6 +494,67 @@ fn ticket_details_show_every_row_of_the_design(cx: &mut TestAppContext) {
         shell.label("item-lifecycle", cx).as_deref(),
         Some(LIFECYCLE_CLOSED)
     );
+}
+
+/// A ticket's Queue, Priority and Assignee are rows with their values; its
+/// worker record is a Worker row and a Worker since row, read only, as the
+/// library gives them, with no control; a ticket with no worker record has
+/// neither row, and the three rows are empty.
+#[gpui_kit::test]
+fn the_ticket_fields_and_the_worker_record_are_shown(cx: &mut TestAppContext) {
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(
+            root,
+            MAIN,
+            "Main",
+            "queue: triage\npriority: 3\nassignee: Ada Lovelace <ada@example.com>\n\
+             worker: Grace Hopper <grace@example.com>\nworker_since: 2026-12-05T10:00:00Z\n",
+        );
+        fixture.commit_ticket(root, FIRST, "First", "");
+    });
+    open(&shell, ticket(&root, MAIN), cx);
+    shell.click(ChipField::All.id(), cx);
+    let fields = shown(&shell, &root, MAIN).fields;
+    let since = fields.worker_since.clone().expect("a worker since");
+    for (row, name) in [
+        ("sheet-queue", "Queue"),
+        ("sheet-priority", "Priority"),
+        ("sheet-assignee", "Assignee"),
+        ("sheet-worker", "Worker"),
+        ("sheet-worker-since", "Worker since"),
+    ] {
+        assert_eq!(shell.label(row, cx).as_deref(), Some(name), "{row}");
+        assert!(inside(&shell, row, "sheet-content", cx), "{row}");
+    }
+    for (id, value) in [
+        ("item-queue", "triage".to_owned()),
+        ("item-priority", "3".to_owned()),
+        ("item-assignee", "Ada Lovelace <ada@example.com>".to_owned()),
+        ("item-worker", "Grace Hopper <grace@example.com>".to_owned()),
+        ("item-worker-since", since),
+    ] {
+        assert_eq!(shell.label(id, cx), Some(value), "{id}");
+    }
+    for control in [
+        "sheet-queue-input",
+        "sheet-priority-input",
+        "sheet-assignee-input",
+        "sheet-worker-input",
+        "sheet-worker-since-input",
+    ] {
+        assert!(!shell.present(control, cx), "{control}: read only");
+    }
+
+    // A ticket with no worker record has no row for it.
+    shell.keys("escape", cx);
+    open(&shell, ticket(&root, FIRST), cx);
+    shell.click(ChipField::All.id(), cx);
+    for row in ["sheet-worker", "sheet-worker-since"] {
+        assert!(!shell.present(row, cx), "{row}: no worker record");
+    }
+    for row in ["sheet-queue", "sheet-priority", "sheet-assignee"] {
+        assert!(shell.present(row, cx), "{row}");
+    }
 }
 
 /// A document's sheet shows its Status, Date and Author from its other

@@ -49,7 +49,7 @@ Mint a new `item_id` for every document with `manyhands-cli id new` and a differ
 
 | Verb | Required | Optional |
 | --- | --- | --- |
-| `document create` | `item_id` (a ULID from `id new`), `path` (string), `title` (string), `body` (string, may be empty) | none |
+| `document create` | `item_id` (a ULID from `id new`), `path` (string), `title` (string), `body` (string, may be empty) | `metadata` (object, on a build with front-matter metadata (vh-4wqvr): [project-defined keys](#project-defined-keys-metadata)) |
 
 ```json schema=document_create
 {
@@ -86,7 +86,7 @@ A save names the item with `--id` and sends a patch; the token comes from the sh
 
 | Verb | Required | Optional |
 | --- | --- | --- |
-| `document save` | `observation` (string) | `title`, `body` (strings; neither accepts null) |
+| `document save` | `observation` (string) | `title`, `body` (strings; neither accepts null); `metadata` (object, on a build with front-matter metadata (vh-4wqvr): [project-defined keys](#project-defined-keys-metadata)) |
 
 ```json schema=document_save
 {
@@ -103,6 +103,42 @@ manyhands-cli --json --non-interactive document save --repo <repo-root> --id <IT
 - A save that changes nothing, such as the observation alone or a body that equals the current one, answers `already_applied` and writes nothing.
 - `--prepare` answers `not_confirmable`: save runs alone.
 - After a save the old token is spent. Read again for the next save.
+
+## Project-defined keys: `metadata`
+
+A project can keep its own front-matter keys on a document (this repository's carry `date`, `author`, `status` and `tags`). Look at `document show` of a similar document and use the keys and value types it uses. Reads report these keys as `unknown_metadata`. A build that can write them takes an optional `metadata` object in `document create` and `document save`. This is on a build with front-matter metadata (vh-4wqvr). A build without it (0.2.2) answers `invalid_input` (exit 2) for a `metadata` member, as it does for any field it does not know, and writes nothing: on 0.2.2 leave `metadata` out and tell the person if the keys are needed.
+
+```json schema=document_create
+{
+  "item_id": "<ITEM_ID>",
+  "path": "docs/guides/intro.md",
+  "title": "Intro",
+  "body": "First paragraph on one line.",
+  "metadata": {
+    "status": "draft",
+    "tags": ["guide", "intro"]
+  }
+}
+```
+
+```json schema=document_save
+{
+  "observation": "<OBSERVATION>",
+  "metadata": {
+    "status": "final",
+    "tags": null
+  }
+}
+```
+
+The first is sent with the `document create` command above, the second with the `document save` command above.
+
+- A value is any JSON value, written as the matching YAML. In a save, a key you send is set, `null` removes it (`tags` above), and a key you leave out stays as it is, in its place in the file. A create sets keys and removes none: `null` there is `invalid_input`.
+- **Send only the keys you change.** Never send back a whole `unknown_metadata` from a read: a value that a read reports as `null`, including one it could not represent (`metadata_not_representable` in `problems`), would be removed, and a `null` in `metadata` removes the key whatever it held.
+- Manyhands' own keys are refused: `id`, `title` (use the `title` field), and any key that starts with `manyhands_`. A key must not be empty, hold a control character or hold `=`, must not be named twice, and a value must not nest lists or objects deeper than 64. Each is `invalid_input` (exit 2) with nothing written. The JSON answer does not say which key: rerun without `--json` to read it. `"metadata": null`, or anything but an object, is `invalid_input`; `{}` is the same as leaving it out.
+- A save whose only change is `metadata` still needs the `observation`. A save that sets a key to the value it already has, with nothing else changed, answers `already_applied`. The same `--request-id` with a different `metadata` answers `request_mismatch`.
+- `document move` takes no `metadata`: it carries the file's keys to the new path unchanged.
+- Human `document show` prints one `Metadata: <key> = <json>` line for each key. To find documents by these keys, use `--metadata` on `document list` ([finding work](../manyhands-finding-work/SKILL.md)).
 
 ## A stale observation: read again and merge
 
@@ -145,6 +181,8 @@ manyhands-cli --json --non-interactive document move --repo <repo-root> --id <IT
 ## Promote: show the person first
 
 In a direct repository `document promote` merges the document's branch into the main branch (a merge commit), removes its worktree and deletes its branch. In a pull-request repository (`repo inspect`: `data.configuration.integration` `pull_request`) it does something else: read "Promote in a pull-request repository" below before you run it. It is a confirmed verb that takes no input: only `--id`. Run `--prepare`, show the person the preview in words, wait for their OK, then `--confirm` with a new `--request-id` ([autonomy](../manyhands-overview/references/autonomy.md); the mechanics are in [CLI conventions](../manyhands-overview/references/cli-conventions.md)).
+
+In a registration with publication off (`repo enable --local-only`), `document promote` answers `publication_off` (exit 3) at `--prepare` and on a first call: nothing is prepared, written or recorded, so there is no preview to show. Tell the person ([repositories](../manyhands-repositories/SKILL.md), "Local-only registrations").
 
 ```sh
 manyhands-cli --json --non-interactive document promote --repo <repo-root> --id <ITEM_ID> --prepare
@@ -244,4 +282,5 @@ A write in a repository with no commit identity answers `identity_required`: tha
 | `recovery_required` (3) | A prepare is blocked: read `data.blockers`. Nothing changed. |
 | `already_applied` (0) | In a pull-request repository: a repeated promote (the same link), or a document the main branch already holds. "Promote in a pull-request repository". |
 | `remote_branch_deleted` (3) | In a pull-request repository, the promote's remote branch was deleted: `item republish` and a new promote, unless the pull request merged. "Promote in a pull-request repository". |
+| `publication_off` (3) | `document promote` in a registration made with `repo enable --local-only`. It answers at `--prepare` too, before anything is written or recorded, and `recovery` is empty. Tell the person that a promote publishes and so has no way through there. [Repositories](../manyhands-repositories/SKILL.md), "Local-only registrations". |
 | `not_repository_root` (2) | A write had a worktree as `--repo` (reads accept one). Use the main checkout root. |

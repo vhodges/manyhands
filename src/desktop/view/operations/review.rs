@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use gpui_kit::{App, Context, FocusHandle, Window, component::WindowExt};
 
 use crate::desktop::{
-    model::stamp::RepoKey,
+    model::{repository_state::is_pull_request, stamp::RepoKey},
     services::requests::{DesktopRequestId, Intent},
     view::{conflict::Entry, workspace::Workspace},
 };
@@ -21,7 +21,10 @@ impl Workspace {
     /// The main branch and publication remote navigation lists for the
     /// repository at `root`, for a sheet that may open the lifecycle
     /// dialog again.
-    pub(super) fn known(&self, root: &str) -> (Option<String>, Option<Option<String>>) {
+    pub(in crate::desktop::view) fn known(
+        &self,
+        root: &str,
+    ) -> (Option<String>, Option<Option<String>>) {
         self.navigation()
             .entry(root)
             .map(|entry| {
@@ -34,6 +37,14 @@ impl Workspace {
             .unwrap_or_default()
     }
 
+    /// Whether the repository at `root` is in pull-request mode, as
+    /// navigation lists it: a sheet of a promote's conflict says so (K90c).
+    fn pull_request(&self, root: &str) -> bool {
+        self.navigation()
+            .entry(root)
+            .is_some_and(|entry| is_pull_request(&entry.summary))
+    }
+
     /// The sheet's entry of the finished request `id`, when its answer
     /// stopped on a conflict of an item: its own, or a resume's (M3). Share
     /// main's names none, and is not offered (a known limit).
@@ -44,7 +55,12 @@ impl Workspace {
     ) -> Option<Entry> {
         let operations = self.services().operations().read(cx);
         let request = operations.request(id)?;
-        if let Some(entry) = Entry::of_request(request, operations) {
+        let pull_request = request
+            .intent
+            .root()
+            .and_then(|root| root.to_str())
+            .is_some_and(|root| self.pull_request(root));
+        if let Some(entry) = Entry::of_request(request, operations, pull_request) {
             return Some(entry);
         }
         // A resumed remote synchronization's answer names no item: its
@@ -57,7 +73,15 @@ impl Workspace {
         // A lifecycle child's own row offers nothing (I-2): its parent's
         // row does, so a resume of the child finds none here.
         let conflict = self.pending_conflict(root, &review.operation_id.to_string())?;
-        Some(Entry::of_pending(PathBuf::from(root), conflict))
+        let listed = operations
+            .locks()
+            .verb_of(root, &review.operation_id.to_string());
+        Some(Entry::of_pending(
+            PathBuf::from(root),
+            conflict,
+            self.pull_request(root),
+            listed,
+        ))
     }
 
     /// Review changes on the finished request `id`: the sheet on its
@@ -99,7 +123,18 @@ impl Workspace {
         let Some(conflict) = self.pending_conflict(root, operation_id).cloned() else {
             return;
         };
-        let entry = Entry::of_pending(PathBuf::from(root), &conflict);
+        let listed = self
+            .services()
+            .operations()
+            .read(cx)
+            .locks()
+            .verb_of(root, operation_id);
+        let entry = Entry::of_pending(
+            PathBuf::from(root),
+            &conflict,
+            self.pull_request(root),
+            listed,
+        );
         let known = self.known(root);
         self.show_resolve(entry.opening(known, origin), window, cx);
     }

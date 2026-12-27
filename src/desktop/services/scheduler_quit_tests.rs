@@ -110,7 +110,15 @@ async fn quit_stops_resume_checking(cx: &mut TestAppContext) {
         .execute(
             "UPDATE remote_polling_state SET recovery_suspended=1 WHERE repository_id IN \
              (SELECT id FROM repositories WHERE root_path LIKE ?1)",
-            [format!("%/{}", a.rsplit('/').next().unwrap())],
+            [format!(
+                "%{}{}",
+                std::path::MAIN_SEPARATOR,
+                std::path::Path::new(&a)
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+            )],
         )
         .unwrap();
     assert_eq!(held, 1, "the repository has a polling row");
@@ -216,7 +224,15 @@ async fn relaunch_keeps_deadline(cx: &mut TestAppContext) {
              (SELECT id FROM repositories WHERE root_path LIKE ?2)",
             rusqlite::params![
                 due.unix_timestamp(),
-                format!("%/{}", a.rsplit('/').next().unwrap())
+                format!(
+                    "%{}{}",
+                    std::path::MAIN_SEPARATOR,
+                    std::path::Path::new(&a)
+                        .file_name()
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                )
             ],
         )
         .unwrap();

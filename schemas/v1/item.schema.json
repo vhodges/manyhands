@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Manyhands JSON v1 document or ticket",
-  "description": "A nonconforming entry has a null id and null metadata. In a list, body, source and observation are null. A ticket's slug, parent and deps are its own fields and are not repeated in unknown_metadata. readiness is null for a document and for a nonconforming entry.",
+  "description": "A nonconforming entry has a null id and null metadata. In a list, body, source and observation are null. A ticket's slug, parent, deps, queue, priority, assignee, worker and worker_since are its own fields and are not repeated in unknown_metadata. The five field values are null when absent or invalid, and for a document and a nonconforming entry; worker_since is in closure.closed_at's format. readiness is null for a document and for a nonconforming entry.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -13,6 +13,11 @@
     "status",
     "project",
     "team",
+    "queue",
+    "priority",
+    "assignee",
+    "worker",
+    "worker_since",
     "closure",
     "slug",
     "parent",
@@ -54,6 +59,22 @@
       "type": ["string", "null"]
     },
     "team": {
+      "type": ["string", "null"]
+    },
+    "queue": {
+      "type": ["string", "null"]
+    },
+    "priority": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "assignee": {
+      "type": ["string", "null"]
+    },
+    "worker": {
+      "type": ["string", "null"]
+    },
+    "worker_since": {
       "type": ["string", "null"]
     },
     "closure": {

@@ -23,13 +23,13 @@ pub const CASES: &[ssh_harness::Case] = &[
     ),
     #[cfg(unix)]
     (
-        "a_wrong_passphrase_is_today_transport_unavailable_with_the_hint",
-        a_wrong_passphrase_is_today_transport_unavailable_with_the_hint,
+        "a_wrong_passphrase_is_unlock_failed",
+        a_wrong_passphrase_is_unlock_failed,
     ),
     #[cfg(unix)]
     (
-        "observe_of_a_pinned_host_with_a_wrong_passphrase_shows_the_hint",
-        observe_of_a_pinned_host_with_a_wrong_passphrase_shows_the_hint,
+        "observe_of_a_pinned_host_with_a_wrong_passphrase_is_unlock_failed",
+        observe_of_a_pinned_host_with_a_wrong_passphrase_is_unlock_failed,
     ),
     #[cfg(unix)]
     (
@@ -70,7 +70,7 @@ fn world() -> Result<(World, CliEnv), FixtureError> {
     assert_eq!(keys["data"]["items"][0]["selected"], true);
     Ok((w, env))
 }
-fn approve(w: &World) -> Result<(), FixtureError> {
+pub(super) fn approve(w: &World) -> Result<(), FixtureError> {
     fixed(w.service.verify_ssh_transport(
         VerifySshTransportRequest {
             root: w.root.clone(),
@@ -218,32 +218,18 @@ fn the_right_passphrase_unlocks_approve_and_observe_of_a_pinned_host() -> Result
     Ok(())
 }
 #[cfg(unix)]
-fn a_wrong_passphrase_is_today_transport_unavailable_with_the_hint() -> Result<(), FixtureError> {
+fn a_wrong_passphrase_is_unlock_failed() -> Result<(), FixtureError> {
     let (w, env) = world()?;
-    prompted(
-        &w,
-        &env,
-        "approve",
-        Some(WRONG),
-        5,
-        Some("transport_unavailable"),
-    );
+    prompted(&w, &env, "approve", Some(WRONG), 3, Some("unlock_failed"));
     assert_eq!(pins(&env), serde_json::json!([]));
     Ok(())
 }
 #[cfg(unix)]
-fn observe_of_a_pinned_host_with_a_wrong_passphrase_shows_the_hint() -> Result<(), FixtureError> {
+fn observe_of_a_pinned_host_with_a_wrong_passphrase_is_unlock_failed() -> Result<(), FixtureError> {
     let (w, env) = world()?;
     approve(&w)?;
     let before = pins(&env);
-    prompted(
-        &w,
-        &env,
-        "observe",
-        Some(WRONG),
-        5,
-        Some("transport_unavailable"),
-    );
+    prompted(&w, &env, "observe", Some(WRONG), 3, Some("unlock_failed"));
     assert_eq!(pins(&env), before);
     Ok(())
 }

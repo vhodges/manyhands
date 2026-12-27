@@ -380,10 +380,13 @@ fn the_merged_file_wins_over_the_intended_one() {
     assert_eq!(report.outcome, SetupPollOutcome::Activated);
     assert!(report.differs);
     assert_eq!(report.integration, Some(Integration::Direct));
-    // The file in the working tree is the merged one.
+    // The file in the working tree is the merged one, as Git checked it out.
     assert_eq!(
         std::fs::read(world.root.join(crate::canonical::CONFIG_PATH)).unwrap(),
-        configuration(OTHER, "direct")
+        crate::repository::git_fixtures::as_checked_out(
+            &world.git(),
+            &configuration(OTHER, "direct")
+        )
     );
 }
 

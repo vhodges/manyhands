@@ -905,6 +905,8 @@ Field names (B5), as the details sheet and the header's fields name them
 | `created_by` | Created by |
 | any other key | the key as written |
 
+Amended 2026-12-05 by Wave 07 Cycle 02 (vh-s86v0, `01M91AKXWABH7V40A19JQ0ZV8E`): the table also names `queue` as Queue, `priority` as Priority, `assignee` as Assignee, `worker` as Worker and `worker_since` as Worker since, so a conflict over one of those keys says its name; any other key is still shown as written.
+
 `fn field_name(key: &str) -> Cow<'static, str>` lives in a new
 `D/model/conflict/names.rs`.
 

@@ -70,9 +70,23 @@ pub struct Seen {
     /// The item a `conflict resolve` that met a deleted remote branch was
     /// synchronizing, which its envelope does not name.
     pub item: Option<String>,
+    /// The operation a `conflict resolve` named when it failed on the file
+    /// system after writing a path (`internal_error` with a durable write
+    /// and no conflict data): `conflict show` of it reads the way on.
+    pub stopped_after_write: Option<String>,
 }
 
 const RESERVATION_NOTE: &str = "the refused request keeps its reservation until it is cancelled; sending it again then ends it and releases the reservation.";
+/// What a synchronization that published past a conflict with the primary
+/// tells (the branch is left to whoever works it next).
+fn primary_merge_note(paths: &[String]) -> String {
+    let paths: Vec<String> = paths.iter().map(|path| field(path)).collect();
+    format!(
+        "published without merging the primary: it conflicts with this branch in {}; merge it before the branch is closed.",
+        paths.join(", ")
+    )
+}
+
 /// What a published comment also publishes (design, Human Output).
 const PUBLICATION_NOTE: &str = "publishing the comment also publishes this item's other checkpointed work; unsaved drafts are not included.";
 /// A pull-only refusal that lists the newest of the local commits only.
@@ -159,12 +173,16 @@ pub fn conflict(next: &ConflictNextDto, root: Option<&str>) -> (String, Option<S
             "conflict: operation {operation} stopped on a conflict; next action: {}",
             next.next_action.as_str()
         ),
-        root.map(|root| {
-            format!(
-                "manyhands-cli conflict show --repo {} --operation-id {operation}",
-                quoted(root)
-            )
-        }),
+        root.map(|root| show_line(root, &operation)),
+    )
+}
+
+/// The `conflict show` of `operation` in the repository at `root`.
+fn show_line(root: &str, operation: &str) -> String {
+    format!(
+        "manyhands-cli conflict show --repo {} --operation-id {}",
+        quoted(root),
+        field(operation)
     )
 }
 
@@ -282,10 +300,28 @@ impl Lines {
                 };
                 lines.data.push(field(&link.human_line()));
             }
+            // A branch published without the primary merged into it, in
+            // place of the fields.
+            Some(MutationDataDto::PrimaryMergeConflict(data)) => {
+                lines.replaces_fields = true;
+                if let Some(pull_request) = &data.pull_request {
+                    let link = manyhands::forge::PullRequestLink {
+                        source: pull_request.source.clone(),
+                        target: pull_request.target.clone(),
+                        forge: None,
+                        url: pull_request.url.clone(),
+                    };
+                    lines.data.push(field(&link.human_line()));
+                }
+                lines.notes.push(primary_merge_note(&data.paths));
+            }
             Some(MutationDataDto::Comment(comment)) => {
                 // Only a checkpointed comment is published, so only a
                 // result that carries one has something to say about it.
                 lines.notes.push(PUBLICATION_NOTE.into());
+                if let Some(warning) = &comment.primary_merge_conflict {
+                    lines.notes.push(primary_merge_note(&warning.paths));
+                }
                 if let Some(next) = &comment.conflict {
                     step(&mut lines, next);
                 }
@@ -379,6 +415,13 @@ impl Lines {
             }
             ResultCode::ExternalChange if seen.written => {
                 lines.notes.push(HAND_EDIT_NOTE.into());
+            }
+            // No recovery action names `conflict show`, so the line is built
+            // from the operation the request named (decision 8).
+            ResultCode::InternalError => {
+                if let (Some(root), Some(operation)) = (root, &seen.stopped_after_write) {
+                    lines.next.push(show_line(root, operation));
+                }
             }
             ResultCode::Busy if envelope.command == REPUBLISH => {
                 lines.lead.push(BUSY_REPUBLISH_NOTE.into());

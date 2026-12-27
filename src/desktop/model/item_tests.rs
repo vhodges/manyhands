@@ -303,6 +303,7 @@ fn comments(item: &ItemDto) -> CommentListDto {
         items: Vec::new(),
         complete: true,
         context: item.context.clone(),
+        problems: Vec::new(),
         index: item.index.clone(),
     }
 }
