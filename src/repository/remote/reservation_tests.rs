@@ -5870,8 +5870,26 @@ fn a_verified_first_primary_publication_restarts_against_push_evidence_and_relea
     use state::SynchronizationCheckpoint as C;
     let (data, root, service) = fixture();
     let owner = sync_owner(&service, root.path());
-    sync_push_prepared(&service, root.path(), &owner);
+    // The remote had no primary: the fetch observed nothing, and the push
+    // checkpoints hold no fetched primary.
+    service
+        .checkpoint_synchronization(
+            root.path(),
+            &owner,
+            C::FetchPrepared,
+            &state::SynchronizationEvidence::default(),
+        )
+        .unwrap();
+    service
+        .remote_safe_point(root.path(), &owner, RemoteOperationSafePoint::BeforeFetch)
+        .unwrap();
+    commit_observation_batch(&service, root.path(), &owner, &plan(), &[], 123).unwrap();
     let mut evidence = sync_evidence();
+    evidence.tracking_oid = None;
+    evidence.primary_tracking_oid = None;
+    service
+        .checkpoint_synchronization(root.path(), &owner, C::PushPrepared, &evidence)
+        .unwrap();
     evidence.push_advertised_oid = evidence.push_oid;
     service
         .checkpoint_synchronization(root.path(), &owner, C::PushVerified, &evidence)
@@ -5915,6 +5933,8 @@ fn a_verified_first_primary_publication_restarts_against_push_evidence_and_relea
         .unwrap();
     assert_eq!(kept.sync_checkpoint(), Some(C::PushVerified));
     assert_eq!(kept.sync_evidence().push_advertised_oid, Some(candidate));
+    assert_eq!(kept.sync_evidence().tracking_oid, None);
+    assert_eq!(kept.sync_evidence().primary_tracking_oid, None);
     // The same commit, current at Push, reconciles; classification then
     // completes the operation and releases the reservation.
     reopened
