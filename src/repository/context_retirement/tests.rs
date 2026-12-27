@@ -606,7 +606,7 @@ fn retirement_pass_encoding_sorts_keys_whatever_serde_json_features() {
 
 #[test]
 fn retained_preservation_proves_the_stale_remote_tip_as_well() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::repository::path_identity::test_support::canonical_tempdir();
     let repo = git2::Repository::init(dir.path()).unwrap();
     let id = ID.parse::<ItemId>().unwrap();
     let local = commit(&repo, &files(false), &[]);
