@@ -6399,8 +6399,15 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
     #[test]
     fn an_invalid_worktree_is_observed_as_its_own_invalid_context() {
         const DOCUMENT_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-        /// A row's name, how it makes the worktree invalid, and the problem.
-        type Row = (&'static str, fn(&Repository, &Path), &'static str);
+        /// A row's name, how it makes the worktree invalid, the problem and
+        /// its reason, and the kind of item the root's branches say it is for.
+        type Row = (
+            &'static str,
+            fn(&Repository, &Path),
+            &'static str,
+            ContextProblemReason,
+            Option<AuthoringKind>,
+        );
         let rows: [Row; 4] = [
             (
                 "a nonconforming branch",
@@ -6414,6 +6421,8 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                     linked.set_head("refs/heads/other").unwrap();
                 },
                 "the worktree does not have a conforming authoring branch",
+                ContextProblemReason::WrongBranch,
+                Some(AuthoringKind::Document),
             ),
             (
                 "a branch naming another item",
@@ -6427,6 +6436,8 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                     );
                 },
                 "the worktree path does not match its checked-out authoring branch",
+                ContextProblemReason::WrongBranch,
+                None,
             ),
             (
                 "a directory the repository does not register",
@@ -6435,6 +6446,8 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                         .unwrap();
                 },
                 "the worktree is not registered by the repository root",
+                ContextProblemReason::NotRegistered,
+                None,
             ),
             (
                 "an authoring branch without its item",
@@ -6442,10 +6455,12 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                     active_worktree(repository, root, "document", DOCUMENT_ID);
                 },
                 "the authoring branch's identified item is missing or invalid",
+                ContextProblemReason::ItemMissing,
+                Some(AuthoringKind::Document),
             ),
         ];
 
-        for (row, invalidate, message) in rows {
+        for (row, invalidate, message, reason, item_kind) in rows {
             let (directory, repository) = repository_on_main();
             let root = directory.path();
             write_config(root, "format_version = 1\nprimary_branch = \"main\"\n");
@@ -6495,6 +6510,15 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
             assert!(observation.sources.is_empty(), "{row}");
             assert!(observation.validation.items.is_empty(), "{row}");
             assert!(observation.items.is_empty(), "{row}");
+            // Why, and what its authoring branch says the item is.
+            assert_eq!(
+                observation.invalid,
+                Some(InvalidContext {
+                    reason,
+                    item_kind,
+                }),
+                "{row}"
+            );
             assert!(
                 matches!(observation.problems.as_slice(), [problem] if is_its_problem(problem)),
                 "{row}: {:?}",
@@ -6509,6 +6533,88 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                 "{row}"
             );
         }
+    }
+
+    #[test]
+    fn an_item_missing_from_its_branch_keeps_the_problems_behind_it() {
+        const ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let listed = |root: &Path| ListedContext {
+            key: ContextKey::Item(ID.parse().unwrap()),
+            worktree: root.join(".manyhands/worktrees").join(ID),
+        };
+        let observe = |repository: &Repository, root: &Path| {
+            observe_context(
+                repository,
+                root,
+                &listed(root),
+                &mut PrimaryActivityMap::default(),
+            )
+        };
+        // Two files with the document's ID: `duplicate_id`, at both paths.
+        let (directory, repository) = repository_on_main();
+        let root = directory.path();
+        write_config(root, "format_version = 1\nprimary_branch = \"main\"\n");
+        let worktree = active_worktree(&repository, root, "document", ID);
+        fs::create_dir_all(worktree.join("docs")).unwrap();
+        fs::write(worktree.join("docs/document.md"), document_source()).unwrap();
+        fs::write(worktree.join("docs/copy.md"), document_source()).unwrap();
+        let observation = observe(&repository, root);
+        assert_eq!(
+            observation.invalid.map(|invalid| invalid.reason),
+            Some(ContextProblemReason::ItemMissing)
+        );
+        let mut duplicates: Vec<_> = observation
+            .validation
+            .problems
+            .iter()
+            .filter(|problem| problem.code == canonical::ValidationCode::DuplicateId)
+            .map(|problem| problem.path.clone())
+            .collect();
+        duplicates.sort();
+        assert_eq!(
+            duplicates,
+            [PathBuf::from("docs/copy.md"), PathBuf::from("docs/document.md")]
+        );
+
+        // A document whose front matter no longer parses is left out before
+        // validation; its own problem is kept.
+        let (directory, repository) = repository_on_main();
+        let root = directory.path();
+        write_config(root, "format_version = 1\nprimary_branch = \"main\"\n");
+        let worktree = active_worktree(&repository, root, "document", ID);
+        fs::create_dir_all(worktree.join("docs")).unwrap();
+        fs::write(worktree.join("docs/document.md"), "---\n: [\n---\n").unwrap();
+        let observation = observe(&repository, root);
+        assert!(!observation.valid);
+        assert!(
+            observation
+                .validation
+                .problems
+                .iter()
+                .any(|problem| problem.path == Path::new("docs/document.md")
+                    && problem.code == canonical::ValidationCode::MalformedFrontMatter),
+            "{:?}",
+            observation.validation.problems
+        );
+
+        // A ticket's own file with no front matter.
+        let (directory, repository) = repository_on_main();
+        let root = directory.path();
+        write_config(root, "format_version = 1\nprimary_branch = \"main\"\n");
+        let worktree = active_worktree(&repository, root, "ticket", ID);
+        let ticket = worktree.join(format!(".manyhands/tickets/{ID}/ticket.md"));
+        fs::create_dir_all(ticket.parent().unwrap()).unwrap();
+        fs::write(&ticket, "no front matter\n").unwrap();
+        let observation = observe(&repository, root);
+        assert!(
+            observation
+                .validation
+                .problems
+                .iter()
+                .any(|problem| problem.code == canonical::ValidationCode::MissingFrontMatter),
+            "{:?}",
+            observation.validation.problems
+        );
     }
 
     #[test]
