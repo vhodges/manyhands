@@ -2,10 +2,12 @@
 slug: vh-ew8pt
 queue: implementation
 priority: 10
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2026-12-27T15:06:01Z
 id: 01M6K06B7H8V7347SRM3XGV7CB
 title: Delete a contained context's stale remote branch, guarded by push evidence
 type: gap
-status: open
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
