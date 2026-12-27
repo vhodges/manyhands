@@ -105,6 +105,39 @@ fn an_opted_poll_matches_its_distinct_closed_schema_and_golden() {
         &envelope,
     );
     assert_eq!(envelope, world.execute(REQUEST_1, mutation()));
+
+    // A plain poll's stop with no host to approve carries its error's kind.
+    let plain = world.execute(
+        support::mutation::REQUEST_3,
+        Mutation::PollOnce(manyhands::repository::PollOnceInput {
+            root: world.root.clone(),
+        }),
+    );
+    assert_eq!(plain.code, ResultCode::InternalError, "{plain:?}");
+    let failure = serde_json::to_value(plain.data.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        failure,
+        serde_json::json!({"type": "poll_failure", "error_kind": "runtime_uninitialized"})
+    );
+    schema::check_published("poll_failure.schema.json", &failure).unwrap();
+    for other in [
+        "poll_mutation.schema.json",
+        "synchronization_mutation.schema.json",
+    ] {
+        assert!(schema::check_published(other, &failure).is_err(), "{other}");
+    }
+    mutation::assert_contract(
+        &ContractCase {
+            name: "poll_failure",
+            data_schema: Some("poll_failure.schema.json"),
+            placeholders: &[
+                (world.root.to_str().unwrap(), "<root>"),
+                (plain.operation_id.as_deref().unwrap(), "<operation>"),
+            ],
+            sentinels: &SENTINELS,
+        },
+        &plain,
+    );
 }
 
 #[test]
@@ -1725,7 +1758,7 @@ fn every_bound_command_has_a_golden() {
 /// The schemas that describe the `data` of an answer: a read's, a
 /// command's, a preview's. With the envelope and the progress event they are
 /// the roots the contract publishes; every other schema is a part of one.
-const DATA_ROOTS: [&str; 98] = [
+const DATA_ROOTS: [&str; 99] = [
     "skills.schema.json",
     "agent_check.schema.json",
     "agent_list.schema.json",

@@ -794,7 +794,7 @@ from other `recovery_required` causes, `protocol_failure` and
 `runtime_uninitialized` from other `internal_error` causes. It carries no
 message, path, host or remote location. The stop is final as before, a replay
 answers the same data, and a record stored before this change replays with
-null data. This holds for the setup poll and for the retiring poll's stop too.
+null data. This holds for the setup poll too. A retiring poll (`--retire-completed`) that has its retirement report keeps that report as its data, which names the stop's code, and not this shape.
 No other command's data changes.
 
 `none` means no owned removal is established, not that a resource is present.

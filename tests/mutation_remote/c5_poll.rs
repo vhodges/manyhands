@@ -1300,6 +1300,7 @@ fn golden_once_with(
             }
             Some(REPORT)
         }
+        Some(MutationDataDto::PollFailure(_)) => Some("poll_failure.schema.json"),
         Some(_) => panic!("{name}: use the host's golden"),
         None => None,
     };
@@ -1914,7 +1915,10 @@ fn once_transport_stop_is_final() -> Result<(), FixtureError> {
     assert_eq!(first.code, ResultCode::TransportUnavailable);
     assert_eq!(first.outcome, Outcome::Error);
     assert!(first.recovery.is_empty(), "{:?}", first.recovery);
-    assert_eq!(first.data, None);
+    assert_eq!(
+        serde_json::to_value(&first.data).expect("data serializes"),
+        serde_json::json!({"type": "poll_failure", "error_kind": "transport_unavailable"})
+    );
     golden_once(&w, "poll_once_transport_unavailable", &first);
     let operation = first.operation_id.as_deref().ok_or(FixtureError)?;
     assert_eq!(
