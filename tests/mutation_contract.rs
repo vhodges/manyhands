@@ -1816,6 +1816,7 @@ const DATA_ROOTS: [&str; 98] = [
     "repository_list.schema.json",
     "repository_removal_preview.schema.json",
     "request.schema.json",
+    "poll_failure.schema.json",
     "setup_cancel.schema.json",
     "setup_cancel_preview.schema.json",
     "setup_mutation.schema.json",

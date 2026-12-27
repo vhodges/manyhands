@@ -763,6 +763,7 @@ the test schema interpreter. Ordinary stored untagged poll results stay valid.
 | Existing `PollMutationDto` / [poll_mutation](../../schemas/v1/poll_mutation.schema.json) | **Untagged, five fields, and six since Wave 06 Cycle 05 (amended 2026-11-28, vh-ssepw):** string `operation_id`; `completion: completed\|interrupted\|cancelled`; string `completed_at`; nullable string `next_eligible_at`; `targets` array; and `merged` array, required, which an answer stored with five fields decodes with empty. Each target has five **required-nullable** fields (`target`, `kind`, `item_id`, `before_oid`, `after_oid`) plus the **required, non-null** `disposition` enum (existing values plus `closed`, `promoted`, `merged`, `unheld`). Each `merged` entry is a closed object of five required fields: `kind: document\|ticket`, strings `item_id` and `merged_at`, `made_ready` (an array of `{id, slug}` with a nullable `slug`, or null for a document) and `made_ready_state` (`current\|index_pending`, or null for a document). |
 | `PollRetirementMutationDto` / [poll_retirement_mutation](../../schemas/v1/poll_retirement_mutation.schema.json) | `type: "poll_retirement"`; `poll`: the complete ordinary untagged DTO above (the six-field form, and a record stored before this Cycle, with a five-field `poll`, still decodes); `completion: completed\|stopped`; nullable registered `stop_code`; `retirements` array. |
 | `PollRetirementItemDto` (closed object in that root) | `kind`; strings `item_id`, `request_id`; nullable string `operation_id`; `state: retired\|already_absent\|refused\|pending\|not_reached\|preserved`; nullable registered `code`; nullable `debt: cleanup\|discovery\|admission`; nullable complete `result`: the `context_retirement` DTO above. |
+| `PollFailureDto` / [poll_failure](../../schemas/v1/poll_failure.schema.json) (added by vh-wfhnd) | `type: "poll_failure"`; `error_kind`, the snake-case name of the library's `SshTransportErrorKind`: one of `configuration_invalid`, `publication_remote_missing`, `username_required`, `no_selected_key`, `key_missing`, `key_unreadable`, `key_source_changed`, `selection_changed`, `endpoint_changed`, `key_invalid_or_unsupported`, `key_rejected`, `unlock_cancelled`, `provider_unavailable`, `unlock_failed`, `host_approval_required`, `host_replacement_required`, `host_trust_changed`, `host_verification_unavailable`, `registry_unavailable`, `runtime_uninitialized`, `transport_unavailable`, `remote_unavailable`, `push_rejected`, `protocol_failure`. A closed object of two keys. |
 
 A completed retirement report has null `stop_code` and no pending/not-reached
 entry. A not-reached entry retains its reserved request ID, but operation, code,
@@ -783,6 +784,18 @@ lost, not a replacement for an available precise live result. No host is approve
 by retirement itself. If standalone output has no host details, `host observe`
 provides the explicit trust workflow; correcting a Final stop requires a new
 retirement request.
+
+Amended 2026-12-27 by vh-wfhnd: a `poll once` that stopped on a transport
+error of any other kind than the two host kinds above, or of a host kind with
+no host to report, answers its code with the data `poll_failure`
+(`{ type: "poll_failure", error_kind }`), so that a client tells causes that
+share a code apart without reading the message: `host_verification_unavailable`
+from other `recovery_required` causes, `protocol_failure` and
+`runtime_uninitialized` from other `internal_error` causes. It carries no
+message, path, host or remote location. The stop is final as before, a replay
+answers the same data, and a record stored before this change replays with
+null data. This holds for the setup poll and for the retiring poll's stop too.
+No other command's data changes.
 
 `none` means no owned removal is established, not that a resource is present.
 `possible` means the effect boundary may have run; `observed` records the proven

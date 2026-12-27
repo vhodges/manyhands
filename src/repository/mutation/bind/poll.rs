@@ -54,9 +54,9 @@ use super::{
         },
         command::Command,
         dto::{
-            LifecycleMadeReadyDto, MutationDataDto, PollMadeReadyState, PollMergedDto,
-            PollMutationCompletion, PollMutationDto, PollPolicyMutationDto, PollTargetDisposition,
-            PollTargetDto, SetupPollDto,
+            LifecycleMadeReadyDto, MutationDataDto, PollFailureDto, PollMadeReadyState,
+            PollMergedDto, PollMutationCompletion, PollMutationDto, PollPolicyMutationDto,
+            PollTargetDisposition, PollTargetDto, SetupPollDto,
         },
         evidence::Position,
         identity::{FieldValue, IntentDigestBuilder, ScopeKey},
@@ -518,13 +518,10 @@ impl PollOnceBinding {
                             let _ = call.service.take_cancellation(accepted.request_id);
                             Answer::stopped(code)
                         }
-                        SetupPollError::Transport(error) => {
-                            let error = SynchronizationError::Transport(error);
-                            Answer {
-                                data: sync::host_data(&error),
-                                ..Answer::stopped(code)
-                            }
-                        }
+                        SetupPollError::Transport(error) => Answer {
+                            data: Some(transport_data(error)),
+                            ..Answer::stopped(code)
+                        },
                         SetupPollError::Repository(error) => refused(error),
                         SetupPollError::Gone => return None,
                         SetupPollError::Busy
@@ -695,9 +692,8 @@ impl PollOnceBinding {
             RemotePollError::Transport(error) => {
                 let code = outcome::ssh_transport_error_code(&error.kind);
                 let journal = accepted.journal_row(call.service);
-                let error = SynchronizationError::Transport(error);
                 let answer = Answer {
-                    data: sync::host_data(&error),
+                    data: Some(transport_data(error)),
                     ..Answer::stopped(code)
                 };
                 match journal {
@@ -860,6 +856,15 @@ impl Binding for PollOnceBinding {
     fn rerun(&self, call: &CallContext<'_>, accepted: &Accepted, _entered: &Entered) -> Ran {
         self.call(call, accepted, true)
     }
+}
+
+/// What a poll's transport stop reports: the host that is not trusted when
+/// there is one, else the error's kind, which tells apart causes that share
+/// a result code.
+fn transport_data(error: crate::repository::transport::SshTransportError) -> MutationDataDto {
+    let kind = error.kind.clone();
+    sync::host_data(&SynchronizationError::Transport(error))
+        .unwrap_or_else(|| MutationDataDto::PollFailure(PollFailureDto::of(&kind)))
 }
 
 #[cfg(test)]
