@@ -448,6 +448,7 @@ fn adding_a_folder_that_is_not_a_repository_shows_its_typed_failure(cx: &mut Tes
             publication_remote: None,
             integration: None,
             forge: None,
+            local_only: false,
         }))
         .code;
     assert_ne!(prepared, ResultCode::Ok);

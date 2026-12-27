@@ -4,10 +4,15 @@
 use super::{
     BranchAnswer, BranchClosureOutcome, BranchFinish, BranchRecording, CloseTicketRequest,
     ClosureAction, ClosureBlocker, ClosureExpectation, ClosureOutcome, ClosureRecording,
-    PlannedClosure, PreviewTicketClosureRequest, TicketClosureError, TicketClosureOutcome,
-    TicketClosureResult, checkpoint, new_branch,
+    ClosureTips, PlannedClosure, PreviewTicketClosureRequest, TicketClosureError,
+    TicketClosureOutcome, TicketClosureResult, checkpoint, new_branch,
     observe::{self, ClosureObservation, ClosureRefusal, PreparedClosureObservation, Verb},
     record::{self, ClosureKind, ClosureRecord},
+};
+use crate::repository::promotion::{
+    cleanup_run::{CleanupLifecycle, CleanupRecord},
+    lifecycle_record::{self as parent, CleanupBegin},
+    record::RemoteBranchOutcome,
 };
 use crate::{
     canonical::{Integration, ItemId, RepositoryConfig},
@@ -57,6 +62,31 @@ pub(in super::super) fn close<P: SessionCredentialProvider>(
     )
 }
 
+/// `close` against the commits `tips` names, for the dispatcher: it never
+/// merges into the ticket's branch or the primary what moved after them.
+pub(in super::super) fn close_expecting<P: SessionCredentialProvider>(
+    service: &RepositoryService,
+    request: CloseTicketRequest,
+    tips: ClosureTips,
+    session: &mut SessionCredentials<P>,
+    probe: CancellationProbe,
+    progress: &mut dyn run::RunObserver,
+    clock: fn() -> OffsetDateTime,
+) -> Result<TicketClosureResult, TicketClosureError> {
+    run::run_lifecycle(
+        &TicketClosureLifecycle,
+        service,
+        LifecycleRequest {
+            probe: Some(probe),
+            clock,
+            tips: Some(tips),
+            ..lifecycle_request(request)
+        },
+        session,
+        progress,
+    )
+}
+
 /// `close`, for a withdraw of the ticket's provisional closure (Part E). A
 /// withdraw's request is a close's: the same ticket, operation and consent.
 pub(in super::super) fn withdraw<P: SessionCredentialProvider>(
@@ -99,6 +129,7 @@ pub(in super::super) fn lifecycle_request(
         approval,
         confirmed_identity,
         probe: None,
+        tips: None,
         clock: OffsetDateTime::now_utc,
     }
 }
@@ -304,9 +335,10 @@ impl Lifecycle for TicketClosureLifecycle {
         }
         Ok(r)
     }
-    /// A close's verb continues only a record of its own: not a withdraw's.
+    /// A close's verb continues only a record of its own: not a withdraw's
+    /// or a cleanup's.
     fn continues(r: &ClosureRecord) -> bool {
-        r.action != ClosureAction::Withdraw
+        !matches!(r.action, ClosureAction::Withdraw | ClosureAction::Cleanup)
     }
     fn replacement_guard(
         tx: &Transaction<'_>,
@@ -357,6 +389,15 @@ impl Lifecycle for TicketClosureLifecycle {
         op: OperationId,
     ) -> Result<ClosureRecord, RepositoryError> {
         record::reset_context_after_primary_advance(tx, id, op)
+    }
+    fn reset_integration_after_primary_advance(
+        tx: &Transaction<'_>,
+        id: i64,
+        op: OperationId,
+    ) -> Result<ClosureRecord, RepositoryError> {
+        crate::repository::promotion::lifecycle_record::reset_integration_after_primary_advance(
+            tx, id, op,
+        )
     }
     fn child_state(
         db: &Connection,
@@ -485,6 +526,7 @@ impl Lifecycle for TicketClosureLifecycle {
             },
             primary_oid: preview.primary_oid,
             publication_remote: preview.remote.clone(),
+            tips: None,
         }
     }
     fn prepare_integration(
@@ -841,6 +883,13 @@ impl Lifecycle for TicketWithdrawLifecycle {
     ) -> Result<ClosureRecord, RepositoryError> {
         Close::reset_context_after_primary_advance(tx, id, op)
     }
+    fn reset_integration_after_primary_advance(
+        tx: &Transaction<'_>,
+        id: i64,
+        op: OperationId,
+    ) -> Result<ClosureRecord, RepositoryError> {
+        Close::reset_integration_after_primary_advance(tx, id, op)
+    }
     fn child_state(
         db: &Connection,
         r: &ClosureRecord,
@@ -1052,5 +1101,76 @@ impl Lifecycle for TicketWithdrawLifecycle {
     }
     fn index_pending(outcome: ClosureOutcome) -> TicketClosureResult {
         Close::index_pending(outcome)
+    }
+}
+
+/// `context cleanup` of a ticket: its record is a `ticket_closures` row of the
+/// action `cleanup`.
+pub(in super::super) struct TicketCleanup;
+
+impl CleanupRecord for ClosureRecord {
+    fn remote_branch(&self) -> Option<RemoteBranchOutcome> {
+        self.remote_branch
+    }
+    fn set_remote_branch(&mut self, outcome: RemoteBranchOutcome) {
+        self.remote_branch = Some(outcome);
+    }
+    fn primary_branch(&self) -> Option<&str> {
+        self.primary_branch.as_deref()
+    }
+    fn endpoint_digest(&self) -> Option<[u8; 32]> {
+        self.endpoint_digest
+    }
+    fn refuse(&mut self) {
+        self.step = record::ClosureStep::Abandoned;
+        self.cleanup = None;
+        self.refusal = Some(record::Refusal::ExternalChange);
+    }
+}
+
+impl CleanupLifecycle for TicketCleanup {
+    type Record = ClosureRecord;
+    const KIND: LifecycleKind = LifecycleKind::TicketClosure;
+
+    fn existing(
+        tx: &Transaction<'_>,
+        id: i64,
+        op: OperationId,
+        item: &ItemId,
+        expectation: [u8; 32],
+    ) -> Result<Option<ClosureRecord>, RepositoryError> {
+        parent::existing_record::<ClosureRecord>(
+            tx,
+            id,
+            op,
+            item,
+            ClosureExpectation::from_bytes(expectation),
+        )
+    }
+    fn begin(
+        tx: &Transaction<'_>,
+        id: i64,
+        op: OperationId,
+        item: &ItemId,
+        expectation: [u8; 32],
+        remote: Option<&str>,
+        begin: &CleanupBegin,
+    ) -> Result<ClosureRecord, RepositoryError> {
+        record::begin_cleanup_record(
+            tx,
+            id,
+            op,
+            item,
+            ClosureExpectation::from_bytes(expectation),
+            remote,
+            begin,
+        )
+    }
+    fn save_record(
+        tx: &Transaction<'_>,
+        id: i64,
+        r: &ClosureRecord,
+    ) -> Result<(), RepositoryError> {
+        record::save_record(tx, id, r)
     }
 }

@@ -338,6 +338,7 @@ pub fn repair_data(envelope: &Envelope<MutationDataDto>) -> &RepairMutationDto {
         Some(MutationDataDto::Setup(_)) => panic!("a setup's data"),
         Some(MutationDataDto::SetupPoll(_)) => panic!("a setup poll's data"),
         Some(MutationDataDto::SetupCancel(_)) => panic!("a setup cancellation's data"),
+        Some(MutationDataDto::DefinitionWrite(_)) => panic!("a definition write's data"),
         Some(MutationDataDto::PollPolicy(_))
         | Some(MutationDataDto::Poll(_))
         | Some(MutationDataDto::PollRetirement(_)) => {
@@ -362,7 +363,9 @@ pub fn repair_data(envelope: &Envelope<MutationDataDto>) -> &RepairMutationDto {
             | MutationDataDto::Lifecycle(_)
             | MutationDataDto::PullRequestClosure(_)
             | MutationDataDto::PullRequestPromotion(_)
-            | MutationDataDto::PullRequestLink(_),
+            | MutationDataDto::PullRequestLink(_)
+            | MutationDataDto::PrimaryMergeConflict(_)
+            | MutationDataDto::ContextCleanup(_),
         )
         | None => panic!("the envelope carries no repair data"),
     }

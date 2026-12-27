@@ -89,6 +89,23 @@ fn preserving_abandon_confirmation_names_retained_resources_and_request() {
     }
 }
 
+/// A registration of an enabled repository involves no identity: its
+/// confirmation shows no Name, Email or identity-source rows.
+#[test]
+fn a_registration_without_an_identity_shows_no_identity_rows() {
+    use manyhands::repository::{PreviewDetailsDto, RepositoryPreviewDto};
+    let details = PreviewDetailsDto::Repository(RepositoryPreviewDto {
+        root: "root".into(),
+        primary_branch: "main".into(),
+        identity: None,
+        slug_prefix: None,
+        publication: None,
+    });
+    let fields = super::detail_fields(&details);
+    let names: Vec<_> = fields.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, ["Root", "Primary branch"]);
+}
+
 /// A ticket save whose index hand-off failed, pending in `a`, with the
 /// window open: its operation ID.
 fn stranded(cx: &mut TestAppContext) -> (Shell, PathBuf, String) {
@@ -342,6 +359,50 @@ fn the_expiry_is_shown_in_local_time() {
     assert_eq!(time.len(), "2026-10-19 12:34:56".len(), "{shown}");
     assert!(time.ends_with(":56"), "{shown}");
     assert_eq!(local_time("not a time"), "not a time");
+}
+
+/// The expiry is shown at the offset the process's time zone gives, east
+/// and west of UTC: the zone is read in a child process, whose `TZ` is a
+/// fixed POSIX zone, since a test that set `TZ` itself would race the
+/// others reading it. The wrong offset, or none, fails it.
+#[cfg(unix)]
+#[test]
+fn the_expiry_is_shown_at_the_offset_of_the_zone() {
+    /// The environment variable that makes the offset test's child check.
+    const ZONE_CHILD: &str = "MANYHANDS_ZONE_CHILD";
+    if let Ok(expected) = std::env::var(ZONE_CHILD) {
+        assert_eq!(local_time("2026-10-19T12:34:56Z"), expected);
+        return;
+    }
+    for (zone, expected) in [
+        ("XYZ-5:30", "2026-10-19 18:04:56"),
+        ("ABC3", "2026-10-19 09:34:56"),
+    ] {
+        let test = format!(
+            "{}::the_expiry_is_shown_at_the_offset_of_the_zone",
+            module_path!()
+        );
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                test.as_str().split_once("::").unwrap().1,
+                "--exact",
+                "--nocapture",
+            ])
+            .env("TZ", zone)
+            .env(ZONE_CHILD, expected)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "TZ={zone}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "TZ={zone} ran the test"
+        );
+    }
 }
 
 /// Prepare again re-queues the same request, whose `Queued` event comes

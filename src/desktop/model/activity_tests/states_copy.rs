@@ -17,7 +17,8 @@ use manyhands::repository::OperationNextAction;
 /// P6: B4's tables, row by row; the pending action table is total.
 #[test]
 fn state_copy_table() {
-    // The five dispositions' sentences, S5's table: every problem has one.
+    // The dispositions' sentences, S5's table: every problem has one, and so
+    // have the two Clean up… offers' (Part I item 2).
     let sentences = [
         (
             Disposition::Dirty,
@@ -68,6 +69,16 @@ fn state_copy_table() {
             Disposition::NotReached,
             "Not reached",
             "The check didn't reach it this time.",
+        ),
+        (
+            Disposition::Merged,
+            "Merged",
+            "It is merged, but its branch is still on the shared copy.",
+        ),
+        (
+            Disposition::Unheld,
+            "Unheld",
+            "It is closed, but its branch has changes the primary branch doesn't have.",
         ),
     ];
     for (disposition, name, sentence) in sentences {
@@ -130,6 +141,7 @@ fn state_copy_table() {
             OperationAction::ContextSyncLocal,
             "Repairing a copy on this computer",
         ),
+        (OperationAction::WriteDefinition, "Saving a definition"),
         (OperationAction::Poll, "Checking for updates"),
         (OperationAction::SynchronizeContext, "Sharing"),
         (OperationAction::SynchronizePrimary, "Sharing trunk"),

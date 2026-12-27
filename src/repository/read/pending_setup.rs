@@ -41,6 +41,44 @@ pub(super) fn read_setup_or_problem(
     }
 }
 
+/// The primary branch the root checkout is read against (design Part F,
+/// R-17), for a registration with a reason to expect polls: the registry
+/// knows a publication remote, which a poll keeps when the working tree's
+/// configuration cannot be read, or a setup is pending, whose record names
+/// the primary and the remote. It is never read from the checked-out
+/// branch's configuration file, which a root on another branch may lack. A
+/// registration with neither reads as none, as does one whose rows cannot
+/// be read: this verb answers whatever is wrong.
+pub(super) fn checkout_primary(
+    connection: &Connection,
+    repository_id: i64,
+    setup_pending: bool,
+) -> Option<String> {
+    let known = connection
+        .query_row(
+            "SELECT known_remote_name, known_primary_branch
+               FROM remote_polling_state WHERE repository_id = ?1",
+            [repository_id],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                ))
+            },
+        )
+        .ok()
+        .and_then(|(remote, primary)| remote.and(primary));
+    known.or_else(|| {
+        if !setup_pending {
+            return None;
+        }
+        record::read(connection, repository_id)
+            .ok()
+            .flatten()
+            .map(|record| record.primary_branch)
+    })
+}
+
 /// The setup of the registration `repository_id`, if it has one.
 ///
 /// A record the caller finds `is_complete` reads as none: the local primary

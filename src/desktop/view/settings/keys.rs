@@ -24,6 +24,8 @@
 //!   the Generate form empties its passphrase fields (R-13). The Generate
 //!   form shows whenever the page retries a protected generation (R-54),
 //!   and Use a key I already have… is then unavailable (R-57).
+//! - **Browse…** (ticket vh-bwrpp): beside each of the Import form's key
+//!   file fields, the platform's chooser for one file, in `browse`.
 //!
 //! The page shows only non-secret key information. Generate uses masked inputs,
 //! clears both on every submit, and sends one SecretPassphrase to one attempt.
@@ -31,6 +33,7 @@
 //! passphrase. Import/unregister retain external files; generated-key deletion
 //! is confirmed. Every handler does nothing while a dialog is open.
 
+mod browse;
 mod commands;
 mod forms;
 mod reads;
@@ -114,6 +117,19 @@ pub(crate) const IMPORT: &str = "Import key";
 pub(crate) const IMPORT_NOTE: &str = "Importing uses the files where they are. Removing a key \
      from Manyhands leaves its files.";
 pub(crate) const NEED_PRIVATE: &str = "Enter the private key file's path.";
+/// Beside each key file field, its note and the help line (ticket
+/// vh-bwrpp).
+pub(crate) const BROWSE: &str = "Browse\u{2026}";
+pub(crate) const BROWSE_PRIVATE: &str = "Browse for the private key file";
+pub(crate) const BROWSE_PUBLIC: &str = "Browse for the public key file";
+pub(crate) const BROWSE_PROMPT: &str = "Choose";
+pub(crate) const CHOOSING: &str = "Choosing a file\u{2026}";
+pub(crate) const BROWSE_UNAVAILABLE: &str =
+    "The file chooser could not be opened. Type the file's path instead.";
+pub(crate) const BROWSE_NOT_TEXT: &str =
+    "The chosen file's path cannot be used as text. Type the file's path instead.";
+pub(crate) const KEYS_LOCATION: &str = "Keys are usually in the .ssh folder in your home \
+     folder. If the chooser hides it, show hidden files or type the folder's path.";
 
 const LABEL_FIELD: &str = "key-generate-label";
 const PASSPHRASE_FIELD: &str = "key-generate-passphrase";
@@ -123,6 +139,8 @@ const RETRY_CANCEL_ID: &str = "key-generate-retry-cancel";
 const IMPORT_LABEL_FIELD: &str = "key-import-label";
 const PRIVATE_FIELD: &str = "key-import-private";
 const PUBLIC_FIELD: &str = "key-import-public";
+const PRIVATE_BROWSE: &str = "key-import-private-browse";
+const PUBLIC_BROWSE: &str = "key-import-public-browse";
 const IMPORT_SUBMIT: &str = "key-import-submit";
 const CLEAR_ID: &str = "keys-stop";
 const RETRY_OFFER_ID: &str = "keys-retry";
@@ -171,6 +189,18 @@ pub(crate) struct KeysPage {
     form: Option<KeyForm>,
     generate_message: Option<&'static str>,
     import_message: Option<&'static str>,
+    /// Browse… is waiting for the platform's chooser.
+    browsing: Option<Task<()>>,
+    /// The platform's chooser failed: Browse… is unavailable.
+    browse_unavailable: bool,
+    /// The last Browse… chose a path that is not text.
+    browse_not_text: bool,
+    /// Whether the chosen private key's `.pub` exists, looked up off the
+    /// UI thread.
+    public_check: Option<Task<()>>,
+    /// The public path the page filled itself, which the next private
+    /// choice may replace.
+    public_filled: Option<String>,
     submitted: Option<DesktopRequestId>,
     retrying: Option<Retrying>,
     /// Ended requests already answered, by attempt.
@@ -210,10 +240,11 @@ impl KeysPage {
             subscriptions.push(cx.subscribe_in(
                 &input,
                 window,
-                move |this, _, event: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        submit(this, window, cx)
-                    }
+                move |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => submit(this, window, cx),
+                    // Only typing: a value set by the page emits no change.
+                    InputEvent::Change if id == PRIVATE_FIELD => this.private_typed(window, cx),
+                    _ => {}
                 },
             ));
             inputs.insert(id, input);
@@ -226,7 +257,9 @@ impl KeysPage {
             RETRY_CANCEL_ID,
             IMPORT_LABEL_FIELD,
             PRIVATE_FIELD,
+            PRIVATE_BROWSE,
             PUBLIC_FIELD,
+            PUBLIC_BROWSE,
             IMPORT_SUBMIT,
             CLEAR_ID,
             RETRY_OFFER_ID,
@@ -264,6 +297,11 @@ impl KeysPage {
             form: None,
             generate_message: None,
             import_message: None,
+            browsing: None,
+            browse_unavailable: false,
+            browse_not_text: false,
+            public_check: None,
+            public_filled: None,
             submitted: None,
             retrying: None,
             seen,

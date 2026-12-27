@@ -4,7 +4,7 @@
   "description": "A flat list: root comments in order, each followed at once by its replies and each reply by its own, then the nonconforming entries. An entry's parent_id is null exactly when its depth is 0, and is otherwise the id of the nearest earlier entry whose depth is one less.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["items", "complete", "context", "index"],
+  "required": ["items", "complete", "context", "problems", "index"],
   "properties": {
     "items": {
       "type": "array",
@@ -17,6 +17,13 @@
     },
     "context": {
       "$ref": "item_context.schema.json"
+    },
+    "problems": {
+      "description": "retire_pending when the item is a ticket the primary has closed and the context read is still its active one; empty otherwise.",
+      "type": "array",
+      "items": {
+        "$ref": "problem.schema.json"
+      }
     },
     "index": {
       "$ref": "repository_index.schema.json"

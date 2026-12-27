@@ -49,6 +49,7 @@ fn the_window_covers_exactly_the_stoppable_verbs() {
                 parent_id: None,
                 body: String::new(),
                 created_by: None,
+                metadata: Default::default(),
             }),
             true,
         ),
@@ -263,6 +264,30 @@ fn only_a_resume_s_original_request_and_a_resolve_s_stale_or_deleted_result_read
     ] {
         let envelope = refusal(command, code, OTHER_REQUEST, &named);
         assert_eq!(wants_conflict(&envelope), wanted, "{command} {code:?}");
+    }
+}
+
+#[test]
+fn only_a_resolve_that_failed_after_writing_a_path_is_marked_stopped_after_write() {
+    use ResultCode::*;
+    use manyhands::results::WriteEffect;
+    for (command, code, written, stopped) in [
+        ("conflict resolve", InternalError, true, true),
+        // Nothing durable: no path was written, so there is nothing to retry.
+        ("conflict resolve", InternalError, false, false),
+        ("conflict resolve", ExternalChange, true, false),
+        ("operation resume", InternalError, true, false),
+        ("comment add", InternalError, true, false),
+    ] {
+        let mut envelope = refusal(command, code, REQUEST, &[]);
+        if written {
+            envelope.effects.write = WriteEffect::Written;
+        }
+        assert_eq!(
+            stopped_after_write(&envelope),
+            stopped,
+            "{command} {code:?}"
+        );
     }
 }
 

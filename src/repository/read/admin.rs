@@ -1,7 +1,7 @@
 //! Repository administration reads: the registrations, one repository's
 //! inspection, its commit identity and its remotes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use git2::{Config, ConfigLevel, Repository};
 use time::OffsetDateTime;
@@ -11,7 +11,8 @@ use super::{
     IdentityDto, IdentitySource, InitialsSource, ProblemDto, ReadError, RemoteDto, RemoteListDto,
     RepositoryInspectionDto, RepositoryListDto, RepositorySummaryDto, ResolvedRepository,
     index_state,
-    pending_setup::{index_shows_complete, read_setup_or_problem},
+    items::outstanding_pull_requests,
+    pending_setup::{checkout_primary, index_shows_complete, read_setup_or_problem},
     resolve::{at_root, open_exactly, selected_repository},
     status::index_problems,
 };
@@ -19,9 +20,10 @@ use crate::{
     canonical,
     repository::{
         ConfigurationInspection, DirtyContexts, IdentityConfigProvider, IdentityInspection,
-        RemoteInfo, RepositoryError, RepositoryIdentityConfig, RepositoryOperation,
-        RepositoryService, SuppliedIdentityConfig, bridges::identity::local_initials,
-        read_configuration_guarded, remote_info_for, resolve_identity, setup::complete,
+        Publication, RemoteInfo, RepositoryError, RepositoryIdentityConfig, RepositoryOperation,
+        RepositoryService, RootCheckout, SuppliedIdentityConfig, bridges::identity::local_initials,
+        read_configuration_guarded, remote_info_for, resolve_identity, root_checkout,
+        setup::complete,
     },
     results::{
         ProblemCode, REDACTED, ResultCode, absolute_path_string, redact_url, relative_path_string,
@@ -325,7 +327,8 @@ impl RepositoryService {
                         configuration.integration,
                         configuration.forge_kind,
                         configuration.forge_web_url,
-                        configuration.forge_pull_request_url
+                        configuration.forge_pull_request_url,
+                        repositories.publication
                    FROM repositories
                    LEFT JOIN configuration_observations AS configuration
                      ON configuration.repository_id = repositories.id
@@ -340,6 +343,7 @@ impl RepositoryService {
                     let state: Option<String> = row.get(6)?;
                     let invalid_code: Option<String> = row.get(9)?;
                     let registration = row.get::<_, i64>(10)?;
+                    let publication: String = row.get(15)?;
                     let any_dirty = DirtyContexts::read(connection, registration)?.any();
                     Ok((
                         RepositorySummaryDto {
@@ -371,6 +375,11 @@ impl RepositoryService {
                                 any_dirty,
                             ),
                             problem_count: 0,
+                            // The column's CHECK admits only these two.
+                            publication: match publication.as_str() {
+                                "off" => Publication::Off,
+                                _ => Publication::On,
+                            },
                         },
                         ResolvedRepository::registered(registration, root.into()),
                     ))
@@ -466,9 +475,9 @@ impl RepositoryService {
         // built with the setup remote's fetch URL as Git has it.
         // One this build cannot read reads as none, with a problem, as
         // unreadable operations do.
-        let setup = match registration {
+        let (setup, primary) = match registration {
             Some(registration) => self.read_session(RepositoryOperation::Read, |connection| {
-                read_setup_or_problem(
+                let setup = read_setup_or_problem(
                     connection,
                     registration,
                     // A setup the local primary already holds reads as none.
@@ -480,12 +489,67 @@ impl RepositoryService {
                             .find(|remote| remote.name == name)
                             .map(|remote| remote.fetch_url.clone())
                     },
-                )
+                )?;
+                let primary = checkout_primary(connection, registration, setup.0.is_some());
+                Ok((setup, primary))
             })?,
-            None => (None, None),
+            None => ((None, None), None),
         };
         let (setup, setup_problem) = setup;
         configuration.problems.extend(setup_problem);
+        // Whether the root is where a poll can move the primary (design
+        // Part F). The primary is the registry's or the setup's, never the
+        // checked-out branch's configuration file.
+        if let Some(primary) = primary {
+            let problem = match root_checkout(Path::new(&root), &primary) {
+                RootCheckout::OnCleanPrimary => None,
+                RootCheckout::NotOnPrimary => Some(ProblemCode::PrimaryNotCheckedOut),
+                RootCheckout::Dirty | RootCheckout::Conflicted => Some(ProblemCode::PrimaryDirty),
+            };
+            configuration
+                .problems
+                .extend(problem.map(|code| ProblemDto {
+                    code,
+                    path: None,
+                    target_id: None,
+                }));
+        }
+        // The links this clone gave that are still outstanding, read as
+        // `show` reads them. Like the operations, a failure leaves the list
+        // empty with a problem, and a busy or unavailable index is refused.
+        let pull_requests = match registration {
+            Some(registration) => {
+                let repo = ResolvedRepository::registered(registration, PathBuf::from(&root));
+                match self.read_session(RepositoryOperation::Read, |connection| {
+                    outstanding_pull_requests(connection, &repo)
+                }) {
+                    Ok(pull_requests) => pull_requests,
+                    Err(error)
+                        if matches!(
+                            error.code(),
+                            ResultCode::RecoveryRequired
+                                | ResultCode::InternalError
+                                | ResultCode::RepositoryInaccessible
+                        ) =>
+                    {
+                        configuration.problems.push(ProblemDto {
+                            code: ProblemCode::PullRequestsUnreadable,
+                            path: None,
+                            target_id: None,
+                        });
+                        Vec::new()
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            None => Vec::new(),
+        };
+        // The registry's own setting, which only a registration has.
+        let publication = if registered {
+            self.registration_publication(Path::new(&root))?
+        } else {
+            None
+        };
         Ok(RepositoryInspectionDto {
             selected_path,
             root,
@@ -504,6 +568,8 @@ impl RepositoryService {
             configuration,
             setup,
             operations,
+            pull_requests,
+            publication,
         })
     }
 

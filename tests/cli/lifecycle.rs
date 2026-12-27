@@ -34,6 +34,8 @@ const KEY_REQUEST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR7";
 const SELECT_REQUEST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR8";
 const ENDING_REQUEST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FR9";
 const MUTATION: &str = "lifecycle_mutation.schema.json";
+const CLEANUP_PREVIEW: &str = "context_cleanup_preview.schema.json";
+const CLEANUP_MUTATION: &str = "context_cleanup_mutation.schema.json";
 const CLOSED_BY_NAME: &str = "SENTINEL-CLOSED-BY-5e1d";
 const CLOSED_BY_EMAIL: &str = "sentinel-closed-by-5e1d@example.invalid";
 
@@ -64,6 +66,14 @@ const WITHDRAW: Verb = Verb {
     golden: "ticket_withdraw_closure",
 };
 const BOTH: [Verb; 2] = [PROMOTE, CLOSE];
+/// `context cleanup` of a document: whose work reaches the primary some other
+/// way, which the tests do with a fast-forward outside Manyhands.
+const CLEANUP: Verb = Verb {
+    resource: "context",
+    name: "cleanup",
+    id: DOCUMENT_NEW,
+    golden: "context_cleanup",
+};
 
 impl Verb {
     fn command(self) -> String {
@@ -106,6 +116,19 @@ struct Case {
 }
 
 impl Case {
+    /// A document with an editing context the primary does not hold.
+    fn cleanup() -> Self {
+        let world = World::new();
+        let answer = world.execute(SAVE, world.document_create(DOCUMENT_NEW, DOCUMENT_NEW_PATH));
+        assert_eq!(answer.code, ResultCode::Ok, "{:?}", answer.data);
+        let env = environment(world.data.path());
+        Self {
+            world,
+            env,
+            verb: CLEANUP,
+        }
+    }
+
     fn new(verb: Verb) -> Self {
         let world = World::new();
         saved(&world, verb);
@@ -1010,9 +1033,22 @@ impl Refused {
     }
 
     fn with_identity(identity: Option<(&str, &str)>) -> Self {
-        let mut world = World::with_service(|data| {
-            FailOnce::at(FailurePoint::AfterClosureCheckpoint).open_service(data)
-        });
+        Self::stopped_at(FailurePoint::AfterClosureCheckpoint, identity, |case| {
+            case.primary_moved(&items::ticket_source(
+                items::TICKET_A,
+                "Moved on primary",
+                "",
+            ));
+        })
+    }
+
+    /// Stopped at `point`, then `moved` moves main.
+    fn stopped_at(
+        point: FailurePoint,
+        identity: Option<(&str, &str)>,
+        moved: impl FnOnce(&Case),
+    ) -> Self {
+        let mut world = World::with_service(|data| FailOnce::at(point).open_service(data));
         saved(&world, CLOSE);
         if let Some((name, email)) = identity {
             world.set_local_config("user.name", name);
@@ -1042,11 +1078,7 @@ impl Refused {
             env,
             verb: CLOSE,
         };
-        case.primary_moved(&items::ticket_source(
-            items::TICKET_A,
-            "Moved on primary",
-            "",
-        ));
+        moved(&case);
         Self { case, operation }
     }
 }
@@ -1062,6 +1094,44 @@ fn a_stop_past_the_checkpoint_keeps_closed_by_and_title_to_the_index() {
         Some(MUTATION),
     );
     assert_only_the_index_holds(case.world.data.path(), &[SENTINELS[0]]);
+}
+
+/// A close stopped at the integration, before main took its candidate merge,
+/// then retried after main moved: nothing was integrated, so nothing says so.
+#[test]
+fn a_retry_after_main_moved_past_an_unapplied_merge_reports_no_integration() {
+    for diverged in [false, true] {
+        let refused = Refused::stopped_at(FailurePoint::BeforeIntegrationRef, None, |case| {
+            // Not the ticket's file: the merge would not conflict.
+            if diverged {
+                case.git(&["reset", "--hard", "--quiet", "main~1"]);
+            }
+            items::write(&case.world.root, "unrelated.txt", "moved\n");
+            items::commit(
+                &case.world.fixture,
+                &["unrelated.txt"],
+                items::COMMITTED_AT + 60,
+            );
+        });
+        let case = &refused.case;
+        let main = case.git(&["rev-parse", "main"]);
+        if diverged {
+            let answer = case.json(&["--request-id", REQUEST_1], 4, "recovery_required", None);
+            assert_eq!(
+                answer["effects"]["integration"], "not_requested",
+                "{answer}"
+            );
+            assert!(answer["effects"]["commit_oid"].is_null(), "{answer}");
+            assert!(answer["data"]["integration"].is_null(), "{answer}");
+            assert_eq!(case.git(&["rev-parse", "main"]), main);
+        } else {
+            // The retry integrates once, and what it reports main holds.
+            let answer = case.json(&["--request-id", REQUEST_1], 0, "ok", None);
+            let merged = answer["effects"]["commit_oid"].as_str().unwrap();
+            case.git(&["merge-base", "--is-ancestor", merged, "main"]);
+            assert_ne!(case.git(&["rev-parse", "main"]), main);
+        }
+    }
 }
 
 #[test]
@@ -1108,7 +1178,7 @@ fn a_refused_checkpoint_merge_says_how_to_repair_it_after_retrying() {
         );
     }
     let repair = text.find("context resolve-local").unwrap();
-    let retry = text.find("next: request.retry").unwrap();
+    let retry = text.find("hint: send request").unwrap();
     assert!(repair < retry, "the repair comes before the retry: {text}");
     assert!(text.contains("Blockers: integration_conflict\n"), "{text}");
     text_golden(
@@ -2073,4 +2143,129 @@ fn operation_resume_of_a_pull_request_promote_names_its_request_or_takes_it_up()
     let replayed = resume(ENDING_REQUEST, 3, "external_change");
     assert_eq!(replayed["data"], ended["data"], "{replayed}");
     scope_is_the_documents(&replayed);
+}
+
+/// `context cleanup` through the binary, in a repository with no publication
+/// remote: an item the primary does not hold is blocked, one it holds is
+/// previewed, and its confirm retires its context locally and says that there
+/// was no remote branch to delete.
+#[test]
+fn a_cleanup_blocks_previews_and_retires_a_merged_item_with_no_remote() {
+    let case = Case::cleanup();
+    let id = DOCUMENT_NEW;
+    // Not on the primary: blocked, with the blocker named, and nothing changed.
+    let refs = case.refs();
+    let blocked = case.json(&["--prepare"], 3, "recovery_required", Some(BLOCKED));
+    assert_eq!(
+        blocked["data"]["blockers"],
+        serde_json::json!(["not_done_on_primary"])
+    );
+    golden("context_cleanup_blocked", &blocked, &case.world.root);
+    let human = case.text(&["--prepare"]);
+    assert_eq!(human.status, 3, "{}", stderr(&human));
+    assert!(
+        stderr(&human).contains("Blockers: not_done_on_primary\n"),
+        "{}",
+        stderr(&human)
+    );
+    text_golden("context_cleanup_blocked_text", &human, &case.world.root);
+    assert_eq!(case.refs(), refs);
+
+    // Held by the primary: previewed.
+    case.git(&["merge", "--ff-only", "--quiet", &World::document_branch(id)]);
+    let preview = case.json(&["--prepare"], 0, "ok", Some(CLEANUP_PREVIEW));
+    assert_eq!(
+        preview["data"]["details"]["type"],
+        "context_cleanup_preview"
+    );
+    assert_eq!(preview["data"]["details"]["kind"], "document");
+    assert_eq!(preview["data"]["details"]["remote"], Value::Null);
+    assert_eq!(
+        preview["data"]["details"]["remote_context_oid"],
+        Value::Null
+    );
+    assert_eq!(preview["data"]["details"]["unheld"], serde_json::json!([]));
+    assert_eq!(
+        preview["data"]["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|effect| effect["effect"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["worktree_removed", "branch_deleted"]
+    );
+    golden("context_cleanup_preview", &preview, &case.world.root);
+    assert!(case.refs().contains(&World::document_branch(id)));
+
+    // Confirmed: the context is gone, and the answer says why nothing remote
+    // was deleted.
+    let confirmation = preview["data"]["confirmation_id"].as_str().unwrap();
+    let done = case.json(
+        &["--request-id", REQUEST_1, "--confirm", confirmation],
+        0,
+        "ok",
+        Some(CLEANUP_MUTATION),
+    );
+    assert_eq!(done["outcome"], "success");
+    assert_eq!(done["effects"]["cleanup"], "complete");
+    assert_eq!(done["data"]["type"], "context_cleanup");
+    assert_eq!(done["data"]["item_id"], id);
+    assert_eq!(done["data"]["remote_branch"], "none");
+    assert_eq!(done["data"]["pending"], Value::Null);
+    golden("context_cleanup_ok_no_remote", &done, &case.world.root);
+    assert!(!case.refs().contains(&World::document_branch(id)));
+    assert!(!case.world.worktree(id).exists());
+
+    // The same request gives the same answer, and nothing happens twice.
+    let again = case.json(
+        &["--request-id", REQUEST_1],
+        0,
+        "ok",
+        Some(CLEANUP_MUTATION),
+    );
+    assert_eq!(again, done);
+
+    // The retired item's context is no more: once the index holds the item
+    // as the primary has it, a new prepare is blocked.
+    case.json_of("index", "refresh", &["--request-id", REQUEST_2]);
+    let retired = case.json(&["--prepare"], 3, "recovery_required", Some(BLOCKED));
+    assert_eq!(
+        retired["data"]["blockers"],
+        serde_json::json!(["context_missing"])
+    );
+}
+
+/// The human output of a finished cleanup says what became of the remote's
+/// branch and that the context is retired.
+#[test]
+fn a_cleanup_in_text_says_what_became_of_the_remote_branch() {
+    let case = Case::cleanup();
+    case.git(&[
+        "merge",
+        "--ff-only",
+        "--quiet",
+        &World::document_branch(DOCUMENT_NEW),
+    ]);
+    let human = case.text(&["--prepare"]);
+    assert_eq!(human.status, 0, "{}", stderr(&human));
+    let text = stdout(&human);
+    for line in [
+        "Will remove the editing worktree.\n",
+        "Will delete the local editing branch.\n",
+        "Confirmation: ",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    assert!(!text.contains("Will delete the remote branch"), "{text}");
+    let confirmation = text
+        .split("Confirmation: ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap()
+        .to_owned();
+    let done = case.text(&["--request-id", REQUEST_1, "--confirm", &confirmation]);
+    assert_eq!(done.status, 0, "{}", stderr(&done));
+    let text = stdout(&done);
+    assert!(text.contains("remote branch: none\n"), "{text}");
+    assert!(text.contains("context: retired\n"), "{text}");
 }

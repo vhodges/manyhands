@@ -11,11 +11,12 @@ use manyhands::repository::{
 use super::{Operations, SYNCHRONIZATION_UNAVAILABLE};
 use crate::desktop::{
     model::{
+        lifecycle_lock::stranded_cleanup_step,
         list_state::ListState,
         navigation::UNAVAILABLE_CODES,
         stamp::{RepoKey, Stamp, ViewScope},
     },
-    services::ReadResult,
+    services::{ReadResult, requests::LifecycleVerb},
 };
 
 impl Operations {
@@ -80,24 +81,32 @@ impl Operations {
     }
 }
 
-/// A lifecycle row Resume takes up: its item's kind and ID, and its
-/// operation (D5 decision 10; Wave 04 Cycle 03b S9). Its fields are public so
-/// the dialog's resume reads them; `new` rebuilds the row from an action's
-/// fields.
+/// A lifecycle row Resume takes up: its item's kind and ID, its operation
+/// and its verb (D5 decision 10; Wave 04 Cycle 03b S9; design Part K, LP3).
+/// Its fields are public so the dialog's resume reads them; `new` rebuilds
+/// the row from an action's fields.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct LifecycleRow {
     pub kind: ItemDtoKind,
     pub item: String,
     pub operation: String,
+    /// What the row's request does to the item, by its command (R-25).
+    pub verb: LifecycleVerb,
 }
 
 impl LifecycleRow {
     /// `ResumeLifecycle` rebuilds the row it was made from.
-    pub(crate) fn new(kind: ItemDtoKind, item: String, operation: String) -> Self {
+    pub(crate) fn new(
+        kind: ItemDtoKind,
+        item: String,
+        operation: String,
+        verb: LifecycleVerb,
+    ) -> Self {
         Self {
             kind,
             item,
             operation,
+            verb,
         }
     }
 
@@ -115,6 +124,7 @@ impl LifecycleRow {
             kind,
             item: operation.item_id.clone()?,
             operation: operation.operation_id.clone()?,
+            verb: LifecycleVerb::of_row(operation)?,
         })
     }
 }
@@ -245,8 +255,38 @@ pub(crate) fn resume_offer(operation: &OperationDto) -> ResumeOffer {
     }
 }
 
-/// Abandon is offered for a pending local operation with an ID.
+/// Whether a pending row is a cleanup's: a lifecycle row whose request's
+/// command is `context cleanup` (design Part K, LP3).
+fn is_cleanup(operation: &OperationDto) -> bool {
+    LifecycleVerb::of_row(operation) == Some(LifecycleVerb::Cleanup)
+}
+
+/// Whether a pending row is a cleanup the record lists as abandoned and
+/// stranded (design Part K, LP4 and LP5; Baseline Fact 27; Ruling 13-1a): a
+/// listed cleanup at `abandoned`, as the lock reads it, through the one
+/// predicate they share.
+pub(crate) fn stranded_cleanup(operation: &OperationDto) -> bool {
+    LifecycleVerb::of_row(operation)
+        .is_some_and(|verb| stranded_cleanup_step(verb, &operation.state))
+}
+
+/// The steps of a cleanup record before its remote deletion was observed,
+/// at which `operation abandon` ends it (`bridges/abandon.rs`).
+const ABANDONABLE_CLEANUP_STEPS: [&str; 2] = ["confirmed", "remote_deleting"];
+
+/// Abandon is offered for a pending local operation with an ID, and for a
+/// cleanup row (design Part K, LP5; R-37) with an operation ID that is before
+/// its remote deletion was observed, at `confirmed` or `remote_deleting`, or
+/// is stranded. A stranded one is offered it only while no holder still
+/// works under its row (`attribution.live`): a live holder is never taken
+/// from (Ruling 13-1a). A cleanup row of the request this process runs or has
+/// queued is offered none: its caller leaves it out, as it knows the worker.
 pub(crate) fn abandon_offered(operation: &OperationDto) -> bool {
+    if is_cleanup(operation) {
+        return operation.operation_id.is_some()
+            && (ABANDONABLE_CLEANUP_STEPS.contains(&operation.state.as_str())
+                || (stranded_cleanup(operation) && operation.attribution.live != Some(true)));
+    }
     operation.family == OperationFamily::Local
         && operation.operation_id.is_some()
         && !is_synchronization(operation)

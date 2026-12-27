@@ -25,11 +25,11 @@ use manyhands::{
     results::{Envelope, ResultCode},
 };
 
-use super::{LifecycleDialog, Phase, button, text};
+use super::{LifecycleDialog, Phase, actions::Btn, text};
 use crate::desktop::{
     services::{requests::DesktopRequestId, resends::AfterRepublish, worker::GaveUp},
     view::{
-        operations::republish::{REPUBLISH, REPUBLISHING, Republishing, STOP_AND_REPUBLISH},
+        operations::republish::{REPUBLISHING, Republishing},
         workspace::{Workspace, window_workspace},
     },
 };
@@ -135,48 +135,35 @@ impl LifecycleDialog {
 
     /// Stop and republish… or Republish…, primary, where the way out of the
     /// run `id`, answered `envelope`, names them; none while the item's
-    /// lifecycle is in flight (`waiting`).
-    pub(super) fn republish_buttons(
+    /// lifecycle is in flight (`waiting`). Republish… goes on as once
+    /// stopped, a retry of the run; else as the way out names after it, with
+    /// nothing named (a resume's way out that names no operation) the
+    /// republish alone (review M2).
+    pub(super) fn republish_kind(
         &self,
         id: DesktopRequestId,
         envelope: &Envelope<MutationDataDto>,
         way_out: &[LifecycleWayOut],
         waiting: bool,
-        cx: &Context<Self>,
-    ) -> Vec<(bool, AnyElement)> {
+    ) -> Option<Btn> {
         if waiting || self.republishing_now(id) {
-            return Vec::new();
+            return None;
         }
         if self.stopped_to_republish(id, envelope) {
-            let after = AfterRepublish::Retry(id);
-            let go = self.on(cx, move |dialog, window, cx| {
-                dialog.republish(Some(after.clone()), window, cx)
-            });
-            return vec![button("lifecycle-republish", REPUBLISH, true, go)];
+            return Some(Btn::Republish(Some(AfterRepublish::Retry(id))));
         }
         if way_out
             .iter()
             .any(|step| matches!(step, LifecycleWayOut::CancelThenSendAgain { .. }))
         {
-            let go = self.on(cx, |dialog, window, cx| {
-                dialog.stop_and_republish(window, cx)
-            });
-            return vec![button(
-                "lifecycle-stop-and-republish",
-                STOP_AND_REPUBLISH,
-                true,
-                go,
-            )];
+            return Some(Btn::StopAndRepublish);
         }
         if !way_out
             .iter()
             .any(|step| matches!(step, LifecycleWayOut::Republish { .. }))
         {
-            return Vec::new();
+            return None;
         }
-        // The republish, then what L1 names after it; with nothing named
-        // (a resume's way out that names no operation), the republish alone
-        // (review M2).
         let after = way_out.iter().find_map(|step| match step {
             LifecycleWayOut::SendAgain => Some(AfterRepublish::Retry(id)),
             LifecycleWayOut::ResumeOperation { operation_id } => {
@@ -190,10 +177,7 @@ impl LifecycleDialog {
             }
             _ => None,
         });
-        let go = self.on(cx, move |dialog, window, cx| {
-            dialog.republish(after.clone(), window, cx)
-        });
-        vec![button("lifecycle-republish", REPUBLISH, true, go)]
+        Some(Btn::Republish(after))
     }
 
     /// The item to republish, the run going on as `after` says.
@@ -207,7 +191,7 @@ impl LifecycleDialog {
     }
 
     /// Republish…, over the dialog, which has focus again once it closes.
-    fn republish(
+    pub(super) fn republish(
         &mut self,
         after: Option<AfterRepublish>,
         window: &mut Window,
@@ -224,7 +208,7 @@ impl LifecycleDialog {
 
     /// Stop and republish…: the shown run given up; the workspace opens
     /// Republish… once it has stopped.
-    fn stop_and_republish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn stop_and_republish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Phase::Submitted(shown) = self.phase else {
             return;
         };

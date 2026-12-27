@@ -1,7 +1,7 @@
 //! S2-S14: the rows of everything that is not a request (Wave 04 Cycle 03b,
 //! design A2, B4): the checks that brought something in, the checking
 //! holds, each repository's state, the unshared list's problems and items,
-//! the Retire… offers and events, the pending operations, and the drafts and
+//! the Retire… and Clean up… offers and events, the pending operations, and the drafts and
 //! record notes. A pure function of the inputs the Workspace builds at each
 //! refresh; the model reads nothing else. A source leaves `attention` to the
 //! log.
@@ -34,12 +34,11 @@ use super::{
 use crate::desktop::model::polling::KeyId;
 use crate::desktop::model::{
     list_state::ListState,
-    operations::Operations,
+    operations::{Operations, primary_name},
     polling::{
         PollSchedule, Reason, TargetKind,
         attention::{Action, action_of, headline, holding_back, locked_key},
     },
-    repository_state::MAIN_NAME,
     stamp::RepoKey,
 };
 
@@ -59,6 +58,9 @@ pub(crate) struct StateInputs<'a> {
     pub title: &'a dyn Fn(&RepoKey, AuthoringKind, &ItemId) -> Option<String>,
     /// A repository's main branch, when known.
     pub primary: &'a dyn Fn(&RepoKey) -> Option<String>,
+    /// A repository's mode and remote, for the words of a share of its
+    /// primary branch.
+    pub sharing: &'a dyn Fn(&RepoKey) -> super::SharingFacts,
     /// An Unlock… has a key to ask for.
     pub unlock_target: &'a dyn Fn(&KeyId) -> bool,
     /// The item's close or promotion is queued or running elsewhere.
@@ -73,6 +75,7 @@ pub(crate) fn state_rows(inputs: &StateInputs<'_>) -> Vec<Derived> {
     rows.extend(items::problem_rows(inputs));
     rows.extend(items::unshared_rows(inputs));
     rows.extend(items::retire_offer_rows(inputs));
+    rows.extend(items::cleanup_offer_rows(inputs));
     rows.extend(retired::rows(inputs));
     rows.extend(pending::rows(inputs));
     rows.extend(pending::list_rows(inputs));
@@ -109,9 +112,9 @@ fn name_of(inputs: &StateInputs<'_>, root: &RepoKey) -> String {
 }
 
 /// A repository's main branch as a row names it (B1): the branch when
-/// known, else "main".
+/// known, else "the primary branch" (Part A, R-1).
 fn primary_of(inputs: &StateInputs<'_>, root: &RepoKey) -> String {
-    (inputs.primary)(root).unwrap_or_else(|| MAIN_NAME.to_owned())
+    primary_name((inputs.primary)(root).as_deref()).to_owned()
 }
 
 /// An item as a row names it (B1): its title as read, else its short code.

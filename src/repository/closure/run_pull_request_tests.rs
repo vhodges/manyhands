@@ -781,9 +781,23 @@ impl PromotionIo for PullRequestIo {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner
-            .delete(service, request, plan, owner, configuration, expected, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        ) -> Result<
+            crate::repository::promotion::run::BeforeSend,
+            crate::repository::RepositoryError,
+        >,
+    ) -> Result<crate::repository::promotion::run::RemoteDeletion, SynchronizationError> {
+        self.inner.delete(
+            service,
+            request,
+            plan,
+            owner,
+            configuration,
+            expected,
+            item,
+            before_send,
+        )
     }
 }
 
@@ -1483,9 +1497,23 @@ impl PromotionIo for DriveThenStop {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner
-            .delete(service, request, plan, owner, configuration, expected, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        ) -> Result<
+            crate::repository::promotion::run::BeforeSend,
+            crate::repository::RepositoryError,
+        >,
+    ) -> Result<crate::repository::promotion::run::RemoteDeletion, SynchronizationError> {
+        self.inner.delete(
+            service,
+            request,
+            plan,
+            owner,
+            configuration,
+            expected,
+            item,
+            before_send,
+        )
     }
 }
 
@@ -1656,9 +1684,23 @@ impl PromotionIo for CancelAtPublication {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner
-            .delete(service, request, plan, owner, configuration, expected, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        ) -> Result<
+            crate::repository::promotion::run::BeforeSend,
+            crate::repository::RepositoryError,
+        >,
+    ) -> Result<crate::repository::promotion::run::RemoteDeletion, SynchronizationError> {
+        self.inner.delete(
+            service,
+            request,
+            plan,
+            owner,
+            configuration,
+            expected,
+            item,
+            before_send,
+        )
     }
 }
 
@@ -1859,6 +1901,27 @@ fn d20_operations_list_a_branch_record_as_a_close_and_its_child_as_its_own_row()
     })
     .unwrap();
     assert!(!abandonable);
+    // `operation abandon` of either is refused as before the cleanup's own
+    // branch: a lifecycle record is no cleanup's.
+    for (case, operation, code) in [
+        (
+            "the close",
+            req.operation_id,
+            crate::results::ResultCode::OperationNotFound,
+        ),
+        ("its child", child, crate::results::ResultCode::InvalidInput),
+    ] {
+        let answer =
+            p.f.service
+                .prepare(&crate::repository::Mutation::OperationAbandon(
+                    crate::repository::OperationAbandonInput {
+                        root: p.f.root().into(),
+                        operation_id: operation,
+                    },
+                ));
+        assert!(answer.data.is_none(), "{case}: {answer:?}");
+        assert_eq!(answer.code, code, "{case}: {answer:?}");
+    }
 }
 
 /// A context child after which the context branch is gone.
@@ -1892,9 +1955,23 @@ impl PromotionIo for GoneAfterChild {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner
-            .delete(service, request, plan, owner, configuration, expected, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        ) -> Result<
+            crate::repository::promotion::run::BeforeSend,
+            crate::repository::RepositoryError,
+        >,
+    ) -> Result<crate::repository::promotion::run::RemoteDeletion, SynchronizationError> {
+        self.inner.delete(
+            service,
+            request,
+            plan,
+            owner,
+            configuration,
+            expected,
+            item,
+            before_send,
+        )
     }
 }
 
@@ -1957,9 +2034,23 @@ impl PromotionIo for PublishesNothing {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner
-            .delete(service, request, plan, owner, configuration, expected, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        ) -> Result<
+            crate::repository::promotion::run::BeforeSend,
+            crate::repository::RepositoryError,
+        >,
+    ) -> Result<crate::repository::promotion::run::RemoteDeletion, SynchronizationError> {
+        self.inner.delete(
+            service,
+            request,
+            plan,
+            owner,
+            configuration,
+            expected,
+            item,
+            before_send,
+        )
     }
 }
 
@@ -4606,9 +4697,23 @@ impl PromotionIo for DeletedAfterChild {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner
-            .delete(service, request, plan, owner, configuration, expected, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        ) -> Result<
+            crate::repository::promotion::run::BeforeSend,
+            crate::repository::RepositoryError,
+        >,
+    ) -> Result<crate::repository::promotion::run::RemoteDeletion, SynchronizationError> {
+        self.inner.delete(
+            service,
+            request,
+            plan,
+            owner,
+            configuration,
+            expected,
+            item,
+            before_send,
+        )
     }
 }
 

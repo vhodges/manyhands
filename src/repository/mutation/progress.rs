@@ -28,13 +28,17 @@ use crate::results::{Effects, Envelope, ResultCode, Scope, contract_enum};
 
 use super::{
     super::{
-        CloseTicketRequest, DocumentPromotionError, DocumentPromotionResult, OperationFamily,
-        PollPublicationRemoteRequest, PromoteDocumentRequest, ReadError, RemotePollError,
-        RemotePollResult, RepositoryError, RepositoryService, SynchronizationError,
-        SynchronizationObserver, SynchronizationResult, SynchronizationSettings,
-        SynchronizeRemoteRequest, TicketClosureError, TicketClosureResult,
+        CloseTicketRequest, ClosureTips, DocumentPromotionError, DocumentPromotionResult,
+        OperationFamily, PollPublicationRemoteRequest, PromoteDocumentRequest, ReadError,
+        RemotePollError, RemotePollResult, RepositoryError, RepositoryService,
+        SynchronizationError, SynchronizationObserver, SynchronizationResult,
+        SynchronizationSettings, SynchronizeRemoteRequest, TicketClosureError, TicketClosureResult,
         keys::{SessionCredentialProvider, SessionCredentials},
-        promotion::{lifecycle::CancellationProbe, run::RunObserver},
+        promotion::{
+            cleanup_run::{CleanupContextRequest, ContextCleanupError, ContextCleanupResult},
+            lifecycle::CancellationProbe,
+            run::RunObserver,
+        },
         recovery::{FinalKind, JournalRow, PendingOperation},
         remote::sync::RepublishConsent,
         setup::{
@@ -248,6 +252,20 @@ pub(crate) trait Session {
         observer: &mut dyn SynchronizationObserver,
     ) -> Option<Result<SynchronizationResult, SynchronizationError>>;
 
+    /// Whether the publication remote's primary shows the ticket `item`
+    /// closed, as of a fetch of that ref made with the session's
+    /// credentials; see `RepositoryService::remote_primary_closes_ticket`.
+    /// `false` when it could not tell: no credentials, or in use, or the
+    /// fetch failed. A later synchronization still refuses a closed ticket.
+    fn remote_closes_ticket(
+        &self,
+        _service: &RepositoryService,
+        _root: &std::path::Path,
+        _item: &crate::canonical::ItemId,
+    ) -> bool {
+        false
+    }
+
     /// Pushes a remotely deleted item branch again, at the commit its
     /// owner consented to, with the session's credentials (R-18); see
     /// `RepositoryService::republish_context`. `None` when the session has
@@ -286,6 +304,22 @@ pub(crate) trait Session {
         progress: &mut dyn RunObserver,
     ) -> Option<Result<TicketClosureResult, TicketClosureError>>;
 
+    /// The factory's close (Cycle 06c): `close_ticket`, closing against `tips`
+    /// and no other commits; see `RepositoryService::close_ticket_expecting`.
+    /// `None` when the session has no credentials, or they are in use. Only
+    /// the two production sessions are the factory's: any other session
+    /// panics, since no binding but the factory's asks it.
+    fn close_ticket_expecting(
+        &self,
+        _service: &RepositoryService,
+        _request: CloseTicketRequest,
+        _tips: ClosureTips,
+        _asked_of: RequestId,
+        _progress: &mut dyn RunObserver,
+    ) -> Option<Result<TicketClosureResult, TicketClosureError>> {
+        panic!("not a factory session")
+    }
+
     /// Withdraws a ticket's provisional closure with the session's
     /// credentials, as `close_ticket` closes it; see
     /// `RepositoryService::withdraw_ticket_closure`. `None` when the session
@@ -297,6 +331,21 @@ pub(crate) trait Session {
         asked_of: RequestId,
         progress: &mut dyn RunObserver,
     ) -> Option<Result<TicketClosureResult, TicketClosureError>>;
+
+    /// Retires a context that work reached the primary from some other way,
+    /// stopped by the call's token and by the flag of the request `asked_of`;
+    /// see `RepositoryService::cleanup_context_observed`. `None` when the
+    /// session cannot run it: nothing was called. `progress` is told of each
+    /// step the run takes.
+    fn cleanup_context(
+        &self,
+        _service: &RepositoryService,
+        _request: CleanupContextRequest,
+        _asked_of: RequestId,
+        _progress: &mut dyn RunObserver,
+    ) -> Option<Result<ContextCleanupResult, ContextCleanupError>> {
+        None
+    }
 
     /// Polls with the session's credentials, stopped by the call's token and by
     /// the flag of the request `asked_of`; see
@@ -477,6 +526,20 @@ impl<P: SessionCredentialProvider> Session for CallSession<'_, P> {
         Some(service.synchronize_remote_observed(request, &mut credentials, settings, observer))
     }
 
+    fn remote_closes_ticket(
+        &self,
+        service: &RepositoryService,
+        root: &std::path::Path,
+        item: &crate::canonical::ItemId,
+    ) -> bool {
+        let Ok(mut credentials) = self.credentials.try_borrow_mut() else {
+            return false;
+        };
+        service
+            .remote_primary_closes_ticket(root, item, &mut credentials)
+            .unwrap_or(false)
+    }
+
     fn republish(
         &self,
         service: &RepositoryService,
@@ -518,6 +581,26 @@ impl<P: SessionCredentialProvider> Session for CallSession<'_, P> {
         ))
     }
 
+    fn close_ticket_expecting(
+        &self,
+        service: &RepositoryService,
+        request: CloseTicketRequest,
+        tips: ClosureTips,
+        asked_of: RequestId,
+        progress: &mut dyn RunObserver,
+    ) -> Option<Result<TicketClosureResult, TicketClosureError>> {
+        let mut credentials = self.credentials.try_borrow_mut().ok()?;
+        let probe = CancellationProbe::new(self.cancel.clone(), asked_of);
+        Some(service.close_ticket_expecting(
+            request,
+            tips,
+            &mut credentials,
+            probe,
+            progress,
+            time::OffsetDateTime::now_utc,
+        ))
+    }
+
     fn withdraw_closure(
         &self,
         service: &RepositoryService,
@@ -534,6 +617,18 @@ impl<P: SessionCredentialProvider> Session for CallSession<'_, P> {
             progress,
             time::OffsetDateTime::now_utc,
         ))
+    }
+
+    fn cleanup_context(
+        &self,
+        service: &RepositoryService,
+        request: CleanupContextRequest,
+        asked_of: RequestId,
+        progress: &mut dyn RunObserver,
+    ) -> Option<Result<ContextCleanupResult, ContextCleanupError>> {
+        let mut credentials = self.credentials.try_borrow_mut().ok()?;
+        let probe = CancellationProbe::new(self.cancel.clone(), asked_of);
+        Some(service.cleanup_context_observed(request, &mut credentials, probe, progress))
     }
 
     fn poll_once(
@@ -684,6 +779,17 @@ impl Session for NoSession {
         None
     }
 
+    fn close_ticket_expecting(
+        &self,
+        _service: &RepositoryService,
+        _request: CloseTicketRequest,
+        _tips: ClosureTips,
+        _asked_of: RequestId,
+        _progress: &mut dyn RunObserver,
+    ) -> Option<Result<TicketClosureResult, TicketClosureError>> {
+        None
+    }
+
     fn withdraw_closure(
         &self,
         _service: &RepositoryService,
@@ -805,7 +911,12 @@ const REQUEST_CANCEL: &str = "request cancel";
 fn asks_a_parent(record: &RequestRecord) -> bool {
     matches!(
         Command::parse(&record.command),
-        Some(Command::DocumentPromote | Command::TicketClose | Command::TicketWithdrawClosure)
+        Some(
+            Command::DocumentPromote
+                | Command::TicketClose
+                | Command::TicketWithdrawClosure
+                | Command::ContextCleanup
+        )
     )
 }
 
@@ -828,6 +939,11 @@ impl RepositoryService {
             Some(Command::TicketClose | Command::TicketWithdrawClosure) => {
                 self.cancel_ticket_closure(root, operation.operation_id)
             }
+            // A cleanup's record is in the table of its item's kind, which the
+            // operation's ID says: it is in one of the two.
+            Some(Command::ContextCleanup) => Ok(self
+                .cancel_ticket_closure(root, operation.operation_id)?
+                || self.cancel_document_promotion(root, operation.operation_id)?),
             _ => Ok(false),
         }
     }

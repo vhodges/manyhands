@@ -3,14 +3,15 @@
 use super::{
     RetireContextRequest,
     execution::{
-        absent_path, plain_registration_path, ref_file_absent, require_registration_identity,
+        absent_path, common_absent, common_path, common_ref_file_absent, plain_registration_path,
+        require_registration_identity,
     },
 };
 use crate::{
     repository::{
         OperationId, RemoteReservation, RepositoryError, RepositoryService, authoring_kind_segment,
         cleanup::{ContextCleanup, Precheck, WorktreeRelease},
-        item_context,
+        item_context, path_identity,
         remote::state,
     },
     results::ResultCode,
@@ -98,7 +99,7 @@ fn finish_provisional(
         };
         let git = git2::Repository::open(&request.root).map_err(|_| recovery_required())?;
         identity.verify_marker(&git, request)?;
-        Anchor::open(&admin(&git, &request.item_id))
+        Anchor::open(&admin(&git, &request.root, &request.item_id)?)
             .and_then(|a| a.sync())
             .map_err(|_| recovery_required())?;
         if cleanup.precheck_context(identity.kind, &identity.item, identity.tip) != Precheck::Ok {
@@ -133,8 +134,16 @@ pub(super) enum Prune {
     Uncertain,
 }
 
-fn admin(git: &git2::Repository, item: &crate::canonical::ItemId) -> PathBuf {
-    git.commondir().join("worktrees").join(item.to_string())
+fn admin(
+    git: &git2::Repository,
+    root: &std::path::Path,
+    item: &crate::canonical::ItemId,
+) -> Result<PathBuf, RepositoryError> {
+    common_path(
+        git,
+        root,
+        &std::path::Path::new("worktrees").join(item.to_string()),
+    )
 }
 fn bytes(
     kind: crate::repository::AuthoringKind,
@@ -204,11 +213,11 @@ pub(super) fn require_checkout_inventory(
     request: &RetireContextRequest,
     selected_tip: Option<git2::Oid>,
 ) -> Result<(), RepositoryError> {
-    let selected = admin(git, &request.item_id);
+    let selected = admin(git, &request.root, &request.item_id)?;
     let context = item_context(&request.root, request.kind, request.item_id.clone());
     let target = format!("refs/heads/{}", context.branch);
-    require_registration_identity(git).map_err(|_| recovery_required())?;
-    ref_file_absent(&request.root, &git.commondir().join("packed-refs"))?;
+    require_registration_identity(git, &request.root).map_err(|_| recovery_required())?;
+    common_ref_file_absent(git, &request.root, std::path::Path::new("packed-refs"))?;
     if selected_tip.is_none()
         && (!absent_path(&request.root, &selected)?
             || !absent_path(&request.root, &context.worktree)?)
@@ -240,7 +249,7 @@ pub(super) fn require_checkout_inventory(
             if !is_selected && reference.eq_ignore_ascii_case(&target) {
                 return Err(recovery_required());
             }
-            ref_file_absent(&request.root, &git.commondir().join(reference))?;
+            common_ref_file_absent(git, &request.root, std::path::Path::new(reference))?;
             let actual = git
                 .find_reference(reference)
                 .map_err(|_| recovery_required())?;
@@ -266,8 +275,11 @@ pub(super) fn require_checkout_inventory(
         }
         Ok(())
     };
-    check(git.path(), false)?;
-    let worktrees = git.commondir().join("worktrees");
+    check(
+        &common_path(git, &request.root, std::path::Path::new(""))?,
+        false,
+    )?;
+    let worktrees = common_path(git, &request.root, std::path::Path::new("worktrees"))?;
     if absent_path(&request.root, &worktrees)? {
         return if selected_tip.is_none() {
             Ok(())
@@ -276,7 +288,7 @@ pub(super) fn require_checkout_inventory(
         };
     }
     let mut found = false;
-    for entry in std::fs::read_dir(worktrees).map_err(|_| recovery_required())? {
+    for entry in std::fs::read_dir(&worktrees).map_err(|_| recovery_required())? {
         let path = entry.map_err(|_| recovery_required())?.path();
         let is_selected = selected_tip.is_some() && path == selected;
         check(&path, is_selected)?;
@@ -294,20 +306,21 @@ pub(super) fn identity(
 ) -> Result<(), RepositoryError> {
     let context = item_context(&request.root, request.kind, request.item_id.clone());
     let reference = format!("refs/heads/{}", context.branch);
-    require_registration_identity(git).map_err(|_| recovery_required())?;
-    plain_registration_path(&git.path().join("HEAD"), false).map_err(|_| recovery_required())?;
+    require_registration_identity(git, &request.root).map_err(|_| recovery_required())?;
+    plain_registration_path(
+        &common_path(git, &request.root, std::path::Path::new("HEAD"))?,
+        false,
+    )
+    .map_err(|_| recovery_required())?;
     plain_registration_path(&context.worktree, true).map_err(|_| recovery_required())?;
-    ref_file_absent(&request.root, &git.commondir().join(&reference))?;
-    ref_file_absent(&request.root, &git.commondir().join("packed-refs"))?;
-    for lock in [
-        git.commondir().join(format!("{reference}.lock")),
-        git.commondir().join("packed-refs.lock"),
-    ] {
-        if !absent_path(&request.root, &lock)? {
+    common_ref_file_absent(git, &request.root, std::path::Path::new(&reference))?;
+    common_ref_file_absent(git, &request.root, std::path::Path::new("packed-refs"))?;
+    for lock in [format!("{reference}.lock"), "packed-refs.lock".to_owned()] {
+        if !common_absent(git, &request.root, std::path::Path::new(&lock))? {
             return Err(recovery_required());
         }
     }
-    require_admin_locks_absent(&admin(git, &request.item_id))?;
+    require_admin_locks_absent(&admin(git, &request.root, &request.item_id)?)?;
     let branch = git
         .find_reference(&reference)
         .map_err(|_| recovery_required())?;
@@ -320,13 +333,12 @@ pub(super) fn identity(
         crate::repository::RepositoryOperation::RetireContext,
     )?;
     let linked = git2::Repository::open(&context.worktree).map_err(|_| recovery_required())?;
-    if linked.path().canonicalize().ok()
-        != Some(
-            admin(git, &request.item_id)
-                .canonicalize()
-                .map_err(|_| recovery_required())?,
-        )
-        || linked.commondir().canonicalize().ok() != git.commondir().canonicalize().ok()
+    // The linked checkout's reported admin and common directory are the ones
+    // built on the request root, which `is_at` leaves unresolved (R-13).
+    let expected_admin = admin(git, &request.root, &request.item_id)?;
+    if !path_identity::is_at(linked.path(), &expected_admin).map_err(|_| recovery_required())?
+        || !path_identity::is_at(linked.commondir(), &request.root.join(".git"))
+            .map_err(|_| recovery_required())?
     {
         return Err(recovery_required());
     }
@@ -396,7 +408,8 @@ impl Selection {
         if cleanup.precheck_context(request.kind, &request.item_id, tip) != Precheck::Ok {
             return Err(ResultCode::WorktreeNotClean);
         }
-        let anchor = Anchor::open(&admin(git, &request.item_id))
+        let anchor = admin(git, &request.root, &request.item_id)
+            .and_then(|path| Anchor::open(&path).map_err(|_| recovery_required()))
             .map_err(|_| ResultCode::RecoveryRequired)?;
         let marker = anchor.read().map_err(|_| ResultCode::RecoveryRequired)?;
         let (nonce, create) = match marker {
@@ -474,7 +487,7 @@ impl Identity {
         request: &RetireContextRequest,
     ) -> Result<(), RepositoryError> {
         identity(git, request, self.tip)?;
-        let data = Anchor::open(&admin(git, &self.item))
+        let data = Anchor::open(&admin(git, &request.root, &self.item)?)
             .and_then(|a| a.read())
             .map_err(|_| recovery_required())?
             .ok_or_else(recovery_required)?;
@@ -505,13 +518,13 @@ pub(super) fn verify_frozen(
     } else {
         let context = item_context(&request.root, request.kind, request.item_id.clone());
         if !absent_path(&request.root, &context.worktree)?
-            || !absent_path(&request.root, &admin(git, &request.item_id))?
+            || !absent_path(&request.root, &admin(git, &request.root, &request.item_id)?)?
         {
             return Err(recovery_required());
         }
         let branch = format!("refs/heads/{}", context.branch);
-        ref_file_absent(&request.root, &git.commondir().join(&branch))?;
-        ref_file_absent(&request.root, &git.commondir().join("packed-refs"))?;
+        common_ref_file_absent(git, &request.root, std::path::Path::new(&branch))?;
+        common_ref_file_absent(git, &request.root, std::path::Path::new("packed-refs"))?;
         let reference = git
             .find_reference(&branch)
             .map_err(|_| recovery_required())?;
@@ -541,13 +554,10 @@ pub(super) fn compare_frozen(
 ) -> Result<FrozenComparison, RepositoryError> {
     let context = item_context(&request.root, request.kind, request.item_id.clone());
     let branch = format!("refs/heads/{}", context.branch);
-    ref_file_absent(&request.root, &git.commondir().join(&branch))?;
-    ref_file_absent(&request.root, &git.commondir().join("packed-refs"))?;
-    for lock in [
-        git.commondir().join(format!("{branch}.lock")),
-        git.commondir().join("packed-refs.lock"),
-    ] {
-        if !absent_path(&request.root, &lock)? {
+    common_ref_file_absent(git, &request.root, std::path::Path::new(&branch))?;
+    common_ref_file_absent(git, &request.root, std::path::Path::new("packed-refs"))?;
+    for lock in [format!("{branch}.lock"), "packed-refs.lock".to_owned()] {
+        if !common_absent(git, &request.root, std::path::Path::new(&lock))? {
             return Err(recovery_required());
         }
     }
@@ -568,7 +578,7 @@ pub(super) fn compare_frozen(
         // Same full registration/no-follow/lock/checkout inventory as the
         // strict verifier, against the observed direct tip, before comparison.
         identity(git, request, current_tip)?;
-        let data = Anchor::open(&admin(git, &request.item_id))
+        let data = Anchor::open(&admin(git, &request.root, &request.item_id)?)
             .and_then(|anchor| anchor.read())
             .map_err(|_| recovery_required())?
             .ok_or_else(recovery_required)?;

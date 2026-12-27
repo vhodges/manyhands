@@ -687,7 +687,7 @@ fn schema_enum(file: &str, property: &str) -> Vec<String> {
 /// abandoned can be. They are named, and not taken from `ALL` by
 /// position: an action added before them that is not local would then
 /// pass for one.
-const LOCAL_ACTIONS: [OperationAction; 17] = [
+const LOCAL_ACTIONS: [OperationAction; 18] = [
     OperationAction::CreateAndEnable,
     OperationAction::Enable,
     OperationAction::RemoveRegistration,
@@ -705,16 +705,21 @@ const LOCAL_ACTIONS: [OperationAction; 17] = [
     OperationAction::SubmitComment,
     OperationAction::RepairItem,
     OperationAction::ContextSyncLocal,
+    OperationAction::WriteDefinition,
 ];
 
-/// What `operation abandon` closes: every local action, and a
-/// synchronization of the remote journal.
+/// What `operation abandon` closes: every local action, a synchronization of
+/// the remote journal, and the `close` of a ticket's or `promote` of a
+/// document's `context cleanup`, which holds its operation under that action
+/// of the remote journal.
 fn abandoned_actions() -> Vec<&'static str> {
     LOCAL_ACTIONS
         .iter()
         .chain(&[
             OperationAction::SynchronizeContext,
             OperationAction::SynchronizePrimary,
+            OperationAction::Close,
+            OperationAction::Promote,
         ])
         .map(|action| action.as_str())
         .collect()
@@ -726,18 +731,27 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
     let envelope = golden::ENVELOPE_SCHEMA;
     let effects = "effects.schema.json";
     use manyhands::canonical::{ForgeKind, Integration};
+    use manyhands::factory::{
+        Action, CheckState, ClearPart, ConfigProblemCode, DefinitionProblemCode, GovernanceState,
+        IdleReason, PauseReason, RepositoryState, SkipReason, StopKind, UnreadReason,
+        WaitingChange,
+    };
     use manyhands::repository::{
-        LifecycleBlocker, LifecycleCleanupPendingReason, LifecycleCleanupState,
-        LifecycleIntegrationKind, LifecycleMadeReadyState, LifecycleMutationType,
-        LifecyclePathChangeKind, LifecyclePlannedIntegration, LifecyclePlannedPublication,
+        ApprovalByWrite, ContextCleanupMutationType, ContextCleanupPending,
+        ContextCleanupPreviewType, ContextCleanupRemoteBranch, LifecycleBlocker,
+        LifecycleCleanupPendingReason, LifecycleCleanupState, LifecycleIntegrationKind,
+        LifecycleMadeReadyState, LifecycleMutationType, LifecyclePathChangeKind,
+        LifecyclePlannedIntegration, LifecyclePlannedPublication,
         LifecyclePublicationPendingReason, LifecyclePublicationState, LifecycleRecording,
-        LocalBranch, PollMutationCompletion, PollTargetDisposition, PullRequestClosureAction,
+        LocalBranch, PollMadeReadyState, PollMutationCompletion, PollTargetDisposition,
+        PrimaryMergeConflictType, Publication, PullRequestClosureAction,
         PullRequestClosureMutationType, PullRequestClosurePreviewType,
         PullRequestClosurePublication, PullRequestClosureRecording, PullRequestLinkDataType,
         PullRequestPromotionMutationType, PullRequestPromotionPreviewType,
         PullRequestPromotionPublication, PullRequestPromotionSituation, RemoteBranch,
         SetupCancelType, SetupPollOutcome, SetupPollType,
     };
+    use manyhands::repository::{DefinitionChange, DefinitionWriteType};
     let mut enumerations = vec![
         (
             "repository_configuration.schema.json",
@@ -770,6 +784,23 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             .map(ForgeKind::as_str)
             .to_vec(),
         ),
+        (
+            "repository_inspection.schema.json",
+            "pull_requests.items.kind",
+            ItemDtoKind::ALL.map(ItemDtoKind::as_str).to_vec(),
+        ),
+        (
+            "repository_inspection.schema.json",
+            "pull_requests.items.pull_request.forge",
+            [
+                ForgeKind::BitbucketCloud,
+                ForgeKind::BitbucketDataCenter,
+                ForgeKind::Github,
+                ForgeKind::Gitlab,
+            ]
+            .map(ForgeKind::as_str)
+            .to_vec(),
+        ),
         // The setup's kind and state are `SetupKind` and `SetupState`, which
         // are crate-private; a library test pins their spellings
         // (`inspect_and_list_report_a_pending_setup`).
@@ -788,6 +819,136 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             "integration",
             [Integration::Direct, Integration::PullRequest]
                 .map(Integration::as_str)
+                .to_vec(),
+        ),
+        (
+            "definition_write.schema.json",
+            "type",
+            DefinitionWriteType::ALL
+                .map(DefinitionWriteType::as_str)
+                .to_vec(),
+        ),
+        (
+            "definition_write.schema.json",
+            "change",
+            DefinitionChange::ALL.map(DefinitionChange::as_str).to_vec(),
+        ),
+        (
+            "definition_write.schema.json",
+            "approval",
+            ApprovalByWrite::ALL.map(ApprovalByWrite::as_str).to_vec(),
+        ),
+        (
+            "definition_problem.schema.json",
+            "code",
+            DefinitionProblemCode::ALL
+                .map(DefinitionProblemCode::as_str)
+                .to_vec(),
+        ),
+        (
+            "governance.schema.json",
+            "state",
+            GovernanceState::ALL.map(GovernanceState::as_str).to_vec(),
+        ),
+        (
+            "agent_list.schema.json",
+            "covers.items.state",
+            [GovernanceState::Governed, GovernanceState::Conflict]
+                .map(GovernanceState::as_str)
+                .to_vec(),
+        ),
+        (
+            "agent_list.schema.json",
+            "workflow.actions.items.action",
+            Action::ALL.map(Action::as_str).to_vec(),
+        ),
+        (
+            "factory_approve.schema.json",
+            "unread.items.reason",
+            UnreadReason::ALL.map(UnreadReason::as_str).to_vec(),
+        ),
+        (
+            "factory_clear.schema.json",
+            "repositories.items.clears.items.part",
+            ClearPart::ALL.map(ClearPart::as_str).to_vec(),
+        ),
+        (
+            "factory_stop.schema.json",
+            "requested",
+            StopKind::ALL.map(StopKind::as_str).to_vec(),
+        ),
+        (
+            "factory_login.schema.json",
+            "kind",
+            vec!["token", "shared", "imported"],
+        ),
+        (
+            "factory_check.schema.json",
+            "checks.items.state",
+            CheckState::ALL.map(CheckState::as_str).to_vec(),
+        ),
+        (
+            "factory_run.schema.json",
+            "problems.items.code",
+            ConfigProblemCode::ALL
+                .map(ConfigProblemCode::as_str)
+                .to_vec(),
+        ),
+        (
+            "factory_setup.schema.json",
+            "repositories.items.state",
+            RepositoryState::ALL.map(RepositoryState::as_str).to_vec(),
+        ),
+        (
+            "factory_setup.schema.json",
+            "stop.problems.items.code",
+            ConfigProblemCode::ALL
+                .map(ConfigProblemCode::as_str)
+                .to_vec(),
+        ),
+        (
+            "factory_status.schema.json",
+            "problems.items.code",
+            ConfigProblemCode::ALL
+                .map(ConfigProblemCode::as_str)
+                .to_vec(),
+        ),
+        (
+            "factory_status.schema.json",
+            "repositories.items.state",
+            RepositoryState::ALL.map(RepositoryState::as_str).to_vec(),
+        ),
+        (
+            "factory_status.schema.json",
+            "repositories.items.skip",
+            SkipReason::ALL.map(SkipReason::as_str).to_vec(),
+        ),
+        (
+            "factory_status.schema.json",
+            "workers.items.idle",
+            IdleReason::ALL.map(IdleReason::as_str).to_vec(),
+        ),
+        (
+            "factory_status.schema.json",
+            "paused.items.reason",
+            PauseReason::ALL.map(PauseReason::as_str).to_vec(),
+        ),
+        (
+            "factory_waiting_file.schema.json",
+            "change",
+            [
+                WaitingChange::Added,
+                WaitingChange::Changed,
+                WaitingChange::Removed,
+            ]
+            .map(WaitingChange::as_str)
+            .to_vec(),
+        ),
+        (
+            "queue_show.schema.json",
+            "tickets.items.readiness",
+            [ReadinessState::Ready, ReadinessState::Blocked]
+                .map(ReadinessState::as_str)
                 .to_vec(),
         ),
         (
@@ -1009,10 +1170,69 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             LifecycleBlocker::ALL.map(LifecycleBlocker::as_str).to_vec(),
         ),
         (
+            "context_cleanup_preview.schema.json",
+            "details.type",
+            ContextCleanupPreviewType::ALL
+                .map(ContextCleanupPreviewType::as_str)
+                .to_vec(),
+        ),
+        (
+            "context_cleanup_preview.schema.json",
+            "details.kind",
+            ItemDtoKind::ALL.map(ItemDtoKind::as_str).to_vec(),
+        ),
+        (
+            "context_cleanup_preview.schema.json",
+            "details.unheld.items.change",
+            LifecyclePathChangeKind::ALL
+                .map(LifecyclePathChangeKind::as_str)
+                .to_vec(),
+        ),
+        (
+            "context_cleanup_mutation.schema.json",
+            "type",
+            ContextCleanupMutationType::ALL
+                .map(ContextCleanupMutationType::as_str)
+                .to_vec(),
+        ),
+        (
+            "context_cleanup_mutation.schema.json",
+            "kind",
+            ItemDtoKind::ALL.map(ItemDtoKind::as_str).to_vec(),
+        ),
+        (
+            "context_cleanup_mutation.schema.json",
+            "remote_branch",
+            ContextCleanupRemoteBranch::ALL
+                .map(ContextCleanupRemoteBranch::as_str)
+                .to_vec(),
+        ),
+        (
+            "context_cleanup_mutation.schema.json",
+            "pending",
+            ContextCleanupPending::ALL
+                .map(ContextCleanupPending::as_str)
+                .to_vec(),
+        ),
+        (
+            "primary_merge_conflict.schema.json",
+            "type",
+            PrimaryMergeConflictType::ALL
+                .map(PrimaryMergeConflictType::as_str)
+                .to_vec(),
+        ),
+        (
             "pull_request_link.schema.json",
             "type",
             PullRequestLinkDataType::ALL
                 .map(PullRequestLinkDataType::as_str)
+                .to_vec(),
+        ),
+        (
+            "skills.schema.json",
+            "skills.items.state",
+            manyhands::skills::State::ALL
+                .map(manyhands::skills::State::as_str)
                 .to_vec(),
         ),
         (
@@ -1101,6 +1321,18 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
                 .to_vec(),
         ),
         (
+            "poll_mutation.schema.json",
+            "merged.items.kind",
+            ItemDtoKind::ALL.map(ItemDtoKind::as_str).to_vec(),
+        ),
+        (
+            "poll_mutation.schema.json",
+            "merged.items.made_ready_state",
+            PollMadeReadyState::ALL
+                .map(PollMadeReadyState::as_str)
+                .to_vec(),
+        ),
+        (
             "local_context_sync_observation.schema.json",
             "kind",
             ItemDtoKind::ALL.map(ItemDtoKind::as_str).to_vec(),
@@ -1163,6 +1395,20 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             "repository_summary.schema.json",
             "accessibility",
             Accessibility::ALL.map(Accessibility::as_str).to_vec(),
+        ),
+        (
+            "repository_summary.schema.json",
+            "publication",
+            [Publication::On, Publication::Off]
+                .map(Publication::as_str)
+                .to_vec(),
+        ),
+        (
+            "repository_inspection.schema.json",
+            "publication",
+            [Publication::On, Publication::Off]
+                .map(Publication::as_str)
+                .to_vec(),
         ),
         (
             "repository_configuration.schema.json",
@@ -1413,6 +1659,13 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
                 .to_vec(),
         ),
         (
+            "preview.schema.json",
+            "details.publication",
+            [Publication::On, Publication::Off]
+                .map(Publication::as_str)
+                .to_vec(),
+        ),
+        (
             "progress_event.schema.json",
             "stage",
             ProgressStage::ALL.map(ProgressStage::as_str).to_vec(),
@@ -1484,16 +1737,14 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
                 .map(CommentMutationType::as_str)
                 .to_vec(),
         ),
-        // A comment's publication is always asked for: never
-        // `not_requested`.
+        // A comment's publication is as its effects say, and
+        // `not_requested` when the registration's publication is off.
         (
             comment,
             "publication",
             PublicationEffect::ALL
-                .into_iter()
-                .filter(|effect| *effect != PublicationEffect::NotRequested)
                 .map(PublicationEffect::as_str)
-                .collect(),
+                .to_vec(),
         ),
         (
             comment,
@@ -2192,7 +2443,7 @@ fn ticket_relationship_problems_match_their_schema_and_golden() {
         .list_tickets(
             &repo,
             &TicketFilter {
-                ticket_type: Some("chore".to_owned()),
+                ticket_type: vec!["chore".to_owned()],
                 ..Default::default()
             },
         )
@@ -2323,15 +2574,15 @@ fn ticket_blocked_matches_its_schema_and_golden() {
         )
         .unwrap();
 
-    // Latest change first.
+    // Priority, then ID; none has a priority, so ID order.
     assert_eq!(
         listed_ids(&list),
         [
-            items::RELATED_G,
-            items::RELATED_F,
-            items::RELATED_E,
-            items::RELATED_D,
             items::RELATED_C,
+            items::RELATED_D,
+            items::RELATED_E,
+            items::RELATED_F,
+            items::RELATED_G,
         ]
     );
     let envelope = Envelope::read_success("ticket blocked", repo.scope(), list);
@@ -2519,7 +2770,7 @@ fn a_nonconforming_ticket_list_entry_matches_its_schema_and_golden() {
         .list_tickets(
             &repo,
             &TicketFilter {
-                status: Some("no such status".to_owned()),
+                status: vec!["no such status".to_owned()],
                 ..Default::default()
             },
         )
@@ -2752,6 +3003,29 @@ fn add_fixture_remotes(fixture: &support::TestRepository) {
         "format_version = 1\nprimary_branch = \"main\"\npublication_remote = \"publish\"\n",
     )
     .unwrap();
+    // Committed, so the root is on a clean primary and `repo inspect` has
+    // nothing to say about the checkout (design E-20).
+    let mut index = fixture.repository.index().unwrap();
+    index.add_path(Path::new(".manyhands/config.toml")).unwrap();
+    index.write().unwrap();
+    let tree = fixture
+        .repository
+        .find_tree(index.write_tree().unwrap())
+        .unwrap();
+    let signature =
+        git2::Signature::now("Manyhands Test", "manyhands-test@example.invalid").unwrap();
+    let parent = fixture.repository.head().unwrap().peel_to_commit().unwrap();
+    fixture
+        .repository
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "Select the publication remote",
+            &tree,
+            &[&parent],
+        )
+        .unwrap();
 }
 
 #[test]
@@ -2798,6 +3072,45 @@ fn repo_inspect_matches_its_schema_and_golden() {
     golden::assert_contract(
         &ContractCase {
             name: "repo_inspect",
+            data_schema: Some("repository_inspection.schema.json"),
+            placeholders: &[(&root, "<repository>")],
+            sentinels: &[CREDENTIAL],
+        },
+        &envelope,
+    );
+    assert_git_transport_uninitialized();
+}
+
+/// The one golden of `pull_requests`: an open ticket the clone gave a link
+/// (as after a withdrawal, which keeps the row) is outstanding. The rule is
+/// pinned in `repo_inspect_lists_the_outstanding_links_show_gives`.
+#[test]
+fn repo_inspect_with_an_outstanding_link_matches_its_schema_and_golden() {
+    let (fixture, enabled) = items::contract_repository();
+    items::index(enabled.data_directory.path())
+        .execute(
+            "INSERT INTO pull_request_links
+                 (repository_id, kind, item_ulid, source, target, forge, url, given_at)
+             SELECT id, 'ticket', ?1, ?2, 'main', 'github', ?3, 1 FROM repositories",
+            rusqlite::params![
+                items::TICKET_A,
+                format!("manyhands/ticket/{}", items::TICKET_A),
+                format!(
+                    "https://github.com/example/repo/pull/new/manyhands/ticket/{}",
+                    items::TICKET_A
+                ),
+            ],
+        )
+        .unwrap();
+
+    let inspection = enabled.service.inspect_repository(&fixture.root).unwrap();
+    let root = inspection.root.clone();
+    assert_eq!(inspection.pull_requests.len(), 1);
+    let envelope = Envelope::read_success("repo inspect", repository_scope(&root), inspection);
+
+    golden::assert_contract(
+        &ContractCase {
+            name: "repo_inspect_pull_requests",
             data_schema: Some("repository_inspection.schema.json"),
             placeholders: &[(&root, "<repository>")],
             sentinels: &[CREDENTIAL],

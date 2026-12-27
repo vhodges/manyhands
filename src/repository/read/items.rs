@@ -18,9 +18,9 @@ use time::OffsetDateTime;
 use super::{
     ChangeSource, ClosureDto, ClosurePublication, ClosureState, DependencyDto, DependencyState,
     DocumentFolderDto, DocumentFolderListDto, IndexState, IndexStateDto, ItemContextDto,
-    ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, PathObservationDto, ProblemDto,
-    PullRequestDto, ReadError, ReadinessState, RelationshipCheckDto, RelationshipRejectionDto,
-    ResolvedRepository,
+    ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, OutstandingPullRequestDto,
+    PathObservationDto, ProblemDto, PullRequestDto, ReadError, ReadinessState,
+    RelationshipCheckDto, RelationshipRejectionDto, ResolvedRepository, TicketFieldsDto,
     graph::{MovedContexts, TicketGraph, TicketNode},
     index_state,
     resolve::open_exactly,
@@ -36,12 +36,13 @@ use crate::{
         discovery::{
             ContextKey, ContextObservation, ObservedCommentThread, ObservedItem, UnknownMetadata,
         },
+        item_merges,
         mutation::absent_token,
         pull_request_links,
     },
     results::{
         ProblemCode, RecoveryAction, RecoveryActionKind, ResultCode, absolute_path_string,
-        timestamp_string,
+        relative_path_string, timestamp_string,
     },
 };
 
@@ -65,13 +66,18 @@ pub enum ReadinessFilter {
     Blocked,
 }
 
-/// Which tickets `list_tickets` returns. `status`, `ticket_type` and
-/// `project` each match the whole stored value, case-sensitively; an unset
-/// filter matches every ticket. `slug` matches a ticket's whole short code
-/// without regard to ASCII case, and never a ticket that has none.
-/// `readiness` keeps the open tickets that are ready, or the ones that are
-/// blocked, and never a closed or a closing ticket. The default matches all
-/// of them.
+/// Which tickets `list_tickets` returns. Each of `status`, `ticket_type`,
+/// `project`, `team` and `priority` is a list of values, and a ticket matches
+/// when its value is any of them; an empty list is no condition, and a
+/// ticket without the field (a document's type, a ticket with no project)
+/// never matches a non-empty list. Values are compared whole and
+/// case-sensitively. `queue` and `assignee` are a `PresenceFilter`, which
+/// can also ask for the tickets that lack the field; a field with a problem
+/// is absent. The conditions are joined by "and". `slug` matches a ticket's
+/// whole short code without regard to ASCII case, and never a ticket that
+/// has none. `readiness` keeps the open tickets that are ready, or the ones
+/// that are blocked, and never a closed or a closing ticket. The default
+/// matches all of them.
 ///
 /// A filter chooses which tickets are returned and never what a ticket
 /// depends on: readiness is decided against every ticket the index holds.
@@ -79,12 +85,95 @@ pub enum ReadinessFilter {
 /// A nonconforming entry has no metadata to match and is never removed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TicketFilter {
-    pub status: Option<String>,
-    pub ticket_type: Option<String>,
-    pub project: Option<String>,
+    /// Each list is "any of"; an empty list is no condition.
+    pub status: Vec<String>,
+    pub ticket_type: Vec<String>,
+    pub project: Vec<String>,
+    pub team: Vec<String>,
+    pub queue: PresenceFilter,
+    pub assignee: PresenceFilter,
+    pub priority: Vec<u32>,
     pub closure: ClosureFilter,
     pub slug: Option<String>,
     pub readiness: Option<ReadinessFilter>,
+    /// Every one must hold of the ticket's unknown metadata.
+    pub metadata: Vec<MetadataMatch>,
+}
+
+/// How `list_tickets_ordered` orders the tickets it returns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TicketOrder {
+    /// Content-change time, latest first, and then ID.
+    #[default]
+    Changed,
+    /// Tickets with a priority first, smallest first, and then ID; tickets
+    /// without one follow, by ID.
+    Priority,
+}
+
+/// A condition on a field a ticket may lack.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PresenceFilter {
+    #[default]
+    Any,
+    /// The ticket has the field, with one of these values. An empty list is
+    /// no condition, as `Any` is.
+    AnyOf(Vec<String>),
+    /// The ticket lacks the field.
+    Absent,
+}
+
+impl PresenceFilter {
+    fn holds(&self, stored: Option<&String>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::AnyOf(wanted) => {
+                wanted.is_empty() || stored.is_some_and(|stored| wanted.contains(stored))
+            }
+            Self::Absent => stored.is_none(),
+        }
+    }
+}
+
+/// One condition on an item's unknown (project-defined) front-matter keys:
+/// the key is there, and, with a `value`, holds that text.
+///
+/// The text matches a string equal to it; a number whose JSON text
+/// (`serde_json`'s `to_string`) equals it; a boolean whose `true` or `false`
+/// equals it; or a list with an element that matches by those rules. A
+/// `null`, a map and a nested list never match a value. Matching is exact and
+/// case-sensitive. With no `value` the key need only be present, whatever it
+/// holds, `null` included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MetadataMatch {
+    pub key: String,
+    pub value: Option<String>,
+}
+
+/// Whether `values` satisfies every one of `matches`; an empty `matches`
+/// holds of anything.
+pub(super) fn metadata_holds(
+    values: &serde_json::Map<String, serde_json::Value>,
+    matches: &[MetadataMatch],
+) -> bool {
+    fn scalar_is(value: &serde_json::Value, text: &str) -> bool {
+        match value {
+            serde_json::Value::String(string) => string == text,
+            serde_json::Value::Number(number) => number.to_string() == text,
+            serde_json::Value::Bool(boolean) => (if *boolean { "true" } else { "false" }) == text,
+            _ => false,
+        }
+    }
+    matches.iter().all(|wanted| {
+        values.get(&wanted.key).is_some_and(|value| {
+            wanted.value.as_ref().is_none_or(|text| match value {
+                serde_json::Value::Array(elements) => {
+                    elements.iter().any(|element| scalar_is(element, text))
+                }
+                scalar => scalar_is(scalar, text),
+            })
+        })
+    })
 }
 
 impl TicketFilter {
@@ -97,14 +186,24 @@ impl TicketFilter {
         state: ClosureState,
         graph: &TicketGraph,
     ) -> bool {
-        let equals = |wanted: &Option<String>, stored: &Option<String>| {
-            wanted
-                .as_ref()
-                .is_none_or(|wanted| stored.as_ref() == Some(wanted))
+        let any_of = |wanted: &[String], stored: &Option<String>| {
+            wanted.is_empty()
+                || stored
+                    .as_ref()
+                    .is_some_and(|stored| wanted.contains(stored))
         };
-        equals(&self.status, &item.status)
-            && equals(&self.ticket_type, &item.ticket_type)
-            && equals(&self.project, &item.project)
+        any_of(&self.status, &item.status)
+            && metadata_holds(&item.unknown.values, &self.metadata)
+            && any_of(&self.ticket_type, &item.ticket_type)
+            && any_of(&self.project, &item.project)
+            && any_of(&self.team, &item.team)
+            && self.queue.holds(item.fields.queue.as_ref())
+            && self.assignee.holds(item.fields.assignee.as_ref())
+            && (self.priority.is_empty()
+                || item
+                    .fields
+                    .priority
+                    .is_some_and(|priority| self.priority.contains(&priority)))
             && match self.closure {
                 ClosureFilter::Open => matches!(state, ClosureState::Open | ClosureState::Closing),
                 ClosureFilter::Closed => state == ClosureState::Closed,
@@ -161,6 +260,14 @@ const RELATIONSHIP_PROBLEMS: [ProblemCode; 5] = [
     ProblemCode::RelationshipSelfReference,
     ProblemCode::DuplicateDependency,
     ProblemCode::InvalidSlug,
+];
+
+/// The problems an ignored field value is stored as, per item.
+const FIELD_PROBLEMS: [ProblemCode; 4] = [
+    ProblemCode::InvalidQueue,
+    ProblemCode::InvalidPriority,
+    ProblemCode::InvalidAssignee,
+    ProblemCode::InvalidWorker,
 ];
 
 /// Where item worktrees are, below the repository root.
@@ -225,10 +332,74 @@ pub(super) struct StoredItem {
     team: Option<String>,
     pub(super) closed_at: Option<i64>,
     closed_by: Option<String>,
+    pub(super) fields: StoredFields,
     unknown: UnknownMetadata,
     pub(super) relationships: Relationships,
     activity_at: i64,
     change_source: ChangeSource,
+}
+
+/// A ticket's five field values as the index stored them: an invalid value
+/// is null, and `worker_since` is a Unix second, as `closed_at` is.
+/// Empty for a document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct StoredFields {
+    pub(super) queue: Option<String>,
+    pub(super) priority: Option<u32>,
+    pub(super) assignee: Option<String>,
+    pub(super) worker: Option<String>,
+    pub(super) worker_since: Option<i64>,
+}
+
+impl StoredFields {
+    /// What a refresh stores for `fields`.
+    fn of(fields: &canonical::TicketFields) -> Self {
+        Self {
+            queue: fields.queue.clone(),
+            priority: fields.priority,
+            assignee: fields.assignee.clone(),
+            worker: fields.worker.as_ref().map(|record| record.worker.clone()),
+            worker_since: fields
+                .worker
+                .as_ref()
+                .map(|record| record.since.unix_timestamp()),
+        }
+    }
+
+    /// Whether this is what a refresh could have stored for a ticket: each
+    /// value is one the reader accepts, and the worker record is whole or
+    /// absent. Anything else is a tampered row.
+    fn is_stored_form(&self) -> bool {
+        self.queue.as_deref().is_none_or(canonical::is_valid_queue)
+            && self
+                .priority
+                .is_none_or(|priority| canonical::is_valid_priority(u64::from(priority)))
+            && self
+                .assignee
+                .as_deref()
+                .is_none_or(canonical::is_valid_identity)
+            && match (&self.worker, self.worker_since) {
+                (None, None) => true,
+                (Some(worker), Some(since)) => {
+                    canonical::is_valid_identity(worker) && timestamp(since).is_some()
+                }
+                _ => false,
+            }
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn dto(&self) -> TicketFieldsDto {
+        TicketFieldsDto {
+            queue: self.queue.clone(),
+            priority: self.priority,
+            assignee: self.assignee.clone(),
+            worker: self.worker.clone(),
+            worker_since: self.worker_since.and_then(timestamp),
+        }
+    }
 }
 
 /// A ticket's short code, parent and dependencies as its file gives them,
@@ -262,6 +433,21 @@ impl From<&canonical::TicketRelationships> for Relationships {
                 })
                 .collect(),
         }
+    }
+}
+
+impl Relationships {
+    /// Lists the ignored field values after what is listed already, as the
+    /// index stores them, so that a read from a file and one from the index
+    /// give one list.
+    fn with_field_problems(mut self, fields: &canonical::TicketFields) -> Self {
+        self.problems.extend(
+            fields
+                .problems
+                .iter()
+                .map(|problem| (ProblemCode::from(*problem), None)),
+        );
+        self
     }
 }
 
@@ -304,8 +490,10 @@ impl StoredItem {
             team: item.team.clone(),
             closed_at: item.closed_at.map(OffsetDateTime::unix_timestamp),
             closed_by: item.closed_by.clone(),
+            fields: StoredFields::of(&item.fields),
             unknown: item.unknown_metadata.clone(),
-            relationships: Relationships::from(&item.relationships),
+            relationships: Relationships::from(&item.relationships)
+                .with_field_problems(&item.fields),
             activity_at: item.activity_at.unix_timestamp(),
             change_source: stored_change_source(activity_source_name(item.activity_source))?,
         })
@@ -370,6 +558,15 @@ impl PrimaryClosures {
     fn get(&self, id: &str) -> Option<&PrimaryClosure> {
         self.0.get(id)
     }
+}
+
+/// Whether the primary has closed the ticket while the copy read, `row`, is
+/// still its item's active context: that copy is stale until the context is
+/// retired. Among every stored row, `stored`.
+pub(super) fn retire_pending(row: &StoredItem, stored: &[StoredItem]) -> bool {
+    row.kind == ItemDtoKind::Ticket
+        && row.context.kind == ItemContextKind::Active
+        && row.closure_state(&PrimaryClosures::of(stored)) == ClosureState::Closed
 }
 
 /// Whether a copy is the primary's: read in a context outside every item
@@ -733,6 +930,7 @@ pub(super) struct ObservedRows {
 pub(super) fn substitute_observed(
     connection: &Connection,
     repo: &ResolvedRepository,
+    presentation: &Presentation,
     stored: &mut Vec<StoredItem>,
     observed: &[(ContextKey, ContextObservation)],
 ) -> Result<ObservedRows, ReadError> {
@@ -749,11 +947,10 @@ pub(super) fn substitute_observed(
     stored.retain(|row| {
         stored_context_key(repo, &row.context.worktree).is_none_or(|key| !replaced.contains(&key))
     });
-    let item_contexts = presents_item_contexts(connection, repo.registration_id())?;
     let mut put = ObservedRows::default();
     let mut row_id = 0;
     for (_, observation) in observed {
-        if !presents_context(context_kind_name(observation.context.kind), item_contexts) {
+        if !presentation.presents_context(context_kind_name(observation.context.kind)) {
             continue;
         }
         for item in &observation.items {
@@ -804,9 +1001,19 @@ fn observed_comments(
     threads: &[ObservedCommentThread],
     into: &mut Vec<(i64, String)>,
 ) {
-    for thread in threads {
-        into.push((row_id, thread.id.to_string()));
-        observed_comments(row_id, &thread.replies, into);
+    // The comments still to list at each depth, the deepest last, so that
+    // no depth of replies uses the call stack.
+    let mut pending = vec![threads.iter()];
+    while let Some(level) = pending.last_mut() {
+        match level.next() {
+            Some(thread) => {
+                into.push((row_id, thread.id.to_string()));
+                pending.push(thread.replies.iter());
+            }
+            None => {
+                pending.pop();
+            }
+        }
     }
 }
 
@@ -901,6 +1108,112 @@ pub(crate) fn presents_item_contexts(
     )
 }
 
+/// Where the reads present a problem stored in a context.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProblemPlacement {
+    /// Nowhere: the problem is not presented.
+    Hidden,
+    /// In the primary, at the item worktree's path below the root (see
+    /// `invalid_context_problem_path`).
+    Primary,
+    /// In the context that stores it, at its own path.
+    Own,
+}
+
+/// The one rule that decides which stored rows the reads present (Table A of
+/// the fast-writes design). The index store's check and every read apply it
+/// through this type, so that they cannot differ:
+///
+/// - Nothing in a context the reads do not present (see `presents_context`).
+/// - Of an item that the primary and its own worktree's item context both
+///   hold, the worktree's copy alone: not the primary's copy, its comments
+///   or its problems in the item's ticket and comment directories. Which
+///   worktree is an item's own is told by the item ID the index stores for
+///   the context. Which worktrees those are is what the index holds, so one
+///   it still holds after it was removed outside Manyhands hides them until
+///   the next refresh.
+/// - A problem of an item worktree that is not a valid item context is the
+///   primary's.
+pub(crate) struct Presentation {
+    item_contexts: bool,
+    /// The IDs of the items in their own worktrees, as the reads present
+    /// them.
+    in_own_worktree: BTreeSet<String>,
+}
+
+impl Presentation {
+    /// The rule over `contexts`, each stored kind with the item ID the index
+    /// stores for it, when `item_contexts` says whether item contexts are
+    /// presented at all.
+    pub(crate) fn new<'a>(
+        item_contexts: bool,
+        contexts: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    ) -> Self {
+        let in_own_worktree = contexts
+            .into_iter()
+            .filter(|(kind, _)| *kind == "active" && presents_context(kind, item_contexts))
+            .filter_map(|(_, item_id)| item_id.map(str::to_owned))
+            .collect();
+        Self {
+            item_contexts,
+            in_own_worktree,
+        }
+    }
+
+    /// What the index stores of the registration `registration_id`'s contexts,
+    /// read as `new` takes it.
+    pub(crate) fn read(connection: &Connection, registration_id: i64) -> rusqlite::Result<Self> {
+        let item_contexts = presents_item_contexts(connection, registration_id)?;
+        let mut statement =
+            connection.prepare("SELECT kind, item_id FROM contexts WHERE repository_id = ?1")?;
+        let rows = statement
+            .query_map([registration_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self::new(
+            item_contexts,
+            rows.iter()
+                .map(|(kind, item_id)| (kind.as_str(), item_id.as_deref())),
+        ))
+    }
+
+    /// Whether the reads present a context stored as `kind`.
+    pub(crate) fn presents_context(&self, kind: &str) -> bool {
+        presents_context(kind, self.item_contexts)
+    }
+
+    /// Whether the reads leave out the item `item_id` stored in the primary,
+    /// because its own worktree holds it.
+    pub(crate) fn hides_primary_item(&self, item_id: &str) -> bool {
+        self.in_own_worktree.contains(item_id)
+    }
+
+    /// Where the reads present a problem at `path` stored in a context of
+    /// `kind`, which is the primary's when `in_primary`.
+    pub(crate) fn place_problem(
+        &self,
+        kind: &str,
+        in_primary: bool,
+        path: Option<&str>,
+    ) -> ProblemPlacement {
+        if kind == "invalid" {
+            ProblemPlacement::Primary
+        } else if !self.presents_context(kind)
+            || (in_primary
+                && path.is_some_and(|path| {
+                    self.in_own_worktree
+                        .iter()
+                        .any(|item| is_in_item_directories(path, item))
+                }))
+        {
+            ProblemPlacement::Hidden
+        } else {
+            ProblemPlacement::Own
+        }
+    }
+}
+
 /// Where the reads present a problem stored in the item worktree that is
 /// not a valid item context at `worktree`, relative to the root: in the
 /// primary's frame, at the worktree itself, or at `path` inside it. That is
@@ -946,6 +1259,17 @@ pub(super) fn stored_index_state(
     connection: &Connection,
     repo: &ResolvedRepository,
 ) -> Result<(IndexStateDto, Option<i64>), ReadError> {
+    let owed = DirtyContexts::read(connection, repo.registration_id())?;
+    stored_index_state_with(connection, repo, &owed)
+}
+
+/// `stored_index_state`, with the contexts `owed` an indexing that a caller
+/// read, so that a read which also needs them reads them once.
+pub(super) fn stored_index_state_with(
+    connection: &Connection,
+    repo: &ResolvedRepository,
+    owed: &DirtyContexts,
+) -> Result<(IndexStateDto, Option<i64>), ReadError> {
     let stored: Option<(bool, Option<i64>, bool)> = connection
         .query_row(
             "SELECT refresh_required, refreshed_at,
@@ -960,7 +1284,7 @@ pub(super) fn stored_index_state(
         .optional()?;
     let (refresh_required, refreshed_at, has_contexts) =
         stored.ok_or_else(|| ReadError::new(ResultCode::RepositoryNotRegistered))?;
-    let any_dirty = DirtyContexts::read(connection, repo.registration_id())?.any();
+    let any_dirty = owed.any();
     Ok((
         index_state(refresh_required, refreshed_at, has_contexts, any_dirty),
         refreshed_at,
@@ -972,6 +1296,16 @@ pub(super) fn stored_index_state(
 pub(super) fn stored_contexts(
     connection: &Connection,
     repo: &ResolvedRepository,
+) -> Result<Vec<StoredContext>, ReadError> {
+    let presentation = Presentation::read(connection, repo.registration_id())?;
+    stored_contexts_with(connection, repo, &presentation)
+}
+
+/// `stored_contexts`, under the rule `presentation` that a caller read.
+pub(super) fn stored_contexts_with(
+    connection: &Connection,
+    repo: &ResolvedRepository,
+    presentation: &Presentation,
 ) -> Result<Vec<StoredContext>, ReadError> {
     let mut statement = connection.prepare(
         "SELECT kind, branch, worktree_path, head_oid FROM contexts
@@ -988,7 +1322,6 @@ pub(super) fn stored_contexts(
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    let item_contexts = presents_item_contexts(connection, repo.registration_id())?;
     let mut contexts = Vec::new();
     for (kind, branch, worktree, head_oid) in rows {
         let context = StoredContext {
@@ -997,7 +1330,7 @@ pub(super) fn stored_contexts(
             worktree,
             head_oid,
         };
-        if presents_context(&kind, item_contexts) {
+        if presentation.presents_context(&kind) {
             contexts.push(context);
         }
     }
@@ -1011,13 +1344,24 @@ pub(super) fn stored_items(
     connection: &Connection,
     repo: &ResolvedRepository,
 ) -> Result<Vec<StoredItem>, ReadError> {
-    let item_contexts = presents_item_contexts(connection, repo.registration_id())?;
+    let presentation = Presentation::read(connection, repo.registration_id())?;
+    stored_items_with(connection, repo, &presentation)
+}
+
+/// `stored_items`, under the rule `presentation` that a caller read.
+pub(super) fn stored_items_with(
+    connection: &Connection,
+    repo: &ResolvedRepository,
+    presentation: &Presentation,
+) -> Result<Vec<StoredItem>, ReadError> {
     let mut statement = connection.prepare(
         "SELECT contexts.kind, contexts.branch, contexts.worktree_path, contexts.head_oid,
                 items.item_id, items.kind, items.canonical_path, items.title,
                 items.ticket_type, items.status, items.project, items.team,
                 items.closed_at, items.closed_by, items.unknown_metadata,
-                items.activity_at, items.activity_source, items.id, items.slug
+                items.activity_at, items.activity_source, items.id, items.slug,
+                items.queue, items.priority, items.assignee, items.worker,
+                items.worker_since
            FROM discovered_items AS items
            JOIN contexts ON contexts.id = items.context_id
           WHERE contexts.repository_id = ?1
@@ -1030,7 +1374,7 @@ pub(super) fn stored_items(
     let mut presented = Vec::new();
     while let Some(row) = rows.next()? {
         let context_kind: String = row.get(0)?;
-        presented.push(presents_context(&context_kind, item_contexts));
+        presented.push(presentation.presents_context(&context_kind));
         let kind: String = row.get(5)?;
         let unknown: Option<String> = row.get(14)?;
         let activity_source: String = row.get(16)?;
@@ -1041,6 +1385,23 @@ pub(super) fn stored_items(
             .as_ref()
             .is_some_and(|slug| kind != ItemDtoKind::Ticket || !canonical::is_valid_slug(slug))
         {
+            return Err(invalid_stored_data());
+        }
+        // Likewise the field values: only a ticket has them, and only
+        // what the reader accepts is stored. A negative priority, or one
+        // too large for a `u32`, does not read.
+        let priority: Option<i64> = row.get(20)?;
+        let fields = StoredFields {
+            queue: row.get(19)?,
+            priority: priority
+                .map(u32::try_from)
+                .transpose()
+                .map_err(|_| invalid_stored_data())?,
+            assignee: row.get(21)?,
+            worker: row.get(22)?,
+            worker_since: row.get(23)?,
+        };
+        if kind != ItemDtoKind::Ticket && !fields.is_empty() || !fields.is_stored_form() {
             return Err(invalid_stored_data());
         }
         items.push(StoredItem {
@@ -1061,6 +1422,7 @@ pub(super) fn stored_items(
             team: row.get(11)?,
             closed_at: row.get(12)?,
             closed_by: row.get(13)?,
+            fields,
             // A row stored before the column existed holds nothing in it.
             // The migration that added the column marked the index for a
             // refresh, so the list that carries this says it is behind.
@@ -1070,8 +1432,8 @@ pub(super) fn stored_items(
                     // included, so anything else is an invalid row.
                     let mut unknown =
                         UnknownMetadata::from_stored(&stored).ok_or_else(invalid_stored_data)?;
-                    // An index written before a ticket's relationship keys
-                    // were fields of their own stored them here.
+                    // An index written before a ticket's relationship and
+                    // field keys were fields of their own stored them here.
                     if kind == ItemDtoKind::Ticket {
                         remove_relationship_keys(&mut unknown.values);
                     }
@@ -1088,19 +1450,26 @@ pub(super) fn stored_items(
         });
     }
     stored_relationships(connection, repo, &mut items)?;
+    // One flag for each row: a row without one is not dropped silently.
+    if presented.len() != items.len() {
+        return Err(invalid_stored_data());
+    }
     let mut presented = presented.into_iter();
-    items.retain(|_| presented.next().unwrap_or(false));
+    items.retain(|_| presented.next() == Some(true));
     Ok(items)
 }
 
-/// Takes a ticket's relationship keys out of metadata the index stored,
-/// leaving every other key where it was.
+/// Takes a ticket's relationship and field keys out of metadata the index
+/// stored, leaving every other key where it was.
 ///
 /// Not `Map::remove`: where `serde_json` keeps insertion order, as it does
 /// in the desktop build, that moves the last key into the removed key's
 /// place, and the keys are published in order.
 fn remove_relationship_keys(values: &mut serde_json::Map<String, serde_json::Value>) {
-    values.retain(|key, _| !canonical::RELATIONSHIP_KEYS.contains(&key.as_str()));
+    values.retain(|key, _| {
+        !canonical::RELATIONSHIP_KEYS.contains(&key.as_str())
+            && !canonical::FIELD_KEYS.contains(&key.as_str())
+    });
 }
 
 /// The item stored in the row `row_id`, among `items` in row order.
@@ -1181,25 +1550,39 @@ fn stored_relationships(
             return Err(invalid_stored_data());
         }
         let code = ProblemCode::from_stored(&code);
-        item.relationships
-            .problems
-            .push(if RELATIONSHIP_PROBLEMS.contains(&code) {
+        // A field problem is about no other item.
+        if FIELD_PROBLEMS.contains(&code) && detail.is_some() {
+            return Err(invalid_stored_data());
+        }
+        item.relationships.problems.push(
+            if RELATIONSHIP_PROBLEMS.contains(&code) || FIELD_PROBLEMS.contains(&code) {
                 (code, detail)
             } else {
                 (ProblemCode::UnknownProblem, None)
-            });
+            },
+        );
     }
     Ok(())
 }
 
 /// Every stored problem that has a path and a context, as the reads present
-/// it (see `presented_problems`), in context, path, code and then insertion
+/// it (see `presented_problems_with`), in context, path, code and then insertion
 /// order.
 pub(super) fn stored_problems(
     connection: &Connection,
     repo: &ResolvedRepository,
 ) -> Result<Vec<StoredProblem>, ReadError> {
-    Ok(presented_problems(connection, repo)?
+    let presentation = Presentation::read(connection, repo.registration_id())?;
+    stored_problems_with(connection, repo, &presentation)
+}
+
+/// `stored_problems`, under the rule `presentation` that a caller read.
+pub(super) fn stored_problems_with(
+    connection: &Connection,
+    repo: &ResolvedRepository,
+    presentation: &Presentation,
+) -> Result<Vec<StoredProblem>, ReadError> {
+    Ok(presented_problems_with(connection, repo, presentation)?
         .into_iter()
         .filter_map(|problem| {
             Some(StoredProblem {
@@ -1219,7 +1602,8 @@ pub(super) struct PresentedProblem {
     pub(super) code: ProblemCode,
 }
 
-/// Every stored problem the reads present, in context, path, code and then
+/// Every stored problem the reads present, under the rule `presentation` that
+/// a caller read, in context, path, code and then
 /// insertion order. The stored guidance is not read: it can hold a parser's
 /// or the operating system's own words.
 ///
@@ -1237,11 +1621,11 @@ pub(super) struct PresentedProblem {
 ///   presented: that worktree's are. Which worktrees those are is what the
 ///   index holds, so one it still holds after it was removed outside
 ///   Manyhands hides them until the next refresh.
-pub(super) fn presented_problems(
+pub(super) fn presented_problems_with(
     connection: &Connection,
     repo: &ResolvedRepository,
+    presentation: &Presentation,
 ) -> Result<Vec<PresentedProblem>, ReadError> {
-    let item_contexts = presents_item_contexts(connection, repo.registration_id())?;
     let root = absolute_path_string(repo.root()).ok_or_else(invalid_stored_data)?;
     let mut statement = connection.prepare(
         "SELECT id, kind, branch, worktree_path, head_oid FROM contexts
@@ -1265,12 +1649,6 @@ pub(super) fn presented_problems(
         .find(|context| context.worktree == root)
         .cloned()
         .unwrap_or_else(|| unobserved_root(root.clone()));
-    // The items in their own worktrees, as the reads present them.
-    let in_own_worktree: BTreeSet<String> = contexts
-        .values()
-        .filter(|(kind, _)| kind == "active" && presents_context(kind, item_contexts))
-        .filter_map(|(_, context)| worktree_item_id(repo, &context.worktree))
-        .collect();
 
     let mut statement = connection
         .prepare("SELECT id, context_id, path, code FROM problems WHERE repository_id = ?1")?;
@@ -1285,26 +1663,19 @@ pub(super) fn presented_problems(
             None => (None, path),
             Some(context_id) => {
                 let (kind, context) = contexts.get(&context_id).ok_or_else(invalid_stored_data)?;
-                if kind == "invalid" {
-                    let worktree = context_directory(repo, &context.worktree)
-                        .filter(|directory| !directory.as_os_str().is_empty())
-                        .and_then(|directory| directory.to_str().map(str::to_owned))
-                        .ok_or_else(invalid_stored_data)?;
-                    (
-                        Some(root_context.clone()),
-                        Some(invalid_context_problem_path(&worktree, path.as_deref())),
-                    )
-                } else if !presents_context(kind, item_contexts)
-                    || (context.worktree == root
-                        && path.as_deref().is_some_and(|path| {
-                            in_own_worktree
-                                .iter()
-                                .any(|item| is_in_item_directories(path, item))
-                        }))
-                {
-                    continue;
-                } else {
-                    (Some(context.clone()), path)
+                match presentation.place_problem(kind, context.worktree == root, path.as_deref()) {
+                    ProblemPlacement::Primary => {
+                        let worktree = context_directory(repo, &context.worktree)
+                            .filter(|directory| !directory.as_os_str().is_empty())
+                            .and_then(|directory| relative_path_string(&directory))
+                            .ok_or_else(invalid_stored_data)?;
+                        (
+                            Some(root_context.clone()),
+                            Some(invalid_context_problem_path(&worktree, path.as_deref())),
+                        )
+                    }
+                    ProblemPlacement::Hidden => continue,
+                    ProblemPlacement::Own => (Some(context.clone()), path),
                 }
             }
         };
@@ -1456,6 +1827,16 @@ pub(super) fn ticket_list_order(tickets: &mut [&StoredItem]) {
     });
 }
 
+/// Puts tickets in priority order: those with a priority first, smallest
+/// first, and then ID. Ties and tickets without a priority go by ID. The
+/// time of a change plays no part.
+pub(super) fn ticket_priority_order(tickets: &mut [&StoredItem]) {
+    tickets.sort_by(|left, right| {
+        let key = |item: &StoredItem| (item.fields.priority.is_none(), item.fields.priority);
+        (key(left), &left.id).cmp(&(key(right), &right.id))
+    });
+}
+
 /// An item DTO that says where a file is and nothing about what it holds.
 /// This is the whole of a nonconforming entry, and what a conforming item
 /// is filled in from.
@@ -1475,12 +1856,14 @@ fn bare_item(
         status: None,
         project: None,
         team: None,
+        fields: TicketFieldsDto::default(),
         closure: None,
         slug: None,
         parent: None,
         deps: Vec::new(),
         readiness: None,
         pull_request: None,
+        merged_at: None,
         unknown_metadata: serde_json::Map::new(),
         body: None,
         source: None,
@@ -1515,23 +1898,110 @@ fn closure(
             state,
             closed_at: timestamp(primary.closed_at),
             closed_by: primary.closed_by.clone(),
+            merged_at: None,
             publication: None,
         },
         _ => ClosureDto {
             state,
             closed_at,
             closed_by,
+            merged_at: None,
             publication: None,
         },
     }
 }
 
+/// The items whose link this clone gave and which `show_item` still gives it
+/// for, ordered by kind (`document`, then `ticket`) and ID. Each is read as
+/// `show_item` reads it, so the rule is that one: a closed ticket, a document
+/// the primary holds and one with no active context give none. A row whose
+/// item the index does not hold has nothing to offer and is left out.
+pub(super) fn outstanding_pull_requests(
+    connection: &Connection,
+    repo: &ResolvedRepository,
+) -> Result<Vec<OutstandingPullRequestDto>, ReadError> {
+    let mut outstanding = Vec::new();
+    for (_, id) in pull_request_links::linked_items(connection, repo.registration_id())? {
+        let item = match show_item_in(connection, repo, &id) {
+            Ok(item) => item,
+            Err(error) if error.code() == ResultCode::ItemNotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if let Some(pull_request) = item.pull_request {
+            outstanding.push(OutstandingPullRequestDto {
+                id,
+                kind: item.kind,
+                slug: item.slug,
+                pull_request,
+            });
+        }
+    }
+    Ok(outstanding)
+}
+
+/// `show_item` in the caller's read session.
+pub(super) fn show_item_in(
+    connection: &Connection,
+    repo: &ResolvedRepository,
+    id: &str,
+) -> Result<ItemDto, ReadError> {
+    let owed = DirtyContexts::read(connection, repo.registration_id())?;
+    let (index, refreshed_at) = stored_index_state_with(connection, repo, &owed)?;
+    let stored = stored_items(connection, repo)?;
+    let EffectiveCopy { row, file, index } = effective_copy(repo, &stored, id, index)?;
+    let observation = observation_token(row.context.branch.as_deref(), &row.path, &file.bytes);
+    let freshness = ContextFreshness::read(connection, repo, &row.context.worktree, &owed)?;
+    let newer = freshness.is_behind(&file, refreshed_at);
+    let read = ReadSource::of(file.bytes, &row.path);
+    let rows = effective_rows(repo, &stored).0;
+    let comments = comment_targets(connection, repo, &rows, &read)?;
+    let related = Related::of(&rows, PrimaryClosures::of(&stored), &comments);
+    let listed = stored_item_dto(row, &related, &index);
+    let mut item = match parse_file(read, &row.path, &row.context, &index, &related) {
+        ParsedFile::Item { dto, source } => {
+            // Another item is now where this one was.
+            if dto.id != listed.id || dto.kind != listed.kind {
+                return Err(item_not_found(repo, true));
+            }
+            let mut item = *dto;
+            if newer || !same_indexed_metadata(&item, &listed) {
+                item.index = behind(&index);
+            }
+            item.changed_at = listed.changed_at;
+            item.change_source = listed.change_source;
+            item.source = Some(source);
+            item
+        }
+        // The index holds an item here, and the file is not one.
+        ParsedFile::Nonconforming { code, source } => ItemDto {
+            source,
+            ..bare_item(
+                row.kind,
+                &row.path,
+                &row.context,
+                vec![problem(code, &row.path)],
+                &behind(&index),
+            )
+        },
+    };
+    item.observation = Some(observation);
+    fill_complete_read(connection, repo, &mut item)?;
+    if retire_pending(row, &stored) {
+        item.problems
+            .push(problem(ProblemCode::RetirePending, &item.path));
+    }
+    Ok(item)
+}
+
 /// What a complete read adds to what the index lists: the pull request link
 /// this clone gave the item and, for a closing ticket in a pull-request
-/// repository, whether its closure is on the remote yet. A document's link is
-/// the row's while the primary does not hold the document and the read is of
-/// its active context (design Part E). A list reads the index only, and
-/// leaves both null.
+/// repository, whether its closure is on the remote yet, and when the item
+/// reached the primary, as this clone recorded it. A closed ticket is given
+/// no link, whether or not its row remains. A document's link is the row's
+/// while the primary does not hold the document and the read is of its active
+/// context (design Part E). A ticket's time is on its closure, and only a
+/// closed ticket has one; a document's is on the item, whichever copy is read.
+/// A list reads the index only, and leaves all of them null.
 fn fill_complete_read(
     connection: &Connection,
     repo: &ResolvedRepository,
@@ -1544,15 +2014,31 @@ fn fill_complete_read(
         ItemDtoKind::Ticket => AuthoringKind::Ticket,
         ItemDtoKind::Document => AuthoringKind::Document,
     };
+    let ticket_closed = matches!(
+        &item.closure,
+        Some(closure) if closure.state == ClosureState::Closed
+    );
     item.pull_request = pull_request_links::link_of(
         connection,
         repo.registration_id(),
         authoring_kind_name(kind),
         &id,
     )?
-    .filter(|_| kind == AuthoringKind::Ticket || document_link_offered(connection, repo, item, &id))
+    .filter(|_| match kind {
+        AuthoringKind::Ticket => !ticket_closed,
+        AuthoringKind::Document => document_link_offered(connection, repo, item, &id),
+    })
     .as_ref()
     .map(PullRequestDto::from);
+    let merged_at = item_merges::merge_of(connection, repo.registration_id(), kind, &id)?
+        .and_then(|merge| timestamp(merge.merged_at));
+    match (kind, &mut item.closure) {
+        (AuthoringKind::Document, _) => item.merged_at = merged_at,
+        (AuthoringKind::Ticket, Some(closure)) if closure.state == ClosureState::Closed => {
+            closure.merged_at = merged_at;
+        }
+        _ => {}
+    }
     let publication = match &item.closure {
         Some(closure) if closure.state == ClosureState::Closing => {
             publication_of(connection, repo, &id, closure)?
@@ -1767,6 +2253,7 @@ pub(super) fn stored_item_dto(
         status: item.status.clone(),
         project: item.project.clone(),
         team: item.team.clone(),
+        fields: item.fields.dto(),
         closure: is_ticket.then(|| {
             closure(
                 item.closed_at.and_then(timestamp),
@@ -1831,6 +2318,9 @@ fn parsed_item_dto(
         ..bare_item(kind, path, context, Vec::new(), index)
     };
     if let canonical::CanonicalItem::Ticket(ticket) = item {
+        // As the index stores them, so that a list and a complete read
+        // print one value.
+        let fields = StoredFields::of(&canonical::ticket_fields(&ticket)).dto();
         let targets = &related.targets;
         let id = ticket.id.to_string();
         let primary_copy = is_primary_copy(context);
@@ -1844,6 +2334,7 @@ fn parsed_item_dto(
         dto.status = Some(ticket.status);
         dto.project = ticket.project;
         dto.team = ticket.team;
+        dto.fields = fields;
     }
     Some(dto)
 }
@@ -1858,6 +2349,7 @@ fn same_indexed_metadata(file: &ItemDto, stored: &ItemDto) -> bool {
         && file.status == stored.status
         && file.project == stored.project
         && file.team == stored.team
+        && file.fields == stored.fields
         && file.closure == stored.closure
         && file.slug == stored.slug
         && file.parent == stored.parent
@@ -1939,15 +2431,6 @@ fn context_directory(repo: &ResolvedRepository, worktree: &str) -> Option<PathBu
     let id = relative.strip_prefix(WORKTREES_DIRECTORY).ok()?.to_str()?;
     id.parse::<ItemId>().ok()?;
     Some(Path::new(WORKTREES_DIRECTORY).join(id))
-}
-
-/// The ID of the item whose worktree `worktree` is, when it is an item
-/// worktree under the root.
-fn worktree_item_id(repo: &ResolvedRepository, worktree: &str) -> Option<String> {
-    context_directory(repo, worktree)?
-        .file_name()?
-        .to_str()
-        .map(str::to_owned)
 }
 
 /// `root` followed by each component of `relative`, which is written with
@@ -2037,6 +2520,12 @@ fn guarded_item_file(root: &Path, path: &Path) -> io::Result<GuardedFile> {
 // the check.
 #[cfg(not(unix))]
 fn guarded_item_file(root: &Path, path: &Path) -> io::Result<GuardedFile> {
+    // As the Unix reader opens the root first, and fails when it cannot: a
+    // repository folder that is gone or moved is inaccessible, not an item
+    // file that is missing.
+    if !fs::symlink_metadata(root)?.file_type().is_dir() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let mut file = root.to_owned();
     let mut components = path.components().peekable();
     while let Some(component) = components.next() {
@@ -2068,7 +2557,9 @@ fn guarded_item_file(root: &Path, path: &Path) -> io::Result<GuardedFile> {
         }
         // The root is canonical, so a file reached through no link is where
         // its path says.
-        if !metadata.file_type().is_file() || fs::canonicalize(&file)? != file {
+        if !metadata.file_type().is_file()
+            || !crate::repository::path_identity::is_at(&file, &file)?
+        {
             return Ok(GuardedFile::NotAFile);
         }
         return Ok(GuardedFile::Found {
@@ -2151,10 +2642,13 @@ impl ContextFreshness {
     /// What the index holds of the context whose worktree is `worktree`.
     /// The root with no row of its own is the primary, which no observation
     /// has stored a time for.
+    /// `owed` is what is owed an indexing, which a read that also needs it
+    /// reads once.
     pub(super) fn read(
         connection: &Connection,
         repo: &ResolvedRepository,
         worktree: &str,
+        owed: &DirtyContexts,
     ) -> Result<Self, ReadError> {
         let (indexed_at, item_id): (Option<i64>, Option<String>) = connection
             .query_row(
@@ -2165,7 +2659,6 @@ impl ContextFreshness {
             )
             .optional()?
             .unwrap_or_default();
-        let owed = DirtyContexts::read(connection, repo.registration_id())?;
         let dirty = match item_id.as_deref().map(str::parse::<ItemId>) {
             None => owed.any_of(&[ContextKey::Primary]),
             Some(Ok(id)) => owed.any_of(&[ContextKey::Item(id)]),
@@ -2225,6 +2718,7 @@ impl ReadSource {
                 relationships: match &item {
                     canonical::CanonicalItem::Ticket(ticket) => {
                         Relationships::from(&canonical::ticket_relationships(ticket))
+                            .with_field_problems(&canonical::ticket_fields(ticket))
                     }
                     canonical::CanonicalItem::Document(_)
                     | canonical::CanonicalItem::Comment(_) => Relationships::default(),
@@ -2451,7 +2945,24 @@ impl RepositoryService {
     /// The list is what the index holds; `index` says how far behind the
     /// repository that is. No file is opened.
     pub fn list_documents(&self, repo: &ResolvedRepository) -> Result<ItemListDto, ReadError> {
-        self.list_items(repo, ItemDtoKind::Document, None)
+        self.list_items(repo, ItemDtoKind::Document, None, &[], TicketOrder::Changed)
+    }
+
+    /// The managed documents whose unknown metadata satisfies every one of
+    /// `metadata`, ordered as `list_documents` orders them, with the same
+    /// nonconforming entries, which no filter removes.
+    pub fn list_documents_matching(
+        &self,
+        repo: &ResolvedRepository,
+        metadata: &[MetadataMatch],
+    ) -> Result<ItemListDto, ReadError> {
+        self.list_items(
+            repo,
+            ItemDtoKind::Document,
+            None,
+            metadata,
+            TicketOrder::Changed,
+        )
     }
 
     /// Every directory under `docs/` in the primary worktree, ordered by
@@ -2489,7 +3000,19 @@ impl RepositoryService {
         repo: &ResolvedRepository,
         filter: &TicketFilter,
     ) -> Result<ItemListDto, ReadError> {
-        self.list_items(repo, ItemDtoKind::Ticket, Some(filter))
+        self.list_tickets_ordered(repo, filter, TicketOrder::Changed)
+    }
+
+    /// `list_tickets` with the tickets in `order`: by content-change time
+    /// as it does, or by priority and then ID. The nonconforming entries
+    /// follow the tickets, in path order, in both.
+    pub fn list_tickets_ordered(
+        &self,
+        repo: &ResolvedRepository,
+        filter: &TicketFilter,
+        order: TicketOrder,
+    ) -> Result<ItemListDto, ReadError> {
+        self.list_items(repo, ItemDtoKind::Ticket, Some(filter), &[], order)
     }
 
     fn list_items(
@@ -2497,11 +3020,14 @@ impl RepositoryService {
         repo: &ResolvedRepository,
         kind: ItemDtoKind,
         filter: Option<&TicketFilter>,
+        metadata: &[MetadataMatch],
+        order: TicketOrder,
     ) -> Result<ItemListDto, ReadError> {
         self.read_session(RepositoryOperation::Read, |connection| {
             let (index, _) = stored_index_state(connection, repo)?;
-            let stored = stored_items(connection, repo)?;
-            let problems = stored_problems(connection, repo)?;
+            let presentation = Presentation::read(connection, repo.registration_id())?;
+            let stored = stored_items_with(connection, repo, &presentation)?;
+            let problems = stored_problems_with(connection, repo, &presentation)?;
             let (rows, is_behind) = effective_rows(repo, &stored);
             let index = if is_behind { behind(&index) } else { index };
             let comments = stored_comment_targets(connection, repo, &rows)?;
@@ -2514,6 +3040,9 @@ impl RepositoryService {
                 .into_iter()
                 .filter(|item| item.kind == kind)
                 .filter(|item| filter.is_none_or(|filter| related.matches(filter, item)))
+                .filter(|item| {
+                    kind != ItemDtoKind::Document || metadata_holds(&item.unknown.values, metadata)
+                })
                 .collect();
             let mut nonconforming = nonconforming_entries(kind, &stored, &problems, &index);
             let items = match kind {
@@ -2535,7 +3064,10 @@ impl RepositoryService {
                     items
                 }
                 ItemDtoKind::Ticket => {
-                    ticket_list_order(&mut listed);
+                    match order {
+                        TicketOrder::Changed => ticket_list_order(&mut listed),
+                        TicketOrder::Priority => ticket_priority_order(&mut listed),
+                    }
                     nonconforming.sort_by(|left, right| {
                         (&left.path, &left.context.worktree)
                             .cmp(&(&right.path, &right.context.worktree))
@@ -2579,48 +3111,7 @@ impl RepositoryService {
     pub fn show_item(&self, repo: &ResolvedRepository, id: &ItemId) -> Result<ItemDto, ReadError> {
         let id = id.to_string();
         self.read_session(RepositoryOperation::Read, |connection| {
-            let (index, refreshed_at) = stored_index_state(connection, repo)?;
-            let stored = stored_items(connection, repo)?;
-            let EffectiveCopy { row, file, index } = effective_copy(repo, &stored, &id, index)?;
-            let observation =
-                observation_token(row.context.branch.as_deref(), &row.path, &file.bytes);
-            let freshness = ContextFreshness::read(connection, repo, &row.context.worktree)?;
-            let newer = freshness.is_behind(&file, refreshed_at);
-            let read = ReadSource::of(file.bytes, &row.path);
-            let rows = effective_rows(repo, &stored).0;
-            let comments = comment_targets(connection, repo, &rows, &read)?;
-            let related = Related::of(&rows, PrimaryClosures::of(&stored), &comments);
-            let listed = stored_item_dto(row, &related, &index);
-            let mut item = match parse_file(read, &row.path, &row.context, &index, &related) {
-                ParsedFile::Item { dto, source } => {
-                    // Another item is now where this one was.
-                    if dto.id != listed.id || dto.kind != listed.kind {
-                        return Err(item_not_found(repo, true));
-                    }
-                    let mut item = *dto;
-                    if newer || !same_indexed_metadata(&item, &listed) {
-                        item.index = behind(&index);
-                    }
-                    item.changed_at = listed.changed_at;
-                    item.change_source = listed.change_source;
-                    item.source = Some(source);
-                    item
-                }
-                // The index holds an item here, and the file is not one.
-                ParsedFile::Nonconforming { code, source } => ItemDto {
-                    source,
-                    ..bare_item(
-                        row.kind,
-                        &row.path,
-                        &row.context,
-                        vec![problem(code, &row.path)],
-                        &behind(&index),
-                    )
-                },
-            };
-            item.observation = Some(observation);
-            fill_complete_read(connection, repo, &mut item)?;
-            Ok(item)
+            show_item_in(connection, repo, &id)
         })
         .map_err(|error| {
             let mut error = repo.failure(error);
@@ -2709,7 +3200,8 @@ impl RepositoryService {
             .ok_or_else(ReadError::invalid_path)?;
         let worktree = named_worktree(repo, context)?;
         self.read_session(RepositoryOperation::Read, |connection| {
-            let (index, refreshed_at) = stored_index_state(connection, repo)?;
+            let owed = DirtyContexts::read(connection, repo.registration_id())?;
+            let (index, refreshed_at) = stored_index_state_with(connection, repo, &owed)?;
             let context = named_context(connection, repo, &worktree)?;
             let (kind, here) = readable_path(connection, repo, &index, &worktree, path)?;
             let file = match read_item_file(repo, &context.worktree, path)? {
@@ -2718,7 +3210,7 @@ impl RepositoryService {
                 ItemFileRead::NotAFile => return Err(ReadError::invalid_path()),
             };
             let observation = observation_token(context.branch.as_deref(), path, &file.bytes);
-            let freshness = ContextFreshness::read(connection, repo, &context.worktree)?;
+            let freshness = ContextFreshness::read(connection, repo, &context.worktree, &owed)?;
             let newer = freshness.is_behind(&file, refreshed_at);
             let stored = stored_items(connection, repo)?;
             let read = ReadSource::of(file.bytes, path);
@@ -2781,6 +3273,13 @@ impl RepositoryService {
             };
             item.observation = Some(observation);
             fill_complete_read(connection, repo, &mut item)?;
+            // The stale copy is the one the index lists at this path.
+            if row.is_some_and(|row| {
+                item.id.as_deref() == Some(row.id.as_str()) && retire_pending(row, &stored)
+            }) {
+                item.problems
+                    .push(problem(ProblemCode::RetirePending, path));
+            }
             Ok(item)
         })
     }

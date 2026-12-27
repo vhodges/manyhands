@@ -36,13 +36,14 @@ fn ordering_preview_keeps_effect_sequence_after_sorted_fields() {
     let mut dto = sample(PreviewDetailsDto::Repository(RepositoryPreviewDto {
         root: "root\n".into(),
         primary_branch: "main".into(),
-        identity: PreviewIdentityDto {
+        identity: Some(PreviewIdentityDto {
             name: "Person".into(),
             email: "person@example.invalid".into(),
             source: PreviewIdentitySource::Supplied,
             written_locally: true,
-        },
+        }),
         slug_prefix: None,
+        publication: None,
     }));
     dto.effects = vec![
         PreviewEffectDto {
@@ -67,6 +68,39 @@ fn ordering_preview_keeps_effect_sequence_after_sorted_fields() {
             "Will create the directory.\n",
             "Confirmation: confirmation\\n (expires expiry\\t)\n"
         )
+    );
+}
+
+#[test]
+fn a_preview_names_publication_only_when_it_sets_it() {
+    let repository = |publication| RepositoryPreviewDto {
+        root: "root".into(),
+        primary_branch: "main".into(),
+        identity: Some(PreviewIdentityDto {
+            name: "Person".into(),
+            email: "person@example.invalid".into(),
+            source: PreviewIdentitySource::Supplied,
+            written_locally: false,
+        }),
+        slug_prefix: None,
+        publication,
+    };
+
+    let off = repository_fields(&repository(Some(manyhands::repository::Publication::Off)));
+    let ordinary = repository_fields(&repository(None));
+
+    assert!(
+        off.contains("Primary branch: main\nPublication: off\nRoot: root\n"),
+        "{off}"
+    );
+    assert!(!ordinary.contains("Publication"), "{ordinary}");
+
+    let mut registration = repository(None);
+    registration.identity = None;
+    let registration = repository_fields(&registration);
+    assert!(
+        !registration.to_lowercase().contains("identity"),
+        "{registration}"
     );
 }
 
@@ -136,13 +170,14 @@ fn every_details_shape_renders_its_fields() {
         PreviewDetailsDto::Repository(RepositoryPreviewDto {
             root: "root\n".into(),
             primary_branch: "branch".into(),
-            identity: PreviewIdentityDto {
+            identity: Some(PreviewIdentityDto {
                 name: "name".into(),
                 email: "email".into(),
                 source: PreviewIdentitySource::Supplied,
                 written_locally: true,
-            },
+            }),
             slug_prefix: Some("prefix".into()),
+            publication: None,
         }),
         PreviewDetailsDto::RemoteRemoval(RemoteRemovalPreviewDto {
             root: "root".into(),
@@ -253,8 +288,13 @@ fn every_details_shape_renders_its_fields() {
                     // every pre-existing ordinary abandon preview: a retirement's,
                     // and a synchronization's push evidence, which an operation of
                     // the local journal has no part in. The abandon of a
-                    // synchronization, which has evidence, shows all of it.
-                    if matches!(key.as_str(), "retirement" | "evidence") && value.is_null() {
+                    // synchronization, which has evidence, shows all of it. A
+                    // repository preview's null `publication` is JSON only:
+                    // the human preview prints it only when it is off
+                    // (decision 12).
+                    if matches!(key.as_str(), "retirement" | "evidence" | "publication")
+                        && value.is_null()
+                    {
                         assert!(!out.to_lowercase().contains(key.as_str()), "{out}");
                         continue;
                     }

@@ -5,32 +5,33 @@
 
 use gpui_kit::TestAppContext;
 
-use manyhands::repository::ItemDtoKind;
-
-use super::support::{
-    Rig, Table, all_closed, canonical, has_sheet, opening, owner, region, resolve_open, route,
-    within,
-};
+use super::support::{Rig, Table, all_closed, canonical, within};
+#[cfg(unix)]
+use super::support::{has_sheet, opening, owner, region, resolve_open, route};
+#[cfg(unix)]
 use crate::desktop::{
     model::navigation::OpenTarget,
-    services::{
-        JobKind,
-        requests::{DesktopRequestId, Intent, Lane, RequestState},
-    },
-    test_support::{
-        delaying::JobGate,
-        fixtures::{Fixture, item_id},
-    },
+    test_support::fixtures::{Fixture, item_id},
     view::{
         conflict::{
             SheetSource,
             tests::{TICKET, until_present},
         },
-        harness::{Shell, key},
+        harness::key,
         item::ChipField,
-        workspace::{QuitPhase, Region},
+        workspace::Region,
     },
 };
+use crate::desktop::{
+    services::{
+        JobKind,
+        requests::{DesktopRequestId, Intent, Lane, RequestState},
+    },
+    test_support::delaying::JobGate,
+    view::{harness::Shell, workspace::QuitPhase},
+};
+#[cfg(unix)]
+use manyhands::repository::ItemDtoKind;
 
 /// A refresh of `root` running on the worker and held there, so quitting
 /// waits for it, as `settings_sheet_tests` holds one.
@@ -63,6 +64,7 @@ async fn until_finished(shell: &Shell, id: DesktopRequestId, cx: &mut TestAppCon
 }
 
 /// The ticket `TICKET` of `root`, as its tab is opened.
+#[cfg(unix)]
 fn ticket(root: &std::path::Path) -> OpenTarget {
     OpenTarget::Item {
         repo: key(root),
@@ -73,6 +75,7 @@ fn ticket(root: &std::path::Path) -> OpenTarget {
 
 /// Opens Resolve conflict on the share's canned conflict, as a way in
 /// does; false when refused.
+#[cfg(unix)]
 async fn open_resolve(shell: &Shell, root: &std::path::Path, cx: &mut TestAppContext) -> bool {
     shell.backend.answer_next_conflict_read(canonical());
     let origin = cx.update(|cx| cx.focus_handle());

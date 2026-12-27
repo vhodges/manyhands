@@ -1,0 +1,16 @@
+operator = "Vince Hodges <vince+factory@imbas.ca>"
+run_timeout_minutes = 360
+nix_daemon = true
+
+[[repository]]
+name = "manyhands"
+url = "git@github.com:vhodges/manyhands.git"
+
+[agents.implementer]
+workers = ["Hopper"]
+
+[agents.reviewer]
+workers = ["Dijkstra"]
+
+[agents.closer]
+workers = ["Lovelace"]

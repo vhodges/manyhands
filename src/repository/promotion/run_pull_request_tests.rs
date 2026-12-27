@@ -623,7 +623,10 @@ impl run::PromotionIo for PullRequestIo {
         _: &ObservationConfiguration,
         _: Oid,
         _: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
+        _: &mut dyn FnMut(
+            Option<Oid>,
+        ) -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
         self.deletes += 1;
         Err(SynchronizationError::RecoveryRequired)
     }

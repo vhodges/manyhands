@@ -208,6 +208,13 @@ impl OriginalPollSource {
                     || crate::repository::promotion::record::pull_request_promotion_holder(
                         tx, id, item,
                     )?
+                    .is_some()
+                    || crate::repository::promotion::lifecycle_record::cleanup_holder(
+                        tx,
+                        id,
+                        crate::repository::promotion::cleanup_observe::lifecycle_kind(kind),
+                        item,
+                    )?
                     .is_some(),
             )
         })?;

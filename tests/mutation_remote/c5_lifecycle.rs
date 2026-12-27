@@ -3707,6 +3707,9 @@ fn a_pull_request_close_publishes_only_the_ticket_branch() -> Result<(), Fixture
     const CLOSE_LAST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FV6";
     const PROMOTE: &str = "01ARZ3NDEKTSV4RRFFQ69G5FV7";
     const PROMOTE_AGAIN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FV8";
+    const POLL_MERGED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FV9";
+    const CLEANUP: &str = "01ARZ3NDEKTSV4RRFFQ69G5FVA";
+    const POLL_LAST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FVB";
     let verb = Verb::Close;
     let w = World::plain_key()?;
     trust(&w)?;
@@ -4066,5 +4069,258 @@ fn a_pull_request_close_publishes_only_the_ticket_branch() -> Result<(), Fixture
         document_pushed
     );
     assert_eq!(fixed(w.repo()?.refname_to_id(MAIN))?, primary);
+
+    // 8. The forge merges the ticket's pull request with a merge commit and
+    // keeps the branch (Cycle 05): the server's primary is the forge's
+    // commit, and nothing Manyhands did put it there. These steps count from
+    // here, with a cursor of their own (E-22), and the steps above stand as
+    // they were. The commit's time is fixed, so that its `merged_at` can
+    // never equal the poll's own time.
+    let after_merge = w.server.receive_updates().len();
+    let forge_merge = {
+        let signature = fixed(git2::Signature::new(
+            "Forge",
+            "forge@example.invalid",
+            &git2::Time::new(1_790_000_000, 0),
+        ))?;
+        let parent = fixed(bare.find_commit(primary))?;
+        let branch_tip = fixed(bare.find_commit(ticket_tip))?;
+        fixed(bare.commit(
+            None,
+            &signature,
+            &signature,
+            "Merge pull request",
+            &fixed(branch_tip.tree())?,
+            &[&parent, &branch_tip],
+        ))?
+    };
+    fixed(bare.reference(MAIN, forge_merge, true, "forge merge"))?;
+    assert_eq!(served(MAIN), Some(forge_merge));
+    // The branch is kept.
+    assert_eq!(ticket()?, ticket_tip);
+
+    // 9. The poll brings the merge, and says the ticket is `merged`, in its
+    // target and in its `merged` list; it pushes nothing.
+    let polled = execute(
+        &w,
+        POLL_MERGED,
+        Mutation::PollOnce(PollOnceInput {
+            root: w.root.clone(),
+        }),
+    );
+    assert_eq!(polled.code, ResultCode::Ok, "{:?}", polled.data);
+    assert_eq!(polled.outcome, Outcome::Success);
+    let Some(MutationDataDto::Poll(data)) = polled.data.as_ref() else {
+        return Err(FixtureError);
+    };
+    let primary_target = data
+        .targets
+        .iter()
+        .find(|target| target.target.as_deref() == Some(MAIN))
+        .ok_or(FixtureError)?;
+    assert_eq!(
+        primary_target.disposition,
+        PollTargetDisposition::FastForwarded
+    );
+    assert_eq!(
+        primary_target.after_oid.as_deref(),
+        Some(forge_merge.to_string().as_str())
+    );
+    let ticket_target = data
+        .targets
+        .iter()
+        .find(|target| target.item_id.as_deref() == Some(ITEM))
+        .ok_or(FixtureError)?;
+    assert_eq!(ticket_target.kind, Some(ItemDtoKind::Ticket));
+    assert_eq!(ticket_target.disposition, PollTargetDisposition::Merged);
+    assert_eq!(data.merged.len(), 1, "{:?}", data.merged);
+    assert_eq!(data.merged[0].kind, ItemDtoKind::Ticket);
+    assert_eq!(data.merged[0].item_id, ITEM);
+    assert!(!data.merged[0].merged_at.is_empty());
+    assert_eq!(fixed(w.repo()?.refname_to_id(MAIN))?, forge_merge);
+    assert_eq!(served(MAIN), Some(forge_merge));
+    assert_eq!(w.server.receive_updates().len(), after_merge);
+    merged_poll_golden(&w, "poll_once_merged", &polled);
+
+    // 10. `context cleanup`: the preview holds nothing the primary lacks, and
+    // the remote's copy of the branch is the branch.
+    let cleanup = || {
+        Mutation::ContextCleanup(ContextCleanupInput {
+            root: w.root.clone(),
+            id: ITEM.parse().unwrap(),
+        })
+    };
+    let preview = cleanup_prepared(&w, &cleanup());
+    let confirmation = confirmation_of(&preview);
+    let Some(PrepareDataDto::Preview(details)) = &preview.data else {
+        return Err(FixtureError);
+    };
+    let PreviewDetailsDto::ContextCleanup(details) = &details.details else {
+        return Err(FixtureError);
+    };
+    assert_eq!(details.item_id, ITEM);
+    assert_eq!(details.branch, source);
+    assert_eq!(
+        details.remote_context_oid.as_deref(),
+        Some(ticket_tip.to_string().as_str())
+    );
+    assert_eq!(details.primary_oid, forge_merge.to_string());
+    assert!(details.unheld.is_empty(), "{:?}", details.unheld);
+    assert_eq!(w.server.receive_updates().len(), after_merge);
+
+    // 11. The confirm deletes the ticket's branch from the server: the only
+    // ref update since the merge, accepted, to the zero OID.
+    let cleaned = cleanup_called(&w, CLEANUP, &confirmation, cleanup());
+    assert_eq!(cleaned.code, ResultCode::Ok, "{:?}", cleaned.data);
+    assert_eq!(cleaned.outcome, Outcome::Success);
+    assert_eq!(cleaned.recovery, []);
+    let Some(MutationDataDto::ContextCleanup(data)) = cleaned.data.as_ref() else {
+        return Err(FixtureError);
+    };
+    assert_eq!(data.item_id, ITEM);
+    assert_eq!(
+        data.remote_branch,
+        Some(ContextCleanupRemoteBranch::Deleted)
+    );
+    assert_eq!(data.pending, None);
+    let updates = w.server.receive_updates();
+    assert_eq!(
+        updates[after_merge..].len(),
+        1,
+        "one deletion and nothing else: {:?}",
+        &updates[after_merge..]
+    );
+    let deletion = &updates[after_merge];
+    assert_eq!(deletion.reference, verb.branch(), "{deletion:?}");
+    assert_eq!(deletion.old_oid, ticket_tip, "{deletion:?}");
+    assert!(deletion.new_oid.is_zero(), "{deletion:?}");
+    assert!(deletion.accepted, "{deletion:?}");
+    assert_eq!(served(verb.branch()), None);
+    // The forge's merge is still the primary, and the document's branch is
+    // where it was; here, the branch is gone.
+    assert_eq!(served(MAIN), Some(forge_merge));
+    assert_eq!(served(document_branch), Some(document_tip));
+    assert!(w.repo()?.refname_to_id(verb.branch()).is_err());
+    assert_eq!(fixed(w.repo()?.refname_to_id(MAIN))?, forge_merge);
+    assert_eq!(state_of(&w, CLEANUP), Some(RequestState::Finished));
+    golden_at(
+        &w.root,
+        "context_cleanup_ok",
+        Some(CLEANUP_MUTATION),
+        &cleaned,
+    );
+
+    // 12. A last poll finds nothing to do: no ticket merged, nothing listed,
+    // nothing pushed.
+    let last_poll = execute(
+        &w,
+        POLL_LAST,
+        Mutation::PollOnce(PollOnceInput {
+            root: w.root.clone(),
+        }),
+    );
+    assert_eq!(last_poll.code, ResultCode::Ok, "{:?}", last_poll.data);
+    let Some(MutationDataDto::Poll(data)) = last_poll.data.as_ref() else {
+        return Err(FixtureError);
+    };
+    assert_eq!(data.merged, []);
+    assert!(
+        data.targets
+            .iter()
+            .all(|target| target.disposition != PollTargetDisposition::Merged),
+        "{:?}",
+        data.targets
+    );
+    let primary_target = data
+        .targets
+        .iter()
+        .find(|target| target.target.as_deref() == Some(MAIN))
+        .ok_or(FixtureError)?;
+    assert_eq!(primary_target.disposition, PollTargetDisposition::Current);
+    assert_eq!(served(MAIN), Some(forge_merge));
+    assert_eq!(w.server.receive_updates().len(), after_merge + 1);
     Ok(())
+}
+
+const CLEANUP_PREVIEW: &str = "context_cleanup_preview.schema.json";
+const CLEANUP_MUTATION: &str = "context_cleanup_mutation.schema.json";
+const POLL_REPORT: &str = "poll_mutation.schema.json";
+
+/// `prepared`, for `context cleanup`: the preview is the cleanup's, and holds
+/// no title or body.
+fn cleanup_prepared(w: &World, mutation: &Mutation) -> Envelope<PrepareDataDto> {
+    pull_request_prepared_as(w, mutation, CLEANUP_PREVIEW, |details| {
+        matches!(details, PreviewDetailsDto::ContextCleanup(_))
+    })
+}
+
+/// `called`, for `context cleanup`, then the scan of what the world keeps.
+fn cleanup_called(
+    w: &World,
+    id: &str,
+    confirmation: &str,
+    mutation: Mutation,
+) -> Envelope<MutationDataDto> {
+    let envelope = w.service.execute(
+        MutationCall {
+            request_id: request(id),
+            confirmation: Some(ConfirmationId::parse(confirmation).unwrap()),
+            mutation,
+        },
+        &mut SessionCredentials::new(Provider),
+        &mut NoProgress,
+        &CancellationToken::new(),
+    );
+    let rendered = serde_json::to_vec(&envelope).expect("an envelope serializes");
+    ssh_privacy::clean(
+        &rendered,
+        &[
+            BODY.as_bytes().to_vec(),
+            TITLE.as_bytes().to_vec(),
+            b"fixture@example.invalid".to_vec(),
+        ],
+    )
+    .expect("neither source nor closed_by in a result");
+    let value = serde_json::to_value(&envelope).expect("an envelope serializes");
+    schema::check_published("envelope.schema.json", &value).expect("the envelope schema");
+    schema::check_published(CLEANUP_MUTATION, &value["data"]).expect("the cleanup data schema");
+    w.privacy().expect("redacted durable state");
+    envelope
+}
+
+/// A golden of the poll's answer with the merge in it, with what differs from
+/// run to run replaced, as `c5_poll`'s `golden_once` replaces it, and the
+/// merge's time.
+fn merged_poll_golden(w: &World, name: &str, envelope: &Envelope<MutationDataDto>) {
+    let Some(MutationDataDto::Poll(data)) = envelope.data.as_ref() else {
+        panic!("{name}: a poll's data");
+    };
+    let mut replaced: Vec<(String, &str)> = Vec::new();
+    for target in &data.targets {
+        for oid in [&target.before_oid, &target.after_oid]
+            .into_iter()
+            .flatten()
+        {
+            replaced.push((oid.clone(), "<oid>"));
+        }
+    }
+    replaced.push((data.completed_at.clone(), "<completed_at>"));
+    if let Some(next) = &data.next_eligible_at {
+        replaced.push((next.clone(), "<next_eligible_at>"));
+    }
+    for entry in &data.merged {
+        replaced.push((entry.merged_at.clone(), "<merged_at>"));
+    }
+    let replaced: Vec<(&str, &str)> = replaced
+        .iter()
+        .map(|(found, placeholder)| (found.as_str(), *placeholder))
+        .collect();
+    let root = w.root.canonicalize().expect("the root");
+    mutation_golden::assert_contract_at(
+        name,
+        root.to_str().expect("a UTF-8 root"),
+        Some(POLL_REPORT),
+        &replaced,
+        envelope,
+    );
 }

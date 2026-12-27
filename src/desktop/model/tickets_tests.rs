@@ -12,8 +12,8 @@ use manyhands::{
 };
 
 use super::{
-    DEPENDENCY_CYCLE, INCOMPLETE, Lifecycle, OPEN_DEPENDENCY, SortColumn, TicketQuery, TicketRow,
-    TicketSort, Tickets, UNRESOLVED_DEPENDENCY, blocked_reasons, read_filter,
+    DEPENDENCY_CYCLE, FieldChoice, INCOMPLETE, Lifecycle, OPEN_DEPENDENCY, SortColumn, TicketQuery,
+    TicketRow, TicketSort, Tickets, UNRESOLVED_DEPENDENCY, blocked_reasons, read_filter,
 };
 use crate::desktop::{
     model::{
@@ -42,9 +42,10 @@ fn the_default_query_lists_open_tickets() {
     assert_eq!(read_filter(), TicketFilter::default());
 }
 
-/// Text or a readiness narrows the list; a lifecycle or the sort does not.
+/// Text, a readiness or a field choice narrows the list; a lifecycle or
+/// the sort does not.
 #[test]
-fn only_text_or_readiness_narrows_the_query() {
+fn text_readiness_or_a_field_choice_narrows_the_query() {
     for (name, query, narrowed) in [
         ("the default", TicketQuery::default(), false),
         ("blank text", text(" \t"), false),
@@ -52,6 +53,22 @@ fn only_text_or_readiness_narrows_the_query() {
         (
             "Ready",
             TicketQuery::default().with_readiness(Some(ReadinessFilter::Ready)),
+            true,
+        ),
+        (
+            "a queue",
+            TicketQuery {
+                queue: FieldChoice::Value("alpha".to_owned()),
+                ..TicketQuery::default()
+            },
+            true,
+        ),
+        (
+            "no assignee",
+            TicketQuery {
+                assignee: FieldChoice::Absent,
+                ..TicketQuery::default()
+            },
             true,
         ),
         (
@@ -614,4 +631,232 @@ fn an_incomplete_reason_is_labeled_incomplete() {
     for reason in reasons {
         assert!(reason.ends_with(&format!(" ({INCOMPLETE})")), "{reason}");
     }
+}
+
+const CLOSING: &str = "01ARZ3NDEKTSV4RRFFQ69G5FC3";
+
+/// Wave 06 Cycle 06, Part E (R-12, R-34): a ticket whose closure is on its
+/// branch and not yet on the primary reads Closing, yet counts as open
+/// wherever the library says so: the Open and All lists and their counts.
+/// It is marked "Closing" under Open and All, and a closed ticket is marked
+/// only under All, as before. One table over an open, a closing and a
+/// closed ticket; every row's failures are collected, so each row shows.
+#[test]
+fn a_closing_ticket_reads_closing() {
+    use manyhands::repository::ClosureDto;
+
+    use crate::desktop::model::{
+        markers::{Markers, row_markers},
+        polling::retire_loop::Held,
+        ticket_view::{SegmentCounts, derive, ticket_tooltip},
+    };
+
+    let fixture = Fixture::new();
+    let root = fixture.create_repository("a");
+    fixture.create_ticket(&root, OPEN, "A ticket", "open");
+    fixture.refresh(&root);
+    let service = fixture.service();
+    let repo = service.resolve_repository(&root).unwrap();
+    let template = service
+        .list_tickets(&repo, &TicketFilter::default())
+        .unwrap()
+        .items
+        .remove(0);
+
+    struct Case {
+        name: &'static str,
+        id: &'static str,
+        state: ClosureState,
+        lifecycle: Lifecycle,
+        /// Listed under Open, Closed and All.
+        listed: [bool; 3],
+        /// The segment counts: open, closed and all.
+        counts: (usize, usize, usize),
+        /// The Closing marker, under Open and All; the Closed marker,
+        /// under All.
+        closing_marker: bool,
+        closed_marker: bool,
+        /// The closure lines of the tooltip.
+        tooltip_lines: &'static [&'static str],
+    }
+    let cases = [
+        Case {
+            name: "open",
+            id: OPEN,
+            state: ClosureState::Open,
+            lifecycle: Lifecycle::Open,
+            listed: [true, false, true],
+            counts: (1, 0, 1),
+            closing_marker: false,
+            closed_marker: false,
+            tooltip_lines: &[],
+        },
+        Case {
+            name: "closing",
+            id: CLOSING,
+            state: ClosureState::Closing,
+            lifecycle: Lifecycle::Closing,
+            listed: [true, false, true],
+            counts: (1, 0, 1),
+            closing_marker: true,
+            closed_marker: false,
+            tooltip_lines: &["Closing"],
+        },
+        Case {
+            name: "closed",
+            id: CLOSED,
+            state: ClosureState::Closed,
+            lifecycle: Lifecycle::Closed,
+            listed: [false, true, true],
+            counts: (0, 1, 1),
+            closing_marker: false,
+            closed_marker: true,
+            tooltip_lines: &["Closed"],
+        },
+    ];
+
+    let mut failures = Vec::new();
+    for case in cases {
+        let mut item = template.clone();
+        item.id = Some(case.id.to_owned());
+        item.closure = Some(ClosureDto {
+            state: case.state,
+            closed_at: (case.state != ClosureState::Open)
+                .then(|| "2026-11-29T10:00:00Z".to_owned()),
+            closed_by: (case.state != ClosureState::Open)
+                .then(|| "Ada <ada@example.invalid>".to_owned()),
+            merged_at: None,
+            publication: None,
+        });
+        let row = TicketRow::from_item(&item);
+        let mut said = |what: &str, ok: bool| {
+            if !ok {
+                failures.push(format!("{}: {what}", case.name));
+            }
+        };
+        said(
+            &format!("reads {:?}, not {:?}", case.lifecycle, row.lifecycle),
+            row.lifecycle == Some(case.lifecycle),
+        );
+        let counts = SegmentCounts {
+            open: case.counts.0,
+            closed: case.counts.1,
+            all: case.counts.2,
+        };
+        for (n, filter) in [
+            ClosureFilter::Open,
+            ClosureFilter::Closed,
+            ClosureFilter::All,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let query = TicketQuery {
+                closure: filter,
+                ..TicketQuery::default()
+            };
+            let view = derive(Some(std::slice::from_ref(&row)), &query);
+            said(
+                &format!("under {filter:?}: listed {}", view.rows.len() == 1),
+                (view.rows.len() == 1) == case.listed[n],
+            );
+            said(
+                &format!("counts {:?}", view.counts),
+                view.counts == Some(counts),
+            );
+            let marks = row_markers(Held::No, false, row.lifecycle, filter);
+            let wanted = Markers {
+                unsaved: false,
+                conflict: false,
+                closed: case.closed_marker && filter == ClosureFilter::All,
+                closing: case.closing_marker && filter != ClosureFilter::Closed,
+            };
+            said(
+                &format!("under {filter:?}: marks {marks:?}"),
+                marks == wanted,
+            );
+        }
+        let tooltip = ticket_tooltip(&row, "a");
+        let lines: Vec<&str> = tooltip
+            .iter()
+            .map(String::as_str)
+            .filter(|line| matches!(*line, "Closing" | "Closed"))
+            .collect();
+        said(
+            &format!("the tooltip's closure lines {lines:?}"),
+            lines == case.tooltip_lines,
+        );
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Cycle 04 R-17: the declared queue names a read gives replace the held
+/// ones; a failed or busy read leaves none, and the rows and so the
+/// suggestions made from them are as they were; a stale read changes
+/// nothing; a reload of the same repository keeps the names until the new
+/// read lands; another repository and a clear drop them.
+#[test]
+fn declared_queue_names_follow_the_read() {
+    let names = |names: &[&str]| ReadResult::Ok(names.iter().map(|n| (*n).to_owned()).collect());
+    let failed = || {
+        ReadResult::Failed(ReadFailure {
+            code: ResultCode::RepositoryInaccessible,
+            recovery: Vec::new(),
+        })
+    };
+    let fixture = Fixture::new();
+    let root = related(&fixture);
+    let (list, _) = listed(&fixture, &root, &TicketFilter::default());
+
+    let mut model = Tickets::default();
+    let (first, _) = model.load("/a".to_owned());
+    assert!(model.apply(first.clone(), ReadResult::Ok(list.clone())));
+    let rows = model.list().rows().unwrap().to_vec();
+    assert!(model.declared_queues().is_empty(), "none before a read");
+
+    type Step = (
+        &'static str,
+        ReadResult<Vec<String>>,
+        &'static [&'static str],
+    );
+    let steps: [Step; 5] = [
+        ("a read gives its names", names(&["a", "b"]), &["a", "b"]),
+        ("a later one replaces them", names(&["c"]), &["c"]),
+        ("a failed read leaves none", failed(), &[]),
+        ("names again", names(&["d"]), &["d"]),
+        ("a busy read leaves none", ReadResult::Busy, &[]),
+    ];
+    for (step, result, held) in steps {
+        assert!(model.apply_declared_queues(first.clone(), result), "{step}");
+        assert_eq!(model.declared_queues(), held, "{step}");
+        assert_eq!(
+            model.list().rows().unwrap().as_slice(),
+            rows.as_slice(),
+            "{step}: the rows, which the other suggestions come from, are as they were"
+        );
+    }
+
+    // A reload of the same repository keeps them until its read lands, and
+    // a read of the load before is stale.
+    model.apply_declared_queues(first.clone(), names(&["kept"]));
+    let (second, changed) = model.load("/a".to_owned());
+    assert!(!changed);
+    assert_eq!(model.declared_queues(), ["kept"], "kept over the reload");
+    assert!(!model.apply_declared_queues(first.clone(), names(&["stale"])));
+    assert_eq!(
+        model.declared_queues(),
+        ["kept"],
+        "a stale read changes nothing"
+    );
+    assert!(model.apply_declared_queues(second.clone(), names(&["fresh"])));
+    assert_eq!(model.declared_queues(), ["fresh"]);
+
+    // Another repository drops them, and so does a clear.
+    let (third, changed) = model.load("/b".to_owned());
+    assert!(changed);
+    assert!(model.declared_queues().is_empty(), "another repository");
+    assert!(!model.apply_declared_queues(second, names(&["old"])));
+    assert!(model.apply_declared_queues(third, names(&["b"])));
+    model.clear();
+    assert!(model.declared_queues().is_empty(), "a clear");
 }

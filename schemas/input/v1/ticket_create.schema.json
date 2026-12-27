@@ -10,9 +10,13 @@
     "body": { "type": "string" },
     "project": { "type": "string" },
     "team": { "type": "string" },
+    "queue": { "type": "string" },
+    "priority": { "type": "integer", "minimum": 0 },
+    "assignee": { "type": "string" },
     "initials": { "type": "string" },
     "deps": { "type": ["array", "null"], "items": { "type": "string" } },
-    "parent": { "type": ["string", "null"] }
+    "parent": { "type": ["string", "null"] },
+    "metadata": { "type": "object" }
   },
   "required": ["item_id", "title", "type", "status"],
   "additionalProperties": false

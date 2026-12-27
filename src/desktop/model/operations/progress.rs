@@ -4,6 +4,13 @@
 use manyhands::repository::ProgressStage;
 
 use super::{Intent, STOPPED_AFTER_PART, STOPPED_BEFORE_SENDING, ShareTarget, primary_name};
+use crate::desktop::model::activity::{
+    copy::{
+        CLEANING_UP_TITLE, RECORDING_THE_CLOSURE, SAVING, SHARING_THE_BRANCH,
+        WITHDRAWING_THE_CLOSURE,
+    },
+    lifecycle_lines::LifecyclePath,
+};
 
 /// What a share, a post or a Check now is, for the words of its stages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -34,6 +41,7 @@ impl Progressing {
             Intent::RepoCreate { .. }
             | Intent::RepoEnable { .. }
             | Intent::RepoRemove { .. }
+            | Intent::RepoSetupCancel { .. }
             | Intent::RepoIdentitySet { .. }
             | Intent::RemoteAdd { .. }
             | Intent::RemoteRemove { .. }
@@ -66,6 +74,8 @@ impl Progressing {
             | Intent::ItemRepublish { .. }
             | Intent::DocumentPromote { .. }
             | Intent::TicketClose { .. }
+            | Intent::TicketWithdrawClosure { .. }
+            | Intent::ContextCleanup { .. }
             | Intent::ConflictResolve { .. }
             | Intent::LocalContextSync { .. }
             | Intent::LocalContextResolve { .. } => None,
@@ -106,7 +116,7 @@ pub(crate) fn stage_text(
             "Getting a private copy ready…"
         }
         (ProgressStage::Writing, Progressing::Share | Progressing::Check) => return None,
-        (ProgressStage::Writing, Progressing::Post) => "Saving…",
+        (ProgressStage::Writing, Progressing::Post) => SAVING,
         (ProgressStage::Writing, Progressing::Retire) => "Removing the local copy…",
         (ProgressStage::Connecting, _) => {
             return Some(match remote {
@@ -134,19 +144,36 @@ pub(crate) fn stage_text(
 
 /// What a running request says at `stage`, whatever its intent: the share
 /// column of `stage_text` with no remote, except that `Writing` reads
-/// "Saving…" (F3). Integrating and Publishing name `primary`, else
-/// "main".
-pub(crate) fn stage_words(stage: ProgressStage, primary: Option<&str>) -> String {
+/// `SAVING` (F3). Integrating and Publishing name `primary`, else "the
+/// primary branch". On a pull-request `path` `recording` reads "Recording
+/// the closure…" (a withdraw's, "Withdrawing the closure…") and `publishing`
+/// "Sharing the branch…", and a cleanup's
+/// `cleaning_up` "Cleaning up…" (Part F item 4); every other stage, and every
+/// stage of a direct path, reads as before.
+pub(crate) fn stage_words(
+    stage: ProgressStage,
+    primary: Option<&str>,
+    path: LifecyclePath,
+) -> String {
     if stage == ProgressStage::Writing {
-        return "Saving…".to_owned();
+        return SAVING.to_owned();
     }
-    stage_text(
-        Progressing::Share,
-        stage,
-        None,
-        Some(primary.unwrap_or("main")),
-    )
-    .unwrap_or_default()
+    match (path, stage) {
+        (LifecyclePath::Direct, _) => {}
+        (LifecyclePath::Cleanup, ProgressStage::CleaningUp) => {
+            return CLEANING_UP_TITLE.to_owned();
+        }
+        (LifecyclePath::Cleanup, _) => {}
+        // Only a rerun, retry, resend or resume reports it, and it lights
+        // the withdraw's own step (Ruling 6a-4).
+        (LifecyclePath::Withdraw, ProgressStage::Recording) => {
+            return WITHDRAWING_THE_CLOSURE.to_owned();
+        }
+        (_, ProgressStage::Recording) => return RECORDING_THE_CLOSURE.to_owned(),
+        (_, ProgressStage::Publishing) => return SHARING_THE_BRANCH.to_owned(),
+        _ => {}
+    }
+    stage_text(Progressing::Share, stage, None, primary).unwrap_or_default()
 }
 
 /// What a running share, post or Check now says: "Sharing · {stage}",

@@ -25,7 +25,7 @@ use crate::desktop::{
         tabs::TabKey,
     },
     services::drafts::RestoreRefused,
-    view::item::{NOT_DISCARDED, locked_text, refused_label},
+    view::item::{NOT_DISCARDED, locked_text_of, refused_label},
 };
 
 /// The desktop's item kind of a draft's.
@@ -82,14 +82,13 @@ impl DraftsPage {
         // is being retired, its draft is not restored into its tab (D5 A2,
         // R-23; D6 decision 19).
         let kind = dto_kind(draft.target.item_kind);
-        let lock = self.services.lock(
-            &draft.target.repository,
-            kind,
-            &draft.target.item_id.to_string(),
-            cx,
-        );
+        let item = draft.target.item_id.to_string();
+        let lock = self
+            .services
+            .lock(&draft.target.repository, kind, &item, cx);
         if draft.target.comment.is_none() && lock.blocks() {
-            let words = locked_text(lock, kind);
+            let held = self.services.lock_held(&draft.target.repository, &item, cx);
+            let words = locked_text_of(lock, kind, held);
             let notice = Notice {
                 text: words.to_owned(),
                 restore: false,

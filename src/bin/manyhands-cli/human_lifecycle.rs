@@ -624,8 +624,98 @@ fn promotion_output(
     )
 }
 
+/// What a cleanup's prepare says when the item's kind is no verb's: the
+/// held prepare's, and a blocked prepare's blockers with the way out of the
+/// poll's, not a save, since a cleanup retires a context and makes none.
+pub fn cleanup_prepare(
+    envelope: &Envelope<PrepareDataDto>,
+    holder: &dyn Fn(&str) -> Option<String>,
+) -> Output {
+    let way_out: Vec<LifecycleWayOut> = lifecycle_prepare_way_out(ItemDtoKind::Ticket, envelope)
+        .into_iter()
+        .filter(|step| !matches!(step, LifecycleWayOut::SaveItem { .. }))
+        .collect();
+    if let Some(output) = held(envelope, &way_out, holder) {
+        return output;
+    }
+    let (Some(PrepareDataDto::LifecycleBlocked(data)), Some(root)) =
+        (&envelope.data, envelope.scope.repository.as_deref())
+    else {
+        return render::prepare_output(false, envelope);
+    };
+    let next = way_out_lines(ItemDtoKind::Ticket, &way_out, root);
+    let refusal = refusal_of(envelope, envelope.recovery.clone());
+    let mut extra = blockers_line(&data.blockers);
+    for line in &next {
+        extra.push_str(&format!("next: {line}\n"));
+    }
+    let mut output = render::failure_output(false, &refusal, Some(extra));
+    if data.blockers.contains(&LifecycleBlocker::NotDoneOnPrimary) {
+        output
+            .stderr
+            .extend(render::note_line(NOT_DONE_NOTE).into_bytes());
+    }
+    output
+}
+
+/// What `not_done_on_primary` says.
+const NOT_DONE_NOTE: &str = "the primary branch in this repository does not hold this item as done: a ticket with its closure, or a document by its ID. A merge reaches it once a poll fast-forwards it, with the root on a clean primary.";
+
+/// A cleanup's answer (CC17): what became of the remote's branch, and that the
+/// context is retired, or why it is not yet; the rest of its data and its way
+/// out.
+pub fn cleanup_output(envelope: &Envelope<MutationDataDto>, supplied: bool) -> Output {
+    let Some(MutationDataDto::ContextCleanup(data)) = &envelope.data else {
+        return render::mutation_output(false, envelope, supplied);
+    };
+    let mut body = String::new();
+    if let Some(state) = data.remote_branch {
+        body.push_str(&format!("remote branch: {}\n", state.as_str()));
+    }
+    let mut notes = Vec::new();
+    match (data.pending, &data.configuration) {
+        // No reason pending, with the remote's branch settled, is a finished
+        // cleanup, which answers `ok`, or `discovery_pending` with its index
+        // step owed: the context is retired either way.
+        (None, _) if data.remote_branch.is_some() => body.push_str("context: retired\n"),
+        (None, _) => {}
+        (Some(reason), configuration) => {
+            body.push_str(&format!("cleanup pending: {}\n", reason.as_str()));
+            if let Some(began) = configuration {
+                let with = match (&began.remote, &began.primary_branch) {
+                    (Some(remote), Some(primary)) => {
+                        format!("{}/{}", field(remote), field(primary))
+                    }
+                    _ => "no publication remote".to_owned(),
+                };
+                notes.push(format!(
+                    "the publication remote or primary branch changed since this cleanup began with {with}; restore it, then send the same request."
+                ));
+            }
+        }
+    }
+    body.push_str(&human_admin::fields_without(
+        data,
+        &["type", "remote_branch", "pending", "configuration"],
+    ));
+    let mut shown = envelope.clone();
+    shown.data = None;
+    render::compact(
+        &shown,
+        supplied,
+        &body,
+        "",
+        envelope.recovery.clone(),
+        &note_lines(&notes),
+    )
+}
+
 /// The human output of a result of these verbs.
 pub fn output(envelope: &Envelope<MutationDataDto>, supplied: bool) -> Output {
+    // An `operation resume` that finished a cleanup answers as it would.
+    if let Some(MutationDataDto::ContextCleanup(_)) = &envelope.data {
+        return cleanup_output(envelope, supplied);
+    }
     if let Some(MutationDataDto::PullRequestClosure(data)) = &envelope.data {
         return branch_output(envelope, data, supplied);
     }

@@ -504,7 +504,7 @@ fn in_the_way(
                       ORDER BY o.rowid LIMIT 1)
                FROM request_records r
               WHERE r.state = 'accepted' AND r.scope_key = ?1
-                AND r.command IN (?2, ?3, ?4, ?8) AND r.request_ulid != ?7
+                AND r.command IN (?2, ?3, ?4, ?8, ?9) AND r.request_ulid != ?7
               ORDER BY r.rowid LIMIT 1",
             params![
                 root,
@@ -515,6 +515,7 @@ fn in_the_way(
                 OperationFamily::Remote.as_str(),
                 own.to_string(),
                 Command::TicketWithdrawClosure.name(),
+                Command::ContextCleanup.name(),
             ],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )

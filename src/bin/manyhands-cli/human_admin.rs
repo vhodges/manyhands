@@ -94,11 +94,25 @@ pub(crate) fn fields(dto: &impl serde::Serialize) -> String {
     }
     out
 }
+/// A repository preview's fields. The setting is shown only when the request
+/// sets it, and the identity only when one is involved: JSON holds each as
+/// null otherwise, and human output leaves it out.
+fn repository_fields(d: &RepositoryPreviewDto) -> String {
+    let absent: Vec<&str> = [
+        ("publication", d.publication.is_none()),
+        ("identity", d.identity.is_none()),
+    ]
+    .into_iter()
+    .filter_map(|(key, none)| none.then_some(key))
+    .collect();
+    fields_without(d, &absent)
+}
+
 pub fn preview(preview: &PreviewDto) -> String {
     let details = match &preview.details {
         PreviewDetailsDto::SetupCancel(d) => fields(d),
         PreviewDetailsDto::Setup(d) => fields(d),
-        PreviewDetailsDto::Repository(d) => fields(d),
+        PreviewDetailsDto::Repository(d) => repository_fields(d),
         PreviewDetailsDto::RemoteRemoval(d) => fields(d),
         PreviewDetailsDto::RepositoryRemoval(d) => fields(d),
         PreviewDetailsDto::KeyDeletion(d) => fields(d),
@@ -122,6 +136,7 @@ pub fn preview(preview: &PreviewDto) -> String {
         PreviewDetailsDto::Lifecycle(d) => lifecycle_details(d),
         PreviewDetailsDto::PullRequestClosure(d) => pull_request_closure_details(d),
         PreviewDetailsDto::PullRequestPromotion(d) => pull_request_promotion_details(d),
+        PreviewDetailsDto::ContextCleanup(d) => context_cleanup_details(d),
     };
     let mut out = format!("Preview of {}\n{details}", field(&preview.command));
     for effect in &preview.effects {
@@ -172,6 +187,21 @@ fn lifecycle_details(details: &manyhands::repository::LifecyclePreviewDto) -> St
 fn pull_request_closure_details(
     details: &manyhands::repository::PullRequestClosurePreviewDto,
 ) -> String {
+    let mut out = fields_without(details, &["unheld"]);
+    for entry in &details.unheld {
+        out.push_str(&format!(
+            "not on {}: {} {}\n",
+            field(&details.primary_branch),
+            entry.change.as_str(),
+            field(&entry.path)
+        ));
+    }
+    out
+}
+
+/// A cleanup's details: its fields, and each path the context holds that the
+/// primary does not on a line of its own, through the output's field escaping.
+fn context_cleanup_details(details: &manyhands::repository::ContextCleanupPreviewDto) -> String {
     let mut out = fields_without(details, &["unheld"]);
     for entry in &details.unheld {
         out.push_str(&format!(

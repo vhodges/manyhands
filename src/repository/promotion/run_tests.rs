@@ -1,4 +1,5 @@
 use super::*;
+use super::{cleanup_tests, lifecycle::DocumentCleanup};
 use crate::repository::{keys::*, remote::state, *};
 use crate::repository::{remote::observation::ObservationConfiguration, transport::*};
 use std::fs;
@@ -351,14 +352,49 @@ impl Fixture {
 #[derive(Default)]
 pub(in super::super) struct Calls {
     pub(in super::super) children: Vec<(SynchronizationTarget, OperationId, bool)>,
+    /// The deletes asked for, whether or not the hook let them be sent.
     pub(in super::super) deletes: usize,
+    /// The deletes the hook let be sent.
+    pub(in super::super) sent: usize,
+    /// The advertisements asked for.
+    pub(in super::super) advertisements: usize,
+    /// The tip each delete was guarded by.
+    pub(in super::super) guards: Vec<Oid>,
 }
+/// What a test runs when a delete has been let through.
+pub(in super::super) type OnSend = Box<dyn FnOnce(&RepositoryService)>;
 #[derive(Default)]
 pub(in super::super) struct FakeIo {
     pub(in super::super) calls: Rc<RefCell<Calls>>,
     pub(in super::super) failure: Option<(bool, SynchronizationError)>,
     pub(in super::super) deletion: Option<DeleteObservation>,
     pub(in super::super) already_current: bool,
+    /// The tip the next delete's advertisement shows: the branch at the delete's
+    /// guard when none is scripted, and `Some(None)` is a branch not advertised.
+    pub(in super::super) tip: Option<Option<Oid>>,
+    /// What `advertise` shows of the branch: its tip, or none.
+    pub(in super::super) advertisement: Option<Oid>,
+    /// What the next delete, once it is sent, and the next advertisement fail with.
+    pub(in super::super) delete_error: Option<SynchronizationError>,
+    pub(in super::super) advertise_error: Option<SynchronizationError>,
+    /// Run once the next delete has been let through, as the remote takes it:
+    /// a test's way to look at what is stored then, or to lose the process.
+    pub(in super::super) on_send: Option<OnSend>,
+}
+/// What a test's `delete` that gives its own result does first, as production
+/// passes the safe point before it sends: ask the hook, with the guard as the
+/// advertised tip. `Some` is the answer of a call the hook did not let send.
+#[allow(clippy::result_large_err)]
+pub(in super::super) fn passes_before_send(
+    before_send: &mut dyn FnMut(Option<Oid>) -> Result<run::BeforeSend, RepositoryError>,
+    expected: Oid,
+) -> Result<Option<run::RemoteDeletion>, SynchronizationError> {
+    Ok(match before_send(Some(expected))? {
+        run::BeforeSend::Send => None,
+        run::BeforeSend::Absent => Some(run::RemoteDeletion::Absent),
+        run::BeforeSend::Moved(oid) => Some(run::RemoteDeletion::Moved(oid)),
+        run::BeforeSend::Held => Some(run::RemoteDeletion::Held),
+    })
 }
 impl run::PromotionIo for FakeIo {
     fn synchronize(
@@ -456,12 +492,48 @@ impl run::PromotionIo for FakeIo {
         _: &RemoteRefPlan,
         _: &RemoteReservation,
         _: &ObservationConfiguration,
-        _: Oid,
+        expected: Oid,
         _: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
         self.calls.borrow_mut().deletes += 1;
+        self.calls.borrow_mut().guards.push(expected);
+        let tip = self.tip.take().unwrap_or(Some(expected));
+        match before_send(tip)? {
+            run::BeforeSend::Send => (),
+            run::BeforeSend::Absent => return Ok(run::RemoteDeletion::Absent),
+            run::BeforeSend::Moved(oid) => return Ok(run::RemoteDeletion::Moved(oid)),
+            run::BeforeSend::Held => return Ok(run::RemoteDeletion::Held),
+        }
+        self.calls.borrow_mut().sent += 1;
+        if let Some(on_send) = self.on_send.take() {
+            on_send(s);
+        }
         local_effect(s, &req.root, "remote_delete");
-        Ok(self.deletion.take().unwrap_or(DeleteObservation::Deleted))
+        if let Some(error) = self.delete_error.take() {
+            return Err(error);
+        }
+        Ok(run::RemoteDeletion::Sent(
+            self.deletion.take().unwrap_or(DeleteObservation::Deleted),
+        ))
+    }
+    fn advertise(
+        &mut self,
+        _: &RepositoryService,
+        _: VerifySshTransportRequest,
+        _: &RemoteRefPlan,
+        _: &RemoteReservation,
+        _: &ObservationConfiguration,
+        _: &ItemId,
+    ) -> Result<Option<Oid>, SynchronizationError> {
+        self.calls.borrow_mut().advertisements += 1;
+        match self.advertise_error.take() {
+            Some(error) => Err(error),
+            None => Ok(self.advertisement),
+        }
     }
 }
 /// Completes the child's row with `oid` as its authority (`kind` is
@@ -851,8 +923,13 @@ impl run::PromotionIo for MutatingChild {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 #[test]
@@ -909,7 +986,7 @@ struct MatrixIo {
     primary: bool,
     injected: bool,
 }
-fn transport_error(kind: SshTransportErrorKind) -> SynchronizationError {
+pub(in super::super) fn transport_error(kind: SshTransportErrorKind) -> SynchronizationError {
     SynchronizationError::Transport(SshTransportError {
         root: "/private/path/sentinel".into(),
         remote_name: "private-endpoint-sentinel".into(),
@@ -1027,8 +1104,13 @@ impl run::PromotionIo for MatrixIo {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 #[test]
@@ -1528,6 +1610,32 @@ fn exit_at(f: &Fixture, req: &PromoteDocumentRequest, point: usize) {
         "boundary {point}"
     );
 }
+/// A direct promote's merge of the document's context into the primary is a
+/// move of the primary that records the document's arrival, at the merge
+/// commit, under the promote's operation.
+#[test]
+fn a_direct_promote_records_its_arrival() {
+    let f = Fixture::new();
+    assert_eq!(
+        crate::repository::item_merges::rows_for_test(&f.db()),
+        vec![]
+    );
+    let req = f.request();
+    let operation = req.operation_id;
+    f.run(req).unwrap();
+    let merge = f.primary();
+    assert_eq!(
+        crate::repository::item_merges::rows_for_test(&f.db()),
+        vec![(
+            "document".to_owned(),
+            ITEM.to_owned(),
+            merge.to_string(),
+            f.repo.find_commit(merge).unwrap().time().seconds(),
+            operation.to_string()
+        )]
+    );
+}
+
 /// The final review's F-1 (Review Focus 2, decision 8): a promotion lost
 /// once its merge has moved main, and before its exit's index step, leaves
 /// the primary reading owed an indexing, so `index status` reads stale: the
@@ -1594,6 +1702,139 @@ fn a_promotion_lost_after_its_merge_leaves_the_primary_owed_until_it_is_sent_aga
                 "{lost}: sent again, index status {:?}",
                 status(&reopened)
             ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+/// What a store between a promotion's merge and its cleanup does to the
+/// marks: every context reads indexed again.
+fn clear_marks(f: &Fixture) {
+    let db = f.db();
+    db.execute_batch("UPDATE contexts SET dirty = 0; UPDATE repositories SET refresh_required = 0")
+        .unwrap();
+}
+
+/// The cleanup marks the item's context owed an indexing under its lease
+/// before it removes the worktree and before it deletes the branch, each
+/// time it reaches them: with no remote it reserves nothing, so a store
+/// may have cleared the marks the promotion's earlier steps wrote, and a
+/// process lost once the worktree is gone must not leave the removed
+/// context's rows reading current. Each row loses the process at a
+/// boundary, has a store clear the marks, and loses it again after the
+/// effect the mark guards.
+#[test]
+fn a_promotion_lost_during_its_cleanup_leaves_the_context_owed() {
+    let mut wrong = Vec::new();
+    // (the window, the boundary the first attempt is lost at, the boundary
+    // the second is lost at, once the effect the mark guards has run), in
+    // `EXIT_POINTS`
+    for (window, first, second) in [("worktree removal", 7, 8), ("branch deletion", 8, 9)] {
+        let f = Fixture::new();
+        let root = f.root.path();
+        let refreshed = f.service.refresh_repository(RefreshRepositoryRequest {
+            root: root.into(),
+            operation_id: OperationId::new(),
+        });
+        assert!(
+            matches!(refreshed, Ok(RefreshOutcome::Refreshed { .. })),
+            "{window}: {refreshed:?}"
+        );
+        let item: crate::canonical::ItemId = ITEM.parse().unwrap();
+        let req = f.request();
+        exit_at(&f, &req, first);
+        clear_marks(&f);
+        let status = |service: &RepositoryService| {
+            service
+                .index_status(&service.resolve_repository(root).unwrap())
+                .unwrap()
+                .state
+        };
+        let reopened = RepositoryService::open_at(f.data.path()).unwrap();
+        if status(&reopened) != IndexStatusState::Current {
+            wrong.push(format!("{window}: premise, status {:?}", status(&reopened)));
+        }
+        exit_at(&f, &req, second);
+        let reopened = RepositoryService::open_at(f.data.path()).unwrap();
+        if reopened.contexts_indexed(root, &[discovery::ContextKey::Item(item)]) {
+            wrong.push(format!("{window}: the context reads indexed"));
+        }
+        if status(&reopened) != IndexStatusState::Stale {
+            wrong.push(format!("{window}: index status {:?}", status(&reopened)));
+        }
+        let retried = run::promote_with_io(&reopened, req, &mut FakeIo::default());
+        if !matches!(&retried, Ok(DocumentPromotionResult::Complete(o)) if o.cleanup() == PromotionCleanup::Complete)
+        {
+            wrong.push(format!("{window}: sent again, it ended as {retried:?}"));
+        }
+        if status(&reopened) != IndexStatusState::Current {
+            wrong.push(format!(
+                "{window}: sent again, index status {:?}",
+                status(&reopened)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A mark that cannot be written refuses the step it guards with nothing
+/// changed, and the same request finishes once it can: the merge's mark
+/// (main stays where it was), the worktree removal's (the worktree stays)
+/// and the branch deletion's (the branch stays).
+#[test]
+fn a_promotion_whose_mark_cannot_be_written_moves_nothing() {
+    let mut wrong = Vec::new();
+    // (the step the mark guards, the boundary a lost process leaves the
+    // promotion at before it, in `EXIT_POINTS`, and the step it is left at)
+    for (step, lost, stays) in [
+        ("merge", 1, None),
+        (
+            "worktree removal",
+            3,
+            Some(record::PromotionStep::WorktreeRemoving),
+        ),
+        (
+            "branch deletion",
+            8,
+            Some(record::PromotionStep::WorktreeRemoved),
+        ),
+    ] {
+        let f = Fixture::new();
+        let root = f.root.path();
+        let refreshed = f.service.refresh_repository(RefreshRepositoryRequest {
+            root: root.into(),
+            operation_id: OperationId::new(),
+        });
+        assert!(
+            matches!(refreshed, Ok(RefreshOutcome::Refreshed { .. })),
+            "{step}: {refreshed:?}"
+        );
+        let req = f.request();
+        exit_at(&f, &req, lost);
+        let reopened = RepositoryService::open_at(f.data.path()).unwrap();
+        let before = f.primary();
+        f.db()
+            .execute_batch(
+                "CREATE TRIGGER no_mark BEFORE UPDATE OF dirty ON contexts
+                 BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+            )
+            .unwrap();
+        let refused = run::promote_with_io(&reopened, req.clone(), &mut FakeIo::default());
+        if matches!(&refused, Ok(DocumentPromotionResult::Complete(o)) if o.cleanup() == PromotionCleanup::Complete)
+        {
+            wrong.push(format!("{step}: finished without its mark"));
+        }
+        let at = f.stored(req.operation_id).step;
+        if stays.is_some_and(|stays| at != stays) {
+            wrong.push(format!("{step}: its step is {at:?}"));
+        }
+        if f.primary() != before {
+            wrong.push(format!("{step}: main moved"));
+        }
+        f.db().execute_batch("DROP TRIGGER no_mark").unwrap();
+        let retried = run::promote_with_io(&reopened, req, &mut FakeIo::default());
+        if !matches!(&retried, Ok(DocumentPromotionResult::Complete(o)) if o.cleanup() == PromotionCleanup::Complete)
+        {
+            wrong.push(format!("{step}: sent again, it ended as {retried:?}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -1709,8 +1950,13 @@ impl run::PromotionIo for ConflictIo {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 #[test]
@@ -2341,9 +2587,16 @@ impl run::PromotionIo for DeleteErrorIo {
         _: &RemoteRefPlan,
         _: &RemoteReservation,
         _: &ObservationConfiguration,
-        _: Oid,
+        expected: Oid,
         _: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        if let Some(deletion) = passes_before_send(before_send, expected)? {
+            return Ok(deletion);
+        }
         Err(transport_error(self.kind.take().unwrap()))
     }
 }
@@ -2582,11 +2835,16 @@ impl run::PromotionIo for ConsentIo {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
         assert_eq!(req.approval.as_ref(), Some(&self.approval));
         let repo = git2::Repository::open(&req.root).unwrap();
         drop(repository_lease(&repo, &req.root, RepositoryOperation::Read).unwrap());
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 #[test]
@@ -2934,19 +3192,262 @@ fn integrating_retry_with_partial_checkout_is_pending_until_verified_baseline_re
         .unwrap();
     assert_eq!(f.primary(), base);
     let before = directory_image(f.root.path());
-    let pending = authoritative(f.run(req.clone()).unwrap());
-    assert_eq!(
-        pending.cleanup(),
-        PromotionCleanup::Pending {
-            reason: PromotionCleanupPending::RecoveryRequired
-        }
-    );
+    // The candidate is not main's: no integration is reported, the row stays.
+    assert!(matches!(
+        f.run(req.clone()),
+        Err(DocumentPromotionError::RecoveryRequired)
+    ));
+    let kept = f.stored(req.operation_id);
+    assert_eq!(kept.step, record::PromotionStep::Integrating);
+    assert_eq!(kept.integration_oid, Some(candidate));
     assert!(before == directory_image(f.root.path()));
     // Disposable fixture's verified operator baseline repair; never performed
     // automatically by the production retry path.
     checkout(&f.repo, base);
     outcome(f.run(req).unwrap());
     assert_eq!(promotion_commits(&f.repo), 1);
+}
+/// Cancel-like stop at `integrating`, after the candidate merge is recorded
+/// and before main takes it.
+fn stop_at_integrating(f: &Fixture, req: &PromoteDocumentRequest) -> record::PromotionRecord {
+    let (root, op, mut once) = (f.root.path().to_owned(), req.operation_id, false);
+    hook(f, move |s, p| {
+        if p == FailurePoint::BeforeIntegrationRef && !once {
+            once = true;
+            assert!(s.cancel_document_promotion(&root, op).unwrap());
+        }
+    });
+    assert!(matches!(
+        f.run_io(req.clone(), &mut FakeIo::default()),
+        Err(DocumentPromotionError::Interrupted)
+    ));
+    let stale = f.stored(op);
+    assert_eq!(stale.step, record::PromotionStep::Integrating);
+    assert!(stale.integration_oid.is_some());
+    stale
+}
+fn promotion_merges_on_main(repo: &git2::Repository) -> usize {
+    let mut walk = repo.revwalk().unwrap();
+    walk.push(repo.refname_to_id("refs/heads/main").unwrap())
+        .unwrap();
+    walk.map(|oid| repo.find_commit(oid.unwrap()).unwrap())
+        .filter(|c| c.summary() == Some(format!("Promote document {ITEM}").as_str()))
+        .count()
+}
+fn assert_reset_before_integration(f: &Fixture, op: OperationId) {
+    let reset = f.stored(op);
+    assert_eq!(reset.step, record::PromotionStep::ContextSynchronized);
+    assert_eq!((reset.base_oid, reset.integration_oid), (None, None));
+    assert_eq!(reset.integration_kind, None);
+    assert_eq!(promotion_merges_on_main(&f.repo), 0);
+}
+#[test]
+fn integrating_retry_after_main_moved_resets_the_unapplied_candidate() {
+    // Local only: the consent binds the primary, so the moved primary ends
+    // the retry that follows the reset at reconfirmation, with nothing merged.
+    let f = Fixture::new();
+    let req = f.request();
+    stop_at_integrating(&f, &req);
+    write(&f.repo, "primary-only", "advance");
+    let moved = commit(&f.repo);
+    let mut io = FakeIo::default();
+    assert!(matches!(
+        f.run_io(req.clone(), &mut io),
+        Err(DocumentPromotionError::PrimaryAdvanced)
+    ));
+    assert_eq!(f.primary(), moved);
+    assert_reset_before_integration(&f, req.operation_id);
+    assert!(matches!(
+        f.run_io(req, &mut io),
+        Err(DocumentPromotionError::ReconfirmationRequired)
+    ));
+    assert_eq!(promotion_merges_on_main(&f.repo), 0);
+}
+#[test]
+fn integrating_retry_with_main_diverged_from_the_base_stops_without_reporting_integration() {
+    let f = Fixture::new();
+    let req = f.request();
+    let stale = stop_at_integrating(&f, &req);
+    let base = stale.base_oid.unwrap();
+    let parent = f.repo.find_commit(base).unwrap().parent_id(0).unwrap();
+    let sibling = commit_on(&f.repo, parent, "ordinary.txt", b"diverged\n");
+    f.repo
+        .reference("refs/heads/main", sibling, true, "diverge")
+        .unwrap();
+    checkout(&f.repo, sibling);
+    for _ in 0..2 {
+        assert!(matches!(
+            f.run(req.clone()),
+            Err(DocumentPromotionError::RecoveryRequired)
+        ));
+        let kept = f.stored(req.operation_id);
+        assert_eq!(kept.step, record::PromotionStep::Integrating);
+        assert_eq!(kept.integration_oid, stale.integration_oid);
+    }
+    assert_eq!(f.primary(), sibling);
+}
+#[test]
+fn integrating_retry_with_a_different_merge_on_main_reports_no_integration() {
+    let f = Fixture::new();
+    let req = f.request();
+    let stale = stop_at_integrating(&f, &req);
+    let candidate = f.repo.find_commit(stale.integration_oid.unwrap()).unwrap();
+    // The same merge as the candidate, made at another time: main holds it,
+    // not the recorded candidate.
+    let sig = git2::Signature::new(
+        "Fixture",
+        "fixture@example.invalid",
+        &git2::Time::new(candidate.time().seconds() + 10, 0),
+    )
+    .unwrap();
+    let parents: Vec<_> = candidate.parents().collect();
+    let other = f
+        .repo
+        .commit(
+            None,
+            &sig,
+            &sig,
+            candidate.message().unwrap(),
+            &candidate.tree().unwrap(),
+            &parents.iter().collect::<Vec<_>>(),
+        )
+        .unwrap();
+    assert_ne!(other, candidate.id());
+    f.repo
+        .reference("refs/heads/main", other, true, "other merge")
+        .unwrap();
+    checkout(&f.repo, other);
+    for _ in 0..2 {
+        assert!(matches!(
+            f.run(req.clone()),
+            Err(DocumentPromotionError::RecoveryRequired)
+        ));
+        let kept = f.stored(req.operation_id);
+        assert_eq!(kept.step, record::PromotionStep::Integrating);
+        assert_eq!(kept.integration_oid, stale.integration_oid);
+    }
+    assert_eq!(f.primary(), other);
+}
+#[test]
+fn integrating_retry_with_invalid_configuration_and_an_unapplied_candidate_reports_no_integration()
+{
+    let f = Fixture::new();
+    let req = f.request();
+    let stale = stop_at_integrating(&f, &req);
+    let base = stale.base_oid.unwrap();
+    let parent = f.repo.find_commit(base).unwrap().parent_id(0).unwrap();
+    let moved = commit_on(&f.repo, parent, "ordinary.txt", b"diverged\n");
+    f.repo
+        .reference("refs/heads/main", moved, true, "diverge")
+        .unwrap();
+    checkout(&f.repo, moved);
+    fs::write(
+        f.root.path().join(".manyhands/config.toml"),
+        "invalid configuration",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            f.run(req.clone()),
+            Err(DocumentPromotionError::RecoveryRequired)
+        ));
+        let kept = f.stored(req.operation_id);
+        assert_eq!(kept.step, record::PromotionStep::Integrating);
+        assert_eq!(kept.integration_oid, stale.integration_oid);
+    }
+    assert_eq!(f.primary(), moved);
+}
+#[test]
+fn integrating_retry_with_unreadable_recorded_configuration_reports_no_integration() {
+    let f = Fixture::new();
+    let req = f.request();
+    let stale = stop_at_integrating(&f, &req);
+    let base = f.repo.find_commit(stale.base_oid.unwrap()).unwrap();
+    let blob = base
+        .tree()
+        .unwrap()
+        .get_path(Path::new(".manyhands/config.toml"))
+        .unwrap()
+        .id();
+    // The base's configuration blob is gone: the recorded primary cannot be read, so nothing proves main holds the
+    // candidate.
+    let hex = blob.to_string();
+    let loose = f
+        .repo
+        .path()
+        .join("objects")
+        .join(&hex[..2])
+        .join(&hex[2..]);
+    assert!(loose.exists(), "the fixture's blob is a loose object");
+    fs::remove_file(loose).unwrap();
+    // The live configuration is invalid, then valid again: neither exit
+    // reports the unverified candidate.
+    let live = f.root.path().join(".manyhands/config.toml");
+    let valid = fs::read(&live).unwrap();
+    for contents in [b"invalid configuration".to_vec(), valid] {
+        fs::write(&live, contents).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(
+                f.run(req.clone()),
+                Err(DocumentPromotionError::RecoveryRequired)
+            ));
+            let kept = f.stored(req.operation_id);
+            assert_eq!(kept.step, record::PromotionStep::Integrating);
+            assert_eq!(kept.integration_oid, stale.integration_oid);
+        }
+    }
+}
+#[test]
+fn an_apply_that_needs_recovery_reports_no_integration() {
+    let f = Fixture::new();
+    let req = f.request();
+    let base = f.primary();
+    let head = f.repo.path().join("HEAD");
+    // A checkout effect without the ref move, as the integration's own test
+    // makes it: the apply answers recovery required with main at its base.
+    let _hook = remote::observation_tests::install_hook(move |point| {
+        if point == RemoteOperationSafePoint::BeforeLocalMutation {
+            fs::write(&head, format!("{base}\n")).unwrap();
+        }
+    });
+    assert!(matches!(
+        f.run(req.clone()),
+        Err(DocumentPromotionError::RecoveryRequired)
+    ));
+    let kept = f.stored(req.operation_id);
+    assert_eq!(kept.step, record::PromotionStep::Integrating);
+    assert!(kept.integration_oid.is_some());
+    assert_eq!(f.primary(), base);
+}
+#[test]
+fn integrating_retry_after_published_primary_moved_resets_and_resynchronizes_the_context() {
+    // With a remote the consent binds no commit: the moved published primary
+    // is not in the context, so after the reset the ordinary advance path
+    // takes the record back to `confirmed` for a new context attempt, and no
+    // retry reports a merge main never took.
+    let f = Fixture::new();
+    f.remote();
+    let req = f.request();
+    stop_at_integrating(&f, &req);
+    let tracking = f.repo.refname_to_id("refs/remotes/origin/main").unwrap();
+    let moved = commit_on(&f.repo, tracking, "ordinary.txt", b"primary-only\n");
+    f.repo
+        .reference("refs/remotes/origin/main", moved, true, "fixture poll")
+        .unwrap();
+    let mut io = FakeIo::default();
+    for step in [
+        record::PromotionStep::ContextSynchronized,
+        record::PromotionStep::Confirmed,
+    ] {
+        assert!(matches!(
+            f.run_io(req.clone(), &mut io),
+            Err(DocumentPromotionError::PrimaryAdvanced)
+        ));
+        let stored = f.stored(req.operation_id);
+        assert_eq!(stored.step, step);
+        assert_eq!((stored.base_oid, stored.integration_oid), (None, None));
+        assert_eq!(promotion_merges_on_main(&f.repo), 0);
+    }
 }
 #[test]
 fn already_current_publication_is_stored_and_replayed_without_children_or_deletion() {
@@ -2990,12 +3491,21 @@ impl run::PromotionIo for AmbiguousDeleteIo {
         _: &RemoteRefPlan,
         _: &RemoteReservation,
         _: &ObservationConfiguration,
-        _: Oid,
+        expected: Oid,
         _: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
         self.observations += 1;
+        if let Some(deletion) = passes_before_send(before_send, expected)? {
+            return Ok(deletion);
+        }
         if self.deleted {
-            return Ok(DeleteObservation::Deleted);
+            // The retry finds the reference gone and sends nothing, as
+            // `delete_exact` does for one that is not advertised.
+            return Ok(run::RemoteDeletion::Absent);
         }
         self.deleted = true;
         local_effect(s, &req.root, "remote_delete");
@@ -3095,8 +3605,13 @@ impl run::PromotionIo for CancelReleasedIo {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 fn spec3_cancel_after_released_resolution(primary: bool) {
@@ -4042,8 +4557,13 @@ impl run::PromotionIo for Quality1BarrierIo {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 fn quality1_binding_race(primary: bool, candidate: bool, at_reservation: bool) {
@@ -4532,8 +5052,13 @@ impl run::PromotionIo for Quality2LostReturnCancelIo {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 fn quality2_completion_before_cancel(primary: bool, already_current: bool) {
@@ -4850,8 +5375,13 @@ impl run::PromotionIo for Quality3LostExecutorIo {
         c: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, c, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, c, oid, item, before_send)
     }
 }
 fn quality3_retry_cancel_after_completion(already_current: bool) {
@@ -5448,7 +5978,8 @@ fn an_unreadable_flag_stops_a_child() {
             _: &crate::repository::remote::observation::ObservationConfiguration,
             _: Oid,
             _: &ItemId,
-        ) -> Result<DeleteObservation, SynchronizationError> {
+            _: &mut dyn FnMut(Option<Oid>) -> Result<run::BeforeSend, RepositoryError>,
+        ) -> Result<run::RemoteDeletion, SynchronizationError> {
             unreachable!("the run stops in its child")
         }
     }
@@ -5635,8 +6166,13 @@ impl<I: run::PromotionIo> run::PromotionIo for HandingOffChild<I> {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 
@@ -6491,7 +7027,7 @@ fn a_nested_repository_created_after_the_remote_delete_stops_the_removal_at_work
 }
 
 /// A wait that passes no time: each sleep returns at once.
-struct NoSleep;
+pub(in super::super) struct NoSleep;
 impl Sleeper for NoSleep {
     fn sleep(&self, _: std::time::Duration) {}
 }
@@ -6836,11 +7372,11 @@ fn a_refused_removal_leaves_the_close_at_worktree_removing_and_resumable() {
 
 /// The process of this host that a live hand-off's holder is, and one that
 /// is gone (`OnlyTheHandOff`).
-const HAND_OFF_LIVE_PID: u32 = 4242;
+pub(in super::super) const HAND_OFF_LIVE_PID: u32 = 4242;
 const HAND_OFF_GONE_PID: u32 = 4243;
 
 /// A process table that holds only `HAND_OFF_LIVE_PID`.
-struct OnlyTheHandOff;
+pub(in super::super) struct OnlyTheHandOff;
 impl ProcessProbe for OnlyTheHandOff {
     fn exists(&self, pid: u32) -> bool {
         pid == HAND_OFF_LIVE_PID
@@ -6865,7 +7401,7 @@ pub(in super::super) const SPENT_WAIT: u64 = 5;
 
 /// The wait a lifecycle behind a hand-off is given in these tests: five
 /// looks, fifty milliseconds apart.
-const WAIT_POLICY: WaitPolicy = WaitPolicy {
+pub(in super::super) const WAIT_POLICY: WaitPolicy = WaitPolicy {
     budget: std::time::Duration::from_millis(250),
     poll: std::time::Duration::from_millis(50),
 };
@@ -7178,8 +7714,13 @@ impl run::PromotionIo for HeldAtReservation {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 
@@ -7304,3 +7845,127 @@ fn a_new_child_waits_behind_an_unnamed_holder_and_a_restarting_one_does_not() {
 
 #[path = "run_pull_request_tests.rs"]
 mod pull_request;
+
+/// A document whose context holds work the primary does not, as `context
+/// cleanup`'s tables (`cleanup_tests`) have it.
+struct CleanupWorld(Fixture);
+impl CleanupWorld {
+    fn new() -> Self {
+        Self(Fixture::new())
+    }
+    fn remote() -> Self {
+        let f = Fixture::new();
+        f.remote();
+        Self(f)
+    }
+}
+impl cleanup_tests::Subject for CleanupWorld {
+    type Lifecycle = DocumentCleanup;
+    const KIND: AuthoringKind = AuthoringKind::Document;
+    fn service(&self) -> &RepositoryService {
+        &self.0.service
+    }
+    fn root(&self) -> &std::path::Path {
+        self.0.root.path()
+    }
+    fn id(&self) -> ItemId {
+        ITEM.parse().unwrap()
+    }
+    fn repo(&self) -> &git2::Repository {
+        &self.0.repo
+    }
+    fn item_file(&self) -> String {
+        DOC.into()
+    }
+    fn merge_into_primary(&self) {
+        checkout(
+            &self.0.repo,
+            self.0.context.head().unwrap().target().unwrap(),
+        );
+    }
+    fn squash_into_primary(&self) {
+        let l = self.0.context.head().unwrap().target().unwrap();
+        let held = self
+            .0
+            .repo
+            .find_commit(l)
+            .unwrap()
+            .tree()
+            .unwrap()
+            .get_path(std::path::Path::new(DOC))
+            .unwrap()
+            .id();
+        let bytes = self.0.repo.find_blob(held).unwrap().content().to_vec();
+        write(&self.0.repo, DOC, bytes);
+        commit(&self.0.repo);
+    }
+    fn table(&self) -> &'static str {
+        "document_promotions"
+    }
+    fn track(&self, oid: Oid) {
+        self.0
+            .repo
+            .reference(
+                &format!("refs/remotes/origin/manyhands/document/{ITEM}"),
+                oid,
+                true,
+                "fixture",
+            )
+            .unwrap();
+    }
+    fn commit_in_context(&self, path: &str, bytes: &str) -> Oid {
+        write(&self.0.context, path, bytes);
+        commit(&self.0.context)
+    }
+    fn leave_lifecycle_unfinished(&self) -> OperationId {
+        let request = self.0.request();
+        let failing = RepositoryService::open_at_with_failure_point_for_testing(
+            self.0.data.path(),
+            FailurePoint::AfterConfirmed,
+        )
+        .unwrap();
+        let _ =
+            failing.promote_document(request.clone(), &mut SessionCredentials::new(NoCredentials));
+        request.operation_id
+    }
+}
+
+#[test]
+fn context_cleanup_abandon() {
+    cleanup_tests::abandons(CleanupWorld::remote);
+}
+
+#[test]
+fn context_cleanup_prepare_outcomes() {
+    cleanup_tests::prepare_outcomes(CleanupWorld::new, CleanupWorld::remote);
+}
+
+#[test]
+fn context_cleanup_runs_with_no_remote() {
+    cleanup_tests::local_runs(CleanupWorld::new);
+}
+
+#[test]
+fn context_cleanup_is_listed_and_resumed() {
+    cleanup_tests::listed_and_resumed(CleanupWorld::new);
+}
+
+#[test]
+fn context_cleanup_confirm_outcomes() {
+    cleanup_tests::confirm_outcomes(CleanupWorld::remote);
+}
+
+#[test]
+fn context_cleanup_stops_and_crashes() {
+    cleanup_tests::stops_and_crashes(CleanupWorld::remote);
+}
+
+#[test]
+fn context_cleanup_holds_its_item_and_the_repository() {
+    cleanup_tests::holds_its_item_and_the_repository(CleanupWorld::remote, |s| {
+        vec![Mutation::DocumentPromote(DocumentPromoteInput {
+            root: cleanup_tests::Subject::root(s).into(),
+            id: cleanup_tests::Subject::id(s),
+        })]
+    });
+}

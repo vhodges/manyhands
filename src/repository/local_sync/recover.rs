@@ -114,8 +114,10 @@ impl Execution {
 }
 
 pub(super) fn routing(repo: &ResolvedRepository) -> Result<[u8; 32], ReadError> {
-    let source = fs::read(repo.root().join(".manyhands/config.toml"))
-        .map_err(|_| ReadError::new(ResultCode::RepositoryInaccessible))?;
+    let source = crate::repository::read_configuration_bytes(repo.root())
+        .ok()
+        .flatten()
+        .ok_or_else(|| ReadError::new(ResultCode::RepositoryInaccessible))?;
     Ok(*blake3::hash(&source).as_bytes())
 }
 pub(super) fn index_digest(git: &git2::Repository) -> Result<[u8; 32], ReadError> {
@@ -172,20 +174,25 @@ fn require_context_identity(
     }
     let root = git2::Repository::open(repo.root())?;
     let current = git2::Repository::open(&row.worktree)?;
-    let canonical = |path: &Path| fs::canonicalize(path).map_err(|_| Fault::foreign());
-    if canonical(root.commondir())? != canonical(current.commondir())?
-        || canonical(git.commondir())? != canonical(current.commondir())?
-        || canonical(git.path())? != canonical(current.path())?
-        || git.workdir() != Some(row.worktree.as_path())
-        || current.workdir() != Some(row.worktree.as_path())
+    let same = |a: &Path, b: &Path| path_identity::same(a, b).map_err(|_| Fault::foreign());
+    let is_at = |reported: Option<&Path>| match reported {
+        Some(path) => path_identity::is_at(path, &row.worktree).map_err(|_| Fault::foreign()),
+        None => Ok(false),
+    };
+    if !same(root.commondir(), current.commondir())?
+        || !same(git.commondir(), current.commondir())?
+        || !same(git.path(), current.path())?
+        || !is_at(git.workdir())?
+        || !is_at(current.workdir())?
         || current.head()?.name() != Some(row.context_ref.as_str())
     {
         return Err(Fault::foreign());
     }
     let registered = root.worktrees()?.iter().flatten().any(|name| {
+        // A registration that cannot be read is not this worktree's.
         root.find_worktree(name)
             .ok()
-            .is_some_and(|w| w.path() == row.worktree)
+            .is_some_and(|w| path_identity::registered_at(w.path(), &row.worktree).unwrap_or(false))
     });
     if !registered {
         return Err(Fault::foreign());

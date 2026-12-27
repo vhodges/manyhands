@@ -40,7 +40,7 @@ const STRANDED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FM7";
 const SLUG: &str = "kb-k9x2b";
 
 /// How many Tab presses a step may take to reach its control.
-const TAB_LIMIT: usize = 40;
+const TAB_LIMIT: usize = 50;
 
 /// The window over two repositories. `a` holds a document, a ticket
 /// waiting on another with a parent, a lifecycle-closed ticket and two

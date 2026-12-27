@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use manyhands::{
     repository::{
         AuthoringKind, ContextPrepareIntent, InitialsChange, MutationDataDto, OperationId,
-        RelationshipWrite, SharedKeyId,
+        RelationshipWrite, SharedKeyId, TicketFieldsWrite,
     },
     results::{Effects, Envelope, Outcome, ResultCode, Scope},
 };
@@ -40,6 +40,9 @@ pub(super) fn intent(name: &str) -> Intent {
             primary_branch: PRIMARY.to_owned(),
             identity: None,
             slug_prefix: None,
+            publication_remote: None,
+            integration: None,
+            forge: None,
         },
         "RepoRemove" => Intent::RepoRemove { root },
         "RepoIdentitySet" => Intent::RepoIdentitySet {
@@ -134,6 +137,7 @@ pub(super) fn intent(name: &str) -> Intent {
             body: "Body".to_owned(),
             deps: RelationshipWrite::Unchanged,
             parent: RelationshipWrite::Unchanged,
+            fields: TicketFieldsWrite::default(),
             observation,
         },
         "DocumentCreate" => Intent::DocumentCreate {
@@ -154,6 +158,7 @@ pub(super) fn intent(name: &str) -> Intent {
             body: "Body".to_owned(),
             deps: Vec::new(),
             parent: None,
+            fields: TicketFieldsWrite::default(),
         },
         "DocumentMove" => Intent::DocumentMove {
             root,

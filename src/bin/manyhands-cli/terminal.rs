@@ -9,6 +9,10 @@ mod platform;
 #[path = "terminal/windows.rs"]
 mod platform;
 
+/// A terminal's mode, saved and restored around a sign-in (design R-28).
+#[cfg(target_os = "linux")]
+pub use platform::TerminalMode;
+
 pub trait Terminal {
     /// Text that asks nothing, such as a preview.
     fn write(&mut self, text: &str) -> io::Result<()>;

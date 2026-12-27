@@ -153,7 +153,10 @@ impl Fixture {
             r.remote_context_oid = observation.tracking_context;
             r.step = ClosureStep::ContextSynchronized;
             record::save_record(tx, rid, &r)?;
-            Ok(r)
+            // Saving can advance the persisted timestamp, so hand back what
+            // was stored: tests compare it with a later `reload`.
+            record::read_record(tx, rid, r.operation_id)
+                .map(|stored| stored.expect("the record just saved"))
         })
         .unwrap()
     }
@@ -1157,7 +1160,10 @@ impl Fixture {
             r.context_oid = Some(context);
             r.step = ClosureStep::ContextSynchronized;
             record::save_record(tx, rid, &r)?;
-            Ok(r)
+            // Saving can advance the persisted timestamp, so hand back what
+            // was stored: tests compare it with a later `reload`.
+            record::read_record(tx, rid, r.operation_id)
+                .map(|stored| stored.expect("the record just saved"))
         })
         .unwrap()
     }

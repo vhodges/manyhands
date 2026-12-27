@@ -49,7 +49,7 @@ Mint a new `item_id` for every document with `manyhands-cli id new` and a differ
 
 | Verb | Required | Optional |
 | --- | --- | --- |
-| `document create` | `item_id` (a ULID from `id new`), `path` (string), `title` (string), `body` (string, may be empty) | none |
+| `document create` | `item_id` (a ULID from `id new`), `path` (string), `title` (string), `body` (string, may be empty) | `metadata` (object, on a build with front-matter metadata (vh-4wqvr): [project-defined keys](#project-defined-keys-metadata)) |
 
 ```json schema=document_create
 {
@@ -86,7 +86,7 @@ A save names the item with `--id` and sends a patch; the token comes from the sh
 
 | Verb | Required | Optional |
 | --- | --- | --- |
-| `document save` | `observation` (string) | `title`, `body` (strings; neither accepts null) |
+| `document save` | `observation` (string) | `title`, `body` (strings; neither accepts null); `metadata` (object, on a build with front-matter metadata (vh-4wqvr): [project-defined keys](#project-defined-keys-metadata)) |
 
 ```json schema=document_save
 {
@@ -103,6 +103,42 @@ manyhands-cli --json --non-interactive document save --repo <repo-root> --id <IT
 - A save that changes nothing, such as the observation alone or a body that equals the current one, answers `already_applied` and writes nothing.
 - `--prepare` answers `not_confirmable`: save runs alone.
 - After a save the old token is spent. Read again for the next save.
+
+## Project-defined keys: `metadata`
+
+A project can keep its own front-matter keys on a document (this repository's carry `date`, `author`, `status` and `tags`). Look at `document show` of a similar document and use the keys and value types it uses. Reads report these keys as `unknown_metadata`. A build that can write them takes an optional `metadata` object in `document create` and `document save`. This is on a build with front-matter metadata (vh-4wqvr). A build without it (0.2.2) answers `invalid_input` (exit 2) for a `metadata` member, as it does for any field it does not know, and writes nothing: on 0.2.2 leave `metadata` out and tell the person if the keys are needed.
+
+```json schema=document_create
+{
+  "item_id": "<ITEM_ID>",
+  "path": "docs/guides/intro.md",
+  "title": "Intro",
+  "body": "First paragraph on one line.",
+  "metadata": {
+    "status": "draft",
+    "tags": ["guide", "intro"]
+  }
+}
+```
+
+```json schema=document_save
+{
+  "observation": "<OBSERVATION>",
+  "metadata": {
+    "status": "final",
+    "tags": null
+  }
+}
+```
+
+The first is sent with the `document create` command above, the second with the `document save` command above.
+
+- A value is any JSON value, written as the matching YAML. In a save, a key you send is set, `null` removes it (`tags` above), and a key you leave out stays as it is, in its place in the file. A create sets keys and removes none: `null` there is `invalid_input`.
+- **Send only the keys you change.** Never send back a whole `unknown_metadata` from a read: a value that a read reports as `null`, including one it could not represent (`metadata_not_representable` in `problems`), would be removed, and a `null` in `metadata` removes the key whatever it held.
+- Manyhands' own keys are refused: `id`, `title` (use the `title` field), and any key that starts with `manyhands_`. A key must not be empty, hold a control character or hold `=`, must not be named twice, and a value must not nest lists or objects deeper than 64. Each is `invalid_input` (exit 2) with nothing written. The JSON answer does not say which key: rerun without `--json` to read it. `"metadata": null`, or anything but an object, is `invalid_input`; `{}` is the same as leaving it out.
+- A save whose only change is `metadata` still needs the `observation`. A save that sets a key to the value it already has, with nothing else changed, answers `already_applied`. The same `--request-id` with a different `metadata` answers `request_mismatch`.
+- `document move` takes no `metadata`: it carries the file's keys to the new path unchanged.
+- Human `document show` prints one `Metadata: <key> = <json>` line for each key. To find documents by these keys, use `--metadata` on `document list` ([finding work](../manyhands-finding-work/SKILL.md)).
 
 ## A stale observation: read again and merge
 
@@ -146,6 +182,8 @@ manyhands-cli --json --non-interactive document move --repo <repo-root> --id <IT
 
 In a direct repository `document promote` merges the document's branch into the main branch (a merge commit), removes its worktree and deletes its branch. In a pull-request repository (`repo inspect`: `data.configuration.integration` `pull_request`) it does something else: read "Promote in a pull-request repository" below before you run it. It is a confirmed verb that takes no input: only `--id`. Run `--prepare`, show the person the preview in words, wait for their OK, then `--confirm` with a new `--request-id` ([autonomy](../manyhands-overview/references/autonomy.md); the mechanics are in [CLI conventions](../manyhands-overview/references/cli-conventions.md)).
 
+In a registration with publication off (`repo enable --local-only`), `document promote` answers `publication_off` (exit 3) at `--prepare` and on a first call: nothing is prepared, written or recorded, so there is no preview to show. Tell the person ([repositories](../manyhands-repositories/SKILL.md), "Local-only registrations").
+
 ```sh
 manyhands-cli --json --non-interactive document promote --repo <repo-root> --id <ITEM_ID> --prepare
 manyhands-cli --json --non-interactive document promote --repo <repo-root> --id <ITEM_ID> --confirm <CONFIRMATION_ID> --request-id <REQUEST_ID>
@@ -182,7 +220,7 @@ A document that the main branch already holds has nothing to promote: the prepar
 | exit 0, `ok`, `data.type` `pull_request_promotion` | A first promote: the branch is published. `data.publication` is `published` (or `current`, when an earlier `item sync` already published it) and `data.pull_request` has the link. Human output prints `publication: <state>` and then `pull request: <url>`, or `open a pull request from <source> into <target>` when there is no URL. Give the person the link. |
 | exit 0, `already_applied`, `data.pull_request` set | Promoting again while the link is outstanding. It synchronized the branch again: saves made since were published (`publication` `published`, otherwise `current`) and the remote's main branch was merged in. The link is the first one given, so it is the same pull request. It is a success: give the person the link and do not retry. |
 | exit 0, `already_applied`, `data.primary_holds` true and no link, or at the prepare with no data | The main branch already holds this document, and the human output says `the primary branch already holds this document`. There is no pull request to open. A prepare answers it once this clone has fetched the merge; a confirm answers it when the merge arrived while the promote ran. A confirm made from a prepare that came before this clone fetched the merge answers `external_change` and records nothing: prepare again and it answers `already_applied`. "Holds" is by content, not by presence: a squash merge counts, and an edit of an already-merged document does not count until its own pull request merges. Until a `poll once` or a sync fetches the merge, this clone does not know it. |
-| exit 3, `remote_branch_deleted` | The document's remote branch was deleted and the main branch does not hold the document: usually a declined or closed pull request. (A pull request that merged, with its branch deleted by the forge, answers `already_applied` instead, because the promote's own fetch sees the merge.) The way out is `item republish`, which puts the local branch back ([sharing and sync](../manyhands-sharing-and-sync/SKILL.md), "A deleted branch": show then wait), and then a new `document promote --prepare`, not the same request, because the promote is finished. The old link was dropped, so that promote is a first one and gives a link again. One case looks the same and is not: the pull request merged, and the main branch has moved on since (a squash, then more changes to the document), so the content no longer matches. Do not republish then: it revives a branch whose pull request merged. Tell the person: that cleanup is a confirmed manual step of a later Cycle (Wave 06 Cycle 05). |
+| exit 3, `remote_branch_deleted` | The document's remote branch was deleted and the main branch does not hold the document: usually a declined or closed pull request. (A pull request that merged, with its branch deleted by the forge, answers `already_applied` instead, because the promote's own fetch sees the merge.) The way out is `item republish`, which puts the local branch back ([sharing and sync](../manyhands-sharing-and-sync/SKILL.md), "A deleted branch": show then wait), and then a new `document promote --prepare`, not the same request, because the promote is finished. The old link was dropped, so that promote is a first one and gives a link again. One case looks the same and is not: the pull request merged, and the main branch has moved on since (a squash, then more changes to the document), so the content no longer matches. Do not republish then: it revives a branch whose pull request merged. Tell the person, and on a build with the after-the-merge change (Wave 06 Cycle 05) run `context cleanup --prepare` for the document instead: its preview lists what the main branch does not hold, and, if the person agrees, its confirm retires the context and deletes the remote branch if one is left ([sharing and sync](../manyhands-sharing-and-sync/SKILL.md), "After a merge: cleanup"). It answers blocked with `not_done_on_primary` when the main branch holds no document with that ID. |
 | exit 3, `external_change` | Something changed after the prepare: a save, another clone's publication fetched, a link given, for a first promote a new forge setting or remote URL, a mode switch, or the document's branch removed outside Manyhands. Nothing was written for it. Prepare again, show the person the new preview and confirm. |
 | exit 3, `recovery_required` with `data.blockers` `history_unresolved` | The remote's history of the branch cannot be told, as for `item sync`: `item resolve-history` is the person's choice ([recovery](../manyhands-recovery/SKILL.md)). |
 | `recovery_required` naming a request, or a stop of the synchronization | An unfinished promote holds the document, or the promote stopped on its synchronization: [recovery](../manyhands-recovery/SKILL.md), "A stopped pull-request promote". |
@@ -192,11 +230,11 @@ A document that the main branch already holds has nothing to promote: the prepar
 
 `document show` reads the link as `pull_request` while it is outstanding: for a document read from its active context (`--id`, or `--path` with `--context <worktree>`), when this clone gave a link for it and the main branch does not hold the document. It is null once the main branch holds the document, and in every list. `item sync` of the document answers with the same link while it is outstanding ([sharing and sync](../manyhands-sharing-and-sync/SKILL.md), "Pull-request repositories"), but only a promote gives the first one. The link is kept per clone: another clone that promotes the same document gives and keeps its own.
 
-After a merge whose remote branch is still there, a later `document save` on that branch and a promote make an `again`: it answers `already_applied` with the first link, whose page opens a new pull request from the same branch. Tell the person that, if it is what they want. It goes away when the forge deletes the source branch at merge.
+After a merge whose remote branch is still there, a later `document save` on that branch and a promote make an `again`: it answers `already_applied` with the first link, whose page opens a new pull request from the same branch. Tell the person that, if it is what they want. It goes away when the forge deletes the source branch at merge, or when `context cleanup` has retired the context: a later edit then starts from the main branch.
 
 ### After the merge: cleanup
 
-The person merges the pull request, in any style. The next `poll once` fetches the main branch and fast-forwards a local one, and then `document show` gives `pull_request` null and a prepare answers `already_applied`. The document's branch and worktree stay until they are retired, as a ticket's are: `poll once --retire-completed` or `context retire`, each with the person's OK ([polling and the index](../manyhands-polling-and-index/SKILL.md), "Completed items"). Retirement needs the remote branch gone, so recommend to the person that the forge deletes the source branch at merge (for example Bitbucket's "Close source branch"). If the branch survives the merge, its deletion is a confirmed step of a later Cycle (Wave 06 Cycle 05), and until then the document stays unretired. A promote that stopped holds its document against retirement until the same request finishes it ([recovery](../manyhands-recovery/SKILL.md), "A stopped pull-request promote").
+The person merges the pull request, in any style. The next `poll once` fetches the main branch and fast-forwards a local one, and then `document show` gives `pull_request` null and a prepare answers `already_applied`. The document's branch and worktree stay until they are retired, as a ticket's are: `poll once --retire-completed` or `context retire`, each with the person's OK ([polling and the index](../manyhands-polling-and-index/SKILL.md), "Completed items"). Retirement needs the remote branch gone, so recommend to the person that the forge deletes the source branch at merge (for example Bitbucket's "Close source branch"). On a build with the after-the-merge change (Wave 06 Cycle 05) the poll lists the document in `data.merged[]` when the merge arrives (with `merged_at`; `made_ready` and `made_ready_state` are null for a document), and reports its context `promoted` when the remote branch is gone, and `merged` when the branch survives at the context's own tip. For `merged`, `context cleanup` deletes the remote branch, only at the tip this clone saw, and retires the context: show then wait, with the preview ([sharing and sync](../manyhands-sharing-and-sync/SKILL.md), "After a merge: cleanup"). A document merged by a squash after which the main branch moved on is never reported `unheld`, because the poll cannot tell it from an edit in progress: it reads `current` while its branch is kept and `remotely_deleted` once it is gone, so run `context cleanup --prepare` when the person says it merged, and never `item republish` it. `document show` gives `merged_at` for a document the main branch holds, when its current copy arrived as this clone recorded it (null in a clone that never saw it arrive, and in every list), and for an edit in progress it is the time of the version the main branch holds. A promote that stopped holds its document against retirement until the same request finishes it ([recovery](../manyhands-recovery/SKILL.md), "A stopped pull-request promote").
 
 ## Repair: a file that is not yet a managed document
 
@@ -244,4 +282,5 @@ A write in a repository with no commit identity answers `identity_required`: tha
 | `recovery_required` (3) | A prepare is blocked: read `data.blockers`. Nothing changed. |
 | `already_applied` (0) | In a pull-request repository: a repeated promote (the same link), or a document the main branch already holds. "Promote in a pull-request repository". |
 | `remote_branch_deleted` (3) | In a pull-request repository, the promote's remote branch was deleted: `item republish` and a new promote, unless the pull request merged. "Promote in a pull-request repository". |
+| `publication_off` (3) | `document promote` in a registration made with `repo enable --local-only`. It answers at `--prepare` too, before anything is written or recorded, and `recovery` is empty. Tell the person that a promote publishes and so has no way through there. [Repositories](../manyhands-repositories/SKILL.md), "Local-only registrations". |
 | `not_repository_root` (2) | A write had a worktree as `--repo` (reads accept one). Use the main checkout root. |

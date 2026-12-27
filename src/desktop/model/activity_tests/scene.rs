@@ -150,6 +150,7 @@ impl Scene {
             conflict_waits: &waits,
             title: &title,
             primary: &primary,
+            sharing: &|_| Default::default(),
             unlock_target: &unlock,
             lifecycle_running: &running,
         });

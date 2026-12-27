@@ -34,6 +34,7 @@ fn entry(root: &str) -> RepositoryEntry {
                 refreshed_at: None,
             },
             problem_count: 0,
+            publication: manyhands::repository::Publication::On,
         },
         resolution: Resolution::Unknown,
     }

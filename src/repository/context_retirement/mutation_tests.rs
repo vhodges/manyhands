@@ -82,6 +82,18 @@ fn present_with_publication_history(f: &Fixture, previously_published: bool) -> 
             &[&parent],
         )
         .unwrap();
+    attach_context(f, branch, tip, previously_published)
+}
+
+/// The ticket's authoring branch at `tip` (primary's commit that holds the
+/// ticket), its worktree, and the registry's record of an earlier fetch.
+fn attach_context(
+    f: &Fixture,
+    branch: String,
+    tip: git2::Oid,
+    previously_published: bool,
+) -> String {
+    let git = git2::Repository::open(f.root.path()).unwrap();
     git.reference(&branch, tip, true, "fixture").unwrap();
     let reference = git.find_reference(&branch).unwrap();
     let path = f.root.path().join(".manyhands/worktrees").join(ITEM);
@@ -1637,7 +1649,12 @@ fn retirement_batch_original_handoff_and_crash_table_never_restarts_cleanup() {
                 .expect("I1 safe host recovery route survives composition");
             assert_eq!(
                 action.arguments.get("root"),
-                Some(&serde_json::json!(f.root.path().to_str().unwrap()))
+                Some(&serde_json::json!(
+                    std::fs::canonicalize(f.root.path())
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                ))
             );
             assert_eq!(
                 action.arguments.get("authority"),
@@ -2672,9 +2689,12 @@ fn retirement_batch_shared_source_ordinary_children_settle_before_next_admission
         }
         let data = serde_json::to_value(response.data).unwrap();
         assert_eq!(data["completion"], "completed", "{case}: {data}");
+        // Cycle 05 decision 8: the unmatched ticket's disposition is `unheld`,
+        // which a poll never retires, so it is not a retirement child.
+        let children = if case == "unmatched_first" { 1 } else { 2 };
         assert_eq!(
             data["retirements"].as_array().unwrap().len(),
-            2,
+            children,
             "{case}: {data}"
         );
         let refusals = data["retirements"]
@@ -2685,13 +2705,22 @@ fn retirement_batch_shared_source_ordinary_children_settle_before_next_admission
             .count();
         assert_eq!(
             refusals,
-            usize::from(matches!(
-                case,
-                "dirty_first" | "unmatched_first" | "lost_all_mixed"
-            )),
+            usize::from(matches!(case, "dirty_first" | "lost_all_mixed")),
             "{case}: {data}"
         );
-        assert_eq!(order.seen, 2);
+        if case == "unmatched_first" {
+            assert!(
+                data["poll"]["targets"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|target| target["target"] == first_branch.as_str()
+                        && target["disposition"] == "unheld"),
+                "{case}: {data}"
+            );
+            assert!(git.find_reference(&first_branch).is_ok());
+        }
+        assert_eq!(order.seen, children);
         let db = f.db();
         assert_eq!(db.query_row("SELECT count(*) FROM retirement_advertisement_provenance WHERE execution_kind='poll_parent'",[],|r|r.get::<_,usize>(0)).unwrap(),1,"exactly one source, not one per child");
         assert_eq!(
@@ -2714,7 +2743,7 @@ fn retirement_batch_shared_source_ordinary_children_settle_before_next_admission
             0
         );
         if refusals == 0 {
-            assert_eq!(db.query_row("SELECT count(*) FROM retirement_observation_receipts WHERE consumer_kind='single'",[],|r|r.get::<_,usize>(0)).unwrap(),2,"K1 immutable receipt survives K2 binding same provenance");
+            assert_eq!(db.query_row("SELECT count(*) FROM retirement_observation_receipts WHERE consumer_kind='single'",[],|r|r.get::<_,usize>(0)).unwrap(),children,"K1 immutable receipt survives K2 binding same provenance");
         }
         assert_eq!(
             db.query_row(
@@ -2723,7 +2752,8 @@ fn retirement_batch_shared_source_ordinary_children_settle_before_next_admission
                 |r| r.get::<_, usize>(0)
             )
             .unwrap(),
-            refusals,
+            // The unheld ticket was never a child, so its M stays unsettled.
+            refusals + usize::from(case == "unmatched_first"),
             "D14 settles only each successful child's exact old M"
         );
         assert_eq!(git.head().unwrap().target(), Some(primary));
@@ -3468,11 +3498,10 @@ fn ordinary_retirement_index_only_resume_spends_own_request_and_preserves_recrea
     assert_eq!(pending.code, ResultCode::DiscoveryPending, "{pending:?}");
     let row = f.service.request_record(abandon).unwrap().unwrap();
     let accepted = mutation::Accepted::of_record(&row, row.attempt).unwrap();
-    assert!(
-        context_retirement::preserve::owns(&f.service, f.root.path(), operation, &accepted)
-            .unwrap()
-    );
-    let wrong_root = f.root.path().join("unrelated");
+    // The root the registry binds the operation to is the canonical one.
+    let root = std::fs::canonicalize(f.root.path()).unwrap();
+    assert!(context_retirement::preserve::owns(&f.service, &root, operation, &accepted).unwrap());
+    let wrong_root = root.join("unrelated");
     assert_eq!(
         context_retirement::preserve::owns(&f.service, &wrong_root, operation, &accepted)
             .unwrap_err()
@@ -3481,7 +3510,7 @@ fn ordinary_retirement_index_only_resume_spends_own_request_and_preserves_recrea
     );
     let stale = mutation::Accepted::of_record(&row, row.attempt + 1).unwrap();
     assert_eq!(
-        context_retirement::preserve::owns(&f.service, f.root.path(), operation, &stale)
+        context_retirement::preserve::owns(&f.service, &root, operation, &stale)
             .unwrap_err()
             .code(),
         ResultCode::RecoveryRequired

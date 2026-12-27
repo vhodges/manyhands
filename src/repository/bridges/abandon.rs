@@ -51,6 +51,20 @@
 //! longer counts as one nothing answered, and nothing else is done: no
 //! file, reference or worktree is touched and the remote is not contacted.
 //! An operation whose process still works under it is never closed.
+//!
+//! **A `context cleanup` that has not passed the remote deletion.** Its record
+//! is a lifecycle record, which `reservation::abandonable` leaves to its own
+//! verb, so the abandon has a branch of its own for it (`abandonable_cleanup`,
+//! `abandon_cleanup`). It reaches the record at `confirmed` or `remote_deleting`,
+//! and an `abandoned` one whose reservation row a lost process left in a
+//! reservation phase. In one transaction under the repository lease it marks the
+//! record `abandoned` with the external change it stores, ends an active or
+//! fenced row of the operation as supersession ends one (no owner and no
+//! generation are checked), and finishes the request that holds the operation
+//! with that same answer, without releasing it. Nothing Git holds is touched, so
+//! the context and its branches stay as they were. A live process that holds the
+//! row is never taken from: that is `busy`. From `remote_deleted` on the record
+//! is not abandoned: the same request finishes it.
 
 use std::path::{Path, PathBuf};
 
@@ -62,7 +76,14 @@ use super::super::{
     AuthoringKind, INDEX_OWNER_STALE_AFTER, OperationFamily, OperationId, ReadError,
     RemoteOperationPhase, RemoteOperationSafePoint, RepositoryError, RepositoryErrorKind,
     RepositoryOperation, RepositoryService, authoring_kind_segment, bootstrap_lease,
-    cache_write_guard, canonical, liveness, mutation,
+    cache_write_guard, canonical,
+    closure::lifecycle::TicketCleanup,
+    liveness, mutation,
+    promotion::{
+        cleanup_run::{CleanupLifecycle, CleanupRecord},
+        lifecycle::{DocumentCleanup, LifecycleKind, LifecycleRecord, ParentStep, RecordPath},
+        lifecycle_record as parent,
+    },
     recovery::{self, LocalRow, LocalStanding},
     remote::{
         reservation::{self, AbandonEvidence},
@@ -135,6 +156,11 @@ pub struct OperationRemains {
     /// `true` and may have made no commit: the step is recorded before
     /// the commit is attempted. `paths` says which: with no commit made
     /// the comment's file is among them.
+    ///
+    /// A definition write that stopped at `definition_intent` reads `true`
+    /// the same way, and `paths` says which: with its commit made the
+    /// path whose index entry or file lags it is among them, and with no
+    /// commit made none is.
     pub committed: bool,
     /// The request whose record holds the operation and is not finished:
     /// the one an abandon releases.
@@ -211,6 +237,9 @@ enum Writes {
     Item,
     /// The configuration file, in the primary worktree.
     Configuration,
+    /// The one definition file the row's target names, in the primary
+    /// worktree.
+    Definition,
     /// No file of any worktree.
     Nothing,
 }
@@ -230,6 +259,9 @@ fn writes(operation: RepositoryOperation) -> Writes {
         RepositoryOperation::CreateAndEnable
         | RepositoryOperation::Enable
         | RepositoryOperation::SetPublicationRemote => Writes::Configuration,
+        // The write commits from Git objects, then brings the index entry
+        // and the file of its one path up to the commit.
+        RepositoryOperation::WriteDefinition => Writes::Definition,
         // A remote is Git configuration, a registration and the index
         // are Manyhands' own, and the rest begin no row.
         RepositoryOperation::AddRemote
@@ -368,6 +400,17 @@ fn remains(root: &Path, row: &LocalRow, owner: Option<String>) -> OperationRemai
             } else {
                 // No repository: the creation stopped before it made one.
                 (None, None, Vec::new(), true)
+            }
+        }
+        Some(Writes::Definition) => {
+            // The path the row was begun with: the file whose index entry
+            // or working-tree copy may lag the commit.
+            match row.target.as_deref().filter(|_| root.join(".git").exists()) {
+                Some(path) => {
+                    let (paths, complete) = differing_paths(root, Path::new(""), Some(path));
+                    (None, Some(".".to_owned()), paths, complete)
+                }
+                None => (None, None, Vec::new(), false),
             }
         }
         Some(Writes::Nothing) => (None, None, Vec::new(), true),
@@ -621,21 +664,32 @@ impl RepositoryService {
         Ok(AbandonableRemote::Pending(Box::new(remains)))
     }
 
+    /// This host as the registry `connection` reads names it: this host's
+    /// name and the registry's installation id, which rows of it are
+    /// judged by.
+    pub(in super::super) fn host_identity(
+        &self,
+        connection: &rusqlite::Connection,
+    ) -> liveness::HostIdentity {
+        liveness::HostIdentity::this(recovery::installation_id(connection).ok().flatten())
+    }
+
     /// Whether the holder a remote row names, `host` and `pid`, still works
     /// under it while it is in `phase`, as an operation read judges it
     /// (`liveness::holder_liveness`): a process of `this_host` that exists,
     /// and is not this one, while the row holds the reservation. A row this
     /// very process left is no call's, as for a resume.
-    fn remote_holder_works(
+    pub(in super::super) fn remote_holder_works(
         &self,
-        this_host: &str,
-        host: Option<String>,
-        pid: Option<i64>,
+        this: &liveness::HostIdentity,
+        holder: liveness::StoredHolder,
         phase: RemoteOperationPhase,
     ) -> bool {
         let holder = liveness::AttributionRow {
-            host,
-            pid,
+            host: holder.host,
+            installation: holder.installation,
+            pid: holder.pid,
+            pid_started: holder.pid_started,
             index_heartbeat_fresh: false,
         };
         let worked = liveness::Worked::ByProcess {
@@ -643,7 +697,7 @@ impl RepositoryService {
         };
         liveness::holder_liveness(
             &holder,
-            this_host,
+            this,
             std::process::id(),
             &*self.process_probe,
             worked,
@@ -667,9 +721,10 @@ impl RepositoryService {
         let Some(id) = registration(connection, root_key)? else {
             return Ok(Vec::new());
         };
-        let candidates: Vec<(String, Option<String>, Option<i64>)> = connection
+        let candidates: Vec<(String, liveness::StoredHolder)> = connection
             .prepare(
-                "SELECT operation_ulid, host, pid FROM remote_operation_records
+                "SELECT operation_ulid, host, installation, pid, pid_started
+                   FROM remote_operation_records
                   WHERE repository_id = ?1
                     AND action IN ('synchronize_context', 'synchronize_primary')
                     AND authoritative_kind IS NULL AND index_pending = 0
@@ -677,11 +732,14 @@ impl RepositoryService {
                          OR (phase = 'cancelled' AND reconciliation_required = 1))
                   ORDER BY id",
             )?
-            .query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .query_map([id], |row| {
+                Ok((row.get(0)?, liveness::StoredHolder::from_row(row, 1)?))
+            })?
             .collect::<Result<_, _>>()?;
         let invalid = |_| ReadError::new(ResultCode::RecoveryRequired);
         let mut offered = Vec::new();
-        for (operation, holder_host, holder_pid) in candidates {
+        let this = self.host_identity(connection);
+        for (operation, holder) in candidates {
             let operation_id = OperationId::parse(&operation)
                 .map_err(|_| ReadError::new(ResultCode::InternalError))?;
             let Some(record) =
@@ -689,7 +747,7 @@ impl RepositoryService {
             else {
                 continue;
             };
-            if self.closes_now(connection, &record, holder_host, holder_pid)? {
+            if self.closes_now(connection, &record, &this, holder)? {
                 offered.push(operation);
             }
         }
@@ -725,12 +783,14 @@ impl RepositoryService {
         else {
             return Ok(false);
         };
-        let (holder_host, holder_pid): (Option<String>, Option<i64>) = connection.query_row(
-            "SELECT host, pid FROM remote_operation_records WHERE id = ?1",
+        let holder = connection.query_row(
+            "SELECT host, installation, pid, pid_started FROM remote_operation_records
+              WHERE id = ?1",
             [record.id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| liveness::StoredHolder::from_row(row, 0),
         )?;
-        self.closes_now(connection, &record, holder_host, holder_pid)
+        let this = self.host_identity(connection);
+        self.closes_now(connection, &record, &this, holder)
     }
 
     /// Whether the abandon closes `record` now: it has not ended, it is one
@@ -740,8 +800,8 @@ impl RepositoryService {
         &self,
         connection: &rusqlite::Connection,
         record: &StoredRemoteOperation,
-        holder_host: Option<String>,
-        holder_pid: Option<i64>,
+        this: &liveness::HostIdentity,
+        holder: liveness::StoredHolder,
     ) -> Result<bool, ReadError> {
         let invalid = |_| ReadError::new(ResultCode::RecoveryRequired);
         let unanswered = reservation::abandon_evidence(connection, record)
@@ -749,12 +809,7 @@ impl RepositoryService {
             .unanswered;
         Ok(ended(record, unanswered).is_none()
             && reservation::abandonable(connection, record).map_err(invalid)?
-            && !self.remote_holder_works(
-                &super::super::this_host(),
-                holder_host,
-                holder_pid,
-                record.phase,
-            ))
+            && !self.remote_holder_works(this, holder, record.phase))
     }
 
     /// Closes the pending remote operation `operation_id` of the
@@ -783,7 +838,6 @@ impl RepositoryService {
         self.require_index_available(operation, Some(root))?;
         let root = journal_root(root)?;
         let root_key = super::super::registry_root_key(&root, operation)?;
-        let host = super::super::this_host();
         let _cache_guard = cache_write_guard(&self.registry_path, &root, operation)?;
         let mut connection = self
             .open_migrated_registry(operation)
@@ -808,14 +862,16 @@ impl RepositoryService {
         if expected.is_some_and(|expected| *expected != RemoteStanding::of(&record)) {
             return Ok(RemoteAbandonOutcome::Changed);
         }
-        let (holder_host, holder_pid): (Option<String>, Option<i64>) = transaction
+        let holder = transaction
             .query_row(
-                "SELECT host, pid FROM remote_operation_records WHERE id = ?1",
+                "SELECT host, installation, pid, pid_started FROM remote_operation_records
+                  WHERE id = ?1",
                 [record.id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| liveness::StoredHolder::from_row(row, 0),
             )
             .map_err(sqlite)?;
-        if self.remote_holder_works(&host, holder_host, holder_pid, record.phase) {
+        let host = self.host_identity(&transaction);
+        if self.remote_holder_works(&host, holder, record.phase) {
             return Err(RepositoryError::new(
                 operation,
                 Some(root.clone()),
@@ -1084,5 +1140,372 @@ impl RepositoryService {
             .map_err(|error| error.for_operation(operation, &root))?;
         transaction.commit().map_err(sqlite)?;
         Ok(AbandonOperationOutcome::Abandoned(left))
+    }
+}
+
+/// What a `context cleanup` record and its reservation row stand at, as an
+/// abandon binds it: the lifecycle, the record's step, and the row's phase,
+/// owner epoch and generation, or none when the operation has no row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in super::super) struct CleanupStanding {
+    pub(in super::super) kind: LifecycleKind,
+    pub(in super::super) step: ParentStep,
+    pub(in super::super) row: Option<CleanupRow>,
+}
+
+/// The reservation row of a cleanup's operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) struct CleanupRow {
+    pub(in super::super) phase: RemoteOperationPhase,
+    pub(in super::super) owner_epoch: i64,
+    pub(in super::super) generation: i64,
+}
+
+/// What an abandon of a cleanup leaves, for the person who decides it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in super::super) struct CleanupRemains {
+    pub(in super::super) standing: CleanupStanding,
+    pub(in super::super) item_id: String,
+    /// The last safe point the row recorded, when it has one.
+    pub(in super::super) row_step: Option<RemoteOperationSafePoint>,
+    /// Whether a process of this host still works under the row.
+    pub(in super::super) live: bool,
+    /// The request whose unfinished record holds the operation.
+    pub(in super::super) owner: Option<String>,
+}
+
+/// How an operation ID stands for someone who would abandon it as a cleanup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in super::super) enum AbandonableCleanup {
+    /// No cleanup record holds the ID: another journal's answer applies.
+    NotACleanup,
+    /// The cleanup is complete or was abandoned, and owes nothing: `abandoned`
+    /// says which.
+    Ended { abandoned: bool },
+    /// The remote branch's deletion was observed: the same request finishes
+    /// the cleanup, and this is that request when one holds it.
+    Done(Option<String>),
+    /// The cleanup is at `confirmed` or `remote_deleting`, or was refused and
+    /// left its row in a reservation phase.
+    Pending(Box<CleanupRemains>),
+}
+
+/// What became of a request to abandon a cleanup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in super::super) enum CleanupAbandonOutcome {
+    /// The cleanup is abandoned, its row ended and its request finished.
+    Abandoned(Box<CleanupRemains>),
+    /// It had ended already (`abandoned` says how). Nothing was changed.
+    AlreadyEnded { abandoned: bool },
+    /// The remote branch's deletion was observed. Nothing was changed.
+    Done(Option<String>),
+    /// No cleanup record holds the ID. Nothing was changed.
+    NotACleanup,
+    /// It no longer stands as the caller saw it. Nothing was changed.
+    Changed,
+}
+
+/// The name of a cleanup record's step, as `operation show` and an abandon's
+/// answer name it.
+pub(in super::super) fn cleanup_step_name(step: ParentStep) -> &'static str {
+    match step {
+        ParentStep::Confirmed => "confirmed",
+        ParentStep::ContextSynchronized => "context_synchronized",
+        ParentStep::Integrating => "integrating",
+        ParentStep::Integrated => "integrated",
+        ParentStep::Published => "published",
+        ParentStep::PublicationPending => "publication_pending",
+        ParentStep::RemoteDeleting => "remote_deleting",
+        ParentStep::RemoteDeleted => "remote_deleted",
+        ParentStep::WorktreeRemoving => "worktree_removing",
+        ParentStep::WorktreeRemoved => "worktree_removed",
+        ParentStep::BranchDeleted => "branch_deleted",
+        ParentStep::Complete => "complete",
+        ParentStep::Abandoned => "abandoned",
+        ParentStep::Superseded => "superseded",
+    }
+}
+
+/// A cleanup record, as the abandon reads it: the record, and how it stands.
+struct ReadCleanup<R> {
+    record: R,
+    standing: AbandonableCleanup,
+}
+
+/// Whether a row of a cleanup's operation has nothing left to end.
+fn row_ended(phase: RemoteOperationPhase) -> bool {
+    matches!(
+        phase,
+        RemoteOperationPhase::Completed
+            | RemoteOperationPhase::Cancelled
+            | RemoteOperationPhase::Failed
+    )
+}
+
+impl RepositoryService {
+    /// How the cleanup record of the operation `op` stands, when the lifecycle
+    /// `C`'s table holds one. Nothing is written. A record that is no cleanup's
+    /// is none: its own verb's answer is unchanged.
+    fn read_cleanup<C: CleanupLifecycle>(
+        &self,
+        db: &rusqlite::Connection,
+        repository: i64,
+        root_key: &str,
+        op: OperationId,
+    ) -> Result<Option<ReadCleanup<C::Record>>, RepositoryError> {
+        let invalid = |_| state::recovery_required();
+        if !recovery::has_table(db, C::KIND.table()).map_err(invalid)? {
+            return Ok(None);
+        }
+        let Some(record) = C::read_record(db, repository, op)? else {
+            return Ok(None);
+        };
+        if record.path() != RecordPath::Cleanup {
+            return Ok(None);
+        }
+        let row = state::read_operation(db, repository, op)?;
+        let holder = match &row {
+            Some(row) => db
+                .query_row(
+                    "SELECT host, installation, pid, pid_started FROM remote_operation_records
+                      WHERE id = ?1",
+                    [row.id],
+                    |r| liveness::StoredHolder::from_row(r, 0),
+                )
+                .map_err(invalid)?,
+            None => liveness::StoredHolder::default(),
+        };
+        let this = self.host_identity(db);
+        let live = row
+            .as_ref()
+            .is_some_and(|row| self.remote_holder_works(&this, holder, row.phase));
+        let stranded = row
+            .as_ref()
+            .is_some_and(|row| reservation::holds_reservation(row.phase));
+        let owner = mutation::operation_holder(
+            db,
+            OperationFamily::Remote,
+            root_key,
+            op,
+            Some(mutation::command::Command::ContextCleanup.name()),
+        )
+        .map_err(invalid)?;
+        let standing = CleanupStanding {
+            kind: C::KIND,
+            step: record.step(),
+            row: row.as_ref().map(|row| CleanupRow {
+                phase: row.phase,
+                owner_epoch: row.owner_epoch,
+                generation: row.generation,
+            }),
+        };
+        let remains = || {
+            AbandonableCleanup::Pending(Box::new(CleanupRemains {
+                standing: standing.clone(),
+                item_id: record.item_id().to_string(),
+                row_step: row.as_ref().and_then(|row| row.completed_step),
+                live,
+                owner: owner.clone(),
+            }))
+        };
+        let found = match record.step() {
+            ParentStep::Confirmed | ParentStep::RemoteDeleting => remains(),
+            // (a0): a refused record whose row a lost process left in a
+            // reservation phase still has that row to end.
+            ParentStep::Abandoned if stranded => remains(),
+            ParentStep::Abandoned => AbandonableCleanup::Ended { abandoned: true },
+            ParentStep::Complete | ParentStep::Superseded => {
+                AbandonableCleanup::Ended { abandoned: false }
+            }
+            ParentStep::RemoteDeleted
+            | ParentStep::WorktreeRemoving
+            | ParentStep::WorktreeRemoved
+            | ParentStep::BranchDeleted => AbandonableCleanup::Done(owner.clone()),
+            // A cleanup record never stands at a step of integration.
+            ParentStep::ContextSynchronized
+            | ParentStep::Integrating
+            | ParentStep::Integrated
+            | ParentStep::Published
+            | ParentStep::PublicationPending => return Err(state::recovery_required()),
+        };
+        Ok(Some(ReadCleanup {
+            record,
+            standing: found,
+        }))
+    }
+
+    /// How the operation `operation_id` of the repository at `root` stands as a
+    /// `context cleanup`: see `AbandonableCleanup`. Nothing is written, no lease
+    /// is taken and the remote is not contacted.
+    #[allow(clippy::result_large_err)] // `ReadError` carries its scope by value.
+    pub(in super::super) fn abandonable_cleanup(
+        &self,
+        root: &Path,
+        operation_id: OperationId,
+    ) -> Result<AbandonableCleanup, ReadError> {
+        let root = journal_root(root)?;
+        let Some(root_key) = root.to_str() else {
+            return Err(ReadError::new(ResultCode::InvalidPath));
+        };
+        let invalid = |_| ReadError::new(ResultCode::RecoveryRequired);
+        self.read_session(RepositoryOperation::Read, |connection| {
+            let Some(id) = registration(connection, root_key)? else {
+                return Ok(AbandonableCleanup::NotACleanup);
+            };
+            if let Some(found) = self
+                .read_cleanup::<TicketCleanup>(connection, id, root_key, operation_id)
+                .map_err(invalid)?
+            {
+                return Ok(found.standing);
+            }
+            Ok(self
+                .read_cleanup::<DocumentCleanup>(connection, id, root_key, operation_id)
+                .map_err(invalid)?
+                .map_or(AbandonableCleanup::NotACleanup, |found| found.standing))
+        })
+    }
+
+    /// The abandon of a cleanup of the lifecycle `C`, in the caller's
+    /// transaction. `None` when `C`'s table holds no cleanup record of the
+    /// operation.
+    fn abandon_cleanup_of<C: CleanupLifecycle>(
+        &self,
+        transaction: &rusqlite::Transaction<'_>,
+        root: &Path,
+        root_key: &str,
+        repository: i64,
+        operation_id: OperationId,
+        expected: Option<&CleanupStanding>,
+    ) -> Result<Option<CleanupAbandonOutcome>, RepositoryError> {
+        let operation = RepositoryOperation::AbandonOperation;
+        let Some(ReadCleanup { record, standing }) =
+            self.read_cleanup::<C>(transaction, repository, root_key, operation_id)?
+        else {
+            return Ok(None);
+        };
+        let remains = match standing {
+            AbandonableCleanup::NotACleanup => return Ok(None),
+            AbandonableCleanup::Ended { abandoned } => {
+                return Ok(Some(CleanupAbandonOutcome::AlreadyEnded { abandoned }));
+            }
+            AbandonableCleanup::Done(owner) => return Ok(Some(CleanupAbandonOutcome::Done(owner))),
+            AbandonableCleanup::Pending(remains) => remains,
+        };
+        if expected.is_some_and(|expected| *expected != remains.standing) {
+            return Ok(Some(CleanupAbandonOutcome::Changed));
+        }
+        // A live process of this host that holds the row is never taken from.
+        if remains.live {
+            return Err(RepositoryError::new(
+                operation,
+                Some(root.to_owned()),
+                RepositoryErrorKind::RepositoryBusy,
+                "another process is at work under the operation",
+            )
+            .with_blocker(Some(crate::repository::Blocker {
+                family: OperationFamily::Remote,
+                operation_id,
+                live: Some(true),
+                seen: None,
+            })));
+        }
+        // The record ends as a refused cleanup ends: `abandoned`, with the
+        // external change its request is answered with.
+        if !record.step().terminal() {
+            let mut ended = record;
+            ended.refuse();
+            ended.set_cancel_requested(false);
+            C::save_record(transaction, repository, &ended)?;
+        }
+        // An active or fenced row ends as supersession ends one: its epoch is
+        // raised and its phase is `cancelled`, with no owner and no generation
+        // to check.
+        if remains
+            .standing
+            .row
+            .is_some_and(|row| !row_ended(row.phase))
+        {
+            parent::end_parent_row(transaction, repository, operation_id)?;
+        }
+        mutation::finish_cleanup_request(
+            transaction,
+            root_key,
+            operation_id,
+            self.clock.now().unix_timestamp(),
+        )
+        .map_err(|_| state::recovery_required())?;
+        Ok(Some(CleanupAbandonOutcome::Abandoned(remains)))
+    }
+
+    /// Abandons the `context cleanup` of the operation `operation_id` of the
+    /// repository at `root`, with the person's consent: a cleanup at
+    /// `confirmed` or `remote_deleting`, or a refused one whose row a lost
+    /// process left in a reservation phase. In one Immediate transaction under
+    /// the repository's lease it re-reads the standing, answers `Changed` for
+    /// any other than `expected` and `RepositoryBusy` for a live holder of the
+    /// row, marks the record `abandoned`, ends the row as supersession does and
+    /// finishes the request that holds the operation with the external change
+    /// the record stores. It touches no file, reference or worktree, and
+    /// contacts no remote.
+    pub(in super::super) fn abandon_cleanup(
+        &self,
+        root: &Path,
+        operation_id: OperationId,
+        expected: Option<&CleanupStanding>,
+    ) -> Result<CleanupAbandonOutcome, RepositoryError> {
+        let operation = RepositoryOperation::AbandonOperation;
+        self.require_index_available(operation, Some(root))?;
+        let root = journal_root(root)?;
+        let root_key = super::super::registry_root_key(&root, operation)?;
+        let repository = Repository::open_ext(
+            &root,
+            RepositoryOpenFlags::NO_SEARCH,
+            &[] as &[&std::ffi::OsStr],
+        )
+        .map_err(|_| {
+            RepositoryError::new(
+                operation,
+                Some(root.clone()),
+                RepositoryErrorKind::InvalidPath,
+                "the selected root is not a repository",
+            )
+        })?;
+        let _lease = repository_lease(&repository, &root, operation)?;
+        let _cache_guard = cache_write_guard(&self.registry_path, &root, operation)?;
+        let mut connection = self
+            .open_migrated_registry(operation)
+            .map_err(|error| error.for_operation(operation, &root))?;
+        let sqlite = |error| RepositoryError::sqlite(error).for_operation(operation, &root);
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sqlite)?;
+        let Some(id) = registration(&transaction, root_key).map_err(sqlite)? else {
+            return Ok(CleanupAbandonOutcome::NotACleanup);
+        };
+        let outcome = match self.abandon_cleanup_of::<TicketCleanup>(
+            &transaction,
+            &root,
+            root_key,
+            id,
+            operation_id,
+            expected,
+        )? {
+            Some(outcome) => outcome,
+            None => match self.abandon_cleanup_of::<DocumentCleanup>(
+                &transaction,
+                &root,
+                root_key,
+                id,
+                operation_id,
+                expected,
+            )? {
+                Some(outcome) => outcome,
+                None => return Ok(CleanupAbandonOutcome::NotACleanup),
+            },
+        };
+        if matches!(outcome, CleanupAbandonOutcome::Abandoned(_)) {
+            transaction.commit().map_err(sqlite)?;
+        }
+        Ok(outcome)
     }
 }

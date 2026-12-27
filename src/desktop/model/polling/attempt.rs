@@ -119,6 +119,8 @@ pub(crate) enum Disposition {
     HistoryUnknown,
     Unpublished,
     NotReached,
+    Merged,
+    Unheld,
 }
 
 /// A ticket or a document.
@@ -165,7 +167,9 @@ pub(crate) struct AttemptSummary {
     pub completed_at: Option<OffsetDateTime>,
     /// `FastForwarded` and `Materialized`.
     pub brought_in: u32,
-    /// `Current` and `LocalAhead`.
+    /// `Current` and `LocalAhead`, and `Merged` and `Unheld` unless a completed
+    /// attempt reported them with an ID and a kind (`cleanup`): those from
+    /// any other attempt count as `Current`.
     pub up_to_date: u32,
     /// Every `LocalAhead`, `Unpublished` and `Diverged` target, main
     /// included: what the attempt found not shared yet.
@@ -179,6 +183,10 @@ pub(crate) struct AttemptSummary {
     pub listed: Vec<AttemptTarget>,
     /// `Closed` and `Promoted`, from a `Completed` attempt only (E1).
     pub retire: Vec<AttemptTarget>,
+    /// `Merged` and `Unheld`, from a `Completed` attempt only: what Clean
+    /// up… is offered for (Part I item 1, R-22). The poll's automatic
+    /// retirement never acts on them.
+    pub cleanup: Vec<AttemptTarget>,
     pub index_pending: bool,
 }
 
@@ -198,6 +206,7 @@ impl AttemptSummary {
             || !self.problems.is_empty()
             || !self.listed.is_empty()
             || !self.retire.is_empty()
+            || !self.cleanup.is_empty()
     }
 
     pub fn of(attempt: &PollAttempt) -> Self {
@@ -211,6 +220,7 @@ impl AttemptSummary {
             problems: Vec::new(),
             listed: Vec::new(),
             retire: Vec::new(),
+            cleanup: Vec::new(),
             index_pending: attempt.index_pending,
         };
         for target in &attempt.targets {
@@ -227,11 +237,16 @@ impl AttemptSummary {
                 | RemotelyDeleted
                 | HistoryUnknown
                 | NotReached => summary.problems.push(target.clone()),
-                Current | FastForwarded | Materialized | Closed | Promoted => {}
+                Current | FastForwarded | Materialized | Closed | Promoted | Merged | Unheld => {}
             }
             match target.disposition {
                 FastForwarded | Materialized => summary.brought_in += 1,
-                Current | LocalAhead => summary.up_to_date += 1,
+                Merged | Unheld
+                    if completed && target.item_id.is_some() && target.kind.is_some() =>
+                {
+                    summary.cleanup.push(target.clone());
+                }
+                Current | Merged | Unheld | LocalAhead => summary.up_to_date += 1,
                 Closed | Promoted
                     if completed && target.item_id.is_some() && target.kind.is_some() =>
                 {

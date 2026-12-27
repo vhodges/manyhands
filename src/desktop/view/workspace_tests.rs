@@ -68,6 +68,55 @@ fn setup(cx: &mut TestAppContext) -> Setup {
     }
 }
 
+/// LP6: a list read of a repository keeps the `changed_at` it showed of each
+/// item, which Clean up… compares with the attempt that reported it; a later
+/// read of an older time never moves it back, and an item with no ID or
+/// time is left alone.
+#[test]
+fn a_list_read_keeps_when_each_item_last_changed() {
+    use super::titles::ShareTitles;
+    use manyhands::{canonical::ItemId, repository::TicketFilter};
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+    let fixture = Fixture::new();
+    let root = fixture.create_repository("a");
+    let id = "01ARZ3NDEKTSV4RRFFQ69G5KC0";
+    fixture.create_ticket(&root, id, "Plan", "open");
+    fixture.refresh(&root);
+    let service = fixture.service();
+    let repo = service.resolve_repository(&root).unwrap();
+    let mut list = service
+        .list_tickets(&repo, &TicketFilter::default())
+        .unwrap();
+    assert_eq!(list.items.len(), 1, "the ticket is listed");
+    let (key, item): (String, ItemId) = (root.to_str().unwrap().to_owned(), id.parse().unwrap());
+    let at = |text: &str| OffsetDateTime::parse(text, &Rfc3339).unwrap();
+    let mut titles = ShareTitles::default();
+    assert_eq!(titles.changed_of(&key, &item), None, "nothing read yet");
+    list.items[0].changed_at = Some("2026-11-29T10:00:00Z".to_owned());
+    titles.learn(&key, &list);
+    assert_eq!(
+        titles.changed_of(&key, &item),
+        Some(at("2026-11-29T10:00:00Z"))
+    );
+    list.items[0].changed_at = Some("2026-11-29T09:00:00Z".to_owned());
+    titles.learn(&key, &list);
+    assert_eq!(
+        titles.changed_of(&key, &item),
+        Some(at("2026-11-29T10:00:00Z")),
+        "an older read does not move it back"
+    );
+    list.items[0].changed_at = Some("2026-11-29T11:00:00Z".to_owned());
+    titles.learn(&key, &list);
+    assert_eq!(
+        titles.changed_of(&key, &item),
+        Some(at("2026-11-29T11:00:00Z"))
+    );
+    list.items[0].changed_at = None;
+    titles.learn(&"/elsewhere".to_owned(), &list);
+    assert_eq!(titles.changed_of("/elsewhere", &item), None, "no time");
+}
+
 fn phase(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> QuitPhase {
     workspace.read_with(cx, |workspace, _| workspace.quit_phase())
 }
@@ -192,14 +241,12 @@ mod saving_drafts {
     use manyhands::drafts::DraftId;
 
     use super::QuitPhase;
+    #[cfg(unix)]
+    use crate::desktop::{model::layout::PanelKind, view::quit::DraftsNotSaved};
     use crate::desktop::{
-        model::layout::PanelKind,
         services::ReadKind,
         test_support::{drafts::stored_body, fixtures::Fixture},
-        view::{
-            harness::Shell,
-            quit::{DraftsNotSaved, SAVING_DRAFTS},
-        },
+        view::{harness::Shell, quit::SAVING_DRAFTS},
     };
 
     fn phase(shell: &Shell, cx: &mut TestAppContext) -> QuitPhase {

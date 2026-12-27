@@ -6,8 +6,8 @@ description: Use when implementing or resuming an approved Manyhands Cycle plan,
 # Implementing a Cycle
 
 Complete the approved Cycle in its ticket branch/worktree, with evidence that
-survives session changes and a clear distinction between local and native CI
-verification.
+survives session changes and a clear distinction between local checks, the
+branch's CI run and Build's dispatched platform runs.
 
 **Required:** follow [Manyhands operations](references/manyhands-operations.md).
 Load `manyhands-overview` first; use `manyhands-finding-work` for ticket reads,
@@ -68,13 +68,15 @@ Follow [verification and delivery](references/verification-and-delivery.md).
 Run the required Devenv checks for Rust changes, exercise supported front ends,
 and obtain independent final review of the complete branch and deferred findings.
 
-A Cycle is review-ready and mergeable on its local Devenv gates. Native CI is
-not a gate before merge: it runs after merge, on main, and only when the owner
-approves dispatching it.
+A Cycle is review-ready when its local gates pass (AGENTS.md's local CI tier
+and the area's own tests) and the latest CI run that covers its last change CI
+does not ignore is green. The regression suite runs nightly on main; Build
+runs on other platforms only when dispatched, with the owner's approval each
+time.
 
-- A native failure found after merge is follow-on work in a separate session.
-  Do not hold or reopen the merged Cycle for it.
-- Report native limitations honestly. Workflow YAML and Linux success do not
+- A red nightly run, or a Build failure, found after merge is follow-on work
+  in a separate session. Do not hold or reopen the merged Cycle for it.
+- Report platform limitations honestly. Workflow YAML and Linux success do not
   prove Windows or macOS behavior.
 
 Carry authorized work through review fixes. Push/create a PR only at its

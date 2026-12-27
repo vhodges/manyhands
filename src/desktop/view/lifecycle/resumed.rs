@@ -36,12 +36,7 @@ pub(crate) fn follow_resume(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Entity<LifecycleDialog>> {
-    if !matches!(
-        intent,
-        Intent::TicketClose { .. } | Intent::DocumentPromote { .. }
-    ) {
-        return None;
-    }
+    intent.lifecycle_verb()?;
     let opening = Opening {
         intent,
         heading,
