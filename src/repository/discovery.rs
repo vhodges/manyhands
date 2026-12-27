@@ -1255,7 +1255,7 @@ fn read_item_context(
         // needs repair there, and no read presents an item for it.
         let never_held = kept.validation.is_empty()
             && source_problems.is_empty()
-            && !ever_held_item(&repository, head.oid, kind, item_id);
+            && !ever_held_item(root_repository, &repository, head.oid, kind, item_id);
         kept.source
             .extend(source_problems.into_iter().filter_map(|problem| {
                 match problem {
@@ -1668,37 +1668,78 @@ fn invalid_item_kind(
     }
 }
 
-/// Whether the commit `head` of an item's worktree holds a file of the item
-/// `item_id`: its ticket file, or a document under `docs/` that names its ID.
-/// What cannot be read counts as holding it, since saying the item was never
+/// Whether the item `item_id` was ever held by the branch of its worktree:
+/// by its commit `head` or by a commit the branch added since it left the
+/// repository root's checked-out history. A saved item that a commit then
+/// deleted was held. What cannot be read, and a history longer than an item
+/// walk looks back, count as holding it, since saying the item was never
 /// there is the answer that hides a problem.
 fn ever_held_item(
+    root_repository: &Repository,
     repository: &Repository,
     head: Option<git2::Oid>,
     kind: AuthoringKind,
     item_id: &canonical::ItemId,
 ) -> bool {
-    let Some(tree) = head
-        .and_then(|head| repository.find_commit(head).ok())
-        .and_then(|commit| commit.tree().ok())
-    else {
+    let Some(head) = head else {
         return true;
     };
+    let primary = root_repository.head().ok().and_then(|head| head.target());
+    let mut next = repository.find_commit(head).ok();
+    let mut examined = 0;
+    while let Some(commit) = next {
+        if examined == super::activity::MAX_ACTIVITY_HISTORY_COMMITS {
+            return true;
+        }
+        examined += 1;
+        match commit_holds_item(repository, &commit, kind, item_id) {
+            Some(false) => {}
+            _ => return true,
+        }
+        if primary.is_some_and(|primary| {
+            primary == commit.id()
+                || repository
+                    .graph_descendant_of(primary, commit.id())
+                    .unwrap_or(false)
+        }) {
+            // From here the history is the repository root's own.
+            return false;
+        }
+        next = match commit.parent_count() {
+            0 => None,
+            _ => match commit.parent(0) {
+                Ok(parent) => Some(parent),
+                Err(_) => return true,
+            },
+        };
+    }
+    false
+}
+
+/// Whether `commit` holds a file of the item `item_id`: its ticket file, or
+/// a document under `docs/` that names its ID. `None` when that cannot be
+/// read.
+fn commit_holds_item(
+    repository: &Repository,
+    commit: &git2::Commit<'_>,
+    kind: AuthoringKind,
+    item_id: &canonical::ItemId,
+) -> Option<bool> {
+    let tree = commit.tree().ok()?;
     match kind {
-        AuthoringKind::Ticket => tree
-            .get_path(&item_ticket_directory(item_id).join("ticket.md"))
-            .is_ok(),
+        AuthoringKind::Ticket => Some(
+            tree.get_path(&item_ticket_directory(item_id).join("ticket.md"))
+                .is_ok(),
+        ),
         AuthoringKind::Document => {
             let id = item_id.to_string();
             let Ok(docs) = tree
                 .get_path(Path::new("docs"))
                 .and_then(|entry| entry.to_object(repository))
             else {
-                return false;
+                return Some(false);
             };
-            let Some(docs) = docs.as_tree() else {
-                return false;
-            };
+            let docs = docs.as_tree()?;
             let mut held = false;
             let walked = docs.walk(git2::TreeWalkMode::PreOrder, |_, entry| {
                 let is_document = entry.kind() == Some(git2::ObjectType::Blob)
@@ -1715,9 +1756,8 @@ fn ever_held_item(
                 }
                 git2::TreeWalkResult::Ok
             });
-            // An aborted walk is an error to git2, and one that failed is
-            // taken to hold the item as well.
-            held || walked.is_err()
+            // An aborted walk is an error to git2.
+            (held || walked.is_ok()).then_some(held)
         }
     }
 }

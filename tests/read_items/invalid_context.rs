@@ -20,7 +20,7 @@ fn worktree(root: &Path, id: &str) -> std::path::PathBuf {
 }
 
 /// Each way an item worktree is invalid, with the reason that names it.
-const REASONS: [(&str, Break, ContextProblemReason); 5] = [
+const REASONS: [(&str, Break, ContextProblemReason); 6] = [
     (
         "the registered repository cannot be opened",
         |root, id| fs::remove_file(worktree(root, id).join(".git")).unwrap(),
@@ -68,6 +68,37 @@ const REASONS: [(&str, Break, ContextProblemReason); 5] = [
                     &items::document_source(id, "Copy", ""),
                 );
             }
+        },
+        ContextProblemReason::ItemMissing,
+    ),
+    (
+        "a commit deleted the saved copy",
+        |root, id| {
+            let path = worktree(root, id);
+            let ticket = items::ticket_path(id);
+            let file = if path.join(&ticket).exists() {
+                ticket
+            } else {
+                "docs/a.md".into()
+            };
+            fs::remove_file(path.join(&file)).unwrap();
+            let repository = Repository::open(&path).unwrap();
+            let mut index = repository.index().unwrap();
+            index.remove_path(Path::new(&file)).unwrap();
+            index.write().unwrap();
+            let tree = repository.find_tree(index.write_tree().unwrap()).unwrap();
+            let parent = repository.head().unwrap().peel_to_commit().unwrap();
+            let signature = git2::Signature::now("Test", "test@example.invalid").unwrap();
+            repository
+                .commit(
+                    Some("HEAD"),
+                    &signature,
+                    &signature,
+                    "delete the item",
+                    &tree,
+                    &[&parent],
+                )
+                .unwrap();
         },
         ContextProblemReason::ItemMissing,
     ),
