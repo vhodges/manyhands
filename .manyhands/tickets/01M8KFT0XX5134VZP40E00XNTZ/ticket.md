@@ -1,5 +1,7 @@
 ---
 slug: vh-0aka2
+queue: implementation
+priority: 10
 id: 01M8KFT0XX5134VZP40E00XNTZ
 title: Retiring a closed ticket drops commits on its deleted branch's stale remote tip without listing them
 type: defect
@@ -15,3 +17,5 @@ Found in vh-ssepw's final review (Wave 06 Cycle 05, execution Ruling 15-4). When
 Options: give the poll's detection and the retirement R-43's check, so that a closed ticket whose stale `R` holds content the primary lacks reads `unheld` and goes to `context cleanup`'s confirmed preview; or have the retirement refuse and name the cause. Either changes what the poll reports, so lay the options out for the owner before planning.
 
 Tests per AGENTS.md: one table-driven library test in `context_retirement` (`R` equal to `L`; `R` other than `L` and held by the primary; `R` other than `L` and not held), with an injected clock and a local remote. No new SSH case: the transport does not change.
+
+Owner decision, 2026-12-27: the first option. The poll's detection and the retirement take `context cleanup`'s R-43 check, so that a closed ticket whose stale remote tip `R` holds content the primary lacks reads `unheld` and goes to `context cleanup`'s confirmed preview instead of being retired. Check a promoted document's retirement for the same gap, as above.
