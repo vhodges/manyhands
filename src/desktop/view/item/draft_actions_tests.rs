@@ -10,25 +10,29 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
+use crate::desktop::services::drafts::DraftRegistry;
 use gpui_kit::{TestAppContext, test::TestWindowExt};
+#[cfg(unix)]
+use manyhands::drafts::Held;
 use manyhands::{
-    drafts::{DraftBase, DraftFields, DraftId, DraftTarget, Held, ItemKind, markdown},
+    drafts::{DraftBase, DraftFields, DraftId, DraftTarget, ItemKind, markdown},
     repository::ItemDtoKind,
 };
 
 use crate::desktop::{
     model::{drafts::rows::TICKET as TICKET_KIND, navigation::OpenTarget, tabs::TabKey},
-    services::drafts::DraftRegistry,
     test_support::{
-        drafts::{held, store_draft},
+        drafts::store_draft,
         fixtures::{Fixture, item_id},
     },
     view::{
         drafts::actions::{EXPORTED, discard_message},
         harness::{Shell, key},
-        item::NOT_DISCARDED,
     },
 };
+#[cfg(unix)]
+use crate::desktop::{test_support::drafts::held, view::item::NOT_DISCARDED};
 
 const TICKET: &str = "01ARZ3NDEKTSV4RRFFQ69G5FM0";
 
@@ -135,6 +139,7 @@ fn the_sections_discard_ends_the_session_and_the_section_goes(cx: &mut TestAppCo
     }));
 }
 
+#[cfg(unix)]
 fn drafts(shell: &Shell, cx: &mut TestAppContext) -> gpui_kit::Entity<DraftRegistry> {
     shell
         .workspace

@@ -23,6 +23,9 @@ fn retirement_preserves_recoverable_item_and_comment_drafts() {
                 status: "open".into(),
                 project: None,
                 team: None,
+                queue: None,
+                priority: None,
+                assignee: None,
                 deps: vec![],
                 parent: None,
                 body: "private item sentinel\n---\nfull body\n".into(),
@@ -310,6 +313,93 @@ fn retirement_guarded_folded_and_refusal_table_preserves_full_resources_and_inde
     }
 }
 
+/// The local proof reads the primary's checkout of the ticket as Git leaves it.
+/// The repository here is a `git clone`, so its files are the ones Git checked
+/// out under the machine's `core.autocrlf` (CRLF where it is `true`), not
+/// bytes a fixture wrote; the proof must still read the file as the blob the
+/// primary holds, and the retirement go through.
+#[test]
+fn retirement_reads_the_ticket_file_a_git_clone_checked_out_as_the_primary_holds_it() {
+    let seed = Fixture::new();
+    let branch = present(&seed);
+    let tip = git2::Repository::open(seed.root.path())
+        .unwrap()
+        .head()
+        .unwrap()
+        .target()
+        .unwrap();
+    let root = canonical_tempdir();
+    let git = git2::Repository::clone(seed.root.path().to_str().unwrap(), root.path()).unwrap();
+    let mut config = git.config().unwrap();
+    config.set_str("user.name", "Fixture").unwrap();
+    config
+        .set_str("user.email", "fixture@example.invalid")
+        .unwrap();
+    git.remote_set_url("origin", "ssh://fixture@127.0.0.1:1/fixture")
+        .unwrap();
+    // The clone's own setting, not the machine's, makes Git write CRLF, so that
+    // every machine (and CI) checks the proof against the file it reads as the
+    // blob holds it: the ticket's file is removed and checked out again under it.
+    let ticket = format!(".manyhands/tickets/{ITEM}/ticket.md");
+    config.set_bool("core.autocrlf", true).unwrap();
+    std::fs::remove_file(root.path().join(&ticket)).unwrap();
+    git.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .unwrap();
+    let data = canonical_tempdir();
+    let service = RepositoryService::open_at(data.path()).unwrap();
+    service
+        .enable(EnableRepositoryRequest {
+            root: root.path().into(),
+            primary_branch: "main".into(),
+            identity: None,
+            operation_id: OperationId::new(),
+        })
+        .unwrap();
+    let f = Fixture {
+        root,
+        data,
+        service,
+    };
+    attach_context(&f, branch.clone(), tip, true);
+    // Git wrote the ticket's file: its bytes are the blob's as the clone's
+    // setting checks it out, and the proof is not handed a file the test wrote.
+    let blob = git
+        .find_blob(
+            git.find_commit(tip)
+                .unwrap()
+                .tree()
+                .unwrap()
+                .get_path(Path::new(&ticket))
+                .unwrap()
+                .id(),
+        )
+        .unwrap();
+    let checked_out = std::fs::read(f.root.path().join(&ticket)).unwrap();
+    assert!(
+        checked_out.windows(2).any(|pair| pair == b"\r\n"),
+        "the clone's own autocrlf wrote CRLF"
+    );
+    assert_eq!(
+        checked_out,
+        crate::repository::git_fixtures::as_checked_out(&git, blob.content())
+    );
+    git.reference("refs/remotes/origin/main", tip, true, "fixture Fetch setup")
+        .unwrap();
+    super::super::super::run::synthetic_advertisement(Ok(vec![]));
+
+    let result = execute(&f.service, RequestId::new(), retire(&f));
+
+    assert_eq!(result.code, ResultCode::Ok, "{result:?}");
+    assert!(
+        !f.root
+            .path()
+            .join(".manyhands/worktrees")
+            .join(ITEM)
+            .exists()
+    );
+    assert!(git.find_reference(&branch).is_err());
+}
+
 #[test]
 fn retirement_d14_two_clone_new_same_id_edit_gets_a_new_materialization_intent() {
     for crash in [false, true] {
@@ -375,9 +465,13 @@ fn retirement_d14_two_clone_new_same_id_edit_gets_a_new_materialization_intent()
         let old: (String,String) = f.db().query_row("SELECT operation_ulid,target_oid FROM remote_poll_materializations WHERE kind='document' AND item_id=?1",[ITEM],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_eq!(old.1, t.to_string());
         let path = f.root.path().join(".manyhands/worktrees").join(ITEM);
+        // The file as Git checked it out of the polled branch.
         assert_eq!(
-            std::fs::read_to_string(path.join(doc)).unwrap(),
-            source("T initial edit")
+            std::fs::read(path.join(doc)).unwrap(),
+            crate::repository::git_fixtures::as_checked_out(
+                &git2::Repository::open(&path).unwrap(),
+                source("T initial edit").as_bytes()
+            )
         );
         // A folds the exact document content into primary and deletes its edit.
         let promoted = commit_file(
@@ -493,8 +587,11 @@ fn retirement_d14_two_clone_new_same_id_edit_gets_a_new_materialization_intent()
         assert_eq!(new.1, q.to_string());
         assert_eq!(git.refname_to_id(&branch).unwrap(), q);
         assert_eq!(
-            std::fs::read_to_string(path.join(doc)).unwrap(),
-            source("Q later same-ID edit")
+            std::fs::read(path.join(doc)).unwrap(),
+            crate::repository::git_fixtures::as_checked_out(
+                &git2::Repository::open(&path).unwrap(),
+                source("Q later same-ID edit").as_bytes()
+            )
         );
         let repo = f.service.resolve_repository(f.root.path()).unwrap();
         assert!(

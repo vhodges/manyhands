@@ -415,6 +415,7 @@ fn second_actor_child() {
                 body: shown.body.unwrap_or_default(),
             },
             observation: shown.observation,
+            metadata: Default::default(),
         }),
         Some(ticket_type) => Mutation::TicketSave(TicketSaveInput {
             root: root.clone(),
@@ -430,6 +431,8 @@ fn second_actor_child() {
             deps: RelationshipWrite::Unchanged,
             parent: RelationshipWrite::Unchanged,
             observation: shown.observation.unwrap(),
+            metadata: Default::default(),
+            fields: Default::default(),
         }),
     };
     let saved = service.execute(
@@ -920,13 +923,16 @@ async fn a_discard_during_a_store_again_discards_the_new_draft(cx: &mut TestAppC
     assert!(drafts.read_with(cx, |registry, _| registry.is_idle()));
 }
 
-/// Review minor 2: dismissing a pending save from the operation area, as
+/// Review minor 2: dismissing a pending save from Activity, as
 /// the user does, ends that save.
 #[gpui_kit::test]
 async fn dismissing_a_pending_save_in_the_operation_area_lets_another_be_sent(
     cx: &mut TestAppContext,
 ) {
-    use crate::desktop::view::{harness::Shell, operations::request_id};
+    use crate::desktop::{
+        model::activity::rows::RowKey,
+        view::{activity_support::act, harness::Shell, operations::DISMISS},
+    };
 
     cx.executor().allow_parking();
     let fixture = Fixture::new();
@@ -958,7 +964,7 @@ async fn dismissing_a_pending_save_in_the_operation_area_lets_another_be_sent(
     finished(&services, request, 1, cx).await;
     assert!(save(&drafts, id, cx).await.is_none());
 
-    shell.click(request_id(request, "dismiss"), cx);
+    act(&shell, &RowKey::Request(request), DISMISS, cx);
     assert!(session_live(&drafts, id, cx));
     assert!(stored(&shell.fixture.draft_store(), id).is_some());
     shell
@@ -1216,7 +1222,7 @@ async fn a_committed_save_emits_draft_saved_before_it_retires_or_rebases(cx: &mu
     let drafts = services.drafts().clone();
     let (root, id) = document_draft(&fixture, &services, cx).await;
     // What the event said, and whether the session was live then.
-    type Heard = (DraftId, DraftFields, DraftBase, bool);
+    type Heard = (DraftId, DraftFields, DraftBase, bool, DesktopRequestId);
     let heard: Rc<RefCell<Vec<Heard>>> = Rc::default();
     let seen = heard.clone();
     let _saved = cx.update(|cx| {
@@ -1227,6 +1233,7 @@ async fn a_committed_save_emits_draft_saved_before_it_retires_or_rebases(cx: &mu
                 event.submitted.clone(),
                 event.base.clone(),
                 live,
+                event.request,
             ));
         })
     });
@@ -1240,8 +1247,10 @@ async fn a_committed_save_emits_draft_saved_before_it_retires_or_rebases(cx: &mu
     {
         let heard = heard.borrow();
         assert_eq!(heard.len(), 1, "one event for one committed save");
-        let (draft, submitted, base, live) = &heard[0];
+        let (draft, submitted, base, live, sent) = &heard[0];
         assert_eq!(*draft, id);
+        // The tab may hear this before it hears the request that sent it.
+        assert_eq!(*sent, request, "the event names the save's request");
         assert!(*submitted == saved);
         assert_eq!(base.observation, shown.observation, "the registry's read");
         assert!(base.fields == saved);
@@ -1262,7 +1271,8 @@ async fn a_committed_save_emits_draft_saved_before_it_retires_or_rebases(cx: &mu
     let shown = show(fixture.service(), &root, DOCUMENT);
     let heard = heard.borrow();
     assert_eq!(heard.len(), 2);
-    let (draft, submitted, base, live) = &heard[1];
+    let (draft, submitted, base, live, sent) = &heard[1];
+    assert_eq!(*sent, request);
     assert_eq!(
         drafts.read_with(cx, |registry, _| registry.current_id(*draft)),
         Some(id)

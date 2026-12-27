@@ -1,0 +1,35 @@
+{
+  "code": "ok",
+  "command": "context cleanup",
+  "data": {
+    "configuration": null,
+    "item_id": "01ARZ3NDEKTSV4RRFFQ69G5FDN",
+    "kind": "document",
+    "operation_id": "<operation-id>",
+    "pending": null,
+    "remote_branch": "none",
+    "type": "context_cleanup"
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "complete",
+    "commit_oid": null,
+    "discovery": "current",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "not_requested"
+  },
+  "message": "The request completed.",
+  "operation_id": "<operation-id>",
+  "outcome": "success",
+  "recovery": [],
+  "request_id": "01ARZ3NDEKTSV4RRFFQ69G5FX1",
+  "schema_version": 1,
+  "scope": {
+    "branch": "main",
+    "item_id": "01ARZ3NDEKTSV4RRFFQ69G5FDN",
+    "remote": null,
+    "repository": "<repository>",
+    "worktree": null
+  }
+}

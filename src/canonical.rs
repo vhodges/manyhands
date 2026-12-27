@@ -1,7 +1,7 @@
 //! Version 1 canonical configuration and Markdown domain contracts.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
     path::{Component, Path, PathBuf},
     str::FromStr,
@@ -10,9 +10,17 @@ use std::{
 use serde_yaml::{Mapping, Value};
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
+pub mod fields;
+pub mod metadata;
+
+pub use fields::{
+    FieldProblemCode, PRIORITY_MAX, TicketFields, WorkerRecord, is_valid_identity,
+    is_valid_priority, is_valid_queue, ticket_fields,
+};
+
 pub const CONFIG_PATH: &str = ".manyhands/config.toml";
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ItemId(ulid::Ulid);
 
 impl ItemId {
@@ -87,6 +95,72 @@ pub struct RepositoryConfig {
     pub unknown: toml::Table,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Integration {
+    Direct,
+    PullRequest,
+}
+
+impl Integration {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::PullRequest => "pull_request",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForgeKind {
+    BitbucketCloud,
+    BitbucketDataCenter,
+    Github,
+    Gitlab,
+}
+
+impl ForgeKind {
+    pub const ALL: [Self; 4] = [
+        Self::BitbucketCloud,
+        Self::BitbucketDataCenter,
+        Self::Github,
+        Self::Gitlab,
+    ];
+
+    /// The kind a contract spelling names, or `None` for any other text.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == text)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BitbucketCloud => "bitbucket-cloud",
+            Self::BitbucketDataCenter => "bitbucket-data-center",
+            Self::Github => "github",
+            Self::Gitlab => "gitlab",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForgeSetting {
+    pub kind: Option<ForgeKind>,
+    pub web_url: Option<String>,
+    pub pull_request_url: Option<String>,
+}
+
+impl RepositoryConfig {
+    /// The integration mode: `Direct` when absent, and also when the table
+    /// holds an invalid value, which parse and serialize refuse.
+    pub fn integration(&self) -> Integration {
+        mode_from_table(&self.unknown).unwrap_or(Integration::Direct)
+    }
+
+    /// The `[forge]` setting, or `None` when it is absent or invalid.
+    pub fn forge(&self) -> Option<ForgeSetting> {
+        forge_from_table(&self.unknown).ok().flatten()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Document {
     pub id: ItemId,
@@ -124,6 +198,11 @@ pub struct Ticket {
 /// except that it writes a `deps` with no problem sorted, and leaves out a
 /// `deps` or `parent` that is null and a `deps` that is empty.
 pub const RELATIONSHIP_KEYS: [&str; 3] = ["slug", "parent", "deps"];
+
+/// The optional ticket front matter keys that hold a ticket's queue,
+/// priority, assignee and worker record. Like the relationship keys they
+/// stay in `Ticket::unknown`, and `ticket_fields` reads them from there.
+pub const FIELD_KEYS: [&str; 5] = ["queue", "priority", "assignee", "worker", "worker_since"];
 
 /// Why a relationship value was ignored.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -426,6 +505,66 @@ pub struct CommentThread {
     pub replies: Vec<CommentThread>,
 }
 
+impl Drop for CommentThread {
+    /// Drops the replies without recursion, however long a chain of them
+    /// is: the drop glue would use a stack frame for each level.
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.replies);
+        while let Some(mut thread) = pending.pop() {
+            pending.append(&mut thread.replies);
+        }
+    }
+}
+
+/// How long a reply chain the readers' depth tests build, and the stack
+/// they read it on: far too small for a recursion per level.
+#[cfg(test)]
+pub(crate) const DEEP_CHAIN: usize = 20_000;
+
+/// The ID of the comment at `index` of a reply chain: later comments sort
+/// after earlier ones.
+#[cfg(test)]
+pub(crate) fn reply_chain_id(index: usize) -> ItemId {
+    format!("01ARZ3NDEK{index:016}").parse().unwrap()
+}
+
+/// The comments of one ticket as a single chain `length` long: each is a
+/// reply to the one before, all made at the same moment.
+#[cfg(test)]
+pub(crate) fn reply_chain_context(length: usize) -> ValidatedContext {
+    let item_id: ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap();
+    let items = (0..length)
+        .map(|index| {
+            CanonicalItem::Comment(Comment {
+                id: reply_chain_id(index),
+                item_id: item_id.clone(),
+                parent_id: index.checked_sub(1).map(reply_chain_id),
+                created_at: OffsetDateTime::UNIX_EPOCH,
+                created_by: None,
+                body: String::new(),
+                unknown: Mapping::new(),
+            })
+        })
+        .collect();
+    ValidatedContext {
+        items,
+        problems: Vec::new(),
+    }
+}
+
+/// Runs `test` on a thread whose stack, 256 KiB, a recursion per comment of
+/// a chain of `DEEP_CHAIN` would overflow many times over: it aborts the
+/// process, as it does outside a test.
+#[cfg(test)]
+pub(crate) fn on_a_small_stack<T: Send + 'static>(test: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(test)
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
 impl CanonicalItem {
     pub fn body(&self) -> &str {
         match self {
@@ -581,7 +720,7 @@ pub fn validate_context(sources: impl IntoIterator<Item = (PathBuf, String)>) ->
         .iter()
         .map(|(_, _, comment)| (comment.id.clone(), comment.item_id.clone()))
         .collect::<BTreeMap<_, _>>();
-    let mut invalid_comments = BTreeSet::new();
+    let mut invalid_comments = HashSet::<ItemId>::new();
 
     for (_, path, comment) in &comments {
         if !documents_and_tickets.contains(&comment.item_id) {
@@ -638,26 +777,62 @@ pub fn validate_context(sources: impl IntoIterator<Item = (PathBuf, String)>) ->
         }
     }
 
-    loop {
-        let newly_invalid = comments
-            .iter()
-            .filter_map(|(_, path, comment)| {
-                let parent_id = comment.parent_id.as_ref()?;
-                (!invalid_comments.contains(&comment.id) && invalid_comments.contains(parent_id))
-                    .then_some((path, comment))
-            })
-            .collect::<Vec<_>>();
-        if newly_invalid.is_empty() {
-            break;
+    // Every reply under an invalid comment is invalid. A breadth-first walk
+    // outward from the invalid comments over hashed adjacency visits each
+    // comment once, so it takes expected linear time for a chain of any
+    // length. The walk records each comment's depth below the invalid ones;
+    // problems are then reported by depth, each depth in the order of
+    // `comments`, with no comparison sort.
+    let positions = comments
+        .iter()
+        .enumerate()
+        .map(|(position, (_, _, comment))| (&comment.id, position))
+        .collect::<HashMap<_, _>>();
+    let mut replies = vec![Vec::new(); comments.len()];
+    for (position, (_, _, comment)) in comments.iter().enumerate() {
+        if let Some(parent) = comment
+            .parent_id
+            .as_ref()
+            .and_then(|parent_id| positions.get(parent_id))
+        {
+            replies[*parent].push(position);
         }
-        for (path, comment) in newly_invalid {
-            invalid_comments.insert(comment.id.clone());
-            problems.push(item_problem(
-                path,
-                ValidationCode::MissingParent,
-                "comment parent_id refers to a nonconforming or unavailable comment",
-            ));
+    }
+    let mut depths = vec![None::<usize>; comments.len()];
+    let mut walk = Vec::new();
+    for (position, (_, _, comment)) in comments.iter().enumerate() {
+        if invalid_comments.contains(&comment.id) {
+            depths[position] = Some(0);
+            walk.push(position);
         }
+    }
+    let mut next = 0;
+    let mut deepest = 0;
+    while let Some(&position) = walk.get(next) {
+        next += 1;
+        let depth = depths[position].unwrap_or_default() + 1;
+        for &reply in &replies[position] {
+            if depths[reply].is_none() {
+                depths[reply] = Some(depth);
+                deepest = depth;
+                walk.push(reply);
+            }
+        }
+    }
+    let mut levels = vec![Vec::new(); deepest + 1];
+    for (position, depth) in depths.iter().enumerate() {
+        if let Some(depth @ 1..) = depth {
+            levels[*depth].push(position);
+        }
+    }
+    for position in levels.into_iter().flatten() {
+        let (_, path, comment) = &comments[position];
+        invalid_comments.insert(comment.id.clone());
+        problems.push(item_problem(
+            path,
+            ValidationCode::MissingParent,
+            "comment parent_id refers to a nonconforming or unavailable comment",
+        ));
     }
 
     let items = candidates
@@ -676,6 +851,9 @@ pub fn validate_context(sources: impl IntoIterator<Item = (PathBuf, String)>) ->
     ValidatedContext { items, problems }
 }
 
+/// The comment threads of `context`: root comments in `created_at` and then
+/// ID order, and the replies to each comment in that order, to any depth.
+/// A chain of replies is walked without recursion, however long it is.
 pub fn ordered_comment_threads(context: &ValidatedContext) -> Vec<CommentThread> {
     let mut children = BTreeMap::<Option<ItemId>, Vec<Comment>>::new();
     for item in &context.items {
@@ -686,7 +864,7 @@ pub fn ordered_comment_threads(context: &ValidatedContext) -> Vec<CommentThread>
                 .push(comment.clone());
         }
     }
-    build_comment_threads(None, &mut children)
+    build_comment_threads(&mut children)
 }
 
 fn item_id(item: &CanonicalItem) -> &ItemId {
@@ -708,52 +886,103 @@ struct CommentCycleDetector<'a> {
 }
 
 impl CommentCycleDetector<'_> {
+    /// Follows the parent chain from `id` until it ends, reaches a comment
+    /// already finished, or comes back to one on the way, which is a cycle.
+    /// Each comment has one parent, so the walk is a loop, not a recursion:
+    /// a chain of any length takes no more stack than a short one.
     fn visit(&mut self, id: &ItemId) {
-        if self.visited.contains(id) {
-            return;
+        let base = self.stack.len();
+        let mut next = Some(id.clone());
+        while let Some(id) = next.take() {
+            if self.visited.contains(&id) {
+                break;
+            }
+            if let Some(&start) = self.visiting.get(&id) {
+                self.cycles.extend(self.stack[start..].iter().cloned());
+                break;
+            }
+            let Some(&index) = self.comment_indexes.get(&id) else {
+                break;
+            };
+            let CanonicalItem::Comment(comment) = &self.candidates[index].1 else {
+                break;
+            };
+            next = comment
+                .parent_id
+                .clone()
+                .filter(|parent_id| self.comment_items.get(parent_id) == Some(&comment.item_id));
+            self.visiting.insert(id.clone(), self.stack.len());
+            self.stack.push(id);
         }
-        if let Some(&start) = self.visiting.get(id) {
-            self.cycles.extend(self.stack[start..].iter().cloned());
-            return;
+        for id in self.stack.drain(base..) {
+            self.visiting.remove(&id);
+            self.visited.insert(id);
         }
-        let Some(&index) = self.comment_indexes.get(id) else {
-            return;
-        };
-        let CanonicalItem::Comment(comment) = &self.candidates[index].1 else {
-            return;
-        };
-        let parent_id = comment.parent_id.clone();
-        let item_id = comment.item_id.clone();
-        self.visiting.insert(id.clone(), self.stack.len());
-        self.stack.push(id.clone());
-        if let Some(parent_id) = parent_id
-            && self.comment_items.get(&parent_id) == Some(&item_id)
-        {
-            self.visit(&parent_id);
-        }
-        self.stack.pop();
-        self.visiting.remove(id);
-        self.visited.insert(id.clone());
     }
 }
 
-fn build_comment_threads(
+/// The comments whose parent is `parent_id`, in `created_at` and then ID
+/// order, taken out of `children`.
+fn take_comment_children(
     parent_id: Option<ItemId>,
     children: &mut BTreeMap<Option<ItemId>, Vec<Comment>>,
-) -> Vec<CommentThread> {
+) -> std::vec::IntoIter<Comment> {
     let mut comments = children.remove(&parent_id).unwrap_or_default();
     comments.sort_by(|left, right| {
         left.created_at
             .cmp(&right.created_at)
             .then_with(|| left.id.cmp(&right.id))
     });
-    comments
-        .into_iter()
-        .map(|comment| CommentThread {
-            replies: build_comment_threads(Some(comment.id.clone()), children),
-            comment,
-        })
-        .collect()
+    comments.into_iter()
+}
+
+/// A comment whose replies are being built: the replies done, and the
+/// comments still to build under it.
+struct ThreadInProgress {
+    comment: Comment,
+    replies: Vec<CommentThread>,
+    pending: std::vec::IntoIter<Comment>,
+}
+
+/// The threads from the root comments down, depth first, with the comments
+/// still to build at each level on a stack of their own, so that no depth
+/// of replies uses the call stack. A comment's children are taken out of
+/// `children` when it is reached, as they were when this recursed.
+fn build_comment_threads(
+    children: &mut BTreeMap<Option<ItemId>, Vec<Comment>>,
+) -> Vec<CommentThread> {
+    let mut roots = Vec::new();
+    let mut root_pending = take_comment_children(None, children);
+    let mut open: Vec<ThreadInProgress> = Vec::new();
+    loop {
+        let next = match open.last_mut() {
+            Some(top) => top.pending.next(),
+            None => root_pending.next(),
+        };
+        match next {
+            Some(comment) => {
+                let pending = take_comment_children(Some(comment.id.clone()), children);
+                open.push(ThreadInProgress {
+                    comment,
+                    replies: Vec::new(),
+                    pending,
+                });
+            }
+            None => {
+                let Some(done) = open.pop() else {
+                    return roots;
+                };
+                let thread = CommentThread {
+                    comment: done.comment,
+                    replies: done.replies,
+                };
+                match open.last_mut() {
+                    Some(parent) => parent.replies.push(thread),
+                    None => roots.push(thread),
+                }
+            }
+        }
+    }
 }
 
 enum CanonicalPath {
@@ -1188,21 +1417,37 @@ fn optional_time(
 }
 
 fn parse_time(path: &Path, value: &str, name: &str) -> Result<OffsetDateTime, ValidationProblem> {
-    let time = OffsetDateTime::parse(value, &Rfc3339).map_err(|_| {
+    read_utc_time(value).map_err(|fault| {
         item_problem(
             path,
             ValidationCode::InvalidField,
-            format!("{name} must be RFC3339"),
+            match fault {
+                TimeFault::NotRfc3339 => format!("{name} must be RFC3339"),
+                TimeFault::NotUtc => format!("{name} must use UTC"),
+            },
         )
-    })?;
+    })
+}
+
+/// Why a timestamp is not one a ticket or comment may hold.
+enum TimeFault {
+    NotRfc3339,
+    NotUtc,
+}
+
+/// A timestamp as an item holds one: RFC 3339, with offset UTC.
+fn read_utc_time(value: &str) -> Result<OffsetDateTime, TimeFault> {
+    let time = OffsetDateTime::parse(value, &Rfc3339).map_err(|_| TimeFault::NotRfc3339)?;
     if time.offset() != UtcOffset::UTC {
-        return Err(item_problem(
-            path,
-            ValidationCode::InvalidField,
-            format!("{name} must use UTC"),
-        ));
+        return Err(TimeFault::NotUtc);
     }
     Ok(time)
+}
+
+/// `read_utc_time` for a reader that only needs to know whether the text is
+/// one.
+pub(crate) fn utc_time(value: &str) -> Option<OffsetDateTime> {
+    read_utc_time(value).ok()
 }
 
 fn format_time(value: OffsetDateTime) -> Result<String, ValidationProblem> {
@@ -1296,12 +1541,12 @@ pub fn parse_repository_config(source: &str) -> Result<RepositoryConfig, Validat
     let format_version = values.remove("format_version").ok_or_else(|| {
         validation_problem(ValidationCode::MissingField, "missing format_version")
     })?;
-    match format_version {
-        toml::Value::Integer(1) => {}
+    let format_version = match format_version {
+        toml::Value::Integer(version @ (1 | 2)) => version,
         toml::Value::Integer(_) => {
             return Err(validation_problem(
                 ValidationCode::InvalidField,
-                "unsupported format_version; expected 1",
+                UNSUPPORTED_FORMAT_VERSION,
             ));
         }
         _ => {
@@ -1310,7 +1555,7 @@ pub fn parse_repository_config(source: &str) -> Result<RepositoryConfig, Validat
                 "format_version must be an integer",
             ));
         }
-    }
+    };
 
     let primary_branch = required_string(&mut values, "primary_branch")?;
     let publication_remote = optional_string(&mut values, "publication_remote")?;
@@ -1318,6 +1563,7 @@ pub fn parse_repository_config(source: &str) -> Result<RepositoryConfig, Validat
     if let Some(publication_remote) = &publication_remote {
         validate_git_short_name(publication_remote, "publication_remote")?;
     }
+    validate_mode_and_forge(format_version, publication_remote.as_deref(), &values)?;
 
     Ok(RepositoryConfig {
         primary_branch,
@@ -1331,12 +1577,24 @@ pub fn serialize_repository_config(config: &RepositoryConfig) -> Result<String, 
     if let Some(publication_remote) = &config.publication_remote {
         validate_git_short_name(publication_remote, "publication_remote")?;
     }
+    let format_version = match config.integration() {
+        Integration::PullRequest => 2,
+        Integration::Direct => 1,
+    };
+    validate_mode_and_forge(
+        format_version,
+        config.publication_remote.as_deref(),
+        &config.unknown,
+    )?;
 
     let mut values = config.unknown.clone();
     values.remove("format_version");
     values.remove("primary_branch");
     values.remove("publication_remote");
-    values.insert("format_version".into(), toml::Value::Integer(1));
+    values.insert(
+        "format_version".into(),
+        toml::Value::Integer(format_version),
+    );
     values.insert(
         "primary_branch".into(),
         toml::Value::String(config.primary_branch.clone()),
@@ -1354,6 +1612,137 @@ pub fn serialize_repository_config(config: &RepositoryConfig) -> Result<String, 
             format!("cannot serialize TOML configuration: {error}"),
         )
     })
+}
+
+const UNSUPPORTED_FORMAT_VERSION: &str = "unsupported format_version; expected 1 or 2";
+const INVALID_INTEGRATION: &str = "integration must be \"direct\" or \"pull_request\"";
+const INVALID_FORGE_KIND: &str =
+    "forge.kind must be one of bitbucket-cloud, bitbucket-data-center, github, gitlab";
+
+/// The one validation of the mode and the `[forge]` table, shared by parse
+/// and serialize. `table` holds every key but the version, the branch and the
+/// remote.
+fn validate_mode_and_forge(
+    format_version: i64,
+    publication_remote: Option<&str>,
+    table: &toml::Table,
+) -> Result<(), ValidationProblem> {
+    if !matches!(format_version, 1 | 2) {
+        return Err(validation_problem(
+            ValidationCode::InvalidField,
+            UNSUPPORTED_FORMAT_VERSION,
+        ));
+    }
+    if mode_from_table(table)? == Integration::PullRequest {
+        if format_version != 2 {
+            return Err(validation_problem(
+                ValidationCode::InvalidField,
+                "integration = \"pull_request\" requires format_version = 2",
+            ));
+        }
+        if publication_remote.is_none() {
+            return Err(validation_problem(
+                ValidationCode::InvalidField,
+                "integration = \"pull_request\" requires publication_remote",
+            ));
+        }
+    }
+    forge_from_table(table)?;
+    Ok(())
+}
+
+fn mode_from_table(table: &toml::Table) -> Result<Integration, ValidationProblem> {
+    match table.get("integration") {
+        None => Ok(Integration::Direct),
+        Some(toml::Value::String(mode)) if mode == "direct" => Ok(Integration::Direct),
+        Some(toml::Value::String(mode)) if mode == "pull_request" => Ok(Integration::PullRequest),
+        Some(_) => Err(validation_problem(
+            ValidationCode::InvalidField,
+            INVALID_INTEGRATION,
+        )),
+    }
+}
+
+fn forge_from_table(table: &toml::Table) -> Result<Option<ForgeSetting>, ValidationProblem> {
+    let Some(forge) = table.get("forge") else {
+        return Ok(None);
+    };
+    let toml::Value::Table(forge) = forge else {
+        return Err(validation_problem(
+            ValidationCode::InvalidField,
+            "forge must be a table",
+        ));
+    };
+    if !forge.contains_key("kind") && !forge.contains_key("pull_request_url") {
+        return Err(validation_problem(
+            ValidationCode::InvalidField,
+            "forge needs a kind or a pull_request_url",
+        ));
+    }
+    let kind = match forge.get("kind") {
+        None => None,
+        Some(toml::Value::String(kind)) => Some(match kind.as_str() {
+            "bitbucket-cloud" => ForgeKind::BitbucketCloud,
+            "bitbucket-data-center" => ForgeKind::BitbucketDataCenter,
+            "github" => ForgeKind::Github,
+            "gitlab" => ForgeKind::Gitlab,
+            _ => {
+                return Err(validation_problem(
+                    ValidationCode::InvalidField,
+                    INVALID_FORGE_KIND,
+                ));
+            }
+        }),
+        Some(_) => {
+            return Err(validation_problem(
+                ValidationCode::InvalidField,
+                INVALID_FORGE_KIND,
+            ));
+        }
+    };
+    let web_url = forge_url(forge, "web_url")?;
+    let pull_request_url = forge_url(forge, "pull_request_url")?;
+    if pull_request_url
+        .as_deref()
+        .is_some_and(|template| !template.contains("{source}"))
+    {
+        return Err(validation_problem(
+            ValidationCode::InvalidField,
+            "forge.pull_request_url must contain {source}",
+        ));
+    }
+    Ok(Some(ForgeSetting {
+        kind,
+        web_url,
+        pull_request_url,
+    }))
+}
+
+fn forge_url(forge: &toml::Table, key: &str) -> Result<Option<String>, ValidationProblem> {
+    let Some(value) = forge.get(key) else {
+        return Ok(None);
+    };
+    match value {
+        toml::Value::String(url) if is_absolute_http_url(url) => Ok(Some(url.clone())),
+        _ => Err(validation_problem(
+            ValidationCode::InvalidField,
+            format!("forge.{key} must be an absolute http or https URL"),
+        )),
+    }
+}
+
+fn is_absolute_http_url(value: &str) -> bool {
+    let Some(rest) = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty()
+        && !value
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
 }
 
 fn required_string(values: &mut toml::Table, name: &str) -> Result<String, ValidationProblem> {

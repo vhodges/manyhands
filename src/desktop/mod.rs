@@ -55,12 +55,17 @@ pub(crate) fn bind_all_keys(cx: &mut App) {
 /// Runs the desktop application. The Git transport is initialized before
 /// this is called.
 pub(crate) fn run() {
+    // Before any thread of ours: the zone the local times are shown in.
+    view::confirm::init_local_time();
     gpui_kit::application()
         .with_assets(assets::DesktopAssets)
         .run(|cx| {
             #[cfg(target_os = "linux")]
             fonts::register(cx);
             gpui_kit::init(cx);
+            // The Kit theme's slots the frame sets, in both modes (design A2).
+            view::frame::theme::apply(cx);
+            cx.set_global(PollingOn);
             bind_all_keys(cx);
             let opener: Opener = Rc::new(RepositoryService::open_default);
             cx.spawn(async move |cx| {
@@ -108,6 +113,16 @@ fn main_window_options(cx: &App) -> WindowOptions {
 /// Builds `Root` over a new workspace. `Root`'s entity is reserved before
 /// this runs, so the workspace's comes after it.
 fn root_over_workspace(services: Services, window: &mut Window, cx: &mut Context<Root>) -> Root {
+    // The window becoming active reads the policies and remotes again and
+    // tries the in-flight lock again (D6 B6, R-31): the one subscription,
+    // here so that the window a Retry replaces the root of has it too.
+    let activated = services.clone();
+    cx.observe_window_activation(window, move |_, window, cx| {
+        if window.is_window_active() {
+            activated.window_activated(cx);
+        }
+    })
+    .detach();
     let workspace = cx.new(|cx| Workspace::new(services, window, cx));
     Root::new(workspace, window, cx)
 }
@@ -122,11 +137,23 @@ fn library_services(service: RepositoryService, cx: &mut App) -> Services {
     let drafts = DraftStore::open_in(&data);
     let resolutions = ResolutionStore::open_in(&data);
     let layout = LayoutStore::open_in(&data);
-    Services::start(
+    let services = Services::start(
         Arc::new(LibraryBackend::new(service, drafts, resolutions, layout)),
         cx,
-    )
+    );
+    // Only the application polls (R-27): `run()` marks itself, so the tests
+    // that start the application through `start` do not.
+    if cx.has_global::<PollingOn>() {
+        services.with_polling()
+    } else {
+        services
+    }
 }
+
+/// Set by `run()`: this process is the application, so its services poll.
+struct PollingOn;
+
+impl gpui_kit::Global for PollingOn {}
 
 fn open_main_window(services: Services, cx: &mut App) -> WindowHandle<Root> {
     cx.open_window(main_window_options(cx), |window, cx| {
@@ -325,7 +352,7 @@ fn open_test_window_with(
 /// launch when `launch_refresh` is set.
 #[cfg(all(test, feature = "desktop-test-support"))]
 fn open_test_window_over(
-    backend: Arc<test_support::delaying::DelayingBackend>,
+    backend: Arc<dyn services::Backend>,
     launch_refresh: bool,
     cx: &mut App,
 ) -> WindowHandle<Root> {
@@ -343,3 +370,6 @@ mod test_support;
 
 #[cfg(test)]
 mod mod_tests;
+
+#[cfg(all(test, feature = "desktop-test-support"))]
+mod lifecycle_places_tests;

@@ -1,0 +1,67 @@
+{
+  "code": "ok",
+  "command": "poll once",
+  "data": {
+    "completed_at": "<completed_at>",
+    "completion": "completed",
+    "merged": [
+      {
+        "item_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "kind": "ticket",
+        "made_ready": [],
+        "made_ready_state": "current",
+        "merged_at": "<merged_at>"
+      }
+    ],
+    "next_eligible_at": "<next_eligible_at>",
+    "operation_id": "<operation>",
+    "targets": [
+      {
+        "after_oid": "<oid>",
+        "before_oid": "<oid>",
+        "disposition": "fast_forwarded",
+        "item_id": null,
+        "kind": null,
+        "target": "refs/heads/main"
+      },
+      {
+        "after_oid": "<oid>",
+        "before_oid": "<oid>",
+        "disposition": "current",
+        "item_id": "01ARZ3NDEKTSV4RRFFQ69G5FDC",
+        "kind": "document",
+        "target": "refs/heads/manyhands/document/01ARZ3NDEKTSV4RRFFQ69G5FDC"
+      },
+      {
+        "after_oid": "<oid>",
+        "before_oid": "<oid>",
+        "disposition": "merged",
+        "item_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "kind": "ticket",
+        "target": "refs/heads/manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FAW"
+      }
+    ]
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "not_requested",
+    "commit_oid": null,
+    "discovery": "current",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "not_requested"
+  },
+  "message": "The request completed.",
+  "operation_id": "<operation>",
+  "outcome": "success",
+  "recovery": [],
+  "request_id": "01ARZ3NDEKTSV4RRFFQ69G5FV9",
+  "schema_version": 1,
+  "scope": {
+    "branch": "main",
+    "item_id": null,
+    "remote": null,
+    "repository": "<root>",
+    "worktree": null
+  }
+}

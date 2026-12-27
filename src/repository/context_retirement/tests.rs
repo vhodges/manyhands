@@ -20,6 +20,12 @@ fn files(closed: bool) -> Files {
 fn commit(repo: &git2::Repository, files: &Files, parents: &[git2::Oid]) -> git2::Oid {
     let mut index = git2::Index::new().unwrap();
     for (path, (bytes, mode)) in files {
+        // A gitlink's bytes are the hex OID of a commit this repository lacks.
+        let id = if *mode == 0o160000 {
+            git2::Oid::from_str(std::str::from_utf8(bytes).unwrap()).unwrap()
+        } else {
+            repo.blob(bytes).unwrap()
+        };
         let entry = git2::IndexEntry {
             ctime: git2::IndexTime::new(0, 0),
             mtime: git2::IndexTime::new(0, 0),
@@ -29,7 +35,7 @@ fn commit(repo: &git2::Repository, files: &Files, parents: &[git2::Oid]) -> git2
             uid: 0,
             gid: 0,
             file_size: bytes.len() as u32,
-            id: repo.blob(bytes).unwrap(),
+            id,
             flags: 0,
             flags_extended: 0,
             path: path.clone(),
@@ -77,11 +83,20 @@ fn retirement_proof_ancestor_requires_positive_completion() {
         "nonregular",
         "duplicate",
         "wrong_id",
+        "gitlink",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let repo = git2::Repository::init(dir.path()).unwrap();
-        let local = commit(&repo, &files(false), &[]);
+        let gitlink = |oid: &str| (oid.as_bytes().to_vec(), 0o160000);
+        let mut local_files = files(false);
         let mut primary = files(true);
+        if case == "gitlink" {
+            // Unchanged submodule whose commit is not in this object database.
+            let first = "1111111111111111111111111111111111111111";
+            local_files.insert(b"sub".to_vec(), gitlink(first));
+            primary.insert(b"sub".to_vec(), gitlink(first));
+        }
+        let local = commit(&repo, &local_files, &[]);
         match case {
             "open" => primary = files(false),
             "status_only" => {
@@ -113,7 +128,7 @@ fn retirement_proof_ancestor_requires_positive_completion() {
         }
         let primary = commit(&repo, &primary, &[local]);
         let expected = match case {
-            "closed" => Ok(Ancestor),
+            "closed" | "gitlink" => Ok(Ancestor),
             "open" | "status_only" => Err(TicketOpen),
             _ => Err(InvalidPrimaryItem),
         };
@@ -152,6 +167,8 @@ fn retirement_proof_folded_full_changed_entry_matrix() {
         "inherited",
         "raw_path",
         "typechange",
+        "gitlink_same",
+        "gitlink_changed",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let repo = git2::Repository::init(dir.path()).unwrap();
@@ -162,6 +179,9 @@ fn retirement_proof_folded_full_changed_entry_matrix() {
             .unwrap()
             .replace("Body", "Original body")
             .into_bytes();
+        if case.starts_with("gitlink") {
+            base_files.insert(b"sub".to_vec(), ("1".repeat(40).into_bytes(), 0o160000));
+        }
         let base = commit(&repo, &base_files, &[]);
         let mut local_files = files(false);
         local_files.insert(b"extra".to_vec(), (b"carried".to_vec(), 0o100644));
@@ -239,6 +259,16 @@ fn retirement_proof_folded_full_changed_entry_matrix() {
             "typechange" => {
                 local_files.get_mut(b"code".as_slice()).unwrap().1 = 0o120000;
             }
+            // Gitlink commits are absent from this repository, as in a
+            // submodule: only path, mode and OID are compared.
+            "gitlink_same" | "gitlink_changed" => {
+                let first = "1".repeat(40).into_bytes();
+                local_files.insert(b"sub".to_vec(), (first.clone(), 0o160000));
+                primary_files.insert(b"sub".to_vec(), (first, 0o160000));
+                if case == "gitlink_changed" {
+                    local_files.insert(b"sub".to_vec(), ("2".repeat(40).into_bytes(), 0o160000));
+                }
+            }
             _ => {}
         }
         let local = commit(&repo, &local_files, &[base]);
@@ -246,7 +276,13 @@ fn retirement_proof_folded_full_changed_entry_matrix() {
         assert!(!repo.graph_descendant_of(primary, local).unwrap());
         let success = matches!(
             case,
-            "folded" | "normalized" | "deleted" | "rename" | "inherited" | "ticket_exec_equal"
+            "folded"
+                | "normalized"
+                | "deleted"
+                | "rename"
+                | "inherited"
+                | "ticket_exec_equal"
+                | "gitlink_same"
         );
         assert_eq!(
             prove(&repo, local, primary),
@@ -356,6 +392,148 @@ fn retirement_proof_history_refusals() {
 }
 
 #[test]
+fn unheld_entries_against_the_primary() {
+    use super::proof::UnheldEntry;
+    use crate::repository::PathChange::*;
+    let with = |name: &str, bytes: &str| {
+        let mut changed = files(false);
+        changed.insert(
+            name.as_bytes().to_vec(),
+            (bytes.as_bytes().to_vec(), 0o100644),
+        );
+        changed
+    };
+    // A squash holds the branch's content in a commit of its own; the marker
+    // keeps its id from being the branch tip's.
+    let squashed = |name: &str, bytes: &str| {
+        let mut changed = with(name, bytes);
+        changed.insert(b"squash".to_vec(), (b"squash".to_vec(), 0o100644));
+        changed
+    };
+    let entry = |name: &str, change| UnheldEntry {
+        path: name.as_bytes().to_vec(),
+        change,
+    };
+    for case in [
+        "none_when_the_primary_holds_exactly",
+        "modified_after_a_squash_the_primary_moved_past",
+        "added",
+        "deleted",
+        "a_rename_is_a_deletion_and_an_addition",
+        "equal_to_the_primary",
+        "a_primary_that_descends_from_the_branch",
+        "a_path_only_the_primary_changed_is_not_listed",
+        "a_change_the_primary_deleted_is_an_addition",
+        "an_addition_the_primary_made_differently_is_a_modification",
+        "unrelated_history",
+        "multiple_merge_bases",
+        "shallow",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        let base = commit(&repo, &files(false), &[]);
+        let (local, primary, expected) = match case {
+            "none_when_the_primary_holds_exactly" => {
+                let local = commit(&repo, &with("code", "branch"), &[base]);
+                let primary = commit(&repo, &squashed("code", "branch"), &[base]);
+                (local, primary, Ok(vec![]))
+            }
+            "modified_after_a_squash_the_primary_moved_past" => {
+                let local = commit(&repo, &with("code", "branch"), &[base]);
+                let squash = commit(&repo, &squashed("code", "branch"), &[base]);
+                let primary = commit(&repo, &squashed("code", "moved on"), &[squash]);
+                (local, primary, Ok(vec![entry("code", Modified)]))
+            }
+            "added" => {
+                let local = commit(&repo, &with("new.txt", "branch"), &[base]);
+                (local, base, Ok(vec![entry("new.txt", Added)]))
+            }
+            "deleted" => {
+                let mut deleted = files(false);
+                deleted.remove(b"code".as_slice());
+                let local = commit(&repo, &deleted, &[base]);
+                (local, base, Ok(vec![entry("code", Deleted)]))
+            }
+            "a_rename_is_a_deletion_and_an_addition" => {
+                let mut renamed = files(false);
+                let moved = renamed.remove(b"code".as_slice()).unwrap();
+                renamed.insert(b"moved".to_vec(), moved);
+                let local = commit(&repo, &renamed, &[base]);
+                let primary = commit(&repo, &with("other", "primary"), &[base]);
+                (
+                    local,
+                    primary,
+                    Ok(vec![entry("code", Deleted), entry("moved", Added)]),
+                )
+            }
+            "equal_to_the_primary" => {
+                let local = commit(&repo, &with("code", "branch"), &[base]);
+                (local, local, Ok(vec![]))
+            }
+            "a_primary_that_descends_from_the_branch" => {
+                let local = commit(&repo, &with("code", "branch"), &[base]);
+                let primary = commit(&repo, &with("code", "moved on"), &[local]);
+                (local, primary, Ok(vec![]))
+            }
+            "a_path_only_the_primary_changed_is_not_listed" => {
+                // The branch adds `new.txt` and keeps `other`. After the base
+                // the primary modified `code` and deleted `other`, which the
+                // branch left alone: neither is the branch's to hold.
+                let base = commit(&repo, &with("other", "other"), &[]);
+                let mut branch = with("other", "other");
+                branch.insert(b"new.txt".to_vec(), (b"branch".to_vec(), 0o100644));
+                let local = commit(&repo, &branch, &[base]);
+                let mut moved = with("other", "other");
+                moved.insert(b"code".to_vec(), (b"moved on".to_vec(), 0o100644));
+                moved.remove(b"other".as_slice());
+                let primary = commit(&repo, &moved, &[base]);
+                (local, primary, Ok(vec![entry("new.txt", Added)]))
+            }
+            "a_change_the_primary_deleted_is_an_addition" => {
+                // The change is read against the primary, which lacks `code`,
+                // not against the base, which has it.
+                let local = commit(&repo, &with("code", "branch"), &[base]);
+                let mut deleted = files(false);
+                deleted.remove(b"code".as_slice());
+                let primary = commit(&repo, &deleted, &[base]);
+                (local, primary, Ok(vec![entry("code", Added)]))
+            }
+            "an_addition_the_primary_made_differently_is_a_modification" => {
+                let local = commit(&repo, &with("new.txt", "branch"), &[base]);
+                let primary = commit(&repo, &with("new.txt", "primary"), &[base]);
+                (local, primary, Ok(vec![entry("new.txt", Modified)]))
+            }
+            "unrelated_history" => {
+                let local = commit(&repo, &with("code", "branch"), &[base]);
+                let primary = commit(&repo, &files(true), &[]);
+                (local, primary, Err(UnrelatedHistory))
+            }
+            "multiple_merge_bases" => {
+                let a = commit(&repo, &with("a", "a"), &[base]);
+                let b = commit(&repo, &with("b", "b"), &[base]);
+                let local = commit(&repo, &with("c", "c"), &[a, b]);
+                let primary = commit(&repo, &with("d", "d"), &[b, a]);
+                (local, primary, Err(MultipleMergeBases))
+            }
+            _ => {
+                let local = commit(&repo, &with("code", "branch"), &[base]);
+                std::fs::write(repo.path().join("shallow"), format!("{base}\n")).unwrap();
+                (local, base, Err(ShallowHistory))
+            }
+        };
+        assert_eq!(
+            proof::unheld_entries(&repo, local, primary),
+            expected,
+            "{case}"
+        );
+        assert!(
+            !dir.path().join(Path::new(".manyhands")).exists(),
+            "proof is tree-only"
+        );
+    }
+}
+
+#[test]
 fn retirement_proof_completion_is_independent_of_unreadable_unrelated_content() {
     let dir = tempfile::tempdir().unwrap();
     let repo = git2::Repository::init(dir.path()).unwrap();
@@ -391,4 +569,37 @@ fn retirement_proof_empty_tree_entries_are_not_silently_omitted() {
         .unwrap();
     let primary = commit(&repo, &files(true), &[base]);
     assert_eq!(prove(&repo, local, primary), Err(ContentMismatch));
+}
+
+#[test]
+fn retirement_pass_encoding_sorts_keys_whatever_serde_json_features() {
+    // A pass's image and candidates are compared byte for byte when a later
+    // process opens the registry. Cargo turns on `serde_json`'s
+    // `preserve_order` only for the desktop build, so the encoding must not
+    // depend on it. This row was written by a CLI built without the feature.
+    use super::pass::{Candidate, encode};
+    let candidate = Candidate {
+        poll_ordinal: 22,
+        kind: "ticket".into(),
+        item_id: "01M57SKVF6TQ3QM6AXJ35JGGSY".into(),
+        resources: "present".into(),
+        tip: Some("a372edbef143f3a9b7201f2d040bf82d34e087e2".into()),
+        nonce: Some("01M7P5HAZS9P1EVDYEZTA977JE".into()),
+        materialization: None,
+        refusal: None,
+        child_request: "01M7P5HAGKJC6HCDXAJ6W0F30M".into(),
+    };
+    let stored = r#"{"child_request":"01M7P5HAGKJC6HCDXAJ6W0F30M","item_id":"01M57SKVF6TQ3QM6AXJ35JGGSY","kind":"ticket","materialization":null,"nonce":"01M7P5HAZS9P1EVDYEZTA977JE","poll_ordinal":22,"refusal":null,"resources":"present","tip":"a372edbef143f3a9b7201f2d040bf82d34e087e2"}"#;
+    assert_eq!(encode(&candidate).unwrap(), stored);
+    assert_eq!(
+        encode(&std::slice::from_ref(&candidate)).unwrap(),
+        format!("[{stored}]")
+    );
+    assert_eq!(Candidate::decode(stored).unwrap(), candidate);
+
+    // The pass's frozen poll report, cut to its first two targets.
+    let report = r#"{"completed_at":1794966601,"completion":"Completed","local_changes":false,"next_eligible_at":1794966901,"operation_id":"01M7P5H4XNXCFF8EVPM97GW144","outcome":"Completed","targets":[{"after_oid":"661fba186601e11f7b026f518a2663b74fa78134","before_oid":"661fba186601e11f7b026f518a2663b74fa78134","disposition":"Current","item_id":null,"kind":null,"target":"refs/heads/main","tracking":"refs/remotes/origin/main"},{"after_oid":"3ec17b90f79a97c4fa2bb20d4765caccb007a702","before_oid":"3ec17b90f79a97c4fa2bb20d4765caccb007a702","disposition":"Current","item_id":"01M4B4GSW8J262NA8WPBANSRN1","kind":"Ticket","target":"refs/heads/manyhands/ticket/01M4B4GSW8J262NA8WPBANSRN1","tracking":"refs/remotes/origin/manyhands/ticket/01M4B4GSW8J262NA8WPBANSRN1"}],"version":1}"#;
+    let plan = crate::repository::RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    let decoded = crate::repository::RemotePollReport::decode_frozen(report, &plan).unwrap();
+    assert_eq!(super::handoff::report_image(&decoded).unwrap(), report);
 }

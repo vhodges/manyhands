@@ -21,6 +21,7 @@ use manyhands::{
 
 use super::{
     editor::host::EditorHost,
+    settings::RepositoriesPage,
     workspace::{Region, Workspace},
 };
 use crate::desktop::{
@@ -32,6 +33,7 @@ use crate::desktop::{
     },
     open_test_window_over,
     services::{
+        BUSY_RETRY_DELAYS, Backend,
         prompts::{PromptReply, PromptRequest},
         requests::{DesktopRequest, DesktopRequestId, Intent},
     },
@@ -44,6 +46,13 @@ pub(crate) use crate::desktop::test_support::WAIT;
 
 /// How often a wait looks again while the worker runs.
 const POLL: Duration = Duration::from_millis(10);
+
+/// Make a new key's own Kit button, in its wrapper `keys-make`: where the
+/// key list lands with no usable key (R-22), read by `holds_control`.
+pub(crate) const MAKE_A_NEW_KEY: (&str, usize) = ("keys-make", 0);
+/// Check host's own Kit button, in its wrapper `hosts-check` (R-53), read
+/// by `holds_control`.
+pub(crate) const CHECK_HOST: &str = "hosts-check-button";
 
 /// Waits, with the worker running, until `done` holds of `entity`, then
 /// lets the reads that started finish. Panics after `WAIT` of real time.
@@ -119,6 +128,17 @@ impl Shell {
     /// fixture's, and nothing is resized (R-26). The Kit and the keys are
     /// already set up.
     pub(crate) fn relaunch(self, cx: &mut TestAppContext) -> Self {
+        self.relaunch_over(|backend| backend, cx)
+    }
+
+    /// [`Self::relaunch`], the new window's services over the double
+    /// `wrap` makes of the new delaying backend (a test of the polling
+    /// calls, as `over_double` is).
+    pub(crate) fn relaunch_over(
+        self,
+        wrap: impl FnOnce(Arc<DelayingBackend>) -> Arc<dyn Backend>,
+        cx: &mut TestAppContext,
+    ) -> Self {
         let Self {
             window, fixture, ..
         } = self;
@@ -126,7 +146,16 @@ impl Shell {
             .update(cx, |_, window, _| window.remove_window())
             .unwrap();
         VisualTestContext::from_window(window.into(), cx).run_until_parked();
-        Self::start(fixture, false, |_| {}, Geometry::AsLaunched, false, cx)
+        let backend = fixture.delaying_backend();
+        Self::over(
+            fixture,
+            wrap(backend.clone()),
+            backend,
+            false,
+            Geometry::AsLaunched,
+            false,
+            cx,
+        )
     }
 
     /// Opens the main window as the application does, refreshing every
@@ -149,6 +178,48 @@ impl Shell {
         first: bool,
         cx: &mut TestAppContext,
     ) -> Self {
+        let backend = fixture.delaying_backend();
+        before(&backend);
+        Self::over(
+            fixture,
+            backend.clone(),
+            backend,
+            launch_refresh,
+            geometry,
+            first,
+            cx,
+        )
+    }
+
+    /// Opens the main window over `services_backend`, a double that wraps
+    /// the fixture's `backend` (a test of the poll's calls), with no launch
+    /// refresh.
+    pub(crate) fn over_double(
+        fixture: Fixture,
+        services_backend: Arc<dyn Backend>,
+        backend: Arc<DelayingBackend>,
+        cx: &mut TestAppContext,
+    ) -> Self {
+        Self::over(
+            fixture,
+            services_backend,
+            backend,
+            false,
+            Geometry::Harness,
+            true,
+            cx,
+        )
+    }
+
+    fn over(
+        fixture: Fixture,
+        services_backend: Arc<dyn Backend>,
+        backend: Arc<DelayingBackend>,
+        launch_refresh: bool,
+        geometry: Geometry,
+        first: bool,
+        cx: &mut TestAppContext,
+    ) -> Self {
         if first {
             cx.update(gpui_kit::init);
             cx.update(crate::desktop::bind_all_keys);
@@ -156,9 +227,7 @@ impl Shell {
             // finds them where they rest.
             cx.update(|cx| cx.set_reduce_motion(true));
         }
-        let backend = fixture.delaying_backend();
-        before(&backend);
-        let window = cx.update(|cx| open_test_window_over(backend.clone(), launch_refresh, cx));
+        let window = cx.update(|cx| open_test_window_over(services_backend, launch_refresh, cx));
         let workspace = window
             .update(cx, |root, _, _| {
                 root.view().clone().downcast::<Workspace>().unwrap()
@@ -185,7 +254,7 @@ impl Shell {
     }
 
     /// Sets the bottom dock's height, as a person dragging its edge would.
-    fn set_activity_height(&self, height: f32, cx: &mut TestAppContext) {
+    pub(crate) fn set_activity_height(&self, height: f32, cx: &mut TestAppContext) {
         let area = self
             .workspace
             .read_with(cx, |workspace, _| workspace.dock_area().clone());
@@ -317,10 +386,83 @@ impl Shell {
         })
     }
 
+    /// Whether the element `id`, or something in it, holds focus, read
+    /// after two draws with what each starts run after it: where a way into
+    /// Settings landed, read as Wave 04 Cycle 04's design A6 reads a focus,
+    /// so a rule that moves it on the first draw has had its frame.
+    pub(crate) fn holds_focus(&self, id: impl Into<ElementId>, cx: &mut TestAppContext) -> bool {
+        for _ in 0..2 {
+            self.frame(cx, |_, _| ());
+            self.run(cx);
+        }
+        let id = id.into();
+        self.frame(cx, |window, _| {
+            window.try_find(id).and_then(|element| element.focused()) == Some(true)
+        })
+    }
+
+    /// Lets the Keys page's reads land: draws once, so the page has started
+    /// them, then runs them. A read answered `busy` waits out its retry
+    /// delay on the test clock, which `run` never moves, so each delay is
+    /// advanced here: no real time passes (E-35). A read a test holds does
+    /// not land.
+    pub(crate) fn keys_landed(&self, cx: &mut TestAppContext) {
+        self.frame(cx, |_, _| ());
+        self.run(cx);
+        for delay in BUSY_RETRY_DELAYS {
+            cx.executor().advance_clock(delay);
+            self.run(cx);
+        }
+    }
+
+    /// `holds_focus`, stricter: the element `id` is itself the control
+    /// focus is on, not a wrapper around it. A Kit button draws its focus
+    /// ring, and takes Enter, only while its own handle is focused, so
+    /// focus on its wrapper shows nothing and Enter does nothing: for a Kit
+    /// button, `id` is the button's own ID (`MAKE_A_NEW_KEY`, `CHECK_HOST`),
+    /// not its wrapper's. After the same two-draw read, `id` holds focus,
+    /// it is a control (it has a role), and the focused handle is a tab
+    /// stop, which a wrapper's is not.
+    pub(crate) fn holds_control(&self, id: impl Into<ElementId>, cx: &mut TestAppContext) -> bool {
+        let id = id.into();
+        self.holds_focus(id.clone(), cx)
+            && self.frame(cx, |window, cx| {
+                let tab_stop = window.focused(cx).is_some_and(|focused| focused.tab_stop);
+                tab_stop
+                    && window
+                        .try_find(id)
+                        .is_some_and(|control| control.role().is_some())
+            })
+    }
+
+    /// `holds_control` for where a Keys route landed (R-22): the control the
+    /// key list gives, read once the keys' reads have landed.
+    pub(crate) fn holds_keys_control(
+        &self,
+        id: impl Into<ElementId>,
+        cx: &mut TestAppContext,
+    ) -> bool {
+        self.keys_landed(cx);
+        self.holds_control(id, cx)
+    }
+
     /// Whether the element `id` is drawn.
     pub(crate) fn present(&self, id: impl Into<ElementId>, cx: &mut TestAppContext) -> bool {
         let id = id.into();
         self.frame(cx, |window, _| window.try_find(id).is_some())
+    }
+
+    /// Whether the element `id` says it is checked, a switch or a
+    /// checkbox; `None` when it says nothing or is not drawn.
+    pub(crate) fn checked(
+        &self,
+        id: impl Into<ElementId>,
+        cx: &mut TestAppContext,
+    ) -> Option<bool> {
+        let id = id.into();
+        self.frame(cx, |window, _| {
+            window.try_find(id).and_then(|element| element.checked())
+        })
     }
 
     pub(crate) fn selected(&self, id: impl Into<ElementId>, cx: &mut TestAppContext) -> bool {
@@ -338,10 +480,63 @@ impl Shell {
             .collect()
     }
 
+    /// Manage on `root`'s row of the Repositories page, which chooses it
+    /// for the Sharing section and Trusted servers (Cycle 04, R-15).
+    pub(crate) fn manage(&self, root: &Path, cx: &mut TestAppContext) {
+        let rows = self.rows("managed-row", cx);
+        let ix = rows
+            .iter()
+            .position(|row| *row == key(root))
+            .unwrap_or_else(|| panic!("{} listed in {rows:?}", key(root)));
+        self.click(("managed-choose", ix), cx);
+    }
+
+    /// The Repositories page, which Settings has made.
+    pub(crate) fn repositories_page(&self, cx: &mut TestAppContext) -> Entity<RepositoriesPage> {
+        let host = self
+            .workspace
+            .read_with(cx, |workspace, _| workspace.settings().clone());
+        host.read_with(cx, |host, _| host.made_repositories())
+            .expect("the Repositories page is made")
+    }
+
     /// Selects the repository at `root` and lets its reads finish.
     pub(crate) fn select(&self, root: &Path, cx: &mut TestAppContext) {
         self.workspace.update(cx, |workspace, cx| {
             workspace.select_repository(key(root), cx)
+        });
+        self.run(cx);
+    }
+
+    /// Gives every listed repository the mode `pull_request` says, as a
+    /// list read that gave that configuration would (Part E): the workspace
+    /// then tells each open tab, as it does for the primary branch.
+    pub(crate) fn set_mode(&self, pull_request: bool, cx: &mut TestAppContext) {
+        let integration = if pull_request {
+            manyhands::canonical::Integration::PullRequest
+        } else {
+            manyhands::canonical::Integration::Direct
+        };
+        self.workspace.update(cx, |workspace, cx| {
+            let items = workspace
+                .navigation()
+                .repositories()
+                .rows()
+                .expect("the repositories are listed")
+                .iter()
+                .map(|entry| {
+                    let mut summary = entry.summary.clone();
+                    summary.configuration.integration = Some(integration.as_str().to_owned());
+                    summary
+                })
+                .collect();
+            workspace.apply_repository_list(
+                manyhands::repository::RepositoryListDto {
+                    items,
+                    complete: true,
+                },
+                cx,
+            );
         });
         self.run(cx);
     }
@@ -453,6 +648,9 @@ fn draft_fields(body: &str) -> DraftFields {
         status: "open".to_owned(),
         project: None,
         team: None,
+        queue: None,
+        priority: None,
+        assignee: None,
         deps: Vec::new(),
         parent: None,
         body: body.to_owned(),
