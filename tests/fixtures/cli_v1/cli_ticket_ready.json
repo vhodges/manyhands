@@ -9,12 +9,15 @@
     },
     "items": [
       {
+        "assignee": null,
         "body": null,
         "change_source": "git_commit",
         "changed_at": "2023-11-14T22:13:30Z",
         "closure": {
           "closed_at": null,
           "closed_by": null,
+          "merged_at": null,
+          "publication": null,
           "state": "open"
         },
         "context": {
@@ -35,11 +38,15 @@
           "state": "current"
         },
         "kind": "ticket",
+        "merged_at": null,
         "observation": null,
         "parent": null,
         "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR1/ticket.md",
+        "priority": null,
         "problems": [],
         "project": null,
+        "pull_request": null,
+        "queue": null,
         "readiness": {
           "reasons": [],
           "state": "ready"
@@ -50,7 +57,9 @@
         "team": null,
         "title": "B",
         "type": "task",
-        "unknown_metadata": {}
+        "unknown_metadata": {},
+        "worker": null,
+        "worker_since": null
       }
     ]
   },

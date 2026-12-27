@@ -172,7 +172,7 @@ fn every_c1_verb_redacts_secrets_and_preserves_repository_in_both_modes() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|entry| entry["available"] == true)
+        .filter(|entry| entry["available"] == true && entry["delivered_by"] == "C1")
         .map(|entry| entry["command"].as_str().unwrap().to_owned())
         .collect();
     let covered: BTreeSet<_> = calls
@@ -284,14 +284,16 @@ fn broken_stdout_pipe_exits_one_without_panic_or_lingering_process() {
     });
     // The prefix read is on a reader thread so even a child that never writes
     // cannot block the test past this deadline. A timeout kills and reaps it.
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // A hang bound, not a speed check: 120 s, where it was 30 s, as
+    // `collect_cli`'s (vh-qvz7e); nothing runs this test alone.
+    let deadline = Instant::now() + Duration::from_secs(120);
     let status = loop {
         if let Some(status) = child.0.try_wait().unwrap() {
             break status;
         }
         assert!(
             Instant::now() < deadline,
-            "broken-pipe CLI exceeded 30 seconds"
+            "broken-pipe CLI exceeded 120 seconds"
         );
         thread::sleep(Duration::from_millis(5));
     };
@@ -355,7 +357,7 @@ fn exit_class_table_runs_every_reachable_class_through_the_binary() {
     let rows = [
         (vec!["repo", "list"], ResultCode::Ok, 0),
         (vec!["unknown"], ResultCode::UsageError, 2),
-        (vec!["ticket", "close"], ResultCode::CommandUnavailable, 2),
+        (vec!["ticket", "close"], ResultCode::UsageError, 2),
         (
             vec!["ticket", "show", "--repo", root, "--id", "bad"],
             ResultCode::InvalidId,

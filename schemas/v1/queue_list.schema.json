@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 queue list",
+  "description": "Every queue a workflow declares or an open ticket names, over every repository registered in the data directory in use, each queue once with its repositories. A registration that cannot be read is listed with its code and the others are still given.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "queues",
+    "unreadable"
+  ],
+  "properties": {
+    "queues": {
+      "description": "By queue name.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "repositories"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "repositories": {
+            "description": "The repositories whose covering workflows declare the queue or that have open tickets in it, in the order of their roots.",
+            "type": "array",
+            "items": {
+              "$ref": "queue_repository.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "unreadable": {
+      "type": "array",
+      "items": {
+        "$ref": "queue_unreadable.schema.json"
+      }
+    }
+  }
+}

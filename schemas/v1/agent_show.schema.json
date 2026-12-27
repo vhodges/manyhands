@@ -1,0 +1,214 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 agent show",
+  "description": "One agent of the definition set at the root's local primary branch. An agent that did not parse has no harness, model, may_set or take; a file that could not be read has no body, digest or observation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "harness",
+    "model",
+    "may_set",
+    "take",
+    "body",
+    "digest",
+    "observation",
+    "published",
+    "valid",
+    "problems"
+  ],
+  "properties": {
+    "name": {
+      "type": "string"
+    },
+    "harness": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "may_set": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "take": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queue",
+          "status",
+          "type",
+          "project",
+          "team",
+          "assignee",
+          "no_assignee",
+          "priority",
+          "metadata",
+          "person_commented_since",
+          "changed_since"
+        ],
+        "description": "One way a ticket may be taken, in the spelling of the input of agent add: each condition the alternative states, null for one it does not, except that a metadata value is shown as text (a number or a boolean the file holds reads back as the text 5 or true), as a condition compares it, so a take echoed into agent save writes the text. Every alternative takes ready tickets only, so readiness is not a member.",
+        "properties": {
+          "queue": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "type": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "project": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "team": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "assignee": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "no_assignee": {
+            "description": "True when the alternative takes only tickets with no assignee.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "priority": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer"
+            }
+          },
+          "metadata": {
+            "description": "Equality conditions on extra front-matter fields, as pairs; the value is text, as a condition compares it.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "key",
+                "value"
+              ],
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "person_commented_since": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "changed_since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "body": {
+      "description": "The prompt template as the file holds it: everything after the front matter.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "digest": {
+      "description": "The digest of the file's bytes as 64 lowercase hexadecimal digits.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "observation": {
+      "description": "What agent save takes to prove the file is the one that was read: the digest's text.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "published": {
+      "description": "As in agent list.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "valid": {
+      "type": "boolean"
+    },
+    "problems": {
+      "type": "array",
+      "items": {
+        "$ref": "definition_problem.schema.json"
+      }
+    }
+  }
+}

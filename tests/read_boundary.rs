@@ -562,7 +562,7 @@ fn every_item_read(
     let worktree = root.join(".manyhands/worktrees").join(items::DOCUMENT_B);
     let closed = TicketFilter {
         closure: ClosureFilter::Closed,
-        status: Some("open".to_owned()),
+        status: vec!["open".to_owned()],
         ..Default::default()
     };
     let path = std::path::Path::new;

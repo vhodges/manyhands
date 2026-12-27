@@ -9,12 +9,15 @@
     },
     "items": [
       {
+        "assignee": null,
         "body": null,
         "change_source": "git_commit",
-        "changed_at": "2023-11-14T22:14:20Z",
+        "changed_at": "2023-11-14T22:13:40Z",
         "closure": {
           "closed_at": null,
           "closed_by": null,
+          "merged_at": null,
+          "publication": null,
           "state": "open"
         },
         "context": {
@@ -25,51 +28,60 @@
         },
         "deps": [
           {
-            "id": "01ARZ3NDEKTSV4RRFFQ69G5FR4",
+            "id": "01ARZ3NDEKTSV4RRFFQ69G5FR1",
             "state": "open"
           }
         ],
-        "id": "01ARZ3NDEKTSV4RRFFQ69G5FR6",
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FR2",
         "index": {
           "refreshed_at": "<refreshed-at>",
           "state": "current"
         },
         "kind": "ticket",
+        "merged_at": null,
         "observation": null,
         "parent": {
           "id": "01ARZ3NDEKTSV4RRFFQ69G5FR1",
           "state": "open"
         },
-        "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR6/ticket.md",
+        "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR2/ticket.md",
+        "priority": null,
         "problems": [],
         "project": null,
+        "pull_request": null,
+        "queue": null,
         "readiness": {
           "reasons": [
             {
               "code": "open_dependency",
               "complete": true,
               "ids": [
-                "01ARZ3NDEKTSV4RRFFQ69G5FR4"
+                "01ARZ3NDEKTSV4RRFFQ69G5FR1"
               ]
             }
           ],
           "state": "blocked"
         },
-        "slug": null,
+        "slug": "mh-vh-k9x2b",
         "source": null,
         "status": "open",
         "team": null,
-        "title": "G",
+        "title": "C",
         "type": "task",
-        "unknown_metadata": {}
+        "unknown_metadata": {},
+        "worker": null,
+        "worker_since": null
       },
       {
+        "assignee": null,
         "body": null,
         "change_source": "git_commit",
-        "changed_at": "2023-11-14T22:14:10Z",
+        "changed_at": "2023-11-14T22:13:50Z",
         "closure": {
           "closed_at": null,
           "closed_by": null,
+          "merged_at": null,
+          "publication": null,
           "state": "open"
         },
         "context": {
@@ -80,52 +92,43 @@
         },
         "deps": [
           {
-            "id": "01ARZ3NDEKTSV4RRFFQ69G5FR4",
+            "id": "01ARZ3NDEKTSV4RRFFQ69G5FR2",
             "state": "open"
+          },
+          {
+            "id": "01ARZ3NDEKTSV4RRFFQ69G5FCZ",
+            "state": "unresolved"
           }
         ],
-        "id": "01ARZ3NDEKTSV4RRFFQ69G5FR5",
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FR3",
         "index": {
           "refreshed_at": "<refreshed-at>",
           "state": "current"
         },
         "kind": "ticket",
+        "merged_at": null,
         "observation": null,
-        "parent": {
-          "id": "01ARZ3NDEKTSV4RRFFQ69G5FR4",
-          "state": "open"
-        },
-        "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR5/ticket.md",
-        "problems": [
-          {
-            "code": "dependency_cycle",
-            "guidance": "Break the cycle between the tickets' dependencies.",
-            "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR5/ticket.md",
-            "target_id": "01ARZ3NDEKTSV4RRFFQ69G5FR4"
-          },
-          {
-            "code": "parent_cycle",
-            "guidance": "Break the cycle between the tickets' parents.",
-            "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR5/ticket.md",
-            "target_id": "01ARZ3NDEKTSV4RRFFQ69G5FR4"
-          }
-        ],
+        "parent": null,
+        "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR3/ticket.md",
+        "priority": null,
+        "problems": [],
         "project": null,
+        "pull_request": null,
+        "queue": null,
         "readiness": {
           "reasons": [
             {
               "code": "open_dependency",
               "complete": true,
               "ids": [
-                "01ARZ3NDEKTSV4RRFFQ69G5FR4"
+                "01ARZ3NDEKTSV4RRFFQ69G5FR2"
               ]
             },
             {
-              "code": "dependency_cycle",
+              "code": "unresolved_dependency",
               "complete": true,
               "ids": [
-                "01ARZ3NDEKTSV4RRFFQ69G5FR4",
-                "01ARZ3NDEKTSV4RRFFQ69G5FR5"
+                "01ARZ3NDEKTSV4RRFFQ69G5FCZ"
               ]
             }
           ],
@@ -135,17 +138,22 @@
         "source": null,
         "status": "open",
         "team": null,
-        "title": "F",
+        "title": "D",
         "type": "task",
-        "unknown_metadata": {}
+        "unknown_metadata": {},
+        "worker": null,
+        "worker_since": null
       },
       {
+        "assignee": null,
         "body": null,
         "change_source": "git_commit",
         "changed_at": "2023-11-14T22:14:00Z",
         "closure": {
           "closed_at": null,
           "closed_by": null,
+          "merged_at": null,
+          "publication": null,
           "state": "open"
         },
         "context": {
@@ -166,12 +174,14 @@
           "state": "current"
         },
         "kind": "ticket",
+        "merged_at": null,
         "observation": null,
         "parent": {
           "id": "01ARZ3NDEKTSV4RRFFQ69G5FR5",
           "state": "open"
         },
         "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR4/ticket.md",
+        "priority": null,
         "problems": [
           {
             "code": "dependency_cycle",
@@ -187,6 +197,8 @@
           }
         ],
         "project": null,
+        "pull_request": null,
+        "queue": null,
         "readiness": {
           "reasons": [
             {
@@ -213,15 +225,20 @@
         "team": null,
         "title": "E",
         "type": "task",
-        "unknown_metadata": {}
+        "unknown_metadata": {},
+        "worker": null,
+        "worker_since": null
       },
       {
+        "assignee": null,
         "body": null,
         "change_source": "git_commit",
-        "changed_at": "2023-11-14T22:13:50Z",
+        "changed_at": "2023-11-14T22:14:10Z",
         "closure": {
           "closed_at": null,
           "closed_by": null,
+          "merged_at": null,
+          "publication": null,
           "state": "open"
         },
         "context": {
@@ -232,39 +249,56 @@
         },
         "deps": [
           {
-            "id": "01ARZ3NDEKTSV4RRFFQ69G5FR2",
+            "id": "01ARZ3NDEKTSV4RRFFQ69G5FR4",
             "state": "open"
-          },
-          {
-            "id": "01ARZ3NDEKTSV4RRFFQ69G5FCZ",
-            "state": "unresolved"
           }
         ],
-        "id": "01ARZ3NDEKTSV4RRFFQ69G5FR3",
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FR5",
         "index": {
           "refreshed_at": "<refreshed-at>",
           "state": "current"
         },
         "kind": "ticket",
+        "merged_at": null,
         "observation": null,
-        "parent": null,
-        "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR3/ticket.md",
-        "problems": [],
+        "parent": {
+          "id": "01ARZ3NDEKTSV4RRFFQ69G5FR4",
+          "state": "open"
+        },
+        "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR5/ticket.md",
+        "priority": null,
+        "problems": [
+          {
+            "code": "dependency_cycle",
+            "guidance": "Break the cycle between the tickets' dependencies.",
+            "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR5/ticket.md",
+            "target_id": "01ARZ3NDEKTSV4RRFFQ69G5FR4"
+          },
+          {
+            "code": "parent_cycle",
+            "guidance": "Break the cycle between the tickets' parents.",
+            "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR5/ticket.md",
+            "target_id": "01ARZ3NDEKTSV4RRFFQ69G5FR4"
+          }
+        ],
         "project": null,
+        "pull_request": null,
+        "queue": null,
         "readiness": {
           "reasons": [
             {
               "code": "open_dependency",
               "complete": true,
               "ids": [
-                "01ARZ3NDEKTSV4RRFFQ69G5FR2"
+                "01ARZ3NDEKTSV4RRFFQ69G5FR4"
               ]
             },
             {
-              "code": "unresolved_dependency",
+              "code": "dependency_cycle",
               "complete": true,
               "ids": [
-                "01ARZ3NDEKTSV4RRFFQ69G5FCZ"
+                "01ARZ3NDEKTSV4RRFFQ69G5FR4",
+                "01ARZ3NDEKTSV4RRFFQ69G5FR5"
               ]
             }
           ],
@@ -274,17 +308,22 @@
         "source": null,
         "status": "open",
         "team": null,
-        "title": "D",
+        "title": "F",
         "type": "task",
-        "unknown_metadata": {}
+        "unknown_metadata": {},
+        "worker": null,
+        "worker_since": null
       },
       {
+        "assignee": null,
         "body": null,
         "change_source": "git_commit",
-        "changed_at": "2023-11-14T22:13:40Z",
+        "changed_at": "2023-11-14T22:14:20Z",
         "closure": {
           "closed_at": null,
           "closed_by": null,
+          "merged_at": null,
+          "publication": null,
           "state": "open"
         },
         "context": {
@@ -295,43 +334,49 @@
         },
         "deps": [
           {
-            "id": "01ARZ3NDEKTSV4RRFFQ69G5FR1",
+            "id": "01ARZ3NDEKTSV4RRFFQ69G5FR4",
             "state": "open"
           }
         ],
-        "id": "01ARZ3NDEKTSV4RRFFQ69G5FR2",
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FR6",
         "index": {
           "refreshed_at": "<refreshed-at>",
           "state": "current"
         },
         "kind": "ticket",
+        "merged_at": null,
         "observation": null,
         "parent": {
           "id": "01ARZ3NDEKTSV4RRFFQ69G5FR1",
           "state": "open"
         },
-        "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR2/ticket.md",
+        "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR6/ticket.md",
+        "priority": null,
         "problems": [],
         "project": null,
+        "pull_request": null,
+        "queue": null,
         "readiness": {
           "reasons": [
             {
               "code": "open_dependency",
               "complete": true,
               "ids": [
-                "01ARZ3NDEKTSV4RRFFQ69G5FR1"
+                "01ARZ3NDEKTSV4RRFFQ69G5FR4"
               ]
             }
           ],
           "state": "blocked"
         },
-        "slug": "mh-vh-k9x2b",
+        "slug": null,
         "source": null,
         "status": "open",
         "team": null,
-        "title": "C",
+        "title": "G",
         "type": "task",
-        "unknown_metadata": {}
+        "unknown_metadata": {},
+        "worker": null,
+        "worker_since": null
       }
     ]
   },

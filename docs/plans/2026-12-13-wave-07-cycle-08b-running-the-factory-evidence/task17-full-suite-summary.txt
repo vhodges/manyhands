@@ -1,0 +1,62 @@
+Full suite on main eb64075a (the main checkout), Wave 07 Cycle 08b Task 17, factory stopped.
+Command: devenv shell -- cargo test --all-features --locked --no-fail-fast
+Started 20:25:02 UTC, ended 00:46:11 UTC (15669 s), exit 101 (failures below).
+32 libtest binaries and doc-test runs and 11 SSH-harness targets; libtest totals 7464 passed, 5 failed, 2 ignored; SSH-harness targets 1535 cases passed, 0 failed.
+
+unittests src/lib.rs: ok 2524 passed, 0 failed, 1 ignored, 5675 s
+unittests src/main.rs: FAILED 2106 passed, 5 failed, 0 ignored, 2047 s
+unittests src/bin/manyhands-cli.rs: ok 414 passed, 0 failed, 0 ignored, 26 s
+tests/canonical_foundation.rs: ok 69 passed, 0 failed, 0 ignored, 1 s
+tests/cli.rs: ok 556 passed, 0 failed, 0 ignored, 340 s
+tests/discovery_rebuild.rs: ok 80 passed, 0 failed, 0 ignored, 47 s
+tests/drafts.rs: ok 51 passed, 0 failed, 0 ignored, 4 s
+tests/editor_feasibility.rs: ok 9 passed, 0 failed, 0 ignored, 0 s
+tests/journal_rejection.rs: ok 26 passed, 0 failed, 0 ignored, 13 s
+tests/key_material.rs: ok 39 passed, 0 failed, 0 ignored, 14 s
+tests/key_storage.rs: ok 2 passed, 0 failed, 0 ignored, 0 s
+tests/local_authoring.rs: ok 147 passed, 0 failed, 0 ignored, 88 s
+tests/mutation_bridges.rs: ok 168 passed, 0 failed, 0 ignored, 148 s
+tests/mutation_confirmation.rs: ok 192 passed, 0 failed, 0 ignored, 169 s
+tests/mutation_contract.rs: ok 53 passed, 0 failed, 0 ignored, 37 s
+tests/mutation_relationships.rs: ok 28 passed, 0 failed, 0 ignored, 14 s
+tests/mutation_replay.rs: ok 433 passed, 0 failed, 0 ignored, 669 s
+tests/read_boundary.rs: ok 20 passed, 0 failed, 0 ignored, 15 s
+tests/read_characterization.rs: ok 0 passed, 0 failed, 1 ignored, 0 s
+tests/read_comments.rs: ok 24 passed, 0 failed, 0 ignored, 16 s
+tests/read_contract.rs: ok 75 passed, 0 failed, 0 ignored, 22 s
+tests/read_credentials.rs: ok 25 passed, 0 failed, 0 ignored, 7 s
+tests/read_items.rs: ok 95 passed, 0 failed, 0 ignored, 89 s
+tests/read_relationships.rs: ok 19 passed, 0 failed, 0 ignored, 10 s
+tests/read_repository.rs: ok 38 passed, 0 failed, 0 ignored, 17 s
+tests/read_status.rs: ok 30 passed, 0 failed, 0 ignored, 17 s
+tests/recovery_foundation_gate.rs: ok 52 passed, 0 failed, 0 ignored, 20 s
+tests/remote_reservation.rs: ok 13 passed, 0 failed, 0 ignored, 7 s
+tests/repository_enablement.rs: ok 110 passed, 0 failed, 0 ignored, 57 s
+tests/session_credentials.rs: ok 12 passed, 0 failed, 0 ignored, 0 s
+tests/shared_key_registry.rs: ok 39 passed, 0 failed, 0 ignored, 9 s
+manyhands: ok 15 passed, 0 failed, 0 ignored, 0 s
+
+Failed (all in --bin manyhands), each then passed alone by exact name (on 0438b4b8, README only after eb64075a):
+desktop::services::scheduler::attention_answer_tests::check_now_failure_becomes_attention
+desktop::services::scheduler::attention_tests::unlock_after_cancelled_prompt
+desktop::services::scheduler::entity_tests::the_stored_outcome_and_shared_copy_are_kept
+desktop::services::scheduler::loop_tests::user_job_waits_for_retirement
+desktop::view::keyboard_tests::shell::polling_journey::polling_keyboard
+desktop::services::scheduler::attention_answer_tests::check_now_failure_becomes_attention: test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2110 filtered out; finished in 5.48s
+desktop::services::scheduler::attention_tests::unlock_after_cancelled_prompt: test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2110 filtered out; finished in 0.93s
+desktop::services::scheduler::entity_tests::the_stored_outcome_and_shared_copy_are_kept: test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2110 filtered out; finished in 12.75s
+desktop::services::scheduler::loop_tests::user_job_waits_for_retirement: test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2110 filtered out; finished in 9.09s
+desktop::view::keyboard_tests::shell::polling_journey::polling_keyboard: test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2110 filtered out; finished in 3.99s
+
+SSH-harness targets (their runner prints its own summary; all passed, 1535 SSH cases):
+tests/cli_remote.rs: 167 SSH cases passed
+tests/comment_publication.rs: 41 SSH cases passed
+tests/document_promotion.rs: 78 SSH cases passed
+tests/mutation_remote.rs: 811 SSH cases passed
+tests/remote_merge_recovery.rs: 29 SSH cases passed
+tests/remote_observation.rs: 15 SSH cases passed
+tests/remote_polling.rs: 88 SSH cases passed
+tests/remote_synchronization.rs: 70 SSH cases passed
+tests/ssh_fixture.rs: 35 SSH cases passed
+tests/ssh_transport.rs: 124 SSH cases passed
+tests/ticket_closure.rs: 77 SSH cases passed
