@@ -1297,6 +1297,183 @@ fn missing_primary_is_typed_and_preserves_index_and_worktree() {
     );
 }
 #[test]
+fn primary_absence_means_never_published_until_a_fetch_has_seen_it() {
+    let (root, _data, service) = fixture();
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    assert_eq!(
+        service
+            .primary_publication_evidence(root.path(), &plan)
+            .ok(),
+        Some(RemotePublicationEvidence::NeverPublished)
+    );
+    let head = repo.head().unwrap().target().unwrap();
+    repo.reference(plan.primary().tracking_ref(), head, false, "fetched")
+        .unwrap();
+    assert_eq!(
+        service
+            .primary_publication_evidence(root.path(), &plan)
+            .ok(),
+        Some(RemotePublicationEvidence::ObservedPublished)
+    );
+}
+#[test]
+fn a_published_primary_is_remembered_whatever_the_endpoints() {
+    let (root, _data, service) = fixture();
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    let head = repo.head().unwrap().target().unwrap();
+    // No tracking ref, as with a separate push endpoint: the marker speaks.
+    repo.reference(&primary_publication_marker(&plan), head, false, "published")
+        .unwrap();
+    assert!(repo.find_reference(plan.primary().tracking_ref()).is_err());
+    assert_eq!(
+        service
+            .primary_publication_evidence(root.path(), &plan)
+            .ok(),
+        Some(RemotePublicationEvidence::ObservedPublished)
+    );
+}
+#[test]
+fn a_primary_publication_that_cannot_be_recorded_fails_and_is_recorded_on_the_next_pass() {
+    let (root, _data, service) = fixture();
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    let head = repo.head().unwrap().target().unwrap();
+    let context = SynchronizationTarget::Context {
+        kind: AuthoringKind::Ticket,
+        item_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+    };
+    // Each record's name is blocked by a ref that is a directory of it.
+    let blockers = [
+        (false, "refs/manyhands/published"),
+        (true, "refs/remotes/origin"),
+    ];
+    for (shared, blocker) in blockers {
+        repo.reference(blocker, head, true, "blocker").unwrap();
+        assert!(matches!(
+            advance_tracking(
+                root.path(),
+                &plan,
+                shared,
+                &SynchronizationTarget::Primary,
+                head
+            ),
+            Err(SynchronizationError::RecoveryRequired)
+        ));
+        // A cache that cannot be written fails nothing for a context.
+        assert!(advance_tracking(root.path(), &plan, shared, &context, head).is_ok());
+        assert_eq!(
+            service
+                .primary_publication_evidence(root.path(), &plan)
+                .ok(),
+            // The blocker itself is not the record.
+            Some(RemotePublicationEvidence::NeverPublished)
+        );
+        repo.find_reference(blocker).unwrap().delete().unwrap();
+        advance_tracking(
+            root.path(),
+            &plan,
+            shared,
+            &SynchronizationTarget::Primary,
+            head,
+        )
+        .unwrap();
+        // Once recorded, a primary deleted since is never published again.
+        assert_eq!(
+            service
+                .primary_publication_evidence(root.path(), &plan)
+                .ok(),
+            Some(RemotePublicationEvidence::ObservedPublished)
+        );
+        for name in [
+            plan.primary().tracking_ref().to_owned(),
+            primary_publication_marker(&plan),
+        ] {
+            if let Ok(mut reference) = repo.find_reference(&name) {
+                reference.delete().unwrap();
+            }
+        }
+    }
+}
+#[test]
+fn a_recorded_primary_push_intent_reads_push_evidence_before_refusing() {
+    let context = SynchronizationTarget::Context {
+        kind: AuthoringKind::Ticket,
+        item_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+    };
+    for (unpublishable, target, intent, refused) in [
+        (true, &SynchronizationTarget::Primary, false, true),
+        (true, &SynchronizationTarget::Primary, true, false),
+        (true, &context, true, true),
+        (false, &SynchronizationTarget::Primary, false, false),
+    ] {
+        assert_eq!(
+            primary_refused_before_push_evidence(unpublishable, target, intent),
+            refused,
+            "{unpublishable} {target:?} {intent}"
+        );
+    }
+}
+#[test]
+fn a_published_marker_with_no_fetched_primary_reaches_push_evidence_only_for_a_recorded_intent() {
+    let (root, _data, service) = fixture();
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    let head = repo.head().unwrap().target().unwrap();
+    let primary = SynchronizationTarget::Primary;
+    // The decision `synchronize_remote_observed_inner` makes, from the
+    // repository's own record (no fetched primary: none is passed).
+    let refused = |push_intent: bool| {
+        let publication = service
+            .primary_publication_evidence(root.path(), &plan)
+            .unwrap();
+        let unpublishable = !primary_may_be_published(&primary, false, publication);
+        primary_refused_before_push_evidence(unpublishable, &primary, push_intent)
+    };
+    // First publication, nothing recorded: goes on to publish.
+    assert!(!refused(false));
+    assert!(!refused(true));
+    // Published, the marker written, the operation stopped before its
+    // classification: a restart reads Push evidence instead of refusing, and
+    // a fresh synchronization (a deleted main) is still refused.
+    repo.reference(&primary_publication_marker(&plan), head, false, "published")
+        .unwrap();
+    assert!(refused(false));
+    assert!(!refused(true));
+}
+#[test]
+fn only_a_direct_never_published_primary_goes_on_without_a_remote_primary() {
+    use RemotePublicationEvidence::*;
+    let context = SynchronizationTarget::Context {
+        kind: AuthoringKind::Ticket,
+        item_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+    };
+    for (target, pull_only, evidence, expected) in [
+        (&SynchronizationTarget::Primary, false, NeverPublished, true),
+        (&SynchronizationTarget::Primary, true, NeverPublished, false),
+        (
+            &SynchronizationTarget::Primary,
+            false,
+            ObservedPublished,
+            false,
+        ),
+        (
+            &SynchronizationTarget::Primary,
+            false,
+            HistoryUnknown,
+            false,
+        ),
+        (&context, false, NeverPublished, false),
+    ] {
+        assert_eq!(
+            primary_may_be_published(target, pull_only, evidence),
+            expected,
+            "{target:?} pull_only={pull_only} {evidence:?}"
+        );
+    }
+}
+#[test]
 fn materialized_context_uses_existing_authoring_identity_and_checks_its_own_worktree() {
     let (root, _data, service) = fixture();
     let item_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
@@ -20523,7 +20700,7 @@ mod primary_closure_in_a_ticket_context {
                 repository,
                 &pass.target,
                 head,
-                closed_commit,
+                Some(closed_commit),
                 || {
                     pushes.set(pushes.get() + 1);
                     Ok(true)

@@ -3628,6 +3628,18 @@ fn operation_from_row(row: &rusqlite::Row<'_>) -> Result<StoredRemoteOperation, 
         SynchronizationCheckpoint::PushVerified => RemoteOperationPhase::PushVerified,
         SynchronizationCheckpoint::DiscoveryPending => RemoteOperationPhase::Completed,
     });
+    // The first publication of a primary the remote does not have yet has
+    // no fetched primary: its push checkpoints hold none.
+    let first_primary_publication = target.action() == RemoteOperationAction::SynchronizePrimary
+        && matches!(
+            sync_checkpoint,
+            Some(
+                SynchronizationCheckpoint::PushPrepared
+                    | SynchronizationCheckpoint::PushReturned
+                    | SynchronizationCheckpoint::PushVerified
+                    | SynchronizationCheckpoint::DiscoveryPending
+            )
+        );
     let effect_prepared = matches!(
         sync_checkpoint,
         Some(
@@ -3653,7 +3665,7 @@ fn operation_from_row(row: &rusqlite::Row<'_>) -> Result<StoredRemoteOperation, 
         || (effect_prepared
             && (sync_evidence.expected_oid.is_none()
                 || sync_evidence.local_oid.is_none()
-                || sync_evidence.primary_tracking_oid.is_none()))
+                || (sync_evidence.primary_tracking_oid.is_none() && !first_primary_publication)))
         || (push_prepared
             && (sync_evidence.push_oid.is_none()
                 || sync_evidence.local_oid != sync_evidence.push_oid))

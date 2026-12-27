@@ -296,6 +296,37 @@ fn clean_primary_graph_table() {
             expected
         );
     }
+    // No remote primary: only one never seen there is published first.
+    for (evidence, expected) in [
+        (
+            RemotePublicationEvidence::NeverPublished,
+            Ok(CleanIntegrationPlan {
+                final_oid: oid(2),
+                local_update: false,
+                push_needed: true,
+            }),
+        ),
+        (
+            RemotePublicationEvidence::ObservedPublished,
+            Err(CleanIntegrationError::PrimaryMissing),
+        ),
+        (
+            RemotePublicationEvidence::HistoryUnknown,
+            Err(CleanIntegrationError::PrimaryMissing),
+        ),
+    ] {
+        assert_eq!(
+            plan_clean_integration(
+                &SynchronizationTarget::Primary,
+                oid(2),
+                None,
+                None,
+                evidence,
+                ancestor
+            ),
+            expected
+        );
+    }
 }
 
 #[test]

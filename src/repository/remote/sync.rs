@@ -4397,7 +4397,7 @@ pub(in super::super) fn promotion_test_publication_plan(
     let repository = materialized_target(root, &config.primary_branch, target)?;
     let publication = state::with_transaction(service, root, |tx, id| {
         Ok(match target {
-            SynchronizationTarget::Primary => RemotePublicationEvidence::NeverPublished,
+            SynchronizationTarget::Primary => RemotePublicationEvidence::HistoryUnknown,
             SynchronizationTarget::Context { kind, item_id } => {
                 state::read_snapshot(tx, id)?.fetch_publication_evidence_for(*kind, item_id)
             }
@@ -4445,8 +4445,9 @@ fn primary_closure_push_refusal(
 }
 impl RepositoryService {
     /// `error`, after ending the operation when it is `HistoryUnresolved`,
-    /// `PrimaryHasLocalCommits` or `TicketClosed`: the owner's repair, Git
-    /// work outside Manyhands, or the forge's merge of the closure, not a
+    /// `PrimaryMissing`, `PrimaryHasLocalCommits` or `TicketClosed`: the
+    /// owner's repair, a primary the remote lost, Git work outside
+    /// Manyhands, or the forge's merge of the closure, not a
     /// call of the same request, settles those, so the
     /// operation is cancelled and the reservation let go (as for a refused
     /// push). With a push intended an earlier call may have published, and
@@ -4468,6 +4469,7 @@ impl RepositoryService {
         if matches!(
             error,
             SynchronizationError::HistoryUnresolved
+                | SynchronizationError::PrimaryMissing
                 | SynchronizationError::PrimaryHasLocalCommits { .. }
                 | SynchronizationError::TicketClosed
         ) && !keep
@@ -4544,6 +4546,33 @@ impl RepositoryService {
         }
         integrated.local
     }
+    /// What the primary's absence from the fetch endpoint means, from what
+    /// this repository saw of it: a lost history is unknown, a tracking ref
+    /// says a fetch once saw the primary there (it is deleted since), and
+    /// neither says it was never published. Fetches never prune a tracking
+    /// ref, so the ref is the record that a poll or sync saw the primary.
+    fn primary_publication_evidence(
+        &self,
+        root: &Path,
+        plan: &RemoteRefPlan,
+    ) -> Result<RemotePublicationEvidence, SynchronizationError> {
+        if self.remote_snapshot(root)?.history_unknown() {
+            return Ok(RemotePublicationEvidence::HistoryUnknown);
+        }
+        let repository =
+            git2::Repository::open(root).map_err(|_| SynchronizationError::RecoveryRequired)?;
+        for name in [
+            plan.primary().tracking_ref().to_owned(),
+            primary_publication_marker(plan),
+        ] {
+            match repository.find_reference(&name) {
+                Ok(_) => return Ok(RemotePublicationEvidence::ObservedPublished),
+                Err(error) if error.code() == git2::ErrorCode::NotFound => {}
+                Err(_) => return Err(SynchronizationError::RecoveryRequired),
+            }
+        }
+        Ok(RemotePublicationEvidence::NeverPublished)
+    }
     /// The tail of a publishing synchronization, from R-30's push decision
     /// to the push: a ticket context does not push a head whose ticket lacks
     /// the closure of the primary it fetched. Every path of a
@@ -4564,11 +4593,17 @@ impl RepositoryService {
         repository: &git2::Repository,
         target: &SynchronizationTarget,
         candidate: git2::Oid,
-        primary: git2::Oid,
+        primary: Option<git2::Oid>,
         push: impl FnOnce() -> Result<bool, SynchronizationError>,
     ) -> Result<bool, SynchronizationError> {
-        primary_closure_push_refusal(repository, target, candidate, primary)
-            .map_err(|error| self.ended_if_unresolved(root, owner, keep, error))?;
+        // The first publication of the primary has no fetched primary and,
+        // as a primary push, no closure to hold.
+        if let Some(primary) = primary {
+            primary_closure_push_refusal(repository, target, candidate, primary)
+                .map_err(|error| self.ended_if_unresolved(root, owner, keep, error))?;
+        } else if !matches!(target, SynchronizationTarget::Primary) {
+            return Err(SynchronizationError::PrimaryMissing);
+        }
         push().map_err(|error| self.ended_if_unresolved(root, owner, keep, error))
     }
     /// The reservation of the operation `op`, a synchronization's or a
@@ -7067,7 +7102,7 @@ impl RepositoryService {
             _ => false,
         };
         let publication = match &request.target {
-            SynchronizationTarget::Primary => RemotePublicationEvidence::HistoryUnknown,
+            SynchronizationTarget::Primary => self.primary_publication_evidence(&root, &plan)?,
             SynchronizationTarget::Context { .. } if edited_after_merge => {
                 RemotePublicationEvidence::NeverPublished
             }
@@ -7078,9 +7113,6 @@ impl RepositoryService {
         // Fetch and Push history are direction-specific. A verified publication
         // at this endpoint must not be recreated after deletion, even when its
         // Fetch advertisement has always been absent (distinct pushurl).
-        if primary.is_none() {
-            return Err(SynchronizationError::PrimaryMissing);
-        }
         let mut resumed = None;
         // A recorded Push intent is immutable history. A local stage observed
         // behind it never takes the local-handoff transition, which would have
@@ -7091,6 +7123,22 @@ impl RepositoryService {
         // pull-only operation's is always ended: the `push_oid` its call
         // records with nothing pushed is no push intent (decision 5).
         let keep = !pull_only && (push_intent || execution.is_some());
+        // Only the first publication of a primary this remote never had goes
+        // on without a fetched primary.
+        // A recorded push intent is the exception: it reconciles against
+        // fresh Push evidence below, which refuses a primary the push
+        // endpoint no longer holds.
+        let primary_unpublishable =
+            primary.is_none() && !primary_may_be_published(&request.target, pull_only, publication);
+        if primary_refused_before_push_evidence(primary_unpublishable, &request.target, push_intent)
+        {
+            return Err(self.ended_if_unresolved(
+                &root,
+                &owner,
+                keep,
+                SynchronizationError::PrimaryMissing,
+            ));
+        }
         let mut continuation = false;
         if let Some(candidate) = pending_candidate {
             if push_intent {
@@ -7175,6 +7223,16 @@ impl RepositoryService {
                     &configuration,
                     actual,
                 )?;
+                // The primary was published and is gone from the push
+                // endpoint too: it is not recreated.
+                if primary_unpublishable && push.is_none() {
+                    return Err(self.ended_if_unresolved(
+                        &root,
+                        &owner,
+                        keep,
+                        SynchronizationError::PrimaryMissing,
+                    ));
+                }
                 let relation = match intent {
                     PublicationIntent::Legacy(oid)
                     | PublicationIntent::Attempt(oid)
@@ -7604,7 +7662,6 @@ impl RepositoryService {
         // a forced update.
         // R-30: the one head every path above ends at, the plan's and a
         // merge's alike, is not pushed without the primary's closure.
-        let primary = primary.ok_or(SynchronizationError::PrimaryMissing)?;
         let pushed = self.push_unless_unclosed(
             &root,
             &owner,
@@ -7768,7 +7825,7 @@ impl RepositoryService {
         self.synchronization_boundary(root, owner)?;
         // Before the row is completed: a stop between the two leaves a verified
         // row whose next pass comes back here (decision 29).
-        advance_tracking_to_authority(root, plan, configuration, &request.target, authority.oid());
+        advance_tracking_to_authority(root, plan, configuration, &request.target, authority.oid())?;
         decision(self.classify_synchronization(root, owner, authority)?)?;
         self.synchronization_refresh(
             request,
@@ -9719,6 +9776,44 @@ enum PushIntent {
     Attempt { advertised: Option<git2::Oid> },
 }
 
+/// Whether a synchronization that fetched no primary goes on to publish
+/// one: only a direct-mode primary synchronization, for a primary this
+/// remote never had. A pull-only operation never pushes.
+fn primary_may_be_published(
+    target: &SynchronizationTarget,
+    pull_only: bool,
+    publication: RemotePublicationEvidence,
+) -> bool {
+    matches!(target, SynchronizationTarget::Primary)
+        && !pull_only
+        && publication == RemotePublicationEvidence::NeverPublished
+}
+
+/// Whether a synchronization that fetched no primary and may not publish
+/// one is refused before any Push evidence is read. A recorded push intent
+/// of a primary synchronization is not: its publication may already have
+/// landed (a stop between the published marker and its classification), so
+/// fresh Push evidence decides, and refuses a primary Push no longer holds.
+fn primary_refused_before_push_evidence(
+    unpublishable: bool,
+    target: &SynchronizationTarget,
+    push_intent: bool,
+) -> bool {
+    unpublishable && !(push_intent && matches!(target, SynchronizationTarget::Primary))
+}
+
+/// The ref that records that this repository published the primary, kept
+/// whether or not Fetch and Push are one endpoint (a tracking ref describes
+/// Fetch only).
+fn primary_publication_marker(plan: &RemoteRefPlan) -> String {
+    format!(
+        "refs/manyhands/published/{}",
+        plan.primary()
+            .tracking_ref()
+            .trim_start_matches("refs/remotes/")
+    )
+}
+
 /// What a push's call found after its listing.
 enum Listed {
     /// The push endpoint advertises the target at a commit not here.
@@ -9743,23 +9838,72 @@ enum PushCalled {
 /// made here would outlive a remote deletion that a cache loss forgot. A ref
 /// already at `oid`, or past or beside it, is left. A failure leaves tracking
 /// as stale as before, for the next fetch to correct, and fails nothing.
+///
+/// The primary is the exception, and its record is not a cache: its first
+/// publication makes its tracking ref (or, with separate endpoints, its
+/// published marker), the only record that the remote once held it, so that
+/// a deletion after it is never answered by publishing the primary again.
+/// A failure to write that record fails the synchronization, whose verified
+/// operation is kept, and the next pass writes it again.
 fn advance_tracking_to_authority(
     root: &Path,
     plan: &RemoteRefPlan,
     configuration: &super::observation::ObservationConfiguration,
     target: &SynchronizationTarget,
     oid: git2::Oid,
-) {
-    if !configuration.fetch_and_push_share_endpoint() {
-        return;
+) -> Result<(), SynchronizationError> {
+    advance_tracking(
+        root,
+        plan,
+        configuration.fetch_and_push_share_endpoint(),
+        target,
+        oid,
+    )
+}
+
+/// `advance_tracking_to_authority`, given whether Fetch and Push are one
+/// endpoint.
+fn advance_tracking(
+    root: &Path,
+    plan: &RemoteRefPlan,
+    shared_endpoint: bool,
+    target: &SynchronizationTarget,
+    oid: git2::Oid,
+) -> Result<(), SynchronizationError> {
+    let primary = matches!(target, SynchronizationTarget::Primary);
+    let open = git2::Repository::open(root);
+    let repository = match open {
+        Ok(repository) => repository,
+        Err(_) if primary => return Err(SynchronizationError::RecoveryRequired),
+        Err(_) => return Ok(()),
+    };
+    let lease = repository_lease(&repository, root, RepositoryOperation::RepositorySnapshot);
+    if lease.is_err() {
+        return if primary {
+            Err(SynchronizationError::RecoveryRequired)
+        } else {
+            Ok(())
+        };
     }
-    let Ok(repository) = git2::Repository::open(root) else {
-        return;
+    let record = |name: &str, force: bool, message: &str| {
+        repository
+            .reference(name, oid, force, message)
+            .map(drop)
+            .map_err(|_| SynchronizationError::RecoveryRequired)
     };
-    let Ok(_lease) = repository_lease(&repository, root, RepositoryOperation::RepositorySnapshot)
-    else {
-        return;
-    };
+    if !shared_endpoint {
+        // No tracking ref describes the Push endpoint, which now holds
+        // the primary: keep the record that it was published.
+        return if primary {
+            record(
+                &primary_publication_marker(plan),
+                true,
+                "manyhands: a primary publication",
+            )
+        } else {
+            Ok(())
+        };
+    }
     let pushed = target_ref(plan, target);
     let tracking = pushed.tracking_ref();
     let Some(current) = repository
@@ -9767,14 +9911,22 @@ fn advance_tracking_to_authority(
         .ok()
         .and_then(|reference| reference.target())
     else {
-        return;
+        return if primary {
+            record(
+                tracking,
+                false,
+                "manyhands: tracking a first primary publication",
+            )
+        } else {
+            Ok(())
+        };
     };
     if current == oid
         || !repository
             .graph_descendant_of(oid, current)
             .unwrap_or(false)
     {
-        return;
+        return Ok(());
     }
     let _ = repository.reference_matching(
         tracking,
@@ -9783,6 +9935,7 @@ fn advance_tracking_to_authority(
         current,
         "manyhands: tracking a verified push",
     );
+    Ok(())
 }
 
 fn authority_outcome(
