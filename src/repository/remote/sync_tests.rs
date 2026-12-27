@@ -21133,3 +21133,202 @@ mod an_edit_after_a_merge {
         assert_eq!(world.clone_tip(&branch()), Some(edit));
     }
 }
+
+/// A synchronization stopped after its real local merge by the traversal
+/// bound, over the publication seam's world (a bare repository for the
+/// remote, a peer that moves the primary): it is answered with the bound's
+/// own error, holds no reservation and keeps its merge, and once the worktree
+/// is repaired the same request finishes the same operation by publishing it.
+mod a_stop_after_a_local_merge_by_a_repeating_check {
+    use super::*;
+    use crate::{
+        canonical::metadata::MetadataPatch,
+        repository::{
+            TicketFieldsWrite,
+            mutation::{ItemSyncInput, Mutation, TicketCreateInput},
+            transport::local_remote::RemoteWorld,
+        },
+        results::ResultCode,
+    };
+
+    const TICKET: &str = "01ARZ3NDEKTSV4RRFFQ69G5FD0";
+
+    /// Takes the worktree past the bound once the local merge is made.
+    struct Overgrow {
+        nested: PathBuf,
+        done: bool,
+    }
+
+    impl SynchronizationObserver for Overgrow {
+        fn safe_point(&mut self, point: RemoteOperationSafePoint) -> SafePointRequest {
+            if point == RemoteOperationSafePoint::BeforePush && !self.done {
+                self.done = true;
+                fs::create_dir_all(&self.nested).unwrap();
+            }
+            SafePointRequest::Continue
+        }
+    }
+
+    #[test]
+    fn is_interrupted_with_its_merge_and_completes_once_repaired() {
+        let world = RemoteWorld::new();
+        let id: crate::canonical::ItemId = TICKET.parse().unwrap();
+        let created = world.execute(Mutation::TicketCreate(TicketCreateInput {
+            root: world.root.clone(),
+            id: id.clone(),
+            draft: TicketDraft {
+                title: "Ticket".into(),
+                ticket_type: "task".into(),
+                status: "open".into(),
+                project: None,
+                team: None,
+                body: "Body.\n".into(),
+            },
+            deps: Vec::new(),
+            parent: None,
+            initials: None,
+            metadata: MetadataPatch::default(),
+            fields: TicketFieldsWrite::default(),
+        }));
+        assert_eq!(created.code, ResultCode::Ok, "{created:?}");
+        let published = world.execute(Mutation::ItemSync(ItemSyncInput {
+            root: world.root.clone(),
+            kind: AuthoringKind::Ticket,
+            id: id.clone(),
+        }));
+        assert_eq!(published.code, ResultCode::Ok, "{published:?}");
+        let target = SynchronizationTarget::Context {
+            kind: AuthoringKind::Ticket,
+            item_id: id,
+        };
+        let operation_id = OperationId::new();
+        let ask = |restart: bool| SynchronizeRemoteRequest {
+            root: world.root.clone(),
+            operation_id,
+            target: target.clone(),
+            approval: None,
+            confirmed_identity: None,
+            restart,
+        };
+        let branch = format!("refs/heads/manyhands/ticket/{TICKET}");
+        let worktree = world.root.join(".manyhands/worktrees").join(TICKET);
+        // The branch diverges: a peer pushes a commit to it, and the context
+        // has one of its own, so that the synchronization merges.
+        let peer = git2::Repository::open(&world.peer).unwrap();
+        let mut origin = peer.find_remote("origin").unwrap();
+        origin
+            .fetch(&[format!("+{branch}:{branch}")], None, None)
+            .unwrap();
+        let theirs = peer
+            .find_reference(&branch)
+            .unwrap()
+            .peel_to_commit()
+            .unwrap();
+        let mut builder = peer.treebuilder(Some(&theirs.tree().unwrap())).unwrap();
+        builder
+            .insert("peer.txt", peer.blob(b"from a peer\n").unwrap(), 0o100644)
+            .unwrap();
+        let signature = git2::Signature::now("Peer", "peer@example.invalid").unwrap();
+        let pushed = peer
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "A peer's commit",
+                &peer.find_tree(builder.write().unwrap()).unwrap(),
+                &[&theirs],
+            )
+            .unwrap();
+        origin.push(&[&format!("{pushed}:{branch}")], None).unwrap();
+        let context_repository = git2::Repository::open(&worktree).unwrap();
+        fs::write(worktree.join("local.txt"), "from here\n").unwrap();
+        let mut index = context_repository.index().unwrap();
+        index.add_path(Path::new("local.txt")).unwrap();
+        index.write().unwrap();
+        let ours = context_repository.head().unwrap().peel_to_commit().unwrap();
+        context_repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "A local commit",
+                &context_repository
+                    .find_tree(index.write_tree().unwrap())
+                    .unwrap(),
+                &[&ours],
+            )
+            .unwrap();
+        let mut overgrow = Overgrow {
+            nested: worktree.join(".manyhands/comments/entry-0/nested"),
+            done: false,
+        };
+        let result = world.service.synchronize_remote_observed(
+            ask(false),
+            &mut SessionCredentials::new(NoPrompt),
+            SynchronizationSettings::default(),
+            &mut overgrow,
+        );
+        let Err(SynchronizationError::Repository(error)) = result else {
+            panic!("the traversal bound's own error, not {result:?}");
+        };
+        assert_eq!(error.kind, RepositoryErrorKind::InvalidPath);
+        // The merge is the context's head and is not published.
+        let head = world.clone_tip(&branch).unwrap();
+        let repository = git2::Repository::open(&world.root).unwrap();
+        assert_eq!(repository.find_commit(head).unwrap().parent_count(), 2);
+        assert_ne!(world.bare_tip(&branch), Some(head));
+        // The operation is interrupted, holds nothing and lists its repair.
+        let phase = |world: &RemoteWorld| {
+            state::with_transaction(&world.service, &world.root, |tx, id| {
+                state::read_operation(tx, id, operation_id)
+            })
+            .unwrap()
+            .unwrap()
+            .phase
+        };
+        assert_eq!(phase(&world), RemoteOperationPhase::Interrupted);
+        assert!(
+            world
+                .service
+                .active_remote_operation(&world.root)
+                .unwrap()
+                .is_none()
+        );
+        let repository_view = world.service.resolve_repository(&world.root).unwrap();
+        let listed = world.service.list_operations(&repository_view).unwrap();
+        let listed = listed
+            .items
+            .iter()
+            .find(|item| item.operation_id.as_deref() == Some(&operation_id.to_string()))
+            .expect("the interrupted operation is listed");
+        assert_eq!(
+            listed.next_action,
+            Some(crate::repository::OperationNextAction::Resume)
+        );
+        assert!(listed.failure_detail.is_some());
+        // The same request, once the worktree is repaired, finishes it.
+        fs::remove_dir_all(worktree.join(".manyhands/comments/entry-0")).unwrap();
+        let finished = world
+            .service
+            .synchronize_remote(ask(true), &mut SessionCredentials::new(NoPrompt))
+            .unwrap();
+        assert!(
+            matches!(
+                finished,
+                SynchronizationResult::Complete(SynchronizationOutcome::Published { oid, .. })
+                    if oid == head
+            ),
+            "{finished:?}"
+        );
+        assert_eq!(world.bare_tip(&branch), Some(head));
+        assert_eq!(world.clone_tip(&branch), Some(head));
+        assert_ne!(phase(&world), RemoteOperationPhase::Interrupted);
+        assert!(
+            world
+                .service
+                .active_remote_operation(&world.root)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
