@@ -1,6 +1,8 @@
 ---
 slug: vh-142bn
 assignee: Vince Hodges <vince@imbas.ca>
+queue: implementation
+priority: 10
 id: 01M9T48B248X8H0DD63QNN104Q
 title: The factory clone keeps a worktree for every open item
 type: gap
@@ -19,3 +21,5 @@ Options (the owner chooses):
 1. Only the queues: the factory's clone materializes only the tickets in a queue its agents serve, and any other the dispatcher must bring in (a park, a clear).
 2. None until needed: the dispatcher reads tickets from the clone's primary and index without worktrees, and makes a ticket's worktree only when a run takes it.
 3. Leave it and say it: the `manyhands-factory` skill says that the factory's clone takes a worktree for each open item, and how much disk that is.
+
+Owner decision, 2026-12-27 (comment `01MAW1XJN77MPYKVDQ5WMSA0PD`): option 2. The dispatcher reads tickets from the clone's primary and index without worktrees, and makes a ticket's worktree only when a run first takes it. That worktree is set up once and then kept until the ticket closes, not made again for each run. It costs a little setup when a ticket is first worked, and keeps the clone as sparse as it can be. The first step stands: find what makes the worktrees today.
