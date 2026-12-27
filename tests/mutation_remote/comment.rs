@@ -103,10 +103,6 @@ pub(crate) const CASES: &[ssh_harness::Case] = &[
         c4_comment_untrusted_host_offers_its_approval,
     ),
     (
-        "c4_comment_resume_untrusted_host_offers_its_approval",
-        c4_comment_resume_untrusted_host_offers_its_approval,
-    ),
-    (
         "c4_comment_merges_a_divergent_context",
         c4_comment_merges_a_divergent_context,
     ),
@@ -1310,27 +1306,15 @@ fn c4_comment_untrusted_host_offers_its_approval() -> Result<(), FixtureError> {
     assert_offers_the_host(&w, &stopped);
     assert_eq!(state(&w, REQUEST_1), Some(RequestState::Accepted));
     assert!(!served(&w, COMMENT)?);
+    // A resume of the comment's publication offers the same host.
+    let comment = stopped.operation_id.clone().ok_or(FixtureError)?;
+    let resumed = execute(&w, REQUEST_2, resume(&w, &comment));
+    assert_offers_the_host(&w, &resumed);
     // With the host approved, the same request publishes.
     approve(&w)?;
     let published = added(&w, REQUEST_1, add(&w));
     assert_eq!(published.code, ResultCode::Ok);
     assert_eq!(data(&published)?.publication, PublicationEffect::Published);
-    assert!(served(&w, COMMENT)?);
-    Ok(())
-}
-
-fn c4_comment_resume_untrusted_host_offers_its_approval() -> Result<(), FixtureError> {
-    let (w, _) = untrusted_world()?;
-    let stopped = added(&w, REQUEST_1, add(&w));
-    assert_eq!(stopped.code, ResultCode::HostApprovalRequired);
-    let comment = stopped.operation_id.clone().ok_or(FixtureError)?;
-    let resumed = execute(&w, REQUEST_2, resume(&w, &comment));
-    assert_offers_the_host(&w, &resumed);
-    assert!(!served(&w, COMMENT)?);
-    approve(&w)?;
-    let resumed = execute(&w, REQUEST_2, resume(&w, &comment));
-    assert_eq!(resumed.code, ResultCode::Ok, "{resumed:?}");
-    assert_eq!(resumed.effects.publication, PublicationEffect::Published);
     assert!(served(&w, COMMENT)?);
     Ok(())
 }

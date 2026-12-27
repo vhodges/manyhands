@@ -10,6 +10,7 @@ use super::{
     },
     *,
 };
+use crate::results::Envelope;
 
 /// A `comment add` whose publication was refused because another
 /// synchronization's push is one nothing answered, as `push_absence` names
@@ -160,62 +161,34 @@ fn a_comment_whose_publication_meets_another_s_unanswered_push_names_it() {
     assert!(named("operation.abandon"), "{:?}", envelope.recovery);
 }
 
-/// A `comment add` whose publication stopped for a host that is not
-/// trusted offers that host's approval first, then the same request, as
-/// `item sync` stopped for it does: the comment's data names no host, so
-/// the answer keeps the one the synchronization's data named.
-#[test]
-fn a_comment_whose_publication_stopped_for_an_untrusted_host_offers_its_approval() {
+/// What a synchronization stopped for a host that is not trusted answers:
+/// its data names the host, and for a replacement the key pinned.
+fn host_stop(code: ResultCode) -> Ran {
+    let pinned = (code == ResultCode::HostReplacementRequired).then(|| "SHA256:old".to_owned());
+    Ran {
+        answer: Answer::stopped(code).with_data(MutationDataDto::Synchronization(
+            crate::repository::SynchronizationMutationDto {
+                host: "example.invalid".into(),
+                port: 22,
+                presented_algorithm: "ssh-ed25519".into(),
+                presented_fingerprint: "SHA256:abc".into(),
+                pinned_algorithm: pinned.as_ref().map(|_| "ssh-ed25519".to_owned()),
+                pinned_fingerprint: pinned,
+            },
+        )),
+        standing: Standing::Owed,
+    }
+}
+
+/// The envelope the comment's request is answered with, and its request.
+fn comment_envelope(answer: Answer) -> (Envelope<MutationDataDto>, RequestId) {
     let parent = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let root = parent.path().to_owned();
-    let scope = ScopeKey::for_repository(&root).unwrap();
-    let item: ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
-    let operation_id = OperationId::new();
-    let receipt = CommentReceipt {
-        root: root.clone(),
-        kind: AuthoringKind::Ticket,
-        item_id: item.clone(),
-        comment_id: "01ARZ3NDEKTSV4RRFFQ69G5FC1".parse().unwrap(),
-        parent_id: None,
-        operation_id,
-        synchronization_id: OperationId::new(),
-        comment_path: PathBuf::from("comment.md"),
-        context_branch: format!("manyhands/ticket/{item}"),
-        checkpoint_oid: git2::Oid::from_bytes(&[2; 20]).unwrap(),
-    };
-    let child = Child {
-        ran: Ran {
-            answer: Answer::stopped(ResultCode::HostApprovalRequired).with_data(
-                MutationDataDto::Synchronization(crate::repository::SynchronizationMutationDto {
-                    host: "example.invalid".into(),
-                    port: 22,
-                    presented_algorithm: "ssh-ed25519".into(),
-                    presented_fingerprint: "SHA256:abc".into(),
-                    pinned_algorithm: None,
-                    pinned_fingerprint: None,
-                }),
-            ),
-            standing: Standing::Owed,
-        },
-        succeeded: false,
-    };
-    let publication = crate::repository::comment_publication::pending_synchronization(
-        SynchronizationError::Repository(state::recovery_required()),
-    );
-    let ran = saved(
-        &receipt,
-        publication,
-        CommentIndexingState::default(),
-        Some(child),
-    );
-    assert_eq!(ran.answer.code, ResultCode::HostApprovalRequired);
-    assert_eq!(ran.answer.host.as_deref(), Some("example.invalid:22"));
-
     let binding = CommentAddBinding {
         root: root.clone(),
         kind: AuthoringKind::Ticket,
-        id: item,
-        comment_id: receipt.comment_id.clone(),
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+        comment_id: "01ARZ3NDEKTSV4RRFFQ69G5FC1".parse().unwrap(),
         parent_id: None,
         body: "A comment.\n".to_owned(),
         created_by: None,
@@ -224,9 +197,9 @@ fn a_comment_whose_publication_stopped_for_an_untrusted_host_offers_its_approval
     let accepted = Accepted {
         request_id: RequestId::new(),
         attempt: 1,
-        scope,
+        scope: ScopeKey::for_repository(&root).unwrap(),
         family: Some(OperationFamily::Local),
-        operation_id,
+        operation_id: OperationId::new(),
         position: Position {
             base_ref: None,
             base_oid: None,
@@ -238,26 +211,88 @@ fn a_comment_whose_publication_stopped_for_an_untrusted_host_offers_its_approval
         binding: &binding,
         identity: &identity,
     }
-    .envelope(ran.answer, Some(&accepted), Kept::Accepted);
-    let offered = &envelope.recovery[0];
+    .envelope(answer, Some(&accepted), Kept::Accepted);
+    (envelope, accepted.request_id)
+}
+
+/// The host action an envelope offers first, then the same request: the
+/// arguments are the host and the repository, the retry's the request's.
+fn assert_offers_the_host(
+    envelope: &Envelope<MutationDataDto>,
+    action: crate::results::RecoveryActionKind,
+    request: RequestId,
+) {
+    let argument = |at: usize, name: &str| {
+        envelope.recovery[at]
+            .arguments
+            .get(name)
+            .and_then(|v| v.as_str())
+            .map(str::to_owned)
+    };
     assert_eq!(
-        offered.action,
-        crate::results::RecoveryActionKind::HostApprove
-    );
-    assert_eq!(
-        offered.arguments.get("authority").and_then(|v| v.as_str()),
-        Some("example.invalid:22")
-    );
-    assert_eq!(
-        offered.arguments.get("root").and_then(|v| v.as_str()),
-        envelope.scope.repository.as_deref()
-    );
-    assert!(
-        envelope
-            .recovery
-            .iter()
-            .any(|action| action.action == crate::results::RecoveryActionKind::RequestRetry),
+        envelope.recovery[0].action, action,
         "{:?}",
         envelope.recovery
     );
+    assert_eq!(
+        argument(0, "authority").as_deref(),
+        Some("example.invalid:22")
+    );
+    assert_eq!(
+        argument(0, "root").as_deref(),
+        envelope.scope.repository.as_deref()
+    );
+    assert_eq!(
+        envelope.recovery[1].action,
+        crate::results::RecoveryActionKind::RequestRetry
+    );
+    assert_eq!(argument(1, "request_id"), Some(request.to_string()));
+}
+
+/// A comment whose publication stopped for a host that is not trusted,
+/// through `comment add` (`saved`) and a resume of its publication
+/// (`stopped_by`), offers that host's approval or replacement first, then
+/// the same request, as `item sync` stopped for it does. The comment's data
+/// names no host, so the answer keeps the one the synchronization's data
+/// named. The same request is what publishes once the host is taken: the
+/// SSH case `c4_comment_untrusted_host_offers_its_approval` takes it.
+#[test]
+fn a_comment_whose_publication_stopped_for_an_untrusted_host_offers_the_host_action() {
+    use crate::results::RecoveryActionKind as Kind;
+    let item: ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    let receipt = CommentReceipt {
+        root: PathBuf::from("/repository"),
+        kind: AuthoringKind::Ticket,
+        item_id: item.clone(),
+        comment_id: "01ARZ3NDEKTSV4RRFFQ69G5FC1".parse().unwrap(),
+        parent_id: None,
+        operation_id: OperationId::new(),
+        synchronization_id: OperationId::new(),
+        comment_path: PathBuf::from("comment.md"),
+        context_branch: format!("manyhands/ticket/{item}"),
+        checkpoint_oid: git2::Oid::from_bytes(&[2; 20]).unwrap(),
+    };
+    for (code, action) in [
+        (ResultCode::HostApprovalRequired, Kind::HostApprove),
+        (ResultCode::HostReplacementRequired, Kind::HostReplace),
+    ] {
+        let added = saved(
+            &receipt,
+            crate::repository::comment_publication::pending_synchronization(
+                SynchronizationError::Repository(state::recovery_required()),
+            ),
+            CommentIndexingState::default(),
+            Some(Child {
+                ran: host_stop(code),
+                succeeded: false,
+            }),
+        );
+        let resumed = stopped_by(host_stop(code), PublicationEffect::Pending).0;
+        for answer in [added.answer, resumed] {
+            assert_eq!(answer.code, code);
+            assert_eq!(answer.host.as_deref(), Some("example.invalid:22"));
+            let (envelope, request) = comment_envelope(answer);
+            assert_offers_the_host(&envelope, action, request);
+        }
+    }
 }
