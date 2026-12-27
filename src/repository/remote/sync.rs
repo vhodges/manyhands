@@ -7057,8 +7057,20 @@ impl RepositoryService {
         } else {
             context
         };
+        // A branch deleted at its merge, then edited: what the primary
+        // lacks was never shared, so it reads as an unpublished branch and
+        // the absence is no deletion.
+        let edited_after_merge = match (&request.target, primary) {
+            (SynchronizationTarget::Context { kind, item_id }, Some(primary)) => self
+                .edited_after_merge(&root, &plan, *kind, item_id, primary, initial)
+                .map_err(SynchronizationError::Repository)?,
+            _ => false,
+        };
         let publication = match &request.target {
             SynchronizationTarget::Primary => RemotePublicationEvidence::HistoryUnknown,
+            SynchronizationTarget::Context { .. } if edited_after_merge => {
+                RemotePublicationEvidence::NeverPublished
+            }
             SynchronizationTarget::Context { kind, item_id } => self
                 .remote_snapshot(&root)?
                 .fetch_publication_evidence_for(*kind, item_id),
@@ -7100,8 +7112,9 @@ impl RepositoryService {
             configuration: &configuration,
             primary_branch: &config.primary_branch,
         };
-        let push_absence_boundary =
-            self.synchronization_push_absence_boundary(&root, &owner, prior.is_some())?;
+        let push_absence_boundary = self
+            .synchronization_push_absence_boundary(&root, &owner, prior.is_some())?
+            .filter(|_| !edited_after_merge);
         // The absence check comes before any local update. A new
         // synchronization whose plan, read from its initial head, makes none
         // leaves it to its push's call: that call's listing is the same
@@ -7430,7 +7443,11 @@ impl RepositoryService {
                         configuration: &configuration,
                         selected: &selected,
                         primary_tracking: evidence.primary_tracking_oid,
-                        selected_tracking: evidence.tracking_oid,
+                        // The tracking ref as it is here: a branch deleted
+                        // at its merge advertises nothing, and its stale
+                        // tracking ref is still the one the recheck must
+                        // find unchanged.
+                        selected_tracking: repository.refname_to_id(selected.tracking_ref()).ok(),
                         context,
                         primary: primary.ok_or(SynchronizationError::PrimaryMissing)?,
                         publish_past_primary_conflict: settings.publish_past_primary_conflict,
@@ -7822,6 +7839,34 @@ impl RepositoryService {
         )?)?;
         Ok(self.synchronization_publication_authority(root, owner)?)
     }
+    /// Whether the published branch of the item is recorded as deleted, the
+    /// primary at `primary` holds the last commit published on it, and the
+    /// branch at `local` is past that commit: its deletion was the end of a
+    /// merge, and `local` carries an edit made since.
+    fn edited_after_merge(
+        &self,
+        root: &Path,
+        plan: &RemoteRefPlan,
+        kind: AuthoringKind,
+        item_id: &crate::canonical::ItemId,
+        primary: git2::Oid,
+        local: git2::Oid,
+    ) -> Result<bool, RepositoryError> {
+        let shared = state::with_transaction(self, root, |tx, id| {
+            merged_tip_in(tx, id, root, plan, kind, item_id)
+        })?;
+        let Some(shared) = shared else {
+            return Ok(false);
+        };
+        let repository = git2::Repository::open(root).map_err(|_| state::recovery_required())?;
+        Ok(super::poll::edited_past_merged_tip(
+            &repository,
+            primary,
+            local,
+            shared,
+        ))
+    }
+
     /// Endpoint-qualified proof stays in the existing envelope, never in Fetch
     /// history. Endpoint/plan edits monotonically fence configuration generations.
     fn synchronization_push_absence_boundary(
@@ -8776,6 +8821,35 @@ pub(crate) fn republish_evidence_in(
         (None, _) => none(DeletionEvidence::None),
     };
     Ok((evidence, counted, newest.map(|(row, _)| row)))
+}
+
+/// The last commit published on the item's branch when its deletion is
+/// recorded and every publication the push evidence counts is recorded and
+/// lies at or below it, so that whatever holds it holds all of them. `None`
+/// otherwise, including for ambiguous, unknown or newer unrecorded push
+/// evidence: the deletion then stands. Poll and synchronization read the
+/// same evidence through this.
+pub(crate) fn merged_tip_in(
+    tx: &rusqlite::Connection,
+    id: i64,
+    root: &Path,
+    plan: &RemoteRefPlan,
+    kind: AuthoringKind,
+    item_id: &crate::canonical::ItemId,
+) -> Result<Option<git2::Oid>, RepositoryError> {
+    let (evidence, counted, _) = republish_evidence_in(tx, id, root, plan, kind, item_id)?;
+    let Some(shared) = evidence.last_published.filter(|_| evidence.deleted()) else {
+        return Ok(None);
+    };
+    let repository = git2::Repository::open(root).map_err(|_| state::recovery_required())?;
+    Ok(counted
+        .iter()
+        .all(|published| {
+            published.is_some_and(|oid| {
+                oid == shared || repository.graph_descendant_of(shared, oid) == Ok(true)
+            })
+        })
+        .then_some(shared))
 }
 
 impl RepositoryService {

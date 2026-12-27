@@ -647,7 +647,7 @@ fn c4_conflicts_stale_resolution() -> Result<(), FixtureError> {
              effects: publication=pending integration=pending\n\
              conflict: operation {operation} stopped on a conflict; next action: resolve\n\
              next: manyhands-cli conflict show --repo {root} --operation-id {operation}\n\
-             next: request.retry request_id={SYNC}\n\
+             hint: send request {SYNC} again with its original command and input\n\
              next: repo.inspect root={raw}\n",
             progress(&["accepted", "connecting", "fetching", "observing"]),
             root = quoted(b),
@@ -1421,8 +1421,9 @@ fn c4_conflicts_republish_busy_then_confirmed() -> Result<(), FixtureError> {
              Blocker request id: {SYNC}\n\
              Blocker started at: <started>\n\
              {BUSY_NOTE}\
-             next: request.retry request_id={R3}\n\
-             next: operation.show\n"
+             hint: send request {R3} again with its original command and input\n\
+             next: manyhands-cli operation show --repo {root} --operation-id {holder}\n",
+            root = quoted(a)
         )
     );
     no_record(a, R3);

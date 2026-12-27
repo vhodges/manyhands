@@ -124,8 +124,8 @@ use coordination::{
 use discovery::{
     CANNOT_BE_INSPECTED, CANNOT_BE_READ, ContextKey, ContextObservation, ListedContext,
     ObservedActivity, ObservedCommentThread, ObservedContexts, RootConfiguration, RootObservation,
-    RootObservationProblem, migrate_registry, observe_contexts, open_registry,
-    open_registry_read_only,
+    RootObservationProblem, check_registry_integrity, migrate_registry, observe_contexts,
+    open_registry, open_registry_read_only,
 };
 use factory_writes::WorkerWrite;
 pub(crate) use factory_writes::{
@@ -1364,6 +1364,9 @@ pub enum FailurePoint {
     AfterRepositoryInitialization,
     BeforeConfigurationWrite,
     BeforeInitializationCommit,
+    /// Enablement, after its initialization commit is made and before the
+    /// supplied identity is installed in Git's configuration.
+    BeforeEnablementIdentityInstall,
     /// Enablement, after its initialization commit is made and before
     /// the step that records it: the call ends there with the commit on
     /// the branch and the row holding the step before it.
@@ -2533,11 +2536,11 @@ impl RepositoryService {
     /// A service learns that its index is corrupt when it opens. One
     /// whose index went bad afterwards does not know, so the index is
     /// tested here whatever the service holds it to be: the replacement
-    /// opens and migrates it under the exclusive index lock and replaces
-    /// it only if that finds it structurally corrupt. An index that
-    /// opens and migrates is left as it is, also when it cannot be read
-    /// for another reason: corruption that opening does not meet, or a
-    /// file this process may not open.
+    /// opens and migrates it under the exclusive index lock, reads the
+    /// whole file with `PRAGMA quick_check`, and replaces it only if that
+    /// finds it structurally corrupt. An index that passes is left as it
+    /// is, also when it cannot be read for another reason: a busy or
+    /// locked file, or a file this process may not open.
     ///
     /// A rebuild does this itself. The mutation boundary does it first
     /// because it records a request before the request's operation
@@ -2548,10 +2551,22 @@ impl RepositoryService {
         if self.requires_corrupt_cache_replacement()? {
             return self.replace_corrupt_cache(operation, &root);
         }
-        // Not known to be corrupt, and unreadable all the same. Opening
+        // Not known to be corrupt, and unreadable all the same: damage
+        // that opening did not meet is found by the integrity check. Opening
         // the index for writing creates a file that is gone; a file that
         // is there and is not a database is replaced.
         self.reconcile_corrupt_cache_replacement(operation, &root)
+    }
+
+    /// The test of the index that precedes recording a rebuild request,
+    /// when the index is not known to be unavailable: as
+    /// `restore_index_for_rebuild`, except that a root a rebuild would
+    /// refuse is left for the rebuild to refuse, in its own words.
+    pub(crate) fn test_index_for_rebuild(&self, root: &Path) -> Result<(), RepositoryError> {
+        if canonical_repository_root(root, RepositoryOperation::RebuildRepository).is_err() {
+            return Ok(());
+        }
+        self.restore_index_for_rebuild(root)
     }
 
     pub fn repository_snapshot(&self, root: &Path) -> Result<RepositorySnapshot, RepositoryError> {
@@ -3586,6 +3601,17 @@ impl RepositoryService {
             });
         }
         let effects = CallEffects::default();
+        // Before any context is provisioned, as for a document's save: a
+        // ticket save never makes another kind's context.
+        if !matches!(request.target.kind, AuthoringKind::Ticket) {
+            let error = authoring_error(
+                operation,
+                &root,
+                RepositoryErrorKind::MissingAuthoringTarget,
+                "ticket saves require a ticket target",
+            );
+            return self.finish_authoring_lifecycle(&root, operation, record, &effects, Err(error));
+        }
         // Every ticket save, relationship and short-code write comes here.
         if let Err(error) = refuse_closed_ticket(
             self,
@@ -3616,14 +3642,6 @@ impl RepositoryService {
             };
             // A whole editing context is reusable by any later operation.
             effects.undone();
-            if !matches!(context.kind, AuthoringKind::Ticket) {
-                return Err(authoring_error(
-                    operation,
-                    &context.root,
-                    RepositoryErrorKind::MissingAuthoringTarget,
-                    "ticket saves require a ticket target",
-                ));
-            }
             self.reject_pending_synchronization_merge(&context, operation)?;
             let repository = Repository::open(&context.worktree).map_err(|error| {
                 RepositoryError::git(operation, Some(context.root.clone()), error)
@@ -5796,34 +5814,50 @@ impl RepositoryService {
         root: &Path,
     ) -> Result<(), RepositoryError> {
         let _cache_guard = cache_write_guard(&self.registry_path, root, operation)?;
-        let availability = match open_registry(&self.registry_path, &mut |_| {})
-            .and_then(|mut connection| migrate_registry(&mut connection))
-        {
-            Ok(()) => IndexAvailability::Ready,
-            Err(error) if is_structural_sqlite_corruption(&error) => {
-                self.run_corrupt_cache_hook(&self.corrupt_cache_critical_hook, operation, root)?;
-                self.check_failure(FailurePoint::BeforeCorruptCacheReplacement, operation, root)?;
-                transport::trust::publish_reapproval_marker(
-                    self.registry_path
-                        .parent()
-                        .expect("registry data directory"),
-                )
-                .map_err(|error| RepositoryError::io(operation, Some(root.to_owned()), error))?;
-                recovery::publish_remote_history_marker(
-                    self.registry_path
-                        .parent()
-                        .expect("registry data directory"),
-                )
-                .map_err(|_| remote::state::recovery_required())?;
-                replace_corrupt_registry(&self.registry_path, root)?;
-                let mut connection = open_registry(&self.registry_path, &mut |_| {})
-                    .map_err(|error| error.for_operation(operation, root))?;
+        let availability =
+            match open_registry(&self.registry_path, &mut |_| {}).and_then(|mut connection| {
+                // A rebuild asks for the whole file to be read: damage that
+                // opening does not meet counts as corruption. It is read
+                // before migrating, whose audits turn any read error into
+                // a recovery requirement.
+                check_registry_integrity(&connection)?;
                 migrate_registry(&mut connection)
-                    .map_err(|error| error.for_operation(operation, root))?;
-                IndexAvailability::Ready
-            }
-            Err(error) => return Err(error.for_operation(operation, root)),
-        };
+            }) {
+                Ok(()) => IndexAvailability::Ready,
+                Err(error) if is_structural_sqlite_corruption(&error) => {
+                    self.run_corrupt_cache_hook(
+                        &self.corrupt_cache_critical_hook,
+                        operation,
+                        root,
+                    )?;
+                    self.check_failure(
+                        FailurePoint::BeforeCorruptCacheReplacement,
+                        operation,
+                        root,
+                    )?;
+                    transport::trust::publish_reapproval_marker(
+                        self.registry_path
+                            .parent()
+                            .expect("registry data directory"),
+                    )
+                    .map_err(|error| {
+                        RepositoryError::io(operation, Some(root.to_owned()), error)
+                    })?;
+                    recovery::publish_remote_history_marker(
+                        self.registry_path
+                            .parent()
+                            .expect("registry data directory"),
+                    )
+                    .map_err(|_| remote::state::recovery_required())?;
+                    replace_corrupt_registry(&self.registry_path, root)?;
+                    let mut connection = open_registry(&self.registry_path, &mut |_| {})
+                        .map_err(|error| error.for_operation(operation, root))?;
+                    migrate_registry(&mut connection)
+                        .map_err(|error| error.for_operation(operation, root))?;
+                    IndexAvailability::Ready
+                }
+                Err(error) => return Err(error.for_operation(operation, root)),
+            };
         self.set_index_availability(availability, operation, root)
     }
 
@@ -6632,7 +6666,6 @@ impl RepositoryService {
                                 restore.for_operation(operation, &root),
                             )),
                             exclude: None,
-                            identity: None,
                             head: None,
                             branch: None,
                             directory: None,
@@ -7242,6 +7275,20 @@ impl RepositoryService {
                     // Repair only an absent entry, from current HEAD: never
                     // regress later commits or overwrite subsequent staging.
                     let _ = refresh_missing_configuration_index(&repository, &root);
+                    // The commit may have been made and the identity not
+                    // installed (a failure or a kill between them): a retry
+                    // that supplies one fills in a name or email the local
+                    // configuration lacks, by one rename under Git's lock,
+                    // touching no other setting and replacing no value: an
+                    // install that finished before the step was recorded
+                    // looks the same, and the value may be another
+                    // program's since.
+                    if record.completed_step == Some(LocalStep::ConfigurationWritten)
+                        && let Some(identity) = &request.identity
+                    {
+                        validate_identity(identity, RepositoryOperation::Enable)?;
+                        install_missing_local_identity(&repository, &root, identity)?;
+                    }
                 }
                 ensure_worktree_exclusion(&repository, &root)?;
                 if record.completed_step == Some(LocalStep::AuthoritativeObserved) {
@@ -7368,14 +7415,16 @@ impl RepositoryService {
         let original_head_target = unborn
             .then(|| snapshot_unborn_head(&repository, &root))
             .transpose()?;
-        let local_config_path = repository.commondir().join("config");
-        let local_config_before =
-            read_bytes_if_exists(&local_config_path, RepositoryOperation::Enable, &root)?;
         let mut created_manyhands_directory = false;
+        // The identity is set in a private copy of the local configuration
+        // under Git's lock on it, and installed by one rename after the
+        // commit. Until then `.git/config` is not touched, so a failure has
+        // nothing to restore and cannot erase what another program wrote.
+        let mut local_config_edit = None;
         let result = (|| {
             effects.begin();
             if write_identity {
-                write_local_identity(&repository, &root, &identity)?;
+                local_config_edit = Some(stage_local_identity(&repository, &root, &identity)?);
             }
             if unborn {
                 let reference = format!("refs/heads/{}", request.primary_branch);
@@ -7450,7 +7499,6 @@ impl RepositoryService {
                     config_before.as_deref(),
                     &exclude_path,
                     exclude_before.as_deref(),
-                    write_identity.then_some((&local_config_path, local_config_before.as_deref())),
                     created_manyhands_directory.then_some(config_path.parent().unwrap()),
                     unborn.then_some((
                         &repository,
@@ -7467,6 +7515,16 @@ impl RepositoryService {
                 };
             }
         };
+        // The commit is authoritative, so a failure here is not rolled back:
+        // the row stays pending and a retry resumes.
+        if let Some(edit) = local_config_edit.take() {
+            self.check_failure(
+                FailurePoint::BeforeEnablementIdentityInstall,
+                RepositoryOperation::Enable,
+                &root,
+            )?;
+            edit.install()?;
+        }
         // The commit is authoritative; this must stay outside the rollback
         // closure. Like save, index publication is best effort and runs under
         // our existing lease, before any post-commit interruption or handoff.
@@ -13343,17 +13401,14 @@ fn restore_enablement(
     config_before: Option<&[u8]>,
     exclude_path: &Path,
     exclude_before: Option<&[u8]>,
-    identity: Option<(&Path, Option<&[u8]>)>,
     created_manyhands_directory: Option<&Path>,
     unborn: Option<(&Repository, Option<&str>, &str)>,
 ) -> Result<(), Box<RestoreFailures>> {
     let config = restore_file(config_path, config_before).err();
     let exclude = restore_file(exclude_path, exclude_before).err();
-    let identity = identity.and_then(|(path, before)| restore_file(path, before).err());
     let mut failures = RestoreFailures {
         config,
         exclude,
-        identity,
         head: None,
         branch: None,
         directory: None,
@@ -13412,7 +13467,6 @@ impl std::error::Error for RestoreFileError {
 struct RestoreFailures {
     config: Option<RestoreFileError>,
     exclude: Option<RestoreFileError>,
-    identity: Option<RestoreFileError>,
     head: Option<git2::Error>,
     branch: Option<git2::Error>,
     directory: Option<std::io::Error>,
@@ -13422,7 +13476,6 @@ impl RestoreFailures {
     fn is_empty(&self) -> bool {
         self.config.is_none()
             && self.exclude.is_none()
-            && self.identity.is_none()
             && self.head.is_none()
             && self.branch.is_none()
             && self.directory.is_none()
@@ -13437,9 +13490,6 @@ impl fmt::Display for RestoreFailures {
         }
         if let Some(error) = &self.exclude {
             write!(formatter, "; exclude restoration failed: {error}")?;
-        }
-        if let Some(error) = &self.identity {
-            write!(formatter, "; local identity restoration failed: {error}")?;
         }
         if let Some(error) = &self.head {
             write!(formatter, "; symbolic HEAD restoration failed: {error}")?;
@@ -13461,11 +13511,6 @@ impl std::error::Error for RestoreFailures {
             .map(|error| error as &(dyn std::error::Error + 'static))
             .or_else(|| {
                 self.exclude
-                    .as_ref()
-                    .map(|error| error as &(dyn std::error::Error + 'static))
-            })
-            .or_else(|| {
-                self.identity
                     .as_ref()
                     .map(|error| error as &(dyn std::error::Error + 'static))
             })
@@ -13603,6 +13648,90 @@ fn write_local_identity(
         .map_err(|error| {
             RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error)
         })
+}
+
+fn stage_local_identity(
+    repository: &Repository,
+    root: &Path,
+    identity: &CommitIdentity,
+) -> Result<bridges::identity::LocalConfigEdit, RepositoryError> {
+    let mut edit = bridges::identity::LocalConfigEdit::begin(repository, root)?;
+    set_staged_identity(&mut edit, root, identity)?;
+    Ok(edit)
+}
+
+fn set_staged_identity(
+    edit: &mut bridges::identity::LocalConfigEdit,
+    root: &Path,
+    identity: &CommitIdentity,
+) -> Result<(), RepositoryError> {
+    let git =
+        |error| RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error);
+    edit.config()
+        .set_str("user.name", &identity.name)
+        .map_err(git)?;
+    edit.config()
+        .set_str("user.email", &identity.email)
+        .map_err(git)?;
+    Ok(())
+}
+
+/// Completes a supplied identity on a retry whose install is unproven. The
+/// step that left it so cannot tell "not installed" from "installed, then
+/// changed by another program", so nothing is replaced and nothing is
+/// guessed: both keys equal to the supplied values is the finished install,
+/// both absent is the install that never ran (both are set under Git's lock,
+/// in one rename), and any other state is refused with the keys named and
+/// nothing written. A key another program deleted on purpose is therefore
+/// reinstalled only when its partner is gone too; this is the known limit.
+fn install_missing_local_identity(
+    repository: &Repository,
+    root: &Path,
+    identity: &CommitIdentity,
+) -> Result<(), RepositoryError> {
+    let git =
+        |error| RepositoryError::git(RepositoryOperation::Enable, Some(root.to_owned()), error);
+    let mut edit = bridges::identity::LocalConfigEdit::begin(repository, root)?;
+    let wanted = [
+        ("user.name", &identity.name),
+        ("user.email", &identity.email),
+    ];
+    let mut present = Vec::new();
+    let mut absent = Vec::new();
+    let mut differing = Vec::new();
+    for (key, value) in wanted {
+        match edit.config().get_string(key) {
+            Ok(held) if &held == value => present.push(key),
+            Ok(_) => differing.push(key),
+            Err(error) if error.code() == git2::ErrorCode::NotFound => absent.push(key),
+            Err(error) => return Err(git(error)),
+        }
+    }
+    if absent.is_empty() && differing.is_empty() {
+        return Ok(());
+    }
+    if present.is_empty() && differing.is_empty() {
+        for (key, value) in wanted {
+            edit.config().set_str(key, value).map_err(git)?;
+        }
+        return edit.install();
+    }
+    Err(RepositoryError::new(
+        RepositoryOperation::Enable,
+        Some(root.to_owned()),
+        RepositoryErrorKind::RecoveryRequired,
+        format!(
+            "the local Git configuration holds {}, which does not match the supplied identity \
+             that this enablement could not finish installing; nothing was changed. Set \
+             user.name and user.email as intended, then retry",
+            differing
+                .iter()
+                .map(|key| format!("a different {key}"))
+                .chain(absent.iter().map(|key| format!("no {key}")))
+                .collect::<Vec<_>>()
+                .join(" and "),
+        ),
+    ))
 }
 
 fn publication_remote_eligible(
@@ -15197,7 +15326,6 @@ mod tests {
                     "restore failed",
                 ))),
                 exclude: None,
-                identity: None,
                 head: None,
                 branch: None,
                 directory: None,
@@ -15693,7 +15821,6 @@ mod tests {
             Some(b"exclude"),
             None,
             None,
-            None,
         )
         .unwrap_err();
         assert!(failures.config.is_some());
@@ -15754,7 +15881,6 @@ mod tests {
             &config,
             None,
             &exclude,
-            None,
             None,
             Some(config.parent().unwrap()),
             None,

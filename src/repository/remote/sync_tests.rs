@@ -20799,3 +20799,337 @@ fn a_fetch_failing_on_a_held_lease_is_busy_and_a_protocol_failure_is_not() {
         crate::results::ResultCode::InternalError
     );
 }
+
+/// A published branch recorded as deleted after its merge, then edited: the
+/// synchronization reads the absence as the end of the merge, not a
+/// deletion, only while the primary holds every commit recorded as published
+/// and the branch is past the last of them.
+#[test]
+fn a_merged_then_edited_branch_is_no_deletion_for_synchronization() {
+    for (label, primary_holds_shared, edited, expected) in [
+        ("merged, then edited", true, true, true),
+        (
+            "deleted holding commits the primary lacks",
+            false,
+            true,
+            false,
+        ),
+        ("merged, not edited", true, false, false),
+    ] {
+        let (root, data, service) = fixture();
+        let repository = git2::Repository::open(root.path()).unwrap();
+        let head = repository.head().unwrap().target().unwrap();
+        repository
+            .remote("origin", "ssh://example.invalid/fixture.git")
+            .unwrap();
+        let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+        state::with_transaction(&service, root.path(), |tx, id| {
+            state::configure(tx, id, Some(&plan), state::ConfigurationChange::Plan)
+        })
+        .unwrap();
+        let document: crate::canonical::ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let context = plan.context(AuthoringKind::Document, &document);
+        let shared = child(&repository, head, b"shared");
+        let local = if edited {
+            child(&repository, shared, b"edit")
+        } else {
+            shared
+        };
+        let primary = if primary_holds_shared {
+            child(&repository, shared, b"merged")
+        } else {
+            child(&repository, head, b"squashed")
+        };
+        rusqlite::Connection::open(data.path().join(REGISTRY_FILE))
+            .unwrap()
+            .execute(
+                "INSERT INTO remote_context_states(repository_id,remote_ref,tracking_ref,kind,item_id,last_advertised_oid,publication_evidence,state,observed_at) SELECT id,?1,?2,'document',?3,?4,'observed_published','remotely_deleted',1 FROM repositories",
+                rusqlite::params![
+                    context.remote_ref(),
+                    context.tracking_ref(),
+                    document.to_string(),
+                    shared.to_string()
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            service
+                .edited_after_merge(
+                    root.path(),
+                    &plan,
+                    AuthoringKind::Document,
+                    &document,
+                    primary,
+                    local
+                )
+                .unwrap(),
+            expected,
+            "{label}"
+        );
+    }
+}
+
+/// A merged document edited, the edit published, and that branch deleted
+/// again before a fetch saw it: the row still names the merged tip, but the
+/// verified push of the edit is newer evidence the primary does not hold, so
+/// neither the synchronization nor the poll (`merged_tip_in`) reads it as the
+/// end of a merge.
+#[test]
+fn a_published_edit_after_a_merge_keeps_the_deletion() {
+    use state::SynchronizationCheckpoint as C;
+    for published_edit in [false, true] {
+        let (root, data, service) = fixture();
+        let repository = git2::Repository::open(root.path()).unwrap();
+        let head = repository.head().unwrap().target().unwrap();
+        repository
+            .remote("origin", "ssh://example.invalid/fixture.git")
+            .unwrap();
+        let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+        state::with_transaction(&service, root.path(), |tx, id| {
+            state::configure(tx, id, Some(&plan), state::ConfigurationChange::Plan)
+        })
+        .unwrap();
+        let document: crate::canonical::ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let shared = child(&repository, head, b"shared");
+        let edit = child(&repository, shared, b"edit");
+        let primary = child(&repository, shared, b"merged");
+        let target = RemoteOperationTarget::for_context(
+            &plan,
+            RemoteOperationAction::SynchronizeContext,
+            AuthoringKind::Document,
+            document.clone(),
+        )
+        .unwrap();
+        let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+        if published_edit {
+            let RemoteReservationOutcome::Reserved(owner) = service
+                .reserve_remote_operation(root.path(), OperationId::new(), &target)
+                .unwrap()
+            else {
+                panic!("reservation")
+            };
+            journal_unanswered_context_push(
+                &service,
+                root.path(),
+                &plan,
+                &owner,
+                edit,
+                C::PushPrepared,
+            );
+            service
+                .checkpoint_synchronization(
+                    root.path(),
+                    &owner,
+                    C::PushVerified,
+                    &state::SynchronizationEvidence {
+                        expected_oid: Some(edit),
+                        local_oid: Some(edit),
+                        primary_tracking_oid: Some(edit),
+                        push_oid: Some(edit),
+                        push_advertised_oid: Some(edit),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            db.execute(
+                "UPDATE remote_operation_records SET phase='interrupted' WHERE operation_ulid=?1",
+                [owner.operation_id().to_string()],
+            )
+            .unwrap();
+        }
+        let context = target.context_ref().unwrap();
+        db.execute(
+            "INSERT INTO remote_context_states(repository_id,remote_ref,tracking_ref,kind,item_id,last_advertised_oid,publication_evidence,state,observed_at) SELECT id,?1,?2,'document',?3,?4,'observed_published','remotely_deleted',1 FROM repositories",
+            rusqlite::params![
+                context.remote_ref(),
+                context.tracking_ref(),
+                document.to_string(),
+                shared.to_string()
+            ],
+        )
+        .unwrap();
+        let tip = state::with_transaction(&service, root.path(), |tx, id| {
+            super::sync::merged_tip_in(
+                tx,
+                id,
+                root.path(),
+                &plan,
+                AuthoringKind::Document,
+                &document,
+            )
+        })
+        .unwrap();
+        assert_eq!(tip, (!published_edit).then_some(shared), "{published_edit}");
+        assert_eq!(
+            service
+                .edited_after_merge(
+                    root.path(),
+                    &plan,
+                    AuthoringKind::Document,
+                    &document,
+                    primary,
+                    edit
+                )
+                .unwrap(),
+            !published_edit,
+            "{published_edit}"
+        );
+    }
+}
+
+/// A document shared, merged into the primary and deleted from the remote,
+/// its context not retired: the journey of the ticket "A merged document
+/// edited before its context is retired reads 'Its shared copy was
+/// deleted'", over the publication seam's world (a bare repository for the
+/// remote, a peer that merges).
+mod an_edit_after_a_merge {
+    use crate::repository::{
+        AuthoringKind, DocumentDraft, Mutation,
+        mutation::{
+            DocumentCreateInput, ItemSyncInput, MutationDataDto, PollOnceInput,
+            PollTargetDisposition,
+        },
+        transport::local_remote::RemoteWorld,
+    };
+    use crate::results::ResultCode;
+    use std::{fs, path::PathBuf};
+
+    const DOCUMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    fn branch() -> String {
+        format!("refs/heads/manyhands/document/{DOCUMENT}")
+    }
+
+    fn sync(world: &RemoteWorld) -> ResultCode {
+        world
+            .execute(Mutation::ItemSync(ItemSyncInput {
+                root: world.root.clone(),
+                kind: AuthoringKind::Document,
+                id: DOCUMENT.parse().unwrap(),
+            }))
+            .code
+    }
+
+    /// What the poll says of the document.
+    fn polled(world: &RemoteWorld) -> PollTargetDisposition {
+        let answer = world.execute(Mutation::PollOnce(PollOnceInput {
+            root: world.root.clone(),
+        }));
+        assert_eq!(answer.code, ResultCode::Ok, "{answer:?}");
+        let Some(MutationDataDto::Poll(poll)) = answer.data else {
+            panic!("{answer:?}");
+        };
+        poll.targets
+            .iter()
+            .find(|target| target.item_id.as_deref() == Some(DOCUMENT))
+            .unwrap_or_else(|| panic!("{poll:?}"))
+            .disposition
+    }
+
+    /// A shared document; the peer then takes it into the primary, by a
+    /// merge commit when `merged`, and the remote branch is deleted. A save
+    /// adds an edit on the document's branch, which the answer names.
+    fn world(merged: bool) -> (RemoteWorld, git2::Oid) {
+        let world = RemoteWorld::new();
+        let created = world.execute(Mutation::DocumentCreate(DocumentCreateInput {
+            root: world.root.clone(),
+            id: DOCUMENT.parse().unwrap(),
+            path: PathBuf::from("docs/merged.md"),
+            draft: DocumentDraft {
+                title: "Merged".into(),
+                body: "# Merged\n".into(),
+            },
+            metadata: Default::default(),
+        }));
+        assert_eq!(created.code, ResultCode::Ok, "{created:?}");
+        assert_eq!(sync(&world), ResultCode::Ok);
+        let shared = world.bare_tip(&branch()).expect("the shared branch");
+        assert_eq!(world.clone_tip(&branch()), Some(shared));
+        // A poll while the branch is there records that it was observed.
+        assert_eq!(polled(&world), PollTargetDisposition::Current);
+
+        let bare = git2::Repository::open_bare(&world.bare).unwrap();
+        if merged {
+            // The forge's merge commit: the primary's tip and the branch's.
+            let main = bare
+                .find_commit(world.bare_tip("refs/heads/main").unwrap())
+                .unwrap();
+            let theirs = bare.find_commit(shared).unwrap();
+            let mut index = bare.merge_commits(&main, &theirs, None).unwrap();
+            assert!(!index.has_conflicts());
+            let tree = bare.find_tree(index.write_tree_to(&bare).unwrap()).unwrap();
+            let signature = git2::Signature::new(
+                "Forge",
+                "forge@example.invalid",
+                &git2::Time::new(1_700_000_100, 0),
+            )
+            .unwrap();
+            bare.commit(
+                Some("refs/heads/main"),
+                &signature,
+                &signature,
+                "Merge pull request",
+                &tree,
+                &[&main, &theirs],
+            )
+            .unwrap();
+        } else {
+            world.peer_pushes("peer.txt", "something else\n");
+        }
+        bare.find_reference(&branch()).unwrap().delete().unwrap();
+
+        // The agent's `document save`: a commit on the document's branch, in
+        // its worktree.
+        let worktree = world.root.join(".manyhands/worktrees").join(DOCUMENT);
+        let repository = git2::Repository::open(&worktree).unwrap();
+        let file = worktree.join("docs/merged.md");
+        let text = fs::read_to_string(&file).unwrap() + "\nAn edit after the merge.\n";
+        fs::write(&file, text).unwrap();
+        let mut index = repository.index().unwrap();
+        index
+            .add_path(std::path::Path::new("docs/merged.md"))
+            .unwrap();
+        index.write().unwrap();
+        let tree = repository.find_tree(index.write_tree().unwrap()).unwrap();
+        let parent = repository.head().unwrap().peel_to_commit().unwrap();
+        let signature = git2::Signature::new(
+            "Manyhands Factory",
+            "noreply@manyhands.invalid",
+            &git2::Time::new(1_700_000_200, 0),
+        )
+        .unwrap();
+        let edit = repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "Edit",
+                &tree,
+                &[&parent],
+            )
+            .unwrap();
+        assert_eq!(world.clone_tip(&branch()), Some(edit));
+        (world, edit)
+    }
+
+    #[test]
+    fn reads_unpublished_and_is_published_by_sync() {
+        let (world, edit) = world(true);
+        assert_eq!(polled(&world), PollTargetDisposition::Unpublished);
+        assert_eq!(sync(&world), ResultCode::Ok);
+        // The branch is back, with the edit under whatever sync merged in.
+        let bare = git2::Repository::open_bare(&world.bare).unwrap();
+        let tip = world.bare_tip(&branch()).expect("the branch is published");
+        assert!(bare.graph_descendant_of(tip, edit).unwrap() || tip == edit);
+        assert_eq!(world.clone_tip(&branch()), Some(tip));
+    }
+
+    #[test]
+    fn a_branch_deleted_before_a_merge_still_reads_deleted() {
+        let (world, edit) = world(false);
+        assert_eq!(polled(&world), PollTargetDisposition::RemotelyDeleted);
+        assert_ne!(sync(&world), ResultCode::Ok);
+        assert_eq!(world.bare_tip(&branch()), None);
+        assert_eq!(world.clone_tip(&branch()), Some(edit));
+    }
+}
