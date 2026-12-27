@@ -12,4 +12,6 @@ Found in vh-ssepw (Wave 06 Cycle 05, execution Ruling 15-8, test edit E-52). The
 
 A later poll that finds the item's branch on the remote again with nothing local takes up the old row in its all-absent restart (`src/repository/remote/poll.rs` about 681): it keeps the original operation, owner and target rather than starting a new intent from the tip it now sees. Whether that gives a wrong checkout, a refusal or nothing visible has not been tested.
 
-To do: reproduce it in a library test (the poll checks out an item; the item is closed, promoted or cleaned up; its remote branch appears again at a new tip; poll again). Then decide whether close, promote and cleanup should settle the row as retirement does, and fix it. No new SSH case.
+To do: reproduce it in a library test (the poll checks out an item; the item is closed, promoted or cleaned up; its remote branch appears again at a new tip; poll again). Then make close, promote and cleanup settle the row as retirement does. No new SSH case.
+
+Owner decision, 2026-12-27: a ticket close, a document promote and a `context cleanup` settle the item's `remote_poll_materializations` row as context retirement does, so that a later poll that finds the item's branch on the remote again does not take up the old row.
