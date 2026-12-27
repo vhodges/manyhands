@@ -7,7 +7,7 @@ worker_since: 2026-12-27T14:35:35Z
 id: 01MAVX37KN9AQY7JKCKK92VEH7
 title: A symlinked repository configuration is refused as an I/O error since vh-9gry9
 type: defect
-status: review_ready
+status: review_passed
 project: manyhands
 team: core
 manyhands_managed: true
