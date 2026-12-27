@@ -2754,6 +2754,76 @@ fn a_contained_context_without_a_tracking_ref_is_deleted_at_its_proven_push() {
     assert_eq!(result.cleanup(), PromotionCleanup::Complete);
 }
 
+/// A proven push whose tip the base does not hold is not deletion authority:
+/// the promotion is blocked as the context behind its remote.
+#[test]
+fn a_proven_push_the_base_does_not_hold_blocks_the_delete() {
+    let f = Fixture::new();
+    f.remote();
+    checkout(&f.repo, f.context.head().unwrap().target().unwrap());
+    f.repo
+        .reference("refs/remotes/origin/main", f.primary(), true, "fixture")
+        .unwrap();
+    f.repo
+        .find_reference(&format!("refs/remotes/origin/manyhands/document/{ITEM}"))
+        .unwrap()
+        .delete()
+        .unwrap();
+    let context = f
+        .repo
+        .find_commit(f.context.head().unwrap().target().unwrap())
+        .unwrap();
+    let sig = git2::Signature::now("Fixture", "fixture@example.invalid").unwrap();
+    let pushed = f
+        .repo
+        .commit(
+            None,
+            &sig,
+            &sig,
+            "pushed",
+            &context.tree().unwrap(),
+            &[&context],
+        )
+        .unwrap();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    let configuration = f
+        .service
+        .observation_configuration(f.root.path(), &plan)
+        .unwrap();
+    remote::state::with_transaction(&f.service, f.root.path(), |tx, id| {
+        remote::state::configure_endpoints(tx, id, &plan, &configuration.endpoint_digest())
+    })
+    .unwrap();
+    let target = RemoteOperationTarget::for_context(
+        &plan,
+        RemoteOperationAction::SynchronizeContext,
+        AuthoringKind::Document,
+        ITEM.parse().unwrap(),
+    )
+    .unwrap();
+    let operation = OperationId::new();
+    assert!(matches!(
+        f.service
+            .reserve_remote_operation(f.root.path(), operation, &target)
+            .unwrap(),
+        RemoteReservationOutcome::Reserved(_)
+    ));
+    f.db().execute("UPDATE remote_operation_records SET phase='completed',outcome='completed',reconciliation_required=0,sync_checkpoint='discovery_pending',authoritative_kind='published',authoritative_oid=?2,expected_oid=?2,local_oid=?2,primary_tracking_oid=?2,push_oid=?2,push_advertised_oid=?2 WHERE operation_ulid=?1", rusqlite::params![operation.to_string(), pushed.to_string()]).unwrap();
+    match f
+        .service
+        .preview_document_promotion(PreviewDocumentPromotionRequest {
+            root: f.root.path().into(),
+            item_id: ITEM.parse().unwrap(),
+        })
+        .unwrap()
+    {
+        DocumentPromotionPreflight::Blocked { blockers } => {
+            assert_eq!(blockers, [PromotionBlocker::ContextBehindRemote]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn f6_rechecks_a_dirty_context_under_lease_before_deletion() {
     let f = Fixture::new();

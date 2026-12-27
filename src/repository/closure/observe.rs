@@ -1290,6 +1290,15 @@ fn observe_git(
     // seen gone, means another clone deleted it; published and not seen gone
     // is unknown (decision 35). Only a context child could recreate it, and
     // none runs for a contained context.
+    // A contained context's remote branch with no tracking ref is deleted at
+    // its proven push tip, so that tip's work must be in the base too.
+    if contained
+        && tracking_context.is_none()
+        && let (Some(tip), Some(base)) = (pending.pushed_tip, base)
+        && !shared::pushed_tip_held(repository, tip, base, root)?
+    {
+        blockers.insert(ContextBehindRemote);
+    }
     if config.publication_remote.is_some()
         && tracking_context.is_none()
         && !contained

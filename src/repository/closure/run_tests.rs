@@ -2061,6 +2061,52 @@ fn without_a_tracking_ref_the_proven_push_guards_the_delete() {
     }
 }
 
+/// A proven push whose tip the base does not hold (work pushed, then the local
+/// context reset to a commit the base holds) is not deletion authority: the
+/// close is refused as the context behind its remote, and nothing is deleted.
+#[test]
+fn a_proven_push_the_base_does_not_hold_blocks_the_delete() {
+    let f = contained(false);
+    let context = f.repo.find_commit(f.context_oid()).unwrap();
+    let sig = git2::Signature::now("Fixture", "fixture@example.invalid").unwrap();
+    let pushed = f
+        .repo
+        .commit(
+            None,
+            &sig,
+            &sig,
+            "pushed",
+            &context.tree().unwrap(),
+            &[&context],
+        )
+        .unwrap();
+    let plan = f.configure_endpoints();
+    let target = f.manual_context_sync(&plan);
+    let operation = OperationId::new();
+    assert!(matches!(
+        f.service
+            .reserve_remote_operation(f.root(), operation, &target)
+            .unwrap(),
+        RemoteReservationOutcome::Reserved(_)
+    ));
+    f.db().execute("UPDATE remote_operation_records SET phase='completed',outcome='completed',reconciliation_required=0,sync_checkpoint='discovery_pending',authoritative_kind='published',authoritative_oid=?2,expected_oid=?2,local_oid=?2,primary_tracking_oid=?2,push_oid=?2,push_advertised_oid=?2 WHERE operation_ulid=?1", rusqlite::params![operation.to_string(), pushed.to_string()]).unwrap();
+    match f
+        .service
+        .preview_ticket_closure(PreviewTicketClosureRequest {
+            root: f.root().into(),
+            item_id: id(),
+            confirmed_identity: None,
+        })
+        .unwrap()
+    {
+        TicketClosurePreflight::Blocked { blockers, .. } => {
+            assert_eq!(blockers, [ClosureBlocker::ContextBehindRemote]);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(f.root().join(".manyhands/worktrees").join(ID).exists());
+}
+
 /// The delete guarded by the proven push's tip finds the branch moved on (the
 /// transport refuses a guard that does not hold): the cleanup waits with the
 /// worktree kept.

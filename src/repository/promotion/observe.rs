@@ -745,6 +745,22 @@ pub(in super::super) fn ancestor(
         .map_err(|_| unavailable(root))
 }
 
+/// Whether the work a proven push left on a remote branch with no tracking
+/// ref is held by `base`: the commit is here and is `base` or below it. Only
+/// then may a contained context's remote branch be deleted at that tip; any
+/// other tip holds work the integrated result does not.
+pub(in super::super) fn pushed_tip_held(
+    repository: &git2::Repository,
+    tip: Oid,
+    base: Oid,
+    root: &Path,
+) -> Result<bool, RepositoryError> {
+    if repository.find_commit(tip).is_err() {
+        return Ok(false);
+    }
+    ancestor(repository, tip, base, root)
+}
+
 pub(in super::super) fn reference_oid(
     repository: &git2::Repository,
     name: &str,
@@ -1147,6 +1163,15 @@ fn observe_git(
                 blockers.insert(PromotionBlocker::IntegrationConflict);
             }
         }
+    }
+    // A contained context's remote branch with no tracking ref is deleted at
+    // its proven push tip, so that tip's work must be in the base too.
+    if integration == Some(PlannedIntegration::AlreadyContained)
+        && tracking_context.is_none()
+        && let (Some(tip), Some(base)) = (view.pushed_tip, base)
+        && !pushed_tip_held(repository, tip, base, root)?
+    {
+        blockers.insert(PromotionBlocker::ContextBehindRemote);
     }
     if config.publication_remote.is_some()
         && tracking_context.is_none()
