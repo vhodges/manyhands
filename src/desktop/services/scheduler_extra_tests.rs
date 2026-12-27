@@ -31,6 +31,7 @@ fn poll_row(operation: OperationId) -> manyhands::repository::OperationDto {
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: Default::default(),
     }
 }
@@ -367,6 +368,16 @@ async fn host_change_reaches_repos_on_the_host(cx: &mut TestAppContext) {
     );
     World::settle(cx, "the policies to be read again", |_| {
         world.backend.remote_read_roots().len() >= before + 3
+    })
+    .await;
+    World::settle(cx, "the held repository to be polled again", |_| {
+        world
+            .backend
+            .polled_roots()
+            .iter()
+            .filter(|polled| **polled == held)
+            .count()
+            == 2
     })
     .await;
     World::quiet(cx).await;

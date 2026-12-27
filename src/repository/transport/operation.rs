@@ -145,14 +145,28 @@ impl RepositoryService {
         let prepared = match self.prepare_ssh_from(request, &mut context, source) {
             Ok(prepared) => prepared,
             Err(kind) => {
-                invalidate_preflight_session(session, &kind);
+                // The selection counts even when preparation went on to fail.
+                match context.selected_key_id {
+                    Some(key_id) => session.note_selection(&context.root, key_id),
+                    None if kind == SshTransportErrorKind::NoSelectedKey => {
+                        session.note_no_selection(&context.root)
+                    }
+                    None => {}
+                }
+                invalidate_preflight_session(
+                    session,
+                    &context.root,
+                    context.selected_key_id,
+                    &kind,
+                );
                 return Err(context.with_kind(kind));
             }
         };
+        session.note_selection(&context.root, prepared.registration.id);
         if let Some(expectation) = expectation
             && let Err(kind) = expectation.check(&prepared)
         {
-            invalidate_preflight_session(session, &kind);
+            invalidate_preflight_session(session, &context.root, context.selected_key_id, &kind);
             return Err(context.with_kind(kind));
         }
         let unlock = UnlockRequest {
@@ -247,7 +261,12 @@ impl RepositoryService {
         });
         // Cancellation/unavailability can also race state changes in the provider.
         if let Err(kind) = self.recheck_ssh(&prepared, &context) {
-            invalidate_preflight_session(session, &kind);
+            invalidate_preflight_session(
+                session,
+                &context.root,
+                Some(prepared.registration.id),
+                &kind,
+            );
             return Err(context.with_kind(kind));
         }
         if let Some(error) = connection_error {
@@ -438,6 +457,13 @@ impl RepositoryService {
     ) -> Result<Result<T, SshTransportError>, SshTransportError> {
         self.recheck_ssh(prepared, context)
             .map_err(|kind| context.with_kind(kind))?;
+        // A passphrase that cannot decrypt the key is an unlock failure, known
+        // before any connection: nothing is pinned, fetched or pushed.
+        if let Some(passphrase) = passphrase
+            && passphrase_fails_key(&prepared.registration.private_key_path, passphrase)
+        {
+            return Err(context.with_kind(SshTransportErrorKind::UnlockFailed));
+        }
         let repository = git2::Repository::open(&context.root)
             .map_err(|_| context.with_kind(SshTransportErrorKind::ConfigurationInvalid))?;
         // Test seam (R-1, place 1): a bare repository stands in for the remote.
@@ -465,6 +491,17 @@ impl RepositoryService {
         let handle_is_prepared = handle_is_prepared || redirected;
         if !handle_is_prepared {
             return Err(context.with_kind(SshTransportErrorKind::ConfigurationInvalid));
+        }
+        // Place 5: a protected key submitted without its passphrase is refused,
+        // as a server's authentication would, and the call may then ask.
+        #[cfg(test)]
+        if redirected
+            && passphrase.is_none()
+            && agent.is_none()
+            && key_file_is_encrypted(&prepared.registration.private_key_path)
+        {
+            *may_prompt = true;
+            return Err(context.with_kind(SshTransportErrorKind::KeyRejected));
         }
         let attempt = CallbackAttempt::default();
         let mut connection = remote
@@ -557,6 +594,8 @@ fn source_failure(error: KeyMaterialError) -> SshTransportErrorKind {
 
 fn invalidate_preflight_session<P: SessionCredentialProvider>(
     session: &mut SessionCredentials<P>,
+    root: &std::path::Path,
+    key_id: Option<SharedKeyId>,
     kind: &SshTransportErrorKind,
 ) {
     if matches!(
@@ -567,9 +606,15 @@ fn invalidate_preflight_session<P: SessionCredentialProvider>(
             | SshTransportErrorKind::KeyUnreadable
             | SshTransportErrorKind::KeySourceChanged
     ) {
-        session.clear();
+        match key_id {
+            Some(key_id) => session.invalidate(key_id),
+            None => session.clear_cached_passphrase_for_root(root),
+        }
     } else {
-        session.clear_cached_passphrase();
+        match key_id {
+            Some(key_id) => session.clear_cached_passphrase_of(key_id),
+            None => session.clear_cached_passphrase_for_root(root),
+        }
     }
 }
 pub(super) fn authentication_failure(kind: &SshTransportErrorKind) -> bool {
@@ -596,6 +641,50 @@ fn changed_under_secret(kind: &SshTransportErrorKind) -> bool {
             | SshTransportErrorKind::EndpointChanged
             | SshTransportErrorKind::HostTrustChanged
     )
+}
+#[cfg(test)]
+fn key_file_is_encrypted(path: &std::path::Path) -> bool {
+    read_openssh_key(path).is_some_and(|key| key.is_encrypted())
+}
+fn read_openssh_key(path: &std::path::Path) -> Option<ssh_key::PrivateKey> {
+    use std::io::Read;
+    const MAX_KEY_FILE: u64 = 256 * 1024;
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_KEY_FILE).read_to_end(&mut bytes))
+        .ok()?;
+    ssh_key::PrivateKey::from_openssh(bytes.as_slice()).ok()
+}
+/// Whether `passphrase` provably fails to decrypt the OpenSSH key at `path`.
+/// A key the application cannot read or parse, or one that is not encrypted,
+/// is not proven wrong: the connection decides, as before.
+fn passphrase_fails_key(path: &std::path::Path, passphrase: &str) -> bool {
+    match read_openssh_key(path) {
+        Some(key) if key.is_encrypted() && decryption_is_decisive(&key) => {
+            key.decrypt(passphrase.as_bytes()).is_err()
+        }
+        _ => false,
+    }
+}
+/// Whether a failed `decrypt` of `key` can only mean a wrong passphrase. The
+/// library reports a cipher it was not built with as the same error, so only
+/// a bcrypt key under a cipher it supports is decisive; any other keeps the
+/// connection's answer.
+fn decryption_is_decisive(key: &ssh_key::PrivateKey) -> bool {
+    use ssh_key::Cipher::*;
+    key.kdf().is_bcrypt()
+        && matches!(
+            key.cipher(),
+            Aes128Cbc
+                | Aes192Cbc
+                | Aes256Cbc
+                | Aes128Ctr
+                | Aes192Ctr
+                | Aes256Ctr
+                | Aes128Gcm
+                | Aes256Gcm
+                | ChaCha20Poly1305
+        )
 }
 /// What a failed connection says about the passphrase it used.
 fn passphrase_use_failure(cached: bool, kind: &SshTransportErrorKind) -> PassphraseUseFailure {

@@ -1297,6 +1297,183 @@ fn missing_primary_is_typed_and_preserves_index_and_worktree() {
     );
 }
 #[test]
+fn primary_absence_means_never_published_until_a_fetch_has_seen_it() {
+    let (root, _data, service) = fixture();
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    assert_eq!(
+        service
+            .primary_publication_evidence(root.path(), &plan)
+            .ok(),
+        Some(RemotePublicationEvidence::NeverPublished)
+    );
+    let head = repo.head().unwrap().target().unwrap();
+    repo.reference(plan.primary().tracking_ref(), head, false, "fetched")
+        .unwrap();
+    assert_eq!(
+        service
+            .primary_publication_evidence(root.path(), &plan)
+            .ok(),
+        Some(RemotePublicationEvidence::ObservedPublished)
+    );
+}
+#[test]
+fn a_published_primary_is_remembered_whatever_the_endpoints() {
+    let (root, _data, service) = fixture();
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    let head = repo.head().unwrap().target().unwrap();
+    // No tracking ref, as with a separate push endpoint: the marker speaks.
+    repo.reference(&primary_publication_marker(&plan), head, false, "published")
+        .unwrap();
+    assert!(repo.find_reference(plan.primary().tracking_ref()).is_err());
+    assert_eq!(
+        service
+            .primary_publication_evidence(root.path(), &plan)
+            .ok(),
+        Some(RemotePublicationEvidence::ObservedPublished)
+    );
+}
+#[test]
+fn a_primary_publication_that_cannot_be_recorded_fails_and_is_recorded_on_the_next_pass() {
+    let (root, _data, service) = fixture();
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    let head = repo.head().unwrap().target().unwrap();
+    let context = SynchronizationTarget::Context {
+        kind: AuthoringKind::Ticket,
+        item_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+    };
+    // Each record's name is blocked by a ref that is a directory of it.
+    let blockers = [
+        (false, "refs/manyhands/published"),
+        (true, "refs/remotes/origin"),
+    ];
+    for (shared, blocker) in blockers {
+        repo.reference(blocker, head, true, "blocker").unwrap();
+        assert!(matches!(
+            advance_tracking(
+                root.path(),
+                &plan,
+                shared,
+                &SynchronizationTarget::Primary,
+                head
+            ),
+            Err(SynchronizationError::RecoveryRequired)
+        ));
+        // A cache that cannot be written fails nothing for a context.
+        assert!(advance_tracking(root.path(), &plan, shared, &context, head).is_ok());
+        assert_eq!(
+            service
+                .primary_publication_evidence(root.path(), &plan)
+                .ok(),
+            // The blocker itself is not the record.
+            Some(RemotePublicationEvidence::NeverPublished)
+        );
+        repo.find_reference(blocker).unwrap().delete().unwrap();
+        advance_tracking(
+            root.path(),
+            &plan,
+            shared,
+            &SynchronizationTarget::Primary,
+            head,
+        )
+        .unwrap();
+        // Once recorded, a primary deleted since is never published again.
+        assert_eq!(
+            service
+                .primary_publication_evidence(root.path(), &plan)
+                .ok(),
+            Some(RemotePublicationEvidence::ObservedPublished)
+        );
+        for name in [
+            plan.primary().tracking_ref().to_owned(),
+            primary_publication_marker(&plan),
+        ] {
+            if let Ok(mut reference) = repo.find_reference(&name) {
+                reference.delete().unwrap();
+            }
+        }
+    }
+}
+#[test]
+fn a_recorded_primary_push_intent_reads_push_evidence_before_refusing() {
+    let context = SynchronizationTarget::Context {
+        kind: AuthoringKind::Ticket,
+        item_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+    };
+    for (unpublishable, target, intent, refused) in [
+        (true, &SynchronizationTarget::Primary, false, true),
+        (true, &SynchronizationTarget::Primary, true, false),
+        (true, &context, true, true),
+        (false, &SynchronizationTarget::Primary, false, false),
+    ] {
+        assert_eq!(
+            primary_refused_before_push_evidence(unpublishable, target, intent),
+            refused,
+            "{unpublishable} {target:?} {intent}"
+        );
+    }
+}
+#[test]
+fn a_published_marker_with_no_fetched_primary_reaches_push_evidence_only_for_a_recorded_intent() {
+    let (root, _data, service) = fixture();
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    let head = repo.head().unwrap().target().unwrap();
+    let primary = SynchronizationTarget::Primary;
+    // The decision `synchronize_remote_observed_inner` makes, from the
+    // repository's own record (no fetched primary: none is passed).
+    let refused = |push_intent: bool| {
+        let publication = service
+            .primary_publication_evidence(root.path(), &plan)
+            .unwrap();
+        let unpublishable = !primary_may_be_published(&primary, false, publication);
+        primary_refused_before_push_evidence(unpublishable, &primary, push_intent)
+    };
+    // First publication, nothing recorded: goes on to publish.
+    assert!(!refused(false));
+    assert!(!refused(true));
+    // Published, the marker written, the operation stopped before its
+    // classification: a restart reads Push evidence instead of refusing, and
+    // a fresh synchronization (a deleted main) is still refused.
+    repo.reference(&primary_publication_marker(&plan), head, false, "published")
+        .unwrap();
+    assert!(refused(false));
+    assert!(!refused(true));
+}
+#[test]
+fn only_a_direct_never_published_primary_goes_on_without_a_remote_primary() {
+    use RemotePublicationEvidence::*;
+    let context = SynchronizationTarget::Context {
+        kind: AuthoringKind::Ticket,
+        item_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+    };
+    for (target, pull_only, evidence, expected) in [
+        (&SynchronizationTarget::Primary, false, NeverPublished, true),
+        (&SynchronizationTarget::Primary, true, NeverPublished, false),
+        (
+            &SynchronizationTarget::Primary,
+            false,
+            ObservedPublished,
+            false,
+        ),
+        (
+            &SynchronizationTarget::Primary,
+            false,
+            HistoryUnknown,
+            false,
+        ),
+        (&context, false, NeverPublished, false),
+    ] {
+        assert_eq!(
+            primary_may_be_published(target, pull_only, evidence),
+            expected,
+            "{target:?} pull_only={pull_only} {evidence:?}"
+        );
+    }
+}
+#[test]
 fn materialized_context_uses_existing_authoring_identity_and_checks_its_own_worktree() {
     let (root, _data, service) = fixture();
     let item_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
@@ -1409,6 +1586,273 @@ fn a_worktree_beyond_the_traversal_bound_is_reported_as_invalid_path() {
         inspected_target(&service, root.path(), "main", &target),
         Err(SynchronizationError::TargetNotMaterialized)
     ));
+}
+/// An inspection that fails after a local checkpoint is `RecoveryRequired`,
+/// except the one that fails the same way on every resume, the traversal
+/// bound's `InvalidPath`, which is answered as itself.
+#[test]
+fn a_resumed_inspection_that_always_fails_is_answered_with_its_own_error() {
+    use state::SynchronizationCheckpoint as C;
+    let bound = || {
+        SynchronizationError::Repository(RepositoryError::new(
+            RepositoryOperation::RepositorySnapshot,
+            None,
+            RepositoryErrorKind::InvalidPath,
+            "bound",
+        ))
+    };
+    assert!(matches!(
+        resumed_inspection_error(Some(C::LocalFastForwarded), bound()),
+        SynchronizationError::Repository(RepositoryError {
+            kind: RepositoryErrorKind::InvalidPath,
+            ..
+        })
+    ));
+    assert!(matches!(
+        resumed_inspection_error(
+            Some(C::LocalFastForwarded),
+            SynchronizationError::TargetNotMaterialized
+        ),
+        SynchronizationError::RecoveryRequired
+    ));
+    assert!(matches!(
+        resumed_inspection_error(
+            Some(C::FetchObserved),
+            SynchronizationError::TargetNotMaterialized
+        ),
+        SynchronizationError::TargetNotMaterialized
+    ));
+}
+/// A synchronization that merged locally and is taken up again by a request
+/// whose worktree fails the traversal bound is answered with the bound's own
+/// error, however often it is asked again, and does not hold the
+/// reservation: it is interrupted with its checkpoint kept, and listed to be
+/// resumed.
+#[test]
+fn a_resumed_synchronization_whose_worktree_always_fails_is_interrupted_not_held() {
+    use state::SynchronizationCheckpoint as C;
+    let (root, data, service) = fixture();
+    let item_id: crate::repository::canonical::ItemId =
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    let saved = service.save_ticket(SaveTicketRequest {
+        target: AuthoringTarget {
+            root: root.path().into(),
+            kind: AuthoringKind::Ticket,
+            item_id: item_id.clone(),
+            intent: ContextIntent::Create,
+            operation_id: OperationId::new(),
+        },
+        draft: TicketDraft {
+            title: "Fixture".into(),
+            body: "fixture".into(),
+            ticket_type: "task".into(),
+            status: "open".into(),
+            project: None,
+            team: None,
+        },
+        expected_path: ExpectedPathObservation::Missing,
+    });
+    let context = match saved.unwrap() {
+        SaveOutcome::Saved { context, .. } | SaveOutcome::IndexPending { context, .. } => context,
+        _ => panic!("missing context"),
+    };
+    fs::write(
+        root.path().join(".manyhands/config.toml"),
+        "format_version = 1\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n",
+    )
+    .unwrap();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    state::with_transaction(&service, root.path(), |tx, id| {
+        state::configure(tx, id, Some(&plan), state::ConfigurationChange::Plan)
+    })
+    .unwrap();
+    // The endpoints a request freezes, so that a restart finds the
+    // generation its row was made in.
+    let configuration = service
+        .observation_configuration(root.path(), &plan)
+        .unwrap();
+    state::with_transaction(&service, root.path(), |tx, id| {
+        state::configure_endpoints(tx, id, &plan, &configuration.endpoint_digest())
+    })
+    .unwrap();
+    let target = SynchronizationTarget::Context {
+        kind: AuthoringKind::Ticket,
+        item_id,
+    };
+    let operation = target.operation_target(&plan);
+    let owner = match service
+        .reserve_remote_operation(root.path(), OperationId::new(), &operation)
+        .unwrap()
+    {
+        RemoteReservationOutcome::Reserved(owner) => owner,
+        _ => panic!("reservation"),
+    };
+    // The local merge: main merged into the context's branch, as a real
+    // commit the context's branch then points at.
+    let context_repository = git2::Repository::open(&context.worktree).unwrap();
+    let primary_repository = git2::Repository::open(root.path()).unwrap();
+    let main = primary_repository
+        .find_branch("main", git2::BranchType::Local)
+        .unwrap()
+        .get()
+        .peel_to_commit()
+        .unwrap();
+    let before = context_repository.head().unwrap().peel_to_commit().unwrap();
+    let signature = git2::Signature::now("Fixture", "fixture@example.invalid").unwrap();
+    let head = context_repository
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "merge main",
+            &before.tree().unwrap(),
+            &[&before, &main],
+        )
+        .unwrap();
+    let evidence = state::SynchronizationEvidence {
+        expected_oid: Some(head),
+        local_oid: Some(head),
+        tracking_oid: Some(head),
+        primary_tracking_oid: Some(head),
+        ..state::SynchronizationEvidence::default()
+    };
+    service
+        .checkpoint_synchronization(root.path(), &owner, C::FetchPrepared, &evidence)
+        .unwrap();
+    service
+        .remote_safe_point(root.path(), &owner, RemoteOperationSafePoint::BeforeFetch)
+        .unwrap();
+    let observation =
+        RemoteRefObservation::from_advertisement(&plan, "refs/heads/main", head, None).unwrap();
+    commit_observation_batch(&service, root.path(), &owner, &plan, &[observation], 1).unwrap();
+    service
+        .checkpoint_synchronization(root.path(), &owner, C::LocalPrepared, &evidence)
+        .unwrap();
+    service
+        .remote_safe_point(
+            root.path(),
+            &owner,
+            RemoteOperationSafePoint::BeforeLocalUpdate,
+        )
+        .unwrap();
+    service
+        .checkpoint_synchronization(root.path(), &owner, C::LocalFastForwarded, &evidence)
+        .unwrap();
+    assert!(
+        service
+            .active_remote_operation(root.path())
+            .unwrap()
+            .is_some()
+    );
+    // The merge took the worktree past the bound.
+    let comments = context.worktree.join(".manyhands/comments");
+    fs::create_dir_all(comments.join("entry-0/nested")).unwrap();
+    for _ in 0..2 {
+        let mut resume = request(root.path());
+        resume.operation_id = owner.operation_id();
+        resume.target = target.clone();
+        resume.restart = true;
+        let result = service.synchronize_remote(resume, &mut SessionCredentials::new(NoPrompt));
+        let Err(SynchronizationError::Repository(error)) = result else {
+            panic!("the traversal bound's own error, not {result:?}");
+        };
+        assert_eq!(error.kind, RepositoryErrorKind::InvalidPath);
+        let row = state::with_transaction(&service, root.path(), |tx, id| {
+            state::read_operation(tx, id, owner.operation_id())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(row.phase, RemoteOperationPhase::Interrupted);
+        assert_eq!(row.sync_checkpoint, Some(C::LocalFastForwarded));
+        assert!(
+            service
+                .active_remote_operation(root.path())
+                .unwrap()
+                .is_none()
+        );
+        // The merge is kept.
+        assert_eq!(
+            context_repository.head().unwrap().target(),
+            Some(head),
+            "the local merge stays"
+        );
+    }
+    // Another synchronization is no longer excluded; it is set aside so
+    // that the interrupted one can be taken up again below.
+    let other = OperationId::new();
+    let primary = RemoteOperationTarget::for_primary_synchronization(&plan);
+    assert!(matches!(
+        service
+            .reserve_remote_operation(root.path(), other, &primary)
+            .unwrap(),
+        RemoteReservationOutcome::Reserved(_)
+    ));
+    let registry = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+    registry
+        .execute(
+            "UPDATE remote_operation_records SET phase='cancelled' WHERE operation_ulid=?1",
+            [other.to_string()],
+        )
+        .unwrap();
+    // The operation list says why it stopped and what to run, (that it holds no reservation is
+    // asserted above).
+    let repository = service.resolve_repository(root.path()).unwrap();
+    let listed = service.list_operations(&repository).unwrap();
+    let listed = listed
+        .items
+        .iter()
+        .find(|item| item.operation_id.as_deref() == Some(&owner.operation_id().to_string()))
+        .expect("the interrupted operation is listed");
+    assert_eq!(
+        listed.next_action,
+        Some(crate::repository::OperationNextAction::Resume)
+    );
+    assert_eq!(
+        listed.failure_code,
+        Some(crate::results::OperationFailureCode::RepositoryUnavailable)
+    );
+    let detail = listed
+        .failure_detail
+        .as_deref()
+        .expect("the list says what to fix");
+    assert!(detail.contains("traversal limit"), "{detail}");
+    assert!(
+        detail.contains(&format!("item {}", "01ARZ3NDEKTSV4RRFFQ69G5FAV")),
+        "{detail}"
+    );
+    assert!(detail.contains("resume this operation"), "{detail}");
+    // Once the worktree is repaired the same operation is taken up again
+    // (its stored detail goes), past the traversal bound.
+    fs::remove_dir_all(comments.join("entry-0/nested")).unwrap();
+    let mut resume = request(root.path());
+    resume.operation_id = owner.operation_id();
+    resume.target = target.clone();
+    resume.restart = true;
+    let result = service.synchronize_remote(resume, &mut SessionCredentials::new(NoPrompt));
+    assert!(
+        !matches!(
+            &result,
+            Err(SynchronizationError::Repository(RepositoryError {
+                kind: RepositoryErrorKind::InvalidPath,
+                ..
+            }))
+        ),
+        "{result:?}"
+    );
+    // The inspection that stopped it passes again. What the fixture's
+    // evidence and missing transport then answer is not this test's subject:
+    // it does not prove a push.
+    inspected_target(&service, root.path(), "main", &target).unwrap();
+    // The detail went with the stop, and the merge was never undone.
+    let details: i64 = registry
+        .query_row(
+            "SELECT count(*) FROM remote_operation_failure_details",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(details, 0);
+    assert_eq!(context_repository.head().unwrap().target(), Some(head));
 }
 /// R-SDD-52: a context tree the service accepted is not walked again for
 /// the same item. Another item, another kind or another tree is walked; a
@@ -20256,7 +20700,7 @@ mod primary_closure_in_a_ticket_context {
                 repository,
                 &pass.target,
                 head,
-                closed_commit,
+                Some(closed_commit),
                 || {
                     pushes.set(pushes.get() + 1);
                     Ok(true)
@@ -20494,4 +20938,574 @@ fn repo_sync_records_its_arrivals() {
         incoming,
     );
     assert_eq!(rows(&fixture), row(&fixture, incoming));
+}
+
+/// A fetch that met a held lease is `busy` (exit 5, retryable) for `item sync`,
+/// `repo sync` and a lifecycle's context child, which share `fetch_and_observe`;
+/// a protocol failure of the same download keeps its own answer.
+#[test]
+fn a_fetch_failing_on_a_held_lease_is_busy_and_a_protocol_failure_is_not() {
+    use crate::repository::transport::{SshDirection, SshTransportError, SshTransportErrorKind};
+    let protocol = || {
+        SynchronizationError::Transport(SshTransportError {
+            root: PathBuf::new(),
+            remote_name: "origin".into(),
+            direction: SshDirection::Fetch,
+            selected_key_id: None,
+            authority: None,
+            kind: SshTransportErrorKind::ProtocolFailure,
+        })
+    };
+    let busy = held_lease_is_busy(protocol(), true);
+    assert!(matches!(busy, SynchronizationError::Busy), "{busy:?}");
+    assert_eq!(
+        crate::repository::mutation::outcome::synchronization_error_code(&busy),
+        crate::results::ResultCode::Busy
+    );
+    let kept = held_lease_is_busy(protocol(), false);
+    assert!(
+        matches!(
+            &kept,
+            SynchronizationError::Transport(error)
+                if error.kind == SshTransportErrorKind::ProtocolFailure
+        ),
+        "{kept:?}"
+    );
+    assert_eq!(
+        crate::repository::mutation::outcome::synchronization_error_code(&kept),
+        crate::results::ResultCode::InternalError
+    );
+}
+
+/// A published branch recorded as deleted after its merge, then edited: the
+/// synchronization reads the absence as the end of the merge, not a
+/// deletion, only while the primary holds every commit recorded as published
+/// and the branch is past the last of them.
+#[test]
+fn a_merged_then_edited_branch_is_no_deletion_for_synchronization() {
+    for (label, primary_holds_shared, edited, expected) in [
+        ("merged, then edited", true, true, true),
+        (
+            "deleted holding commits the primary lacks",
+            false,
+            true,
+            false,
+        ),
+        ("merged, not edited", true, false, false),
+    ] {
+        let (root, data, service) = fixture();
+        let repository = git2::Repository::open(root.path()).unwrap();
+        let head = repository.head().unwrap().target().unwrap();
+        repository
+            .remote("origin", "ssh://example.invalid/fixture.git")
+            .unwrap();
+        let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+        state::with_transaction(&service, root.path(), |tx, id| {
+            state::configure(tx, id, Some(&plan), state::ConfigurationChange::Plan)
+        })
+        .unwrap();
+        let document: crate::canonical::ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let context = plan.context(AuthoringKind::Document, &document);
+        let shared = child(&repository, head, b"shared");
+        let local = if edited {
+            child(&repository, shared, b"edit")
+        } else {
+            shared
+        };
+        let primary = if primary_holds_shared {
+            child(&repository, shared, b"merged")
+        } else {
+            child(&repository, head, b"squashed")
+        };
+        rusqlite::Connection::open(data.path().join(REGISTRY_FILE))
+            .unwrap()
+            .execute(
+                "INSERT INTO remote_context_states(repository_id,remote_ref,tracking_ref,kind,item_id,last_advertised_oid,publication_evidence,state,observed_at) SELECT id,?1,?2,'document',?3,?4,'observed_published','remotely_deleted',1 FROM repositories",
+                rusqlite::params![
+                    context.remote_ref(),
+                    context.tracking_ref(),
+                    document.to_string(),
+                    shared.to_string()
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            service
+                .edited_after_merge(
+                    root.path(),
+                    &plan,
+                    AuthoringKind::Document,
+                    &document,
+                    primary,
+                    local
+                )
+                .unwrap(),
+            expected,
+            "{label}"
+        );
+    }
+}
+
+/// A merged document edited, the edit published, and that branch deleted
+/// again before a fetch saw it: the row still names the merged tip, but the
+/// verified push of the edit is newer evidence the primary does not hold, so
+/// neither the synchronization nor the poll (`merged_tip_in`) reads it as the
+/// end of a merge.
+#[test]
+fn a_published_edit_after_a_merge_keeps_the_deletion() {
+    use state::SynchronizationCheckpoint as C;
+    for published_edit in [false, true] {
+        let (root, data, service) = fixture();
+        let repository = git2::Repository::open(root.path()).unwrap();
+        let head = repository.head().unwrap().target().unwrap();
+        repository
+            .remote("origin", "ssh://example.invalid/fixture.git")
+            .unwrap();
+        let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+        state::with_transaction(&service, root.path(), |tx, id| {
+            state::configure(tx, id, Some(&plan), state::ConfigurationChange::Plan)
+        })
+        .unwrap();
+        let document: crate::canonical::ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let shared = child(&repository, head, b"shared");
+        let edit = child(&repository, shared, b"edit");
+        let primary = child(&repository, shared, b"merged");
+        let target = RemoteOperationTarget::for_context(
+            &plan,
+            RemoteOperationAction::SynchronizeContext,
+            AuthoringKind::Document,
+            document.clone(),
+        )
+        .unwrap();
+        let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+        if published_edit {
+            let RemoteReservationOutcome::Reserved(owner) = service
+                .reserve_remote_operation(root.path(), OperationId::new(), &target)
+                .unwrap()
+            else {
+                panic!("reservation")
+            };
+            journal_unanswered_context_push(
+                &service,
+                root.path(),
+                &plan,
+                &owner,
+                edit,
+                C::PushPrepared,
+            );
+            service
+                .checkpoint_synchronization(
+                    root.path(),
+                    &owner,
+                    C::PushVerified,
+                    &state::SynchronizationEvidence {
+                        expected_oid: Some(edit),
+                        local_oid: Some(edit),
+                        primary_tracking_oid: Some(edit),
+                        push_oid: Some(edit),
+                        push_advertised_oid: Some(edit),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            db.execute(
+                "UPDATE remote_operation_records SET phase='interrupted' WHERE operation_ulid=?1",
+                [owner.operation_id().to_string()],
+            )
+            .unwrap();
+        }
+        let context = target.context_ref().unwrap();
+        db.execute(
+            "INSERT INTO remote_context_states(repository_id,remote_ref,tracking_ref,kind,item_id,last_advertised_oid,publication_evidence,state,observed_at) SELECT id,?1,?2,'document',?3,?4,'observed_published','remotely_deleted',1 FROM repositories",
+            rusqlite::params![
+                context.remote_ref(),
+                context.tracking_ref(),
+                document.to_string(),
+                shared.to_string()
+            ],
+        )
+        .unwrap();
+        let tip = state::with_transaction(&service, root.path(), |tx, id| {
+            super::sync::merged_tip_in(
+                tx,
+                id,
+                root.path(),
+                &plan,
+                AuthoringKind::Document,
+                &document,
+            )
+        })
+        .unwrap();
+        assert_eq!(tip, (!published_edit).then_some(shared), "{published_edit}");
+        assert_eq!(
+            service
+                .edited_after_merge(
+                    root.path(),
+                    &plan,
+                    AuthoringKind::Document,
+                    &document,
+                    primary,
+                    edit
+                )
+                .unwrap(),
+            !published_edit,
+            "{published_edit}"
+        );
+    }
+}
+
+/// A document shared, merged into the primary and deleted from the remote,
+/// its context not retired: the journey of the ticket "A merged document
+/// edited before its context is retired reads 'Its shared copy was
+/// deleted'", over the publication seam's world (a bare repository for the
+/// remote, a peer that merges).
+mod an_edit_after_a_merge {
+    use crate::repository::{
+        AuthoringKind, DocumentDraft, Mutation,
+        mutation::{
+            DocumentCreateInput, ItemSyncInput, MutationDataDto, PollOnceInput,
+            PollTargetDisposition,
+        },
+        transport::local_remote::RemoteWorld,
+    };
+    use crate::results::ResultCode;
+    use std::{fs, path::PathBuf};
+
+    const DOCUMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    fn branch() -> String {
+        format!("refs/heads/manyhands/document/{DOCUMENT}")
+    }
+
+    fn sync(world: &RemoteWorld) -> ResultCode {
+        world
+            .execute(Mutation::ItemSync(ItemSyncInput {
+                root: world.root.clone(),
+                kind: AuthoringKind::Document,
+                id: DOCUMENT.parse().unwrap(),
+            }))
+            .code
+    }
+
+    /// What the poll says of the document.
+    fn polled(world: &RemoteWorld) -> PollTargetDisposition {
+        let answer = world.execute(Mutation::PollOnce(PollOnceInput {
+            root: world.root.clone(),
+        }));
+        assert_eq!(answer.code, ResultCode::Ok, "{answer:?}");
+        let Some(MutationDataDto::Poll(poll)) = answer.data else {
+            panic!("{answer:?}");
+        };
+        poll.targets
+            .iter()
+            .find(|target| target.item_id.as_deref() == Some(DOCUMENT))
+            .unwrap_or_else(|| panic!("{poll:?}"))
+            .disposition
+    }
+
+    /// A shared document; the peer then takes it into the primary, by a
+    /// merge commit when `merged`, and the remote branch is deleted. A save
+    /// adds an edit on the document's branch, which the answer names.
+    fn world(merged: bool) -> (RemoteWorld, git2::Oid) {
+        let world = RemoteWorld::new();
+        let created = world.execute(Mutation::DocumentCreate(DocumentCreateInput {
+            root: world.root.clone(),
+            id: DOCUMENT.parse().unwrap(),
+            path: PathBuf::from("docs/merged.md"),
+            draft: DocumentDraft {
+                title: "Merged".into(),
+                body: "# Merged\n".into(),
+            },
+            metadata: Default::default(),
+        }));
+        assert_eq!(created.code, ResultCode::Ok, "{created:?}");
+        assert_eq!(sync(&world), ResultCode::Ok);
+        let shared = world.bare_tip(&branch()).expect("the shared branch");
+        assert_eq!(world.clone_tip(&branch()), Some(shared));
+        // A poll while the branch is there records that it was observed.
+        assert_eq!(polled(&world), PollTargetDisposition::Current);
+
+        let bare = git2::Repository::open_bare(&world.bare).unwrap();
+        if merged {
+            // The forge's merge commit: the primary's tip and the branch's.
+            let main = bare
+                .find_commit(world.bare_tip("refs/heads/main").unwrap())
+                .unwrap();
+            let theirs = bare.find_commit(shared).unwrap();
+            let mut index = bare.merge_commits(&main, &theirs, None).unwrap();
+            assert!(!index.has_conflicts());
+            let tree = bare.find_tree(index.write_tree_to(&bare).unwrap()).unwrap();
+            let signature = git2::Signature::new(
+                "Forge",
+                "forge@example.invalid",
+                &git2::Time::new(1_700_000_100, 0),
+            )
+            .unwrap();
+            bare.commit(
+                Some("refs/heads/main"),
+                &signature,
+                &signature,
+                "Merge pull request",
+                &tree,
+                &[&main, &theirs],
+            )
+            .unwrap();
+        } else {
+            world.peer_pushes("peer.txt", "something else\n");
+        }
+        bare.find_reference(&branch()).unwrap().delete().unwrap();
+
+        // The agent's `document save`: a commit on the document's branch, in
+        // its worktree.
+        let worktree = world.root.join(".manyhands/worktrees").join(DOCUMENT);
+        let repository = git2::Repository::open(&worktree).unwrap();
+        let file = worktree.join("docs/merged.md");
+        let text = fs::read_to_string(&file).unwrap() + "\nAn edit after the merge.\n";
+        fs::write(&file, text).unwrap();
+        let mut index = repository.index().unwrap();
+        index
+            .add_path(std::path::Path::new("docs/merged.md"))
+            .unwrap();
+        index.write().unwrap();
+        let tree = repository.find_tree(index.write_tree().unwrap()).unwrap();
+        let parent = repository.head().unwrap().peel_to_commit().unwrap();
+        let signature = git2::Signature::new(
+            "Manyhands Factory",
+            "noreply@manyhands.invalid",
+            &git2::Time::new(1_700_000_200, 0),
+        )
+        .unwrap();
+        let edit = repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "Edit",
+                &tree,
+                &[&parent],
+            )
+            .unwrap();
+        assert_eq!(world.clone_tip(&branch()), Some(edit));
+        (world, edit)
+    }
+
+    #[test]
+    fn reads_unpublished_and_is_published_by_sync() {
+        let (world, edit) = world(true);
+        assert_eq!(polled(&world), PollTargetDisposition::Unpublished);
+        assert_eq!(sync(&world), ResultCode::Ok);
+        // The branch is back, with the edit under whatever sync merged in.
+        let bare = git2::Repository::open_bare(&world.bare).unwrap();
+        let tip = world.bare_tip(&branch()).expect("the branch is published");
+        assert!(bare.graph_descendant_of(tip, edit).unwrap() || tip == edit);
+        assert_eq!(world.clone_tip(&branch()), Some(tip));
+    }
+
+    #[test]
+    fn a_branch_deleted_before_a_merge_still_reads_deleted() {
+        let (world, edit) = world(false);
+        assert_eq!(polled(&world), PollTargetDisposition::RemotelyDeleted);
+        assert_ne!(sync(&world), ResultCode::Ok);
+        assert_eq!(world.bare_tip(&branch()), None);
+        assert_eq!(world.clone_tip(&branch()), Some(edit));
+    }
+}
+
+/// A synchronization stopped after its real local merge by the traversal
+/// bound, over the publication seam's world (a bare repository for the
+/// remote, a peer that moves the primary): it is answered with the bound's
+/// own error, holds no reservation and keeps its merge, and once the worktree
+/// is repaired the same request finishes the same operation by publishing it.
+mod a_stop_after_a_local_merge_by_a_repeating_check {
+    use super::*;
+    use crate::{
+        canonical::metadata::MetadataPatch,
+        repository::{
+            TicketFieldsWrite,
+            mutation::{ItemSyncInput, Mutation, TicketCreateInput},
+            transport::local_remote::RemoteWorld,
+        },
+        results::ResultCode,
+    };
+
+    const TICKET: &str = "01ARZ3NDEKTSV4RRFFQ69G5FD0";
+
+    /// Takes the worktree past the bound once the local merge is made.
+    struct Overgrow {
+        nested: PathBuf,
+        done: bool,
+    }
+
+    impl SynchronizationObserver for Overgrow {
+        fn safe_point(&mut self, point: RemoteOperationSafePoint) -> SafePointRequest {
+            if point == RemoteOperationSafePoint::BeforePush && !self.done {
+                self.done = true;
+                fs::create_dir_all(&self.nested).unwrap();
+            }
+            SafePointRequest::Continue
+        }
+    }
+
+    #[test]
+    fn is_interrupted_with_its_merge_and_completes_once_repaired() {
+        let world = RemoteWorld::new();
+        let id: crate::canonical::ItemId = TICKET.parse().unwrap();
+        let created = world.execute(Mutation::TicketCreate(TicketCreateInput {
+            root: world.root.clone(),
+            id: id.clone(),
+            draft: TicketDraft {
+                title: "Ticket".into(),
+                ticket_type: "task".into(),
+                status: "open".into(),
+                project: None,
+                team: None,
+                body: "Body.\n".into(),
+            },
+            deps: Vec::new(),
+            parent: None,
+            initials: None,
+            metadata: MetadataPatch::default(),
+            fields: TicketFieldsWrite::default(),
+        }));
+        assert_eq!(created.code, ResultCode::Ok, "{created:?}");
+        let published = world.execute(Mutation::ItemSync(ItemSyncInput {
+            root: world.root.clone(),
+            kind: AuthoringKind::Ticket,
+            id: id.clone(),
+        }));
+        assert_eq!(published.code, ResultCode::Ok, "{published:?}");
+        let target = SynchronizationTarget::Context {
+            kind: AuthoringKind::Ticket,
+            item_id: id,
+        };
+        let operation_id = OperationId::new();
+        let ask = |restart: bool| SynchronizeRemoteRequest {
+            root: world.root.clone(),
+            operation_id,
+            target: target.clone(),
+            approval: None,
+            confirmed_identity: None,
+            restart,
+        };
+        let branch = format!("refs/heads/manyhands/ticket/{TICKET}");
+        let worktree = world.root.join(".manyhands/worktrees").join(TICKET);
+        // The branch diverges: a peer pushes a commit to it, and the context
+        // has one of its own, so that the synchronization merges.
+        let peer = git2::Repository::open(&world.peer).unwrap();
+        let mut origin = peer.find_remote("origin").unwrap();
+        origin
+            .fetch(&[format!("+{branch}:{branch}")], None, None)
+            .unwrap();
+        let theirs = peer
+            .find_reference(&branch)
+            .unwrap()
+            .peel_to_commit()
+            .unwrap();
+        let mut builder = peer.treebuilder(Some(&theirs.tree().unwrap())).unwrap();
+        builder
+            .insert("peer.txt", peer.blob(b"from a peer\n").unwrap(), 0o100644)
+            .unwrap();
+        let signature = git2::Signature::now("Peer", "peer@example.invalid").unwrap();
+        let pushed = peer
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "A peer's commit",
+                &peer.find_tree(builder.write().unwrap()).unwrap(),
+                &[&theirs],
+            )
+            .unwrap();
+        origin.push(&[&format!("{pushed}:{branch}")], None).unwrap();
+        let context_repository = git2::Repository::open(&worktree).unwrap();
+        fs::write(worktree.join("local.txt"), "from here\n").unwrap();
+        let mut index = context_repository.index().unwrap();
+        index.add_path(Path::new("local.txt")).unwrap();
+        index.write().unwrap();
+        let ours = context_repository.head().unwrap().peel_to_commit().unwrap();
+        context_repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "A local commit",
+                &context_repository
+                    .find_tree(index.write_tree().unwrap())
+                    .unwrap(),
+                &[&ours],
+            )
+            .unwrap();
+        let mut overgrow = Overgrow {
+            nested: worktree.join(".manyhands/comments/entry-0/nested"),
+            done: false,
+        };
+        let result = world.service.synchronize_remote_observed(
+            ask(false),
+            &mut SessionCredentials::new(NoPrompt),
+            SynchronizationSettings::default(),
+            &mut overgrow,
+        );
+        let Err(SynchronizationError::Repository(error)) = result else {
+            panic!("the traversal bound's own error, not {result:?}");
+        };
+        assert_eq!(error.kind, RepositoryErrorKind::InvalidPath);
+        // The merge is the context's head and is not published.
+        let head = world.clone_tip(&branch).unwrap();
+        let repository = git2::Repository::open(&world.root).unwrap();
+        assert_eq!(repository.find_commit(head).unwrap().parent_count(), 2);
+        assert_ne!(world.bare_tip(&branch), Some(head));
+        // The operation is interrupted, holds nothing and lists its repair.
+        let phase = |world: &RemoteWorld| {
+            state::with_transaction(&world.service, &world.root, |tx, id| {
+                state::read_operation(tx, id, operation_id)
+            })
+            .unwrap()
+            .unwrap()
+            .phase
+        };
+        assert_eq!(phase(&world), RemoteOperationPhase::Interrupted);
+        assert!(
+            world
+                .service
+                .active_remote_operation(&world.root)
+                .unwrap()
+                .is_none()
+        );
+        let repository_view = world.service.resolve_repository(&world.root).unwrap();
+        let listed = world.service.list_operations(&repository_view).unwrap();
+        let listed = listed
+            .items
+            .iter()
+            .find(|item| item.operation_id.as_deref() == Some(&operation_id.to_string()))
+            .expect("the interrupted operation is listed");
+        assert_eq!(
+            listed.next_action,
+            Some(crate::repository::OperationNextAction::Resume)
+        );
+        assert!(listed.failure_detail.is_some());
+        // The same request, once the worktree is repaired, finishes it.
+        fs::remove_dir_all(worktree.join(".manyhands/comments/entry-0")).unwrap();
+        let finished = world
+            .service
+            .synchronize_remote(ask(true), &mut SessionCredentials::new(NoPrompt))
+            .unwrap();
+        assert!(
+            matches!(
+                finished,
+                SynchronizationResult::Complete(SynchronizationOutcome::Published { oid, .. })
+                    if oid == head
+            ),
+            "{finished:?}"
+        );
+        assert_eq!(world.bare_tip(&branch), Some(head));
+        assert_eq!(world.clone_tip(&branch), Some(head));
+        assert_ne!(phase(&world), RemoteOperationPhase::Interrupted);
+        assert!(
+            world
+                .service
+                .active_remote_operation(&world.root)
+                .unwrap()
+                .is_none()
+        );
+    }
 }

@@ -5864,3 +5864,221 @@ fn table_b_a_restart_behind(rows: Vec<TableBRow>) {
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
+
+#[test]
+fn a_verified_first_primary_publication_restarts_against_push_evidence_and_releases() {
+    use state::SynchronizationCheckpoint as C;
+    let (data, root, service) = fixture();
+    let owner = sync_owner(&service, root.path());
+    // The remote had no primary: the fetch observed nothing, and the push
+    // checkpoints hold no fetched primary.
+    service
+        .checkpoint_synchronization(
+            root.path(),
+            &owner,
+            C::FetchPrepared,
+            &state::SynchronizationEvidence::default(),
+        )
+        .unwrap();
+    service
+        .remote_safe_point(root.path(), &owner, RemoteOperationSafePoint::BeforeFetch)
+        .unwrap();
+    commit_observation_batch(&service, root.path(), &owner, &plan(), &[], 123).unwrap();
+    let mut evidence = sync_evidence();
+    evidence.tracking_oid = None;
+    evidence.primary_tracking_oid = None;
+    service
+        .checkpoint_synchronization(root.path(), &owner, C::PushPrepared, &evidence)
+        .unwrap();
+    evidence.push_advertised_oid = evidence.push_oid;
+    service
+        .checkpoint_synchronization(root.path(), &owner, C::PushVerified, &evidence)
+        .unwrap();
+    let candidate = evidence.push_oid.unwrap();
+    // The process stopped after the push was verified and before the
+    // publication was classified.
+    service
+        .finish_remote_operation(
+            root.path(),
+            &owner,
+            RemoteOutcomeCategory::TransportUnavailable,
+        )
+        .unwrap();
+    let reopened = RepositoryService::open_at(data.path()).unwrap();
+    let restarted = match reopened
+        .restart_remote_synchronization(root.path(), owner.operation_id(), &sync_target())
+        .unwrap()
+    {
+        RemoteReservationOutcome::Reserved(owner) => owner,
+        other => panic!("{other:?}"),
+    };
+    reopened
+        .remote_safe_point(
+            root.path(),
+            &restarted,
+            RemoteOperationSafePoint::BeforeFetch,
+        )
+        .unwrap();
+    commit_observation_batch(&reopened, root.path(), &restarted, &plan(), &[], 124).unwrap();
+    // A Push endpoint that no longer advertises the primary is refused
+    // and leaves the verified operation as it was: nothing is recreated.
+    assert!(
+        reopened
+            .reconcile_synchronization(root.path(), &restarted, candidate, candidate, None, false)
+            .is_err()
+    );
+    let kept = reopened
+        .active_remote_operation(root.path())
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.sync_checkpoint(), Some(C::PushVerified));
+    assert_eq!(kept.sync_evidence().push_advertised_oid, Some(candidate));
+    assert_eq!(kept.sync_evidence().tracking_oid, None);
+    assert_eq!(kept.sync_evidence().primary_tracking_oid, None);
+    // The same commit, current at Push, reconciles; classification then
+    // completes the operation and releases the reservation.
+    reopened
+        .reconcile_synchronization(
+            root.path(),
+            &restarted,
+            candidate,
+            candidate,
+            Some(candidate),
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        reopened
+            .active_remote_operation(root.path())
+            .unwrap()
+            .unwrap()
+            .sync_checkpoint(),
+        Some(C::PushVerified)
+    );
+    let authority = state::SynchronizationAuthority::Published(candidate);
+    reopened
+        .classify_synchronization(root.path(), &restarted, authority)
+        .unwrap();
+    reopened
+        .finish_synchronization_index(root.path(), owner.operation_id(), &sync_target())
+        .unwrap();
+    assert!(
+        reopened
+            .active_remote_operation(root.path())
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        reopened
+            .reserve_remote_operation(root.path(), OperationId::new(), &sync_target())
+            .unwrap(),
+        RemoteReservationOutcome::Reserved(_)
+    ));
+}
+
+/// A synchronization stopped after its local update by an error that repeats
+/// is interrupted: it no longer holds the reservation, keeps its checkpoint
+/// and is taken up again by a restart. A row that is another process's, or
+/// has no checkpoint, is left as it is.
+#[test]
+fn a_synchronization_stopped_by_a_repeating_error_releases_the_reservation_and_restarts() {
+    let (_data, root, service) = fixture();
+    let owner = sync_owner(&service, root.path());
+    // Before its first checkpoint nothing is interrupted.
+    service
+        .interrupt_stopped_synchronization(root.path(), owner.operation_id(), "the bound")
+        .unwrap();
+    assert!(
+        service
+            .active_remote_operation(root.path())
+            .unwrap()
+            .is_some()
+    );
+    sync_fetch(&service, root.path(), &owner);
+    service
+        .checkpoint_synchronization(
+            root.path(),
+            &owner,
+            state::SynchronizationCheckpoint::LocalPrepared,
+            &sync_evidence(),
+        )
+        .unwrap();
+    service
+        .remote_safe_point(
+            root.path(),
+            &owner,
+            RemoteOperationSafePoint::BeforeLocalUpdate,
+        )
+        .unwrap();
+    service
+        .checkpoint_synchronization(
+            root.path(),
+            &owner,
+            state::SynchronizationCheckpoint::LocalFastForwarded,
+            &sync_evidence(),
+        )
+        .unwrap();
+    let phase = || {
+        state::with_transaction(&service, root.path(), |tx, id| {
+            state::read_operation(tx, id, owner.operation_id())
+        })
+        .unwrap()
+        .unwrap()
+    };
+    assert_eq!(phase().phase, RemoteOperationPhase::LocalFastForwarded);
+    // Another process's row is not this one's to release.
+    state::with_transaction(&service, root.path(), |tx, _| {
+        tx.execute("UPDATE remote_operation_records SET pid=pid+1", [])
+            .map_err(|_| state::recovery_required())?;
+        Ok(())
+    })
+    .unwrap();
+    service
+        .interrupt_stopped_synchronization(root.path(), owner.operation_id(), "the bound")
+        .unwrap();
+    assert_eq!(phase().phase, RemoteOperationPhase::LocalFastForwarded);
+    state::with_transaction(&service, root.path(), |tx, _| {
+        tx.execute("UPDATE remote_operation_records SET pid=pid-1", [])
+            .map_err(|_| state::recovery_required())?;
+        Ok(())
+    })
+    .unwrap();
+    service
+        .interrupt_stopped_synchronization(root.path(), owner.operation_id(), "the bound")
+        .unwrap();
+    let interrupted = phase();
+    assert_eq!(interrupted.phase, RemoteOperationPhase::Interrupted);
+    assert_eq!(
+        interrupted.sync_checkpoint,
+        Some(state::SynchronizationCheckpoint::LocalFastForwarded)
+    );
+    assert_eq!(interrupted.sync_evidence, sync_evidence());
+    assert!(
+        service
+            .active_remote_operation(root.path())
+            .unwrap()
+            .is_none()
+    );
+    // The detail is stored once, for the row this process interrupted.
+    let details = || -> Vec<String> {
+        state::with_transaction(&service, root.path(), |tx, _| {
+            tx.prepare("SELECT detail FROM remote_operation_failure_details")
+                .and_then(|mut query| {
+                    query
+                        .query_map([], |row| row.get(0))?
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .map_err(|_| state::recovery_required())
+        })
+        .unwrap()
+    };
+    assert_eq!(details(), ["the bound"]);
+    // The same operation is taken up again, and its detail goes.
+    assert!(matches!(
+        service
+            .restart_remote_synchronization(root.path(), owner.operation_id(), &sync_target())
+            .unwrap(),
+        RemoteReservationOutcome::Reserved(_)
+    ));
+    assert!(details().is_empty());
+}

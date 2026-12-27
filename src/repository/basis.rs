@@ -591,11 +591,17 @@ impl<'stored> Recording<'stored> {
         Some(read)
     }
 
-    /// As `read_to_string`, for a file read as bytes.
-    pub(super) fn read(&mut self, path: &Path) -> Option<io::Result<Vec<u8>>> {
-        let read = self.read_with(path, |path| fs::read(path))?;
-        if let Ok(content) = &read {
-            self.hash(path, content);
+    /// The repository configuration through the guarded reader, with its
+    /// stat recorded first and the hash of what was read after. `None`,
+    /// having recorded the stat, when the recording reads nothing.
+    pub(super) fn read_configuration(
+        &mut self,
+        root: &Path,
+    ) -> Option<io::Result<Option<super::GuardedFile>>> {
+        let path = root.join(crate::canonical::CONFIG_PATH);
+        let read = self.read_with(&path, |_| super::guarded_configuration_file(root))?;
+        if let Ok(Some(super::GuardedFile::Found { bytes, .. })) = &read {
+            self.hash(&path, bytes);
         }
         Some(read)
     }

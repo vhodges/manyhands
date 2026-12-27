@@ -313,3 +313,35 @@ fn index_verbs_have_human_output() {
         );
     }
 }
+
+#[test]
+fn index_refresh_records_whether_the_registered_root_can_be_opened() {
+    let f = Fixture::new();
+    let accessibility = |f: &Fixture| {
+        let value = mutation::checked(&["repo", "list", "--json"], &f.env, &[], 0, "ok", None);
+        value["data"]["items"][0]["accessibility"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let moved = tempfile::tempdir().unwrap();
+    let away = moved.path().join("repository");
+    assert_eq!(accessibility(&f), "accessible");
+    fs::rename(&f.repo.root, &away).unwrap();
+    // Reads do not probe.
+    assert_eq!(accessibility(&f), "accessible");
+    let refused = f.checked(
+        "index",
+        "refresh",
+        &["--request-id", REQUEST],
+        &[],
+        2,
+        "invalid_path",
+    );
+    assert_eq!(refused["outcome"], "error");
+    assert_eq!(accessibility(&f), "inaccessible");
+    fs::rename(&away, &f.repo.root).unwrap();
+    assert_eq!(accessibility(&f), "inaccessible");
+    f.index("refresh", REQUEST_2);
+    assert_eq!(accessibility(&f), "accessible");
+}

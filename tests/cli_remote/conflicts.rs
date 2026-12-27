@@ -647,7 +647,7 @@ fn c4_conflicts_stale_resolution() -> Result<(), FixtureError> {
              effects: publication=pending integration=pending\n\
              conflict: operation {operation} stopped on a conflict; next action: resolve\n\
              next: manyhands-cli conflict show --repo {root} --operation-id {operation}\n\
-             next: request.retry request_id={SYNC}\n\
+             hint: send request {SYNC} again with its original command and input\n\
              next: repo.inspect root={raw}\n",
             progress(&["accepted", "connecting", "fetching", "observing"]),
             root = quoted(b),
@@ -1421,8 +1421,9 @@ fn c4_conflicts_republish_busy_then_confirmed() -> Result<(), FixtureError> {
              Blocker request id: {SYNC}\n\
              Blocker started at: <started>\n\
              {BUSY_NOTE}\
-             next: request.retry request_id={R3}\n\
-             next: operation.show\n"
+             hint: send request {R3} again with its original command and input\n\
+             next: manyhands-cli operation show --repo {root} --operation-id {holder}\n",
+            root = quoted(a)
         )
     );
     no_record(a, R3);
@@ -1755,7 +1756,8 @@ mod unix {
     /// after writing its first path: the second path's directory refuses the
     /// write, as a read-only directory does. That is the person's file
     /// system, not a test hook; it answers `internal_error` after the write,
-    /// and `conflict show` reads the attempt as `resolution_prepared`, its
+    /// with a `next:` line naming `conflict show` of the operation, which
+    /// reads the attempt as `resolution_prepared`, its
     /// request named. The written path is then edited by hand:
     /// - a new request is `original_request_required`, naming the first
     ///   (design, interrupted resolution row 8), with Task 9's note;
@@ -1799,12 +1801,15 @@ mod unix {
         assert_eq!(
             text(&out.stderr),
             format!(
-                "{}error: An internal error occurred.\ncode: internal_error\nrequest: {R2}\neffects: write=written\n",
-                progress(&["accepted", "writing"])
+                "{}error: An internal error occurred.\ncode: internal_error\nrequest: {R2}\neffects: write=written\n\
+                 next: manyhands-cli conflict show --repo '{}' --operation-id {operation}\n",
+                progress(&["accepted", "writing"]),
+                b.root()
             )
         );
         // The first path holds the request's resolution; the second, its
-        // conflict.
+        // conflict. The `next:` line's `conflict show` is the way on: it
+        // reads `retry_resolution`.
         assert_eq!(
             worktree_bytes(b, &written)?,
             resolved_source(ITEM, "Resolved").into_bytes()

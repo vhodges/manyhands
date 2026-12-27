@@ -102,6 +102,8 @@ pub(super) enum PollRelation {
 pub(super) enum PollTrackingState {
     Present(git2::Oid),
     RemotelyDeleted,
+    /// `RemotelyDeleted`, with the commit a fetch last found on the branch.
+    RemotelyDeletedAt(git2::Oid),
     HistoryUnknown,
     Unpublished,
 }
@@ -298,9 +300,14 @@ pub(super) fn classify_local_target(
     };
     let incoming = match tracking {
         PollTrackingState::Present(oid) => oid,
-        PollTrackingState::RemotelyDeleted => {
+        PollTrackingState::RemotelyDeleted | PollTrackingState::RemotelyDeletedAt(_) => {
+            let last_shared = match tracking {
+                PollTrackingState::RemotelyDeletedAt(oid) => Some(oid),
+                _ => None,
+            };
             return Ok(unchanged(
                 completed_deleted_context(root, primary, target)
+                    .or_else(|| edited_after_merge(root, primary, target, last_shared))
                     .unwrap_or(PollDisposition::RemotelyDeleted),
                 None,
             ));
@@ -330,6 +337,44 @@ pub(super) fn classify_local_target(
         PollRelation::LocalAhead => unchanged(PollDisposition::LocalAhead, Some(local)),
         PollRelation::Diverged => unchanged(PollDisposition::Diverged, Some(local)),
     })
+}
+
+/// A context whose remote branch is gone after a merge, edited since:
+/// `Unpublished` when the primary holds the commit a fetch last found on the
+/// branch and the local branch has moved past it. What the primary lacks is
+/// then not shared yet, rather than deleted. A branch the forge deleted while
+/// it held commits the primary never had fails the first test.
+fn edited_after_merge(
+    root: &Path,
+    primary: &str,
+    target: &SynchronizationTarget,
+    last_shared: Option<git2::Oid>,
+) -> Option<PollDisposition> {
+    let SynchronizationTarget::Context { kind, item_id } = target else {
+        return None;
+    };
+    let repository = git2::Repository::open(root).ok()?;
+    let primary = direct_oid(&repository, &format!("refs/heads/{primary}"))?;
+    let local = direct_oid(
+        &repository,
+        &format!(
+            "refs/heads/manyhands/{}/{item_id}",
+            crate::repository::authoring_kind_segment(kind)
+        ),
+    )?;
+    edited_past_merged_tip(&repository, primary, local, last_shared?)
+        .then_some(PollDisposition::Unpublished)
+}
+
+/// Whether `primary` holds `shared` and `local` is strictly past it.
+pub(super) fn edited_past_merged_tip(
+    repository: &git2::Repository,
+    primary: git2::Oid,
+    local: git2::Oid,
+    shared: git2::Oid,
+) -> bool {
+    let holds = primary == shared || repository.graph_descendant_of(primary, shared) == Ok(true);
+    holds && local != shared && repository.graph_descendant_of(local, shared) == Ok(true)
 }
 
 fn completed_deleted_context(
@@ -1877,7 +1922,7 @@ impl RepositoryService {
         let plan = match super::observation::observation_plan(&root) {
             Ok(plan) => plan,
             Err(error) => {
-                session.clear_cached_passphrase();
+                session.clear_cached_passphrase_for_root(&root);
                 state::with_transaction(self, &root, |tx, id| {
                     crate::repository::context_retirement::record::require_update_poll_id_available(
                         tx,
@@ -2332,9 +2377,26 @@ impl RepositoryService {
                             PollTrackingState::Present(o.advertised_oid())
                         }
                         Some(_) => return Err(RemotePollError::Interrupted),
-                        None => absent_tracking_state(row.kind.zip(row.item_id.as_ref()).map(
-                            |(kind, item)| previous.fetch_publication_evidence_for(kind, item),
-                        )),
+                        None => {
+                            let context = row.kind.zip(row.item_id.as_ref());
+                            let state = absent_tracking_state(context.map(|(kind, item)| {
+                                previous.fetch_publication_evidence_for(kind, item)
+                            }));
+                            let last_shared = match (state, context) {
+                                (PollTrackingState::RemotelyDeleted, Some((kind, item))) => {
+                                    state::with_transaction(self, root, |tx, id| {
+                                        super::sync::merged_tip_in(tx, id, root, plan, kind, item)
+                                    })?
+                                }
+                                _ => None,
+                            };
+                            match (state, last_shared) {
+                                (PollTrackingState::RemotelyDeleted, Some(oid)) => {
+                                    PollTrackingState::RemotelyDeletedAt(oid)
+                                }
+                                _ => state,
+                            }
+                        }
                     };
                     let target = match (row.kind, row.item_id.as_ref()) {
                         (Some(kind), Some(item)) => SynchronizationTarget::Context {

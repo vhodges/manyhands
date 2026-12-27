@@ -1081,8 +1081,10 @@ pub struct OperationDto {
     /// that holds the reservation, whose store does not say whether
     /// anything is still running it, and for one that cannot be resumed.
     pub next_action: Option<OperationNextAction>,
-    /// The item a remote operation or a local synchronization is about.
-    /// Null for other local operations, which do not record one.
+    /// The item a remote operation, a local synchronization or a context
+    /// retirement is about (a retirement's from its stored target, so rows
+    /// written before this was read name it too). Null for other local
+    /// operations, which do not record one.
     pub item_id: Option<String>,
     /// The key a key-material operation is about, as the key reads name
     /// it. Null for the other two families.
@@ -1096,6 +1098,11 @@ pub struct OperationDto {
     /// Why a remote or key-material operation did not complete. Always
     /// null for a local operation, which stores no reason.
     pub failure_code: Option<OperationFailureCode>,
+    /// What a remote synchronization that stopped on an error that repeats
+    /// says to fix before it is resumed, in the error's own words: the
+    /// directory or bound that failed, and what to remove. Null for every
+    /// other operation, and once the operation is taken up again.
+    pub failure_detail: Option<String>,
     /// Whose the operation is. It serializes as eight more fields of the
     /// operation, flat.
     #[serde(flatten)]
