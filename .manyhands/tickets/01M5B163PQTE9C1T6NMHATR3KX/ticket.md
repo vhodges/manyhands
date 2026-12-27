@@ -7,7 +7,7 @@ worker_since: 2026-12-27T21:09:30Z
 id: 01M5B163PQTE9C1T6NMHATR3KX
 title: Item reads must report the item's context problems instead of not found
 type: gap
-status: review_ready
+status: changes_requested
 project: manyhands
 team: core
 manyhands_managed: true
