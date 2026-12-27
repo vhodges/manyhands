@@ -2,8 +2,6 @@
 slug: vh-zm5qc
 queue: implementation
 priority: 5
-worker: Lovelace <noreply@manyhands.invalid>
-worker_since: 2026-12-27T15:26:28Z
 id: 01MAVX37KN9AQY7JKCKK92VEH7
 title: A symlinked repository configuration is refused as an I/O error since vh-9gry9
 type: defect
