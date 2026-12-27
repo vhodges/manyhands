@@ -1250,6 +1250,12 @@ fn read_item_context(
         // The problems behind the rejection are kept: the validation's, and
         // the conformity problem of each source left out before it.
         kept.validation.extend(validation.problems.clone());
+        // A context that has never held its item, and has nothing wrong
+        // with it but that: one made for an item not saved yet. Nothing
+        // needs repair there, and no read presents an item for it.
+        let never_held = kept.validation.is_empty()
+            && source_problems.is_empty()
+            && !ever_held_item(&repository, head.oid, kind, item_id);
         kept.source
             .extend(source_problems.into_iter().filter_map(|problem| {
                 match problem {
@@ -1261,12 +1267,16 @@ fn read_item_context(
                     _ => None,
                 }
             }));
-        return invalid(
+        let mut observation = invalid(
             head,
             ContextProblemReason::ItemMissing,
             "the authoring branch's identified item is missing or invalid",
             kept,
         );
+        if never_held && let Some(invalid) = &mut observation.invalid {
+            invalid.item_kind = None;
+        }
+        return observation;
     }
     context_problems.extend(source_problems);
     let items = observe_items(
@@ -1655,6 +1665,60 @@ fn invalid_item_kind(
     match local_authoring_branches(repository, item_id).as_slice() {
         [(kind, _)] => Some(*kind),
         _ => None,
+    }
+}
+
+/// Whether the commit `head` of an item's worktree holds a file of the item
+/// `item_id`: its ticket file, or a document under `docs/` that names its ID.
+/// What cannot be read counts as holding it, since saying the item was never
+/// there is the answer that hides a problem.
+fn ever_held_item(
+    repository: &Repository,
+    head: Option<git2::Oid>,
+    kind: AuthoringKind,
+    item_id: &canonical::ItemId,
+) -> bool {
+    let Some(tree) = head
+        .and_then(|head| repository.find_commit(head).ok())
+        .and_then(|commit| commit.tree().ok())
+    else {
+        return true;
+    };
+    match kind {
+        AuthoringKind::Ticket => tree
+            .get_path(&item_ticket_directory(item_id).join("ticket.md"))
+            .is_ok(),
+        AuthoringKind::Document => {
+            let id = item_id.to_string();
+            let Ok(docs) = tree
+                .get_path(Path::new("docs"))
+                .and_then(|entry| entry.to_object(repository))
+            else {
+                return false;
+            };
+            let Some(docs) = docs.as_tree() else {
+                return false;
+            };
+            let mut held = false;
+            let walked = docs.walk(git2::TreeWalkMode::PreOrder, |_, entry| {
+                let is_document = entry.kind() == Some(git2::ObjectType::Blob)
+                    && entry.name().is_some_and(|name| name.ends_with(".md"));
+                if is_document
+                    && let Ok(blob) = repository.find_blob(entry.id())
+                    && blob
+                        .content()
+                        .windows(id.len())
+                        .any(|window| window == id.as_bytes())
+                {
+                    held = true;
+                    return git2::TreeWalkResult::Abort;
+                }
+                git2::TreeWalkResult::Ok
+            });
+            // An aborted walk is an error to git2, and one that failed is
+            // taken to hold the item as well.
+            held || walked.is_err()
+        }
     }
 }
 
@@ -6459,7 +6523,9 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                 },
                 "the authoring branch's identified item is missing or invalid",
                 ContextProblemReason::ItemMissing,
-                Some(AuthoringKind::Document),
+                // Its branch never held the item: it has no kind, as a
+                // context made for an item not saved yet has none.
+                None,
             ),
         ];
 
