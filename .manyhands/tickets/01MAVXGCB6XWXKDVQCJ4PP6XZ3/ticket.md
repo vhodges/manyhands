@@ -6,6 +6,8 @@ type: task
 status: done
 project: manyhands
 team: core
+closed_at: 2026-12-27T14:15:51Z
+closed_by: Vince Hodges <vince@imbas.ca>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
