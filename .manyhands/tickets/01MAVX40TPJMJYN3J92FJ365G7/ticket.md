@@ -5,7 +5,7 @@ priority: 5
 id: 01MAVX40TPJMJYN3J92FJ365G7
 title: Five tests still expect behaviour that vh-vsfbp, vh-6k4q6 and vh-0r6wv changed (nightly 2026-12-27)
 type: defect
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
