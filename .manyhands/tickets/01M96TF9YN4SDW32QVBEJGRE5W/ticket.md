@@ -5,7 +5,7 @@ priority: 20
 id: 01M96TF9YN4SDW32QVBEJGRE5W
 title: A sync stopped after its local merge by a check that fails every time holds its reservation with no next action
 type: defect
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
