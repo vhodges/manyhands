@@ -1,12 +1,13 @@
 ---
+slug: vh-s6y31
+id: 01M5B163PQTE9C1T6NMHATR3KX
+title: Item reads must report the item's context problems instead of not found
+type: gap
+status: open
+project: manyhands
+team: core
 manyhands_managed: true
 manyhands_kind: ticket
-id: "01M5B163PQTE9C1T6NMHATR3KX"
-title: "Item reads must report the item's context problems instead of not found"
-type: "gap"
-status: "open"
-project: "manyhands"
-team: "core"
 ---
 
 The desktop RFC says that "duplicate or mismatched contexts show a recovery
