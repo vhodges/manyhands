@@ -6,7 +6,7 @@ manyhands_kind: document
 ---
 # Item reads report an item's context problems: design
 
-Status: draft for the owner's review, 2026-12-27. Ticket: 01M5B163PQTE9C1T6NMHATR3KX, "Item reads must report the item's context problems instead of not found". Read against main at 544241029.
+Status: approved by the owner, 2026-12-27. Ticket: 01M5B163PQTE9C1T6NMHATR3KX, "Item reads must report the item's context problems instead of not found". Read against main at 544241029.
 
 ## Intent
 
