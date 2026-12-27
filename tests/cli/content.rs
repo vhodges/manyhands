@@ -264,6 +264,90 @@ fn nonconforming_document_show_and_list_expose_path_and_fixed_problem_code() {
 }
 
 #[test]
+fn an_item_with_an_invalid_context_shows_its_problem_and_is_listed() {
+    let (fixture, enabled) = items::contract_repository();
+    let root = &fixture.root;
+    items::create_ticket_context(&enabled.service, root, items::TICKET_C);
+    items::refresh_completely(&enabled.service, root);
+    items::detach_context(root, items::TICKET_C);
+    items::rebuild(&enabled.service, root);
+    let repo = enabled.service.resolve_repository(root).unwrap();
+    let env = CliEnv::new(enabled.data_directory.path().to_owned());
+    let scope = Scope {
+        item_id: Some(items::TICKET_C.to_owned()),
+        ..repo.scope()
+    };
+    let args = ["ticket", "show", "--id", items::TICKET_C];
+    let value = checked(
+        &env,
+        root,
+        &args,
+        "ok",
+        0,
+        Some("item.schema.json"),
+        scope,
+    );
+    assert_eq!(value["data"]["context"]["kind"], "invalid");
+    assert_eq!(value["data"]["problems"][0]["code"], "context_problem");
+    golden("cli_ticket_show_invalid_context", &value, root);
+
+    // A person is told what is wrong, not that nothing is there.
+    let human = run(&env, root, &args, false);
+    assert_eq!(human.status, 0);
+    let text = std::str::from_utf8(&human.stdout).unwrap();
+    assert!(text.contains(items::TICKET_C), "{text}");
+    assert!(text.contains("context_problem"), "{text}");
+    assert!(text.contains("another branch checked out"), "{text}");
+    let list = run(&env, root, &["ticket", "list"], false);
+    let text = std::str::from_utf8(&list.stdout).unwrap();
+    assert!(
+        text.lines()
+            .any(|line| line.contains(items::TICKET_C) && line.contains("context_problem")),
+        "{text}"
+    );
+    // The document verb knows no such document.
+    let wrong_kind = run(&env, root, &["document", "show", "--id", items::TICKET_C], true);
+    assert_eq!(cli::json(&wrong_kind)["code"], "item_not_found");
+    // Writes that look the item up by ID answer as they always did: it is
+    // not there to act on.
+    let scratch = tempfile::tempdir().unwrap();
+    let input = scratch.path().join("comment.json");
+    fs::write(
+        &input,
+        r#"{"comment_id": "01ARZ3NDEKTSV4RRFFQ69G5FM1", "body": "Hello.\n"}"#,
+    )
+    .unwrap();
+    let input = input.to_str().unwrap();
+    let request = crate::support::mutation::REQUEST_1;
+    let writes: [&[&str]; 2] = [
+        &[
+            "comment",
+            "add",
+            "--id",
+            items::TICKET_C,
+            "--input",
+            input,
+            "--request-id",
+            request,
+            "--non-interactive",
+        ],
+        &[
+            "item",
+            "sync",
+            "--id",
+            items::TICKET_C,
+            "--request-id",
+            crate::support::mutation::REQUEST_2,
+            "--non-interactive",
+        ],
+    ];
+    for args in writes {
+        let answer = cli::json(&run(&env, root, args, true));
+        assert_eq!(answer["code"], "item_not_found", "{args:?}: {answer}");
+    }
+}
+
+#[test]
 fn folder_list_matches_f1_golden_including_empty_folders() {
     let (fixture, enabled) = items::contract_repository();
     fs::create_dir_all(fixture.root.join("docs/empty")).unwrap();

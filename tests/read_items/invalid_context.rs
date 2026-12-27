@@ -6,9 +6,7 @@ use std::{fs, path::Path};
 use git2::Repository;
 use manyhands::{
     repository::{
-        AuthoringKind, AuthoringTarget, ContextIntent, ExpectedPathObservation, ItemContextKind,
-        ItemDto, ItemDtoKind, MetadataMatch, ResolvedRepository, SaveTicketRequest, TicketDraft,
-        TicketFilter,
+        ItemContextKind, ItemDto, ItemDtoKind, MetadataMatch, ResolvedRepository, TicketFilter,
     },
     results::{ContextProblemReason, ProblemCode, ResultCode},
 };
@@ -74,33 +72,6 @@ const REASONS: [(&str, Break, ContextProblemReason); 5] = [
         ContextProblemReason::ItemMissing,
     ),
 ];
-
-fn create_ticket(
-    service: &manyhands::repository::RepositoryService,
-    root: &Path,
-    id: &str,
-) {
-    service
-        .save_ticket(SaveTicketRequest {
-            target: AuthoringTarget {
-                root: root.to_owned(),
-                kind: AuthoringKind::Ticket,
-                item_id: items::item_id(id),
-                intent: ContextIntent::Create,
-                operation_id: support::new_operation_id(),
-            },
-            draft: TicketDraft {
-                title: "Title".to_owned(),
-                ticket_type: "task".to_owned(),
-                status: "open".to_owned(),
-                project: None,
-                team: None,
-                body: "Body.\n".to_owned(),
-            },
-            expected_path: ExpectedPathObservation::Missing,
-        })
-        .unwrap();
-}
 
 fn assert_entry(
     entry: &ItemDto,
@@ -219,7 +190,7 @@ fn an_item_only_on_its_branch_reads_with_its_context_problem() {
             items::commit(&fixture, &[], 0);
             let id = match kind {
                 ItemDtoKind::Ticket => {
-                    create_ticket(&enabled.service, root, items::TICKET_A);
+                    items::create_ticket_context(&enabled.service, root, items::TICKET_A);
                     items::TICKET_A
                 }
                 ItemDtoKind::Document => {
@@ -287,7 +258,7 @@ fn branch_only_ticket(
     let fixture = support::born_repository();
     let enabled = support::enabled_repository(&fixture);
     items::commit(&fixture, &[], 0);
-    create_ticket(&enabled.service, &fixture.root, items::TICKET_A);
+    items::create_ticket_context(&enabled.service, &fixture.root, items::TICKET_A);
     items::refresh_completely(&enabled.service, &fixture.root);
     break_it(&fixture.root, items::TICKET_A);
     items::rebuild(&enabled.service, &fixture.root);
