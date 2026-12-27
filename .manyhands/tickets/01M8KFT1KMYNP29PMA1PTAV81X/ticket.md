@@ -1,5 +1,7 @@
 ---
 slug: vh-hrbr4
+queue: implementation
+priority: 10
 id: 01M8KFT1KMYNP29PMA1PTAV81X
 title: Close, promote and context cleanup leave the poll's materialization record for the item
 type: gap
