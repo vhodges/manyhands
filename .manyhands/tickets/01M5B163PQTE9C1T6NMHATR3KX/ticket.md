@@ -80,3 +80,11 @@ already do for nonconforming entries.
 - Shared-library change under Wave 03 track rule 5: reviewed and merged to
   main on its own. The desktop (D1, or the next desktop Cycle) then enables its
   recovery-view test against the real read.
+
+## Design (approved 2026-12-27)
+
+The owner approved the design on 2026-12-27: "Item reads report an item's context problems: design", `docs/plans/2026-12-27-item-reads-report-context-problems-design.md` (document `01MAW6SQZJ8ZFR467W1TJR53AB`, promoted to main the same day). Where it differs from this ticket's Expected behaviour and Acceptance criteria above, the design governs.
+
+The owner's decisions (2026-12-27): both cases report the problem, an item on main and an item only on its branch; the item carries its problem, as an entry in every read, rather than a separate result code (the design's approach A); an entry only on its branch sits at its broken folder, `.manyhands/worktrees/<ULID>`, and the desktop shows such entries in a "Needs repair" group; and a sixth reason, `operation_pending`, applies while an unfinished Manyhands operation holds the item. Every write keeps today's answer.
+
+Follow-up: vh-6pae9 (`01MAW764VJMQ4A61YJNRJQG16Y`), the two cases where an item still vanishes with no problem; it depends on this ticket.
