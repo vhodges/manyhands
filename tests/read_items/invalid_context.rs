@@ -92,7 +92,11 @@ fn assert_entry(
         ItemDtoKind::Ticket => format!("manyhands/ticket/{id}"),
         ItemDtoKind::Document => format!("manyhands/document/{id}"),
     };
-    assert_eq!(entry.context.branch.as_deref(), Some(branch.as_str()), "{row}");
+    assert_eq!(
+        entry.context.branch.as_deref(),
+        Some(branch.as_str()),
+        "{row}"
+    );
     // Nothing was read from the broken worktree.
     assert!(
         entry.title.is_none()
@@ -131,7 +135,10 @@ fn check_reads(
 ) {
     let shown = service.show_item(repo, &items::item_id(id)).unwrap();
     assert_entry(&shown, root, id, kind, reason, row);
-    assert_eq!(shown.index.state, manyhands::repository::IndexState::Current);
+    assert_eq!(
+        shown.index.state,
+        manyhands::repository::IndexState::Current
+    );
 
     // Listed under a filter that matches nothing, and in no list of the
     // other kind.
@@ -162,7 +169,10 @@ fn check_reads(
         .unwrap_or_else(|| panic!("{row}: not listed: {listed:?}"));
     assert_entry(entry, root, id, kind, reason, row);
     assert!(
-        other.items.iter().all(|entry| entry.id.as_deref() != Some(id)),
+        other
+            .items
+            .iter()
+            .all(|entry| entry.id.as_deref() != Some(id)),
         "{row}"
     );
 
@@ -305,7 +315,10 @@ fn an_unfinished_operation_holding_the_item_changes_the_reason_and_the_guidance(
     // It ended: the reason the context was observed with is back, with no
     // refresh in between.
     items::index(enabled.data_directory.path())
-        .execute("UPDATE remote_poll_materializations SET step = 'complete'", [])
+        .execute(
+            "UPDATE remote_poll_materializations SET step = 'complete'",
+            [],
+        )
         .unwrap();
     assert_eq!(reason_of(), Some(ContextProblemReason::WrongBranch));
     drop(fixture);
@@ -344,7 +357,10 @@ fn an_item_on_the_primary_keeps_its_copy_and_carries_the_problem() {
     let repo = enabled.service.resolve_repository(root).unwrap();
     let folder = format!(".manyhands/worktrees/{id}");
 
-    let shown = enabled.service.show_item(&repo, &items::item_id(id)).unwrap();
+    let shown = enabled
+        .service
+        .show_item(&repo, &items::item_id(id))
+        .unwrap();
     assert_eq!(shown.context.kind, ItemContextKind::Primary);
     assert_eq!(shown.title.as_deref(), Some("On main"));
     assert!(shown.source.is_some());

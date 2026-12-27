@@ -17,8 +17,8 @@ use crate::desktop::model::{
 #[path = "ticket_view_tests/fixtures.rs"]
 mod fixtures;
 use fixtures::{
-    ID_A, ID_B, ID_C, ID_D, ID_E, REPO, Spec, a, context, id_of, item, library, nonconforming, now,
-    query, sorted, tooltip_row, unreadable_file,
+    ID_A, ID_B, ID_C, ID_D, ID_E, REPO, Spec, a, context, id_of, item, library, needs_repair,
+    nonconforming, now, query, sorted, tooltip_row, unreadable_file,
 };
 
 struct Case {
@@ -867,5 +867,56 @@ fn a_row_with_a_worker_record_names_the_worker_and_the_time() {
         !ticket_tooltip(&row, REPO)
             .iter()
             .any(|line| line.starts_with(WORKED_PREFIX))
+    );
+}
+
+/// A ticket only its branch holds whose worktree needs repair is listed
+/// under every query, after everything else and by ID, counted on its own,
+/// and offers nothing to a filter menu or a text search.
+#[test]
+fn tickets_that_need_repair_are_a_group_after_the_rest_by_id() {
+    let mut rows = library();
+    const FIRST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FZ1";
+    const SECOND: &str = "01ARZ3NDEKTSV4RRFFQ69G5FZ2";
+    rows.push(needs_repair(SECOND));
+    rows.push(needs_repair(FIRST));
+    for case in [
+        query(ClosureFilter::All, None, ""),
+        query(ClosureFilter::Open, None, "no ticket has this title"),
+    ] {
+        let view = derive(Some(&rows), &case);
+        let tail: Vec<_> = view.rows.iter().rev().take(2).collect();
+        assert_eq!(
+            tail.iter()
+                .rev()
+                .map(|row| row.id.as_ref().unwrap().to_string())
+                .collect::<Vec<_>>(),
+            [FIRST, SECOND]
+        );
+        assert!(tail.iter().all(|row| row.needs_repair()));
+        assert_eq!(view.needs_repair, 2);
+        // Neither a conforming ticket nor counted as one.
+        assert_eq!(
+            view.shown + view.needs_fixing + view.unreadable + 2,
+            view.listed
+        );
+        assert!(sole_match(&rows, FIRST).is_none());
+        let tooltip = ticket_tooltip(tail[0], REPO);
+        assert!(tooltip[0].starts_with("Needs repair: .manyhands/worktrees/"));
+        assert_eq!(
+            footnote(&view, &case, REPO)
+                .matches("2 need repair")
+                .count(),
+            1
+        );
+    }
+    // A menu offers nothing of theirs.
+    assert_eq!(
+        filter_values(Some(&rows), |row| row.status.as_deref(), &FieldChoice::Any),
+        filter_values(
+            Some(&library()),
+            |row| row.status.as_deref(),
+            &FieldChoice::Any
+        )
     );
 }

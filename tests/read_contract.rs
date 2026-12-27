@@ -19,9 +19,9 @@ use manyhands::{
         UnplannableReasonCode, transport::SshAuthority,
     },
     results::{
-        CheckpointEffect, CleanupEffect, ContextProblemReason, DiscoveryEffect, Effects, Envelope, FailureClass,
-        IntegrationEffect, OperationFailureCode, Outcome, ProblemCode, PublicationEffect,
-        RecoveryAction, RecoveryActionKind, ResultCode, Scope, WriteEffect,
+        CheckpointEffect, CleanupEffect, ContextProblemReason, DiscoveryEffect, Effects, Envelope,
+        FailureClass, IntegrationEffect, OperationFailureCode, Outcome, ProblemCode,
+        PublicationEffect, RecoveryAction, RecoveryActionKind, ResultCode, Scope, WriteEffect,
     },
 };
 use serde_json::{Value, json};

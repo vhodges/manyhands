@@ -11,10 +11,9 @@
 use rusqlite::Connection;
 
 use super::{
+    IndexStateDto, ReadError, ResolvedRepository,
     dto::{ItemContextDto, ItemContextKind, ItemDto, ItemDtoKind, ProblemDto, TicketFieldsDto},
     items::{Presentation, invalid_context_problem_path, invalid_stored_data},
-    ReadError, ResolvedRepository,
-    IndexStateDto,
 };
 use crate::results::{ContextProblemReason, ProblemCode};
 
@@ -41,7 +40,11 @@ impl InvalidItemContext {
     /// The entry of an item that exists only on its authoring branch: its ID
     /// and kind, its problems, and nothing read from the broken worktree.
     /// `None` for a stray directory.
-    pub(super) fn entry(&self, repo: &ResolvedRepository, index: &IndexStateDto) -> Option<ItemDto> {
+    pub(super) fn entry(
+        &self,
+        repo: &ResolvedRepository,
+        index: &IndexStateDto,
+    ) -> Option<ItemDto> {
         let kind = self.kind?;
         let branch = format!(
             "manyhands/{}/{}",
@@ -120,9 +123,8 @@ pub(super) fn stored_invalid_contexts(
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    let mut problems = connection.prepare(
-        "SELECT code, path, reason FROM problems WHERE context_id = ?1 ORDER BY id ASC",
-    )?;
+    let mut problems = connection
+        .prepare("SELECT code, path, reason FROM problems WHERE context_id = ?1 ORDER BY id ASC")?;
     let mut invalid = Vec::new();
     for (context_id, id, kind) in rows {
         let kind = match kind.as_deref() {
@@ -154,7 +156,11 @@ pub(super) fn stored_invalid_contexts(
                     target_id: None,
                     reason: held
                         .then_some(ContextProblemReason::OperationPending)
-                        .or_else(|| reason.as_deref().and_then(ContextProblemReason::from_stored)),
+                        .or_else(|| {
+                            reason
+                                .as_deref()
+                                .and_then(ContextProblemReason::from_stored)
+                        }),
                 });
             } else {
                 kept.push(ProblemDto {
@@ -195,9 +201,11 @@ pub(super) fn operation_holds(
                         AND item_id = ?2 AND step != 'complete')",
     ];
     for statement in HELD {
-        if connection.query_row(statement, rusqlite::params![registration_id, item_id], |row| {
-            row.get::<_, bool>(0)
-        })? {
+        if connection.query_row(
+            statement,
+            rusqlite::params![registration_id, item_id],
+            |row| row.get::<_, bool>(0),
+        )? {
             return Ok(true);
         }
     }

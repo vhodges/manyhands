@@ -16,7 +16,6 @@ use rusqlite::{Connection, OptionalExtension};
 use time::OffsetDateTime;
 
 use super::{
-    invalid_contexts::{operation_holds, stored_invalid_contexts},
     ChangeSource, ClosureDto, ClosurePublication, ClosureState, DependencyDto, DependencyState,
     DocumentFolderDto, DocumentFolderListDto, IndexState, IndexStateDto, ItemContextDto,
     ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, OutstandingPullRequestDto,
@@ -24,6 +23,7 @@ use super::{
     RelationshipCheckDto, RelationshipRejectionDto, ResolvedRepository, TicketFieldsDto,
     graph::{MovedContexts, TicketGraph, TicketNode},
     index_state,
+    invalid_contexts::{operation_holds, stored_invalid_contexts},
     resolve::open_exactly,
     root_action,
 };
@@ -42,8 +42,8 @@ use crate::{
         pull_request_links,
     },
     results::{
-        ContextProblemReason, ProblemCode, RecoveryAction, RecoveryActionKind, ResultCode, absolute_path_string,
-        relative_path_string, timestamp_string,
+        ContextProblemReason, ProblemCode, RecoveryAction, RecoveryActionKind, ResultCode,
+        absolute_path_string, relative_path_string, timestamp_string,
     },
 };
 
@@ -1656,8 +1656,9 @@ pub(super) fn presented_problems_with(
         .cloned()
         .unwrap_or_else(|| unobserved_root(root.clone()));
 
-    let mut statement = connection
-        .prepare("SELECT id, context_id, path, code, reason FROM problems WHERE repository_id = ?1")?;
+    let mut statement = connection.prepare(
+        "SELECT id, context_id, path, code, reason FROM problems WHERE repository_id = ?1",
+    )?;
     let mut rows = statement.query([repo.registration_id()])?;
     let mut problems = Vec::new();
     while let Some(row) = rows.next()? {
@@ -1666,7 +1667,9 @@ pub(super) fn presented_problems_with(
         let path: Option<String> = row.get(2)?;
         let code: String = row.get(3)?;
         let stored_reason: Option<String> = row.get(4)?;
-        let mut reason = stored_reason.as_deref().and_then(ContextProblemReason::from_stored);
+        let mut reason = stored_reason
+            .as_deref()
+            .and_then(ContextProblemReason::from_stored);
         let (context, path) = match context_id {
             None => (None, path),
             Some(context_id) => {
@@ -1971,7 +1974,9 @@ pub(super) fn show_item_in(
     // An item that only its authoring branch holds, whose worktree is not a
     // valid context, is here and needs repair: not a missing item.
     if !stored.iter().any(|item| item.id == id)
-        && let Some(entry) = invalid.as_ref().and_then(|invalid| invalid.entry(repo, &index))
+        && let Some(entry) = invalid
+            .as_ref()
+            .and_then(|invalid| invalid.entry(repo, &index))
     {
         return Ok(entry);
     }
@@ -3180,8 +3185,10 @@ impl RepositoryService {
     ) -> Result<ItemDto, ReadError> {
         let item = self.show_item(repo, id)?;
         if item.context.kind == ItemContextKind::Invalid {
-            let mut error =
-                repo.failure(item_not_found(repo, item.index.state != IndexState::Current));
+            let mut error = repo.failure(item_not_found(
+                repo,
+                item.index.state != IndexState::Current,
+            ));
             error.scope.item_id = Some(id.to_string());
             return Err(error);
         }

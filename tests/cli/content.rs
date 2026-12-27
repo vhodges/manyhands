@@ -278,15 +278,7 @@ fn an_item_with_an_invalid_context_shows_its_problem_and_is_listed() {
         ..repo.scope()
     };
     let args = ["ticket", "show", "--id", items::TICKET_C];
-    let value = checked(
-        &env,
-        root,
-        &args,
-        "ok",
-        0,
-        Some("item.schema.json"),
-        scope,
-    );
+    let value = checked(&env, root, &args, "ok", 0, Some("item.schema.json"), scope);
     assert_eq!(value["data"]["context"]["kind"], "invalid");
     assert_eq!(value["data"]["problems"][0]["code"], "context_problem");
     golden("cli_ticket_show_invalid_context", &value, root);
@@ -306,7 +298,12 @@ fn an_item_with_an_invalid_context_shows_its_problem_and_is_listed() {
         "{text}"
     );
     // The document verb knows no such document.
-    let wrong_kind = run(&env, root, &["document", "show", "--id", items::TICKET_C], true);
+    let wrong_kind = run(
+        &env,
+        root,
+        &["document", "show", "--id", items::TICKET_C],
+        true,
+    );
     assert_eq!(cli::json(&wrong_kind)["code"], "item_not_found");
     // Writes that look the item up by ID answer as they always did: it is
     // not there to act on.

@@ -288,7 +288,9 @@ impl RepositoryService {
             // not a valid context, is here with comments nobody can read from
             // it: an empty, incomplete list that says why.
             if !stored.iter().any(|item| item.id == id)
-                && let Some(entry) = invalid.as_ref().and_then(|invalid| invalid.entry(repo, &index))
+                && let Some(entry) = invalid
+                    .as_ref()
+                    .and_then(|invalid| invalid.entry(repo, &index))
             {
                 return Ok(CommentListDto {
                     items: Vec::new(),

@@ -1254,14 +1254,17 @@ fn read_item_context(
             source: Vec::new(),
         };
         kept.validation.extend(unparsed);
-        kept.source.extend(context_problems.into_iter().filter_map(|problem| match problem {
-            RootObservationProblem::Source { path, message } => Some(source_problem(
-                path.strip_prefix(&expected_path)
-                    .map_or(path.clone(), |relative| worktree.join(relative)),
-                message,
-            )),
-            _ => None,
-        }));
+        kept.source
+            .extend(context_problems.into_iter().filter_map(|problem| {
+                match problem {
+                    RootObservationProblem::Source { path, message } => Some(source_problem(
+                        path.strip_prefix(&expected_path)
+                            .map_or(path.clone(), |relative| worktree.join(relative)),
+                        message,
+                    )),
+                    _ => None,
+                }
+            }));
         return invalid(
             head,
             ContextProblemReason::ItemMissing,
@@ -6513,10 +6516,7 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
             // Why, and what its authoring branch says the item is.
             assert_eq!(
                 observation.invalid,
-                Some(InvalidContext {
-                    reason,
-                    item_kind,
-                }),
+                Some(InvalidContext { reason, item_kind }),
                 "{row}"
             );
             assert!(
@@ -6573,7 +6573,10 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
         duplicates.sort();
         assert_eq!(
             duplicates,
-            [PathBuf::from("docs/copy.md"), PathBuf::from("docs/document.md")]
+            [
+                PathBuf::from("docs/copy.md"),
+                PathBuf::from("docs/document.md")
+            ]
         );
 
         // A document whose front matter no longer parses is left out before

@@ -943,7 +943,9 @@ impl ContextProblemReason {
 
     /// The reason a stored text names; `None` for any other text.
     pub fn from_stored(stored: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|reason| reason.stored() == stored)
+        Self::ALL
+            .into_iter()
+            .find(|reason| reason.stored() == stored)
     }
 
     /// The fixed English guidance of a `context_problem` with this reason.
