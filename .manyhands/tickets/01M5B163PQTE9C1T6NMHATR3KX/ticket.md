@@ -2,10 +2,12 @@
 slug: vh-s6y31
 queue: implementation
 priority: 10
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2026-12-27T17:10:18Z
 id: 01M5B163PQTE9C1T6NMHATR3KX
 title: Item reads must report the item's context problems instead of not found
 type: gap
-status: open
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
