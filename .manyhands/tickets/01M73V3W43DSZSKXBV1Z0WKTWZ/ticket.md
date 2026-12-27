@@ -2,8 +2,6 @@
 slug: vh-wfhnd
 queue: implementation
 priority: 10
-worker: Dijkstra <noreply@manyhands.invalid>
-worker_since: 2026-12-27T23:17:59Z
 id: 01M73V3W43DSZSKXBV1Z0WKTWZ
 title: Put the error kind in a Check now's result envelope
 type: gap
