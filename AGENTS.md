@@ -51,7 +51,8 @@
   2. **The area's own tests:** for each changed path, the tests that "The
      area's own tests" below names. When unsure whether a change reaches an
      area, include it. A break in another area's target is left to the
-     nightly regression run.
+     nightly regression run, except a test that names an answer the change
+     alters ("A changed answer", below).
   3. **A green CI run.** A ticket a session works is review-ready only when
      the latest CI run that covers its last change CI does not ignore is
      green. A factory ticket's run comes after `review_ready`, when the
@@ -172,7 +173,7 @@ for the module or area the change touches.
 | `.manyhands/factory/` | `--lib factory::project_tests` | none |
 | `src/drafts/` | `--lib drafts::` | `drafts` |
 | `src/factory/` | `--lib factory` | `--test cli factory::` |
-| `src/repository.rs` | `--lib repository::tests` | `local_authoring`, `mutation_relationships` |
+| `src/repository.rs` | `--lib repository::tests` | `local_authoring`, `mutation_relationships`, `repository_enablement` |
 | other files directly under `src/repository/` | `--lib repository::<module>` for each touched module | `discovery_rebuild` for `discovery.rs`; `recovery_foundation_gate`, `journal_rejection` for `recovery.rs`; `local_authoring` for the item-writing modules |
 | `src/repository/path_identity*` | `--lib repository::path_identity` | none |
 | `src/repository/native_resolution/` | `--lib repository::native_resolution` | none |
@@ -203,6 +204,16 @@ for the module or area the change touches.
 | `.github/`, other `scripts/`, `packaging/`, `flake.*`, `devenv.*` | none | the CI run on push; the toolchain check after a Devenv, flake or pin change |
 | `scripts/test-times.py`, `.config/test-times.json`, `scripts/coverage/`, `scripts/tests/` | none | `python3 -B -m unittest discover -s scripts/tests` (not Cargo; these tests run locally only, not in CI) |
 | `.config/nextest.toml` | none | `devenv shell -- cargo nextest list --profile regression --all-features --locked` and `devenv shell -- cargo nextest show-config test-groups --profile regression --all-features --locked`: both must succeed |
+
+**A changed answer** (owner decision, 2026-12-27, after a nightly that four
+tickets broke in targets their rows did not list): a change to a value that
+tests assert, such as a result code, an error kind, a recovery action,
+guidance text, a golden fixture or the registry's tables, also runs, by
+exact name, each test that names the old value
+(`git grep -n '<old value>' tests src`; for a new registry table, search for
+a table listed beside it, such as `request_records`). The rows above do not
+list them all. An SSH-harness case found this way runs by its exact name,
+never its whole target.
 
 **`mutation_remote` and `cli_remote`**, the two big SSH-harness targets
 (about 52 and 13 minutes whole), run at review-ready only through the case
