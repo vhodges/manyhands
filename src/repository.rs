@@ -12917,15 +12917,31 @@ fn read_configuration_for(
     root: &Path,
     operation: RepositoryOperation,
 ) -> Result<ConfigurationInspection, RepositoryError> {
-    let source = match read_configuration_bytes(root) {
-        Ok(Some(bytes)) => String::from_utf8(bytes).map_err(|error| {
+    let source = match guarded_configuration_file(root) {
+        Ok(Some(GuardedFile::Found { bytes, .. })) => String::from_utf8(bytes).map_err(|error| {
             RepositoryError::io(
                 operation,
                 Some(root.to_owned()),
                 std::io::Error::new(std::io::ErrorKind::InvalidData, error),
             )
         })?,
-        Ok(None) => return Ok(ConfigurationInspection::Missing),
+        Ok(Some(GuardedFile::Missing)) => return Ok(ConfigurationInspection::Missing),
+        // A link, a file that is not a regular file, or one over the bound:
+        // something at the path that the person can fix, as the path check
+        // reports it, not a fault of Manyhands.
+        Ok(Some(GuardedFile::NotAFile) | None) => {
+            return Err(RepositoryError::new(
+                operation,
+                Some(root.to_owned()),
+                RepositoryErrorKind::DirtyConfigurationPath,
+                format!(
+                    "{} must be a regular file of at most {} KiB that is not a link; \
+                     replace it or reset it to HEAD",
+                    canonical::CONFIG_PATH,
+                    MAX_READ_CONFIGURATION_BYTES / 1024
+                ),
+            ));
+        }
         Err(error) => {
             return Err(RepositoryError::io(operation, Some(root.to_owned()), error));
         }
@@ -14829,6 +14845,41 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_secs(30))
                 .expect("the read of a pipe did not return")
         );
+    }
+
+    /// What the guarded reader refuses reaches every caller of
+    /// `read_configuration_for` as a dirty configuration path, not as I/O.
+    #[cfg(unix)]
+    #[test]
+    fn configuration_for_classifies_what_the_guarded_reader_refuses() {
+        type Setup = fn(&Path, &Path);
+        let cases: [(&str, Setup); 4] = [
+            ("link", |root, config| {
+                std::fs::write(root.join("elsewhere.toml"), b"x").unwrap();
+                std::os::unix::fs::symlink(root.join("elsewhere.toml"), config).unwrap();
+            }),
+            ("directory", |_, config| std::fs::create_dir(config).unwrap()),
+            ("oversized", |_, config| {
+                std::fs::write(config, vec![b'#'; MAX_READ_CONFIGURATION_BYTES as usize + 1])
+                    .unwrap();
+            }),
+            ("not UTF-8", |_, config| std::fs::write(config, [0xff, 0xfe]).unwrap()),
+        ];
+        for (name, setup) in cases {
+            let root = path_identity::test_support::canonical_tempdir();
+            let config = root.path().join(canonical::CONFIG_PATH);
+            std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+            setup(root.path(), &config);
+            let error = read_configuration_for(root.path(), RepositoryOperation::Inspect)
+                .err()
+                .unwrap_or_else(|| panic!("{name}: the read succeeded"));
+            let expected = if name == "not UTF-8" {
+                RepositoryErrorKind::Io
+            } else {
+                RepositoryErrorKind::DirtyConfigurationPath
+            };
+            assert_eq!(error.kind, expected, "{name}");
+        }
     }
 
     /// Amended 2026-10-30 by C4 (dogfooding). A comment's problems are
