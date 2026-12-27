@@ -1,5 +1,7 @@
 ---
 slug: vh-ew8pt
+queue: implementation
+priority: 10
 id: 01M6K06B7H8V7347SRM3XGV7CB
 title: Delete a contained context's stale remote branch, guarded by push evidence
 type: gap
