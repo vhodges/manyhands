@@ -2,10 +2,12 @@
 slug: vh-wfhnd
 queue: implementation
 priority: 10
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2026-12-27T21:54:47Z
 id: 01M73V3W43DSZSKXBV1Z0WKTWZ
 title: Put the error kind in a Check now's result envelope
 type: gap
-status: changes_requested
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
