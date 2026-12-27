@@ -233,6 +233,7 @@ async fn a_withdraw_rows_conflict_follows_on_as_the_withdraw(cx: &mut TestAppCon
                 worktree: None,
                 updated_at: None,
                 failure_code: None,
+                failure_detail: None,
                 attribution: OperationAttributionDto {
                     command: command.map(str::to_owned),
                     ..Default::default()

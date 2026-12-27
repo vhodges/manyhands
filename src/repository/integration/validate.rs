@@ -71,7 +71,10 @@ pub(in super::super) fn classify_conflict_entry(
             structure: ConflictStructure::Delete,
         };
     };
-    if entries.iter().any(Option::is_none) {
+    // An add/add (no ancestor, both sides present) is the same canonical item
+    // added on both sides; a missing side otherwise is a delete.
+    let add_add = entries[0].is_none() && entries[1].is_some() && entries[2].is_some();
+    if !add_add && entries.iter().any(Option::is_none) {
         return ConflictCandidate {
             kind: ConflictEntryKind::Noncanonical,
             structure: ConflictStructure::Delete,

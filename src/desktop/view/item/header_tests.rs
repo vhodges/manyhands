@@ -1638,6 +1638,7 @@ fn the_header_offers_clean_up(cx: &mut TestAppContext) {
             worktree: None,
             updated_at: None,
             failure_code: None,
+            failure_detail: None,
             attribution: Default::default(),
         };
         let failed = || {

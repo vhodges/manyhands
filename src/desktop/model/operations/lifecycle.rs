@@ -1,8 +1,6 @@
 //! The lifecycle answers and the lifecycle lock's state `Operations` keeps
 //! (D5 A2, A3).
 
-use std::path::Path;
-
 use manyhands::{
     canonical::ItemId,
     repository::{ItemDtoKind, MutationDataDto},
@@ -11,7 +9,10 @@ use manyhands::{
 
 use super::Operations;
 use crate::desktop::{
-    model::lifecycle_lock::{LifecycleLocks, LockKey},
+    model::{
+        lifecycle_lock::{LifecycleLocks, LockKey},
+        stamp::repo_key,
+    },
     services::requests::{DesktopRequestId, Intent, LifecycleVerb},
 };
 
@@ -79,7 +80,7 @@ impl Operations {
             return None;
         };
         self.locks
-            .item_of(root.to_str()?, &operation_id.to_string())
+            .item_of(&repo_key(root), &operation_id.to_string())
     }
 
     /// The verb of `intent`: its own, or for a resume the verb of the
@@ -165,7 +166,7 @@ impl Operations {
         let Some(request) = self.request(id) else {
             return;
         };
-        let Some(root) = request.intent.root().and_then(Path::to_str) else {
+        let Some(root) = request.intent.root().map(repo_key) else {
             return;
         };
         let data = match &envelope.data {
@@ -175,7 +176,7 @@ impl Operations {
         let Some(item) = self.answered_item(&request.intent, envelope) else {
             return;
         };
-        let key = LockKey::new(root, &item);
+        let key = LockKey::new(&root, &item);
         self.locks.answered(key, id, data);
     }
 

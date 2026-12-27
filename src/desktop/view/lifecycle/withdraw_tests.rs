@@ -429,6 +429,7 @@ async fn a_withdraw_end_to_end(cx: &mut TestAppContext) {
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: OperationAttributionDto {
             command: Some("ticket withdraw-closure".to_owned()),
             ..Default::default()
@@ -826,6 +827,7 @@ async fn a_withdraw_says_withdrawing_in_the_drafts_row(cx: &mut TestAppContext) 
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: OperationAttributionDto {
             command: Some("ticket withdraw-closure".to_owned()),
             ..Default::default()

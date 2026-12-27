@@ -4,7 +4,7 @@
 use crate::{canonical::ItemId, repository::*, results::ResultCode};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -212,8 +212,10 @@ fn git_image(
     }
     // Only routing configuration enters the input. Effective user.name/email
     // are deliberately excluded, as are uncommitted primary authoring files.
-    let configuration =
-        fs::read(repo.root().join(".manyhands/config.toml")).map_err(|_| inaccessible())?;
+    let configuration = crate::repository::read_configuration_bytes(repo.root())
+        .ok()
+        .flatten()
+        .ok_or_else(inaccessible)?;
     let routing = crate::canonical::parse_repository_config(
         std::str::from_utf8(&configuration)
             .map_err(|_| ReadError::new(ResultCode::InvalidConfiguration))?,

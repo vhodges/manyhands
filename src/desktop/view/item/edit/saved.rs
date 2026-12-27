@@ -85,7 +85,16 @@ impl ItemPane {
         if self.live_draft(cx) != Some(event.draft) {
             return;
         }
-        // Its answer is taken first, for its banner.
+        // Its answer is taken first, for its banner. The registry's answer
+        // to `save` may still be on its way to `registry_sent`, so the run
+        // may not know its request yet.
+        if let Some(run) = &mut self.edit.save.run
+            && run.request.is_none()
+            && run.direct.is_none()
+        {
+            run.request = Some(event.request);
+            run.asked = false;
+        }
         self.save_progressed(cx);
         self.after_save(&event.submitted, event.base.clone(), cx);
     }
