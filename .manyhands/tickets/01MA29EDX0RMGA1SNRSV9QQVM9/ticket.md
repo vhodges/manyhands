@@ -7,7 +7,7 @@ worker_since: 2026-12-27T06:07:28Z
 id: 01MA29EDX0RMGA1SNRSV9QQVM9
 title: Publish a new repository's first main branch to an empty remote
 type: task
-status: implementing
+status: waiting
 project: manyhands
 team: core
 manyhands_managed: true
