@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 factory clear",
+  "description": "The answer of factory clear: the ticket, each repository of the factory's store that holds it with what could be cleared there and the run each part belongs to, and the request this answer wrote. The command only records the request; the running dispatcher carries it out at its next tick. With nothing to clear the answer is already_applied and no request is written.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "ticket",
+    "repositories",
+    "request",
+    "dispatcher_running"
+  ],
+  "properties": {
+    "ticket": {
+      "description": "The ticket's canonical ID.",
+      "type": "string"
+    },
+    "repositories": {
+      "description": "Each repository the store holds the ticket in, listed in factory.toml or not, by repository.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "repository",
+          "clears"
+        ],
+        "properties": {
+          "repository": {
+            "description": "The repository's URL as the store keeps it, host and path.",
+            "type": "string"
+          },
+          "clears": {
+            "description": "What can be cleared there, in the order a clear takes the parts: flag, park, stuck, then runs. Empty when the repository holds nothing to clear.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "part",
+                "run"
+              ],
+              "properties": {
+                "part": {
+                  "description": "flag: the ticket's flag. park: its conflict park or its ticket_closed or remote_branch_deleted park. stuck: its stuck mark. run: a run that waits and owes no write.",
+                  "type": "string",
+                  "enum": [
+                    "flag",
+                    "park",
+                    "stuck",
+                    "run"
+                  ]
+                },
+                "run": {
+                  "description": "The run the part belongs to: the one that made the flag, the park or the mark, or the waiting run itself.",
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "request": {
+      "description": "The ID of the clear request this answer wrote; null when it wrote none.",
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "dispatcher_running": {
+      "description": "A dispatcher is running by the store's record of it and its process. When false the request waits for the next one.",
+      "type": "boolean"
+    }
+  }
+}

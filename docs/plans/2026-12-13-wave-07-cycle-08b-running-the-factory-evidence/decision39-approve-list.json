@@ -1,0 +1,58 @@
+{
+ "schema_version": 1,
+ "command": "factory approve",
+ "request_id": null,
+ "operation_id": null,
+ "outcome": "success",
+ "code": "ok",
+ "message": "The request completed.",
+ "scope": {
+  "repository": null,
+  "item_id": null,
+  "branch": null,
+  "worktree": null,
+  "remote": null
+ },
+ "effects": {
+  "write": "not_requested",
+  "checkpoint": "not_requested",
+  "discovery": "not_requested",
+  "publication": "not_requested",
+  "integration": "not_requested",
+  "cleanup": "not_requested",
+  "commit_oid": null
+ },
+ "data": {
+  "factory_directory": {
+   "path": "/home/deckhand/.local/share/manyhands-factory",
+   "exists": true
+  },
+  "waiting": [
+   {
+    "source": "github.com/vhodges/manyhands",
+    "path": ".manyhands/factory/agents/closer.md",
+    "digest": "d40ad9b8e5a75e9d98d72fcbba21e37c5e71c4d713a0654007912ea916c816b5",
+    "approved_digest": "6709b4c7f9dab9422537cae9d42b93ad4d2bee43df5a8c5601db3b7965360366",
+    "change": "changed",
+    "diff": "diff --git a/.manyhands/factory/agents/closer.md b/.manyhands/factory/agents/closer.md\nindex b6b8047..f890dec 100644\n--- a/.manyhands/factory/agents/closer.md\n+++ b/.manyhands/factory/agents/closer.md\n@@ -1,7 +1,7 @@\n ---\n harness: claude\n model: sonnet\n-may_set: [merge_ready, changes_requested]\n+may_set: [done, changes_requested]\n take:\n   - queue: [implementation]\n     status: [merge_approved]\n",
+    "roots": [
+     "/home/deckhand/.local/share/manyhands-factory/clones/manyhands"
+    ]
+   },
+   {
+    "source": "github.com/vhodges/manyhands",
+    "path": ".manyhands/factory/workflow.toml",
+    "digest": "3a51bb4ab4305657bbc0f27e84a62ae54e55894e53bcb38924f02d941f65dbfb",
+    "approved_digest": "1362ffe7ced6069ca807eee9bbe248eb01208cd46ff92a5e636db8b6c2ff12dd",
+    "change": "changed",
+    "diff": "diff --git a/.manyhands/factory/workflow.toml b/.manyhands/factory/workflow.toml\nindex 941faaf..3581000 100644\n--- a/.manyhands/factory/workflow.toml\n+++ b/.manyhands/factory/workflow.toml\n@@ -8,7 +8,7 @@ statuses = [\n   \"changes_requested\",\n   \"review_passed\",\n   \"merge_approved\",\n-  \"merge_ready\",\n+  \"done\",\n ]\n approval = \"merge_approved\"\n reserved_statuses = []\n@@ -21,4 +21,4 @@ owner = \"Vince Hodges <vince@imbas.ca>\"\n [actions]\n waiting = \"notify\"\n review_passed = \"notify\"\n-merge_ready = \"close\"\n+done = \"close\"\n",
+    "roots": [
+     "/home/deckhand/.local/share/manyhands-factory/clones/manyhands"
+    ]
+   }
+  ],
+  "unread": [],
+  "approved": []
+ },
+ "recovery": []
+}

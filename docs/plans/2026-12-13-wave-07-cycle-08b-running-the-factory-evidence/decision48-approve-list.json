@@ -1,0 +1,47 @@
+{
+ "schema_version": 1,
+ "command": "factory approve",
+ "request_id": null,
+ "operation_id": null,
+ "outcome": "success",
+ "code": "ok",
+ "message": "The request completed.",
+ "scope": {
+  "repository": null,
+  "item_id": null,
+  "branch": null,
+  "worktree": null,
+  "remote": null
+ },
+ "effects": {
+  "write": "not_requested",
+  "checkpoint": "not_requested",
+  "discovery": "not_requested",
+  "publication": "not_requested",
+  "integration": "not_requested",
+  "cleanup": "not_requested",
+  "commit_oid": null
+ },
+ "data": {
+  "factory_directory": {
+   "path": "/home/deckhand/.local/share/manyhands-factory",
+   "exists": true
+  },
+  "waiting": [
+   {
+    "source": "github.com/vhodges/manyhands",
+    "path": ".manyhands/factory/agents/implementer.md",
+    "digest": "4e92d6547fe64e2f58fe8e3c44b2bdef4ed33b992fa1e785caacc28257601daf",
+    "approved_digest": "9f0ab842ab9275cd4453fbbdfd83ce8c6cb5da3934e3a2694b5dcdb2ecd0fceb",
+    "change": "changed",
+    "diff": "diff --git a/.manyhands/factory/agents/implementer.md b/.manyhands/factory/agents/implementer.md\nindex 7e5de2c..05ffa1a 100644\n--- a/.manyhands/factory/agents/implementer.md\n+++ b/.manyhands/factory/agents/implementer.md\n@@ -2,6 +2,7 @@\n harness: claude\n model: sonnet\n may_set: [implementing, waiting, review_ready]\n+take_status: implementing\n take:\n   - queue: [implementation]\n     status: [open, implementing, changes_requested]\n",
+    "roots": [
+     "/home/deckhand/.local/share/manyhands-factory/clones/manyhands"
+    ]
+   }
+  ],
+  "unread": [],
+  "approved": []
+ },
+ "recovery": []
+}

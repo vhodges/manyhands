@@ -7,8 +7,8 @@
 //! as an ordinary edit session; a new ticket is created with its fields and
 //! the dependency and parent its sheet chose; the new tab's header is the
 //! draft's; a file at the path at Save keeps the draft; a repository with
-//! no initials points to Settings; `secondary-n` opens the shown list's
-//! dialog, in the navigation region only.
+//! no initials points to Settings; `secondary-n` opens the focused list's
+//! dialog, in the Documents and Tickets regions only.
 //!
 //! Draft types derive no `Debug`; they are read through `match` and
 //! `assert!`. Every test waits on the worker, so it allows parking. Typing
@@ -24,7 +24,7 @@ use manyhands::{
     drafts::{Draft, DraftStore, Entry, Held, ItemKind, is_new_item_base},
     repository::{
         CancellationToken, ClosureState, DocumentDraft, DocumentSaveInput, ItemDto, ItemDtoKind,
-        Mutation, MutationCall, NoProgress, RequestId, keys::SessionCredentials,
+        Mutation, MutationCall, NoProgress, RelationshipWrite, RequestId, keys::SessionCredentials,
     },
     results::ResultCode,
 };
@@ -33,7 +33,7 @@ use super::{CreateDialog, Inputs, OpenedDialog};
 use crate::desktop::{
     model::{
         edit::{Phase, fields::Field},
-        navigation::OpenTarget,
+        navigation::{OpenTarget, Pane},
         stamp::SettingsPage,
     },
     services::{
@@ -612,7 +612,7 @@ async fn new_ticket_creates_with_its_fields_and_dependency(cx: &mut TestAppConte
         fixture.create_ticket(root, DEPENDENCY, "Dependency ticket", "open");
         fixture.create_ticket(root, PARENT, "Parent ticket", "open");
     });
-    shell.click("pane-tickets", cx);
+    shell.use_list(Pane::Tickets, cx);
     shell.keys("secondary-2", cx);
     shell.keys("secondary-n", cx);
     assert!(dialog_open(&shell, cx), "secondary-n opens New ticket…");
@@ -724,6 +724,67 @@ async fn new_ticket_creates_with_its_fields_and_dependency(cx: &mut TestAppConte
     assert!(!file.contains("closed_at") && !file.contains("closed_by"));
 }
 
+/// A new ticket takes a Queue, Priority and Assignee typed in its sheet:
+/// Save sends `TicketCreate` with them set, and the committed file holds
+/// them (a priority as an integer).
+#[gpui_kit::test]
+async fn a_new_ticket_is_created_with_its_fields(cx: &mut TestAppContext) {
+    let (shell, root) = shell(cx, |_, _| ());
+    shell.use_list(Pane::Tickets, cx);
+    shell.keys("secondary-2", cx);
+    shell.keys("secondary-n", cx);
+    assert!(dialog_open(&shell, cx), "secondary-n opens New ticket…");
+    shell.visual(cx).simulate_input("Fielded");
+    shell.run(cx);
+    shell.keys("enter", cx);
+    let _host = until_editing(&shell, cx).await;
+    let id = opened_id(&shell, cx);
+
+    shell.click(ChipField::All.id(), cx);
+    shell.frame(cx, |_, _| ());
+    sheet_retype(&shell, Field::Queue, "triage", cx);
+    sheet_retype(&shell, Field::Priority, "3", cx);
+    sheet_retype(
+        &shell,
+        Field::Assignee,
+        "Ada Lovelace <ada@example.com>",
+        cx,
+    );
+    shell.keys("secondary-s", cx);
+    let sent = creates(&shell, cx);
+    assert_eq!(sent.len(), 1, "Save sent one create");
+    assert!(matches!(
+        intent(&shell, sent[0], cx),
+        Intent::TicketCreate { ref fields, .. }
+            if fields.queue == RelationshipWrite::Set("triage".to_owned())
+                && fields.priority == RelationshipWrite::Set(3)
+                && fields.assignee
+                    == RelationshipWrite::Set("Ada Lovelace <ada@example.com>".to_owned())
+    ));
+    assert_eq!(answered(&shell, sent[0], cx).await, ResultCode::Ok);
+
+    let shown = show(&shell, &root, &id).expect("the ticket is created");
+    assert_eq!(shown.fields.queue.as_deref(), Some("triage"));
+    assert_eq!(shown.fields.priority, Some(3));
+    assert_eq!(
+        shown.fields.assignee.as_deref(),
+        Some("Ada Lovelace <ada@example.com>")
+    );
+    let branch = shown.context.branch.clone().expect("its branch");
+    let file = committed(
+        &root,
+        &branch,
+        &format!(".manyhands/tickets/{id}/ticket.md"),
+    )
+    .expect("the ticket's file is committed");
+    assert!(file.contains("queue: triage\n"), "{file}");
+    assert!(file.contains("priority: 3\n"), "{file}");
+    assert!(
+        file.contains("assignee: Ada Lovelace <ada@example.com>\n"),
+        "{file}"
+    );
+}
+
 /// The design's Create: the new tab opens editing, with its header built
 /// from the draft's fields: its title, pill and chips, and its strip title,
 /// while its Create prepare runs and once the editor is open; D1's
@@ -732,7 +793,7 @@ async fn new_ticket_creates_with_its_fields_and_dependency(cx: &mut TestAppConte
 async fn the_new_tab_opens_editing_with_its_header_from_the_draft(cx: &mut TestAppContext) {
     let (shell, root) = shell(cx, |_, _| {});
     let prepare = shell.backend.hold_job(JobKind::ContextPrepare);
-    shell.click("pane-tickets", cx);
+    shell.use_list(Pane::Tickets, cx);
     shell.click("new-ticket-button", cx);
     shell.visual(cx).simulate_input("Header title");
     shell.run(cx);
@@ -885,7 +946,7 @@ async fn an_occupied_path_at_save_keeps_the_draft(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn initials_required_points_to_settings(cx: &mut TestAppContext) {
     let (shell, root) = shell(cx, |_, root| set_initials(root, "toolong"));
-    shell.click("pane-tickets", cx);
+    shell.use_list(Pane::Tickets, cx);
     shell.click("new-ticket-button", cx);
     shell.visual(cx).simulate_input("Needs initials");
     shell.run(cx);
@@ -925,9 +986,13 @@ async fn initials_required_points_to_settings(cx: &mut TestAppContext) {
         Shown::Settings(SettingsPage::Repositories)
     );
     assert_eq!(shell.label("managed-root", cx), Some(key(&root)));
+    assert!(
+        shell.holds_focus("identity-name", cx),
+        "W-30 lands on the identity Name (Part D)"
+    );
 
     set_initials(&root, "ae");
-    shell.click("settings-close-button", cx);
+    shell.keys("escape", cx);
     shell
         .until_drawn(cx, "the tab again", |shell, cx| {
             shell.present("item-save", cx)
@@ -948,7 +1013,7 @@ async fn initials_required_points_to_settings(cx: &mut TestAppContext) {
     );
 }
 
-/// Obligation 5: `secondary-n` in the navigation region opens the shown
+/// Obligation 5: `secondary-n` in a list region opens the focused
 /// list's dialog, New document… on Documents and New ticket… on Tickets,
 /// with focus in its Title; Escape closes it and focus goes back where it
 /// was. It opens nothing in front of a dialog, from the content region, or
@@ -976,7 +1041,7 @@ async fn secondary_n_opens_the_shown_lists_dialog(cx: &mut TestAppContext) {
     assert!(!dialog_open(&shell, cx), "one dialog, closed by Escape");
     assert_eq!(focused(&shell, cx), Some(tree), "focus goes back");
 
-    shell.click("pane-tickets", cx);
+    shell.use_list(Pane::Tickets, cx);
     shell.keys("secondary-2", cx);
     let list = focused(&shell, cx).expect("the ticket list holds focus");
     shell.keys("secondary-n", cx);
@@ -1011,6 +1076,29 @@ async fn secondary_n_opens_the_shown_lists_dialog(cx: &mut TestAppContext) {
     assert!(!dialog_open(&shell, cx), "nothing from the sheet");
 }
 
+/// P16: each list's button creates its own kind, whichever list was used
+/// last. Both lists are drawn, so New ticket… is reached from Documents and
+/// New document… from Tickets.
+#[gpui_kit::test]
+async fn new_ticket_and_new_document_create_their_own_kind(cx: &mut TestAppContext) {
+    let (shell, _root) = shell(cx, |_, _| {});
+    let kind = |shell: &Shell, cx: &mut TestAppContext| {
+        dialog(shell, cx).read_with(cx, |dialog, _| dialog.kind())
+    };
+
+    shell.use_list(Pane::Documents, cx);
+    shell.click("new-ticket-button", cx);
+    assert!(dialog_open(&shell, cx), "New ticket… opens its dialog");
+    assert_eq!(kind(&shell, cx), ItemDtoKind::Ticket);
+    shell.keys("escape", cx);
+    assert!(!dialog_open(&shell, cx));
+
+    shell.use_list(Pane::Tickets, cx);
+    shell.click("new-document-button", cx);
+    assert!(dialog_open(&shell, cx), "New document… opens its dialog");
+    assert_eq!(kind(&shell, cx), ItemDtoKind::Document);
+}
+
 /// R-46, obligation 1: with no draft store, Create writes nothing and
 /// provisions nothing; the dialog stays open, in Task 22's words.
 #[cfg(unix)]
@@ -1024,7 +1112,7 @@ async fn create_without_a_draft_store_says_why_and_stays_open(cx: &mut TestAppCo
     fixture.refresh(&root);
     let shell = Shell::open(fixture, cx);
     shell.select(&root, cx);
-    shell.click("pane-tickets", cx);
+    shell.use_list(Pane::Tickets, cx);
     shell.click("new-ticket-button", cx);
     shell.visual(cx).simulate_input("No store");
     shell.run(cx);
@@ -1111,7 +1199,7 @@ async fn a_dialog_above_the_create_dialog_stays_open_when_it_creates(cx: &mut Te
 
     let (shell, _root) = shell(cx, |_, _| {});
     let prepare = shell.backend.hold_job(JobKind::ContextPrepare);
-    shell.click("pane-tickets", cx);
+    shell.use_list(Pane::Tickets, cx);
     shell.click("new-ticket-button", cx);
     shell.visual(cx).simulate_input("Under another");
     shell.run(cx);
@@ -1293,7 +1381,7 @@ async fn a_drafts_page_discard_while_the_create_prepares_closes_the_tab_and_rele
 ) {
     let (shell, root) = shell(cx, |_, _| {});
     let prepare = shell.backend.hold_job(JobKind::ContextPrepare);
-    shell.click("pane-tickets", cx);
+    shell.use_list(Pane::Tickets, cx);
     shell.click("new-ticket-button", cx);
     shell.visual(cx).simulate_input("Discarded early");
     shell.run(cx);
@@ -1361,6 +1449,7 @@ fn retitled_by_another(shell: &Shell, root: &Path, id: &str, title: &str) {
                     body: shown.body.clone().unwrap_or_default(),
                 },
                 observation: shown.observation.clone(),
+                metadata: Default::default(),
             }),
         },
         &mut SessionCredentials::new(NoPassphrase),

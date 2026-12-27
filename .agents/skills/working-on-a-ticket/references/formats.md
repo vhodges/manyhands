@@ -1,72 +1,28 @@
 # Formats
 
-Until `ticket save` (C3), `comment add` (C4) and `ticket close` (C5) arrive in
-the CLI, ticket and comment edits are made by hand in canonical form, in the
-ticket's worktree.
+## Normal registered-checkout mode
 
-## Ticket status
+Use `manyhands-overview`, then `manyhands-tickets` for status changes and
+closure and `manyhands-comments` for comments, following the shared
+[Manyhands operations](../../implementing-a-cycle/references/manyhands-operations.md)
+reference. Read a fresh observation before a ticket save. A status update
+changes only `status`; preserve all other fields. These project values are
+`open`, `implementing`, `waiting`, `review_ready`, and a final resolution
+(`done`, `wontdo`, `duplicate` or `obsolete`). Status text alone never closes
+a ticket.
 
-Change only the value of `status:`, keeping its quoting. Leave every other
-line as it is.
+After review approval, save the resolution, prepare close, show the preview
+and wait for approval before confirming. The CLI writes `closed_at` and
+`closed_by`, merges, publishes and removes the context. Do not hand-write those
+fields in normal mode or merge the PR first.
 
-```yaml
-status: implementing
-```
+For comments, put the heading/body described below in the CLI's JSON `body`.
+Use a fresh comment ID and a distinct request ID, with `created_by` set to your
+model's name and vendor `noreply@` address to identify agent comments. Keep
+input files outside the repository. The CLI supplies canonical metadata and
+publishes the item's branch. Do not create comment Markdown files yourself.
 
-The values are `open`, `implementing`, `waiting`, `review_ready` and `closed`.
-Status is free-form text. A ticket is closed by `closed_at` and `closed_by`,
-not by its status.
-
-## Closing, only after the owner's approval
-
-Set `status: closed`. Add both fields after `team` (or after the last of
-`status`, `project` and `team`), before `manyhands_managed`:
-
-```yaml
-status: closed
-project: manyhands
-team: core
-closed_at: 2026-10-24T15:04:05Z
-closed_by: Vince Hodges <vince@imbas.ca>
-manyhands_managed: true
-manyhands_kind: ticket
-```
-
-- `closed_at` comes from `date -u +%Y-%m-%dT%H:%M:%SZ`.
-- `closed_by` comes from `git config user.name` and `git config user.email`
-  in the worktree. That is the owner's identity, the one the closing commit
-  is made with; it is not the agent's.
-
-## Comments
-
-Write each comment to
-`.manyhands/comments/<ticket-id>/<comment-id>.md`.
-
-- **The ID:** use the main checkout's `target/debug/manyhands-cli id new`. If
-  that binary is missing, run
-  `devenv shell -- cargo run --locked --bin manyhands-cli -- id new`.
-- **The time:** take it from `date -u +%Y-%m-%dT%H:%M:%SZ`.
-- **`created_by`:** your model's name and its vendor's `noreply@` address, as
-  in your commit trailer, for example
-  `Claude Opus 5.5 <noreply@anthropic.com>`. The `noreply@` address marks the
-  comment as an agent's.
-- **`parent_id`:** include it only on a reply.
-
-```markdown
----
-id: <comment ULID>
-item_id: <ticket ULID>
-parent_id: <ULID of the comment answered>
-created_at: 2026-10-24T15:04:05Z
-created_by: Claude Opus 5.5 <noreply@anthropic.com>
-manyhands_managed: true
-manyhands_kind: comment
----
-
-## <Heading>
-
-<Body>
-```
+## Comment bodies
 
 Each kind of comment opens with a `##` heading, named in bold below with its
 contents:
@@ -91,12 +47,14 @@ contents:
   - what changed;
   - each acceptance item and its test;
   - the commands run, and their results;
-  - what was not run: the full `cargo test` suite and native CI, which run
-    after merge;
+  - the green CI run on the branch, with its link (or that CI ignores every
+    change);
+  - what was not run: the regression suite, which runs nightly;
   - the review rounds, with their finding counts;
   - proposed follow-ups;
   - the `merge-tree` result.
-- **Closed:** the date and where the owner gave approval.
+- **Closed:** the date and where the owner gave approval. Record this before
+  close removes the context.
 
 ## Reviewer brief
 
@@ -119,7 +77,7 @@ Check:
    changed without the ticket saying so.
 4. AGENTS.md: shared library code must not depend on GPUI or GPUI Kit;
    desktop code uses gpui-kit only; Cargo.lock is committed with dependency
-   changes; each new integration test target is in the CI test list.
+   changes; each new integration test target is in AGENTS.md's area table.
 5. Quality: does it read like the surrounding code (naming, comment density,
    idiom)? Look for dead code and duplication.
 
@@ -147,10 +105,12 @@ Write it to a scratch file and pass it with `--body-file`.
 <what is deliberately out of scope>
 
 ## Verification
-- `cargo fmt --check`, `check` and `clippy` across the whole tree: <result>
-- Targeted tests: <commands and results>
-- Not run here: the full `cargo test` suite and native CI, which run after
-  merge.
+- The static gates across the whole tree, with the toolchain and no-GPUI
+  checks: <result>
+- `cargo test --locked --test e2e` and the area's own tests: <commands and
+  results>
+- CI: <the green run's link, or "CI ignores every change">
+- Not run here: the regression suite, which runs nightly.
 
 ## Review
 <rounds, finding counts, and what changed as a result>

@@ -27,6 +27,7 @@ use super::{
 use crate::desktop::{
     model::{
         item::{KIND_PRIMARY, NOT_REPRESENTABLE, metadata_value},
+        layout::{PanelKind, Side},
         navigation::OpenTarget,
         relationships::{CHILDREN, DEPENDENCIES, DEPENDENTS, NONE, PARENT, RELATIONSHIPS},
     },
@@ -39,8 +40,8 @@ use crate::desktop::{
         snapshot::RepositorySnapshot,
     },
     view::{
+        footer::Control,
         harness::{Shell, key},
-        settings::Shown,
         tickets::{LIFECYCLE_CLOSED, LIFECYCLE_OPEN},
         workspace::QuitPhase,
     },
@@ -238,6 +239,48 @@ fn each_chip_and_all_details_open_the_sheet_and_focus_its_field(cx: &mut TestApp
             shell.label("sheet-heading", cx).as_deref(),
             Some(DOCUMENT_DETAILS)
         );
+        assert!(focused(&shell, row, cx), "{field:?} focuses {row}");
+        shell.keys("escape", cx);
+    }
+}
+
+/// Queue, Priority, Assignee and Worker, whose chips show once the ticket
+/// has them, open the sheet on their own rows, by click and by keyboard.
+#[gpui_kit::test]
+fn each_field_chip_opens_the_details_on_its_row(cx: &mut TestAppContext) {
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(
+            root,
+            MAIN,
+            "Main",
+            "queue: implementation\npriority: 2\nassignee: Ada Lovelace <ada@example.com>\n\
+             worker: Grace Hopper <grace@example.com>\nworker_since: 2026-12-05T10:00:00Z\n",
+        );
+    });
+    open(&shell, ticket(&root, MAIN), cx);
+    let chips = [
+        (ChipField::Queue, "sheet-queue"),
+        (ChipField::Priority, "sheet-priority"),
+        (ChipField::Assignee, "sheet-assignee"),
+        (ChipField::Worker, "sheet-worker"),
+    ];
+    for (field, row) in chips {
+        shell.click(field.id(), cx);
+        assert!(has_sheet(&shell, cx), "{field:?} opens the sheet");
+        assert_eq!(
+            shell.label("sheet-heading", cx).as_deref(),
+            Some(TICKET_DETAILS)
+        );
+        assert!(focused(&shell, row, cx), "{field:?} focuses {row}");
+        shell.keys("escape", cx);
+    }
+
+    // By keyboard: Tab to each chip, then Enter.
+    for (field, row) in chips {
+        shell.keys("secondary-3", cx);
+        tab_to(&shell, field.id(), cx);
+        shell.press("enter", cx);
+        assert!(has_sheet(&shell, cx), "{field:?} opens the sheet");
         assert!(focused(&shell, row, cx), "{field:?} focuses {row}");
         shell.keys("escape", cx);
     }
@@ -453,6 +496,67 @@ fn ticket_details_show_every_row_of_the_design(cx: &mut TestAppContext) {
     );
 }
 
+/// A ticket's Queue, Priority and Assignee are rows with their values; its
+/// worker record is a Worker row and a Worker since row, read only, as the
+/// library gives them, with no control; a ticket with no worker record has
+/// neither row, and the three rows are empty.
+#[gpui_kit::test]
+fn the_ticket_fields_and_the_worker_record_are_shown(cx: &mut TestAppContext) {
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(
+            root,
+            MAIN,
+            "Main",
+            "queue: triage\npriority: 3\nassignee: Ada Lovelace <ada@example.com>\n\
+             worker: Grace Hopper <grace@example.com>\nworker_since: 2026-12-05T10:00:00Z\n",
+        );
+        fixture.commit_ticket(root, FIRST, "First", "");
+    });
+    open(&shell, ticket(&root, MAIN), cx);
+    shell.click(ChipField::All.id(), cx);
+    let fields = shown(&shell, &root, MAIN).fields;
+    let since = fields.worker_since.clone().expect("a worker since");
+    for (row, name) in [
+        ("sheet-queue", "Queue"),
+        ("sheet-priority", "Priority"),
+        ("sheet-assignee", "Assignee"),
+        ("sheet-worker", "Worker"),
+        ("sheet-worker-since", "Worker since"),
+    ] {
+        assert_eq!(shell.label(row, cx).as_deref(), Some(name), "{row}");
+        assert!(inside(&shell, row, "sheet-content", cx), "{row}");
+    }
+    for (id, value) in [
+        ("item-queue", "triage".to_owned()),
+        ("item-priority", "3".to_owned()),
+        ("item-assignee", "Ada Lovelace <ada@example.com>".to_owned()),
+        ("item-worker", "Grace Hopper <grace@example.com>".to_owned()),
+        ("item-worker-since", since),
+    ] {
+        assert_eq!(shell.label(id, cx), Some(value), "{id}");
+    }
+    for control in [
+        "sheet-queue-input",
+        "sheet-priority-input",
+        "sheet-assignee-input",
+        "sheet-worker-input",
+        "sheet-worker-since-input",
+    ] {
+        assert!(!shell.present(control, cx), "{control}: read only");
+    }
+
+    // A ticket with no worker record has no row for it.
+    shell.keys("escape", cx);
+    open(&shell, ticket(&root, FIRST), cx);
+    shell.click(ChipField::All.id(), cx);
+    for row in ["sheet-worker", "sheet-worker-since"] {
+        assert!(!shell.present(row, cx), "{row}: no worker record");
+    }
+    for row in ["sheet-queue", "sheet-priority", "sheet-assignee"] {
+        assert!(shell.present(row, cx), "{row}");
+    }
+}
+
 /// A document's sheet shows its Status, Date and Author from its other
 /// keys exactly as the library gives them, its folder, the remaining keys
 /// as Other fields, or None, and its Facts; it has no ticket rows and no
@@ -666,9 +770,12 @@ fn escape_done_and_close_return_focus_to_the_chip(cx: &mut TestAppContext) {
 }
 
 /// R-60: while the sheet is open, no workspace key acts behind it: the
-/// region keys, Find, the tab keys, Refresh and Rebuild, Settings,
-/// Drafts and the page keys leave the sheet open and focused, the tabs as
-/// they were, and submit nothing.
+/// region keys, Find, the tab keys, Refresh and Rebuild, Drafts, the dock
+/// keys and the page keys leave the sheet open and focused, the tabs as
+/// they were, and submit nothing. (Settings' key opens Settings in the
+/// sheet's place: `settings_sheet::tests`.) Documents is off and
+/// the bottom dock closed, so a region key or a dock key that acted would
+/// reveal a panel or toggle a dock: the layout is unchanged after each key.
 #[gpui_kit::test]
 fn no_workspace_key_acts_behind_the_sheet(cx: &mut TestAppContext) {
     let (shell, root) = shell(cx, |fixture, root| {
@@ -678,6 +785,17 @@ fn no_workspace_key_acts_behind_the_sheet(cx: &mut TestAppContext) {
     shell.select(&root, cx);
     open(&shell, ticket(&root, FIRST), cx);
     open(&shell, ticket(&root, MAIN), cx);
+    // Documents off and the bottom dock closed, by the footer (before the
+    // sheet: a click on the footer behind it closes it, fact 33).
+    shell.click(Control::Panel(PanelKind::Documents).id(), cx);
+    shell.click(Control::Dock(Side::Bottom).id(), cx);
+    let layout = |shell: &Shell, cx: &mut TestAppContext| {
+        shell
+            .workspace
+            .read_with(cx, |workspace, _| workspace.layout().clone())
+    };
+    let hidden = layout(&shell, cx);
+    assert!(!hidden.is_displayed(PanelKind::Documents) && !hidden.is_open(Side::Bottom));
     shell.click(ChipField::Status.id(), cx);
     assert!(focused(&shell, "sheet-status", cx));
     let requests = shell.requests(cx, |_| true).len();
@@ -698,8 +816,10 @@ fn no_workspace_key_acts_behind_the_sheet(cx: &mut TestAppContext) {
         "secondary-w",
         "secondary-r",
         "secondary-shift-r",
-        "secondary-,",
         "secondary-shift-d",
+        "secondary-b",
+        "secondary-alt-b",
+        "secondary-j",
         "pageup",
         "pagedown",
         "home",
@@ -707,17 +827,13 @@ fn no_workspace_key_acts_behind_the_sheet(cx: &mut TestAppContext) {
     ] {
         shell.keys(key, cx);
         assert!(has_sheet(&shell, cx), "{key}: the sheet stays open");
+        assert_eq!(layout(&shell, cx), hidden, "{key}: the layout is as it was");
         assert!(focused(&shell, "sheet-status", cx), "{key}: focus stays");
         assert_eq!(opened(&shell, cx), Some(ticket(&root, MAIN)), "{key}");
         assert_eq!(tabs(&shell, cx), 2, "{key}");
-        let (settings, drafts, now) = shell.workspace.read_with(cx, |workspace, cx| {
-            (
-                workspace.settings_shown(cx),
-                workspace.drafts_shown(cx),
-                workspace.item_offset(cx),
-            )
+        let (drafts, now) = shell.workspace.read_with(cx, |workspace, cx| {
+            (workspace.drafts_shown(cx), workspace.item_offset(cx))
         });
-        assert_eq!(settings, Shown::Tabs, "{key}");
         assert!(!drafts, "{key}");
         assert_eq!(now, offset, "{key}");
         assert_eq!(shell.requests(cx, |_| true).len(), requests, "{key}");

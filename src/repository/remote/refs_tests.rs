@@ -27,7 +27,7 @@ fn retired_context_real_sql_evidence_permits_first_publication_under_unknown_his
     db.execute("INSERT INTO repositories(root_path,enabled_at,accessibility,refresh_required) VALUES(?1,123,'accessible',0)",[root.path().to_str().unwrap()]).unwrap();
     let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
     state::with_transaction(&service, root.path(), |tx, id| {
-        state::configure(tx, id, Some(&plan), true)
+        state::configure(tx, id, Some(&plan), state::ConfigurationChange::Credentials)
     })
     .unwrap();
     db.execute("UPDATE remote_polling_state SET history_unknown=1", [])
@@ -291,6 +291,37 @@ fn clean_primary_graph_table() {
                 remote.map(oid),
                 None,
                 RemotePublicationEvidence::HistoryUnknown,
+                ancestor
+            ),
+            expected
+        );
+    }
+    // No remote primary: only one never seen there is published first.
+    for (evidence, expected) in [
+        (
+            RemotePublicationEvidence::NeverPublished,
+            Ok(CleanIntegrationPlan {
+                final_oid: oid(2),
+                local_update: false,
+                push_needed: true,
+            }),
+        ),
+        (
+            RemotePublicationEvidence::ObservedPublished,
+            Err(CleanIntegrationError::PrimaryMissing),
+        ),
+        (
+            RemotePublicationEvidence::HistoryUnknown,
+            Err(CleanIntegrationError::PrimaryMissing),
+        ),
+    ] {
+        assert_eq!(
+            plan_clean_integration(
+                &SynchronizationTarget::Primary,
+                oid(2),
+                None,
+                None,
+                evidence,
                 ancestor
             ),
             expected
