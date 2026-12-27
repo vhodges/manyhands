@@ -1335,6 +1335,25 @@ fn a_published_primary_is_remembered_whatever_the_endpoints() {
     );
 }
 #[test]
+fn a_recorded_primary_push_intent_reads_push_evidence_before_refusing() {
+    let context = SynchronizationTarget::Context {
+        kind: AuthoringKind::Ticket,
+        item_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+    };
+    for (unpublishable, target, intent, refused) in [
+        (true, &SynchronizationTarget::Primary, false, true),
+        (true, &SynchronizationTarget::Primary, true, false),
+        (true, &context, true, true),
+        (false, &SynchronizationTarget::Primary, false, false),
+    ] {
+        assert_eq!(
+            primary_refused_before_push_evidence(unpublishable, target, intent),
+            refused,
+            "{unpublishable} {target:?} {intent}"
+        );
+    }
+}
+#[test]
 fn only_a_direct_never_published_primary_goes_on_without_a_remote_primary() {
     use RemotePublicationEvidence::*;
     let context = SynchronizationTarget::Context {

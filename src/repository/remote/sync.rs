@@ -7064,7 +7064,13 @@ impl RepositoryService {
         let keep = !pull_only && (push_intent || execution.is_some());
         // Only the first publication of a primary this remote never had goes
         // on without a fetched primary.
-        if primary.is_none() && !primary_may_be_published(&request.target, pull_only, publication) {
+        // A recorded push intent is the exception: it reconciles against
+        // fresh Push evidence below, which refuses a primary the push
+        // endpoint no longer holds.
+        let primary_unpublishable =
+            primary.is_none() && !primary_may_be_published(&request.target, pull_only, publication);
+        if primary_refused_before_push_evidence(primary_unpublishable, &request.target, push_intent)
+        {
             return Err(self.ended_if_unresolved(
                 &root,
                 &owner,
@@ -7156,6 +7162,16 @@ impl RepositoryService {
                     &configuration,
                     actual,
                 )?;
+                // The primary was published and is gone from the push
+                // endpoint too: it is not recreated.
+                if primary_unpublishable && push.is_none() {
+                    return Err(self.ended_if_unresolved(
+                        &root,
+                        &owner,
+                        keep,
+                        SynchronizationError::PrimaryMissing,
+                    ));
+                }
                 let relation = match intent {
                     PublicationIntent::Legacy(oid)
                     | PublicationIntent::Attempt(oid)
@@ -9710,6 +9726,19 @@ fn primary_may_be_published(
     matches!(target, SynchronizationTarget::Primary)
         && !pull_only
         && publication == RemotePublicationEvidence::NeverPublished
+}
+
+/// Whether a synchronization that fetched no primary and may not publish
+/// one is refused before any Push evidence is read. A recorded push intent
+/// of a primary synchronization is not: its publication may already have
+/// landed (a stop between the published marker and its classification), so
+/// fresh Push evidence decides, and refuses a primary Push no longer holds.
+fn primary_refused_before_push_evidence(
+    unpublishable: bool,
+    target: &SynchronizationTarget,
+    push_intent: bool,
+) -> bool {
+    unpublishable && !(push_intent && matches!(target, SynchronizationTarget::Primary))
 }
 
 /// The ref that records that this repository published the primary, kept
