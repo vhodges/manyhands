@@ -2,6 +2,8 @@
 slug: vh-km5zg
 queue: implementation
 priority: 30
+worker: Dijkstra <noreply@manyhands.invalid>
+worker_since: 2026-12-27T04:29:11Z
 id: 01MA29EDX0RMGA1SNRSV9QQVM9
 title: Publish a new repository's first main branch to an empty remote
 type: task
