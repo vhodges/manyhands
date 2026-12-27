@@ -1416,6 +1416,33 @@ fn a_recorded_primary_push_intent_reads_push_evidence_before_refusing() {
     }
 }
 #[test]
+fn a_published_marker_with_no_fetched_primary_reaches_push_evidence_only_for_a_recorded_intent() {
+    let (root, _data, service) = fixture();
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    let head = repo.head().unwrap().target().unwrap();
+    let primary = SynchronizationTarget::Primary;
+    // The decision `synchronize_remote_observed_inner` makes, from the
+    // repository's own record (no fetched primary: none is passed).
+    let refused = |push_intent: bool| {
+        let publication = service
+            .primary_publication_evidence(root.path(), &plan)
+            .unwrap();
+        let unpublishable = !primary_may_be_published(&primary, false, publication);
+        primary_refused_before_push_evidence(unpublishable, &primary, push_intent)
+    };
+    // First publication, nothing recorded: goes on to publish.
+    assert!(!refused(false));
+    assert!(!refused(true));
+    // Published, the marker written, the operation stopped before its
+    // classification: a restart reads Push evidence instead of refusing, and
+    // a fresh synchronization (a deleted main) is still refused.
+    repo.reference(&primary_publication_marker(&plan), head, false, "published")
+        .unwrap();
+    assert!(refused(false));
+    assert!(!refused(true));
+}
+#[test]
 fn only_a_direct_never_published_primary_goes_on_without_a_remote_primary() {
     use RemotePublicationEvidence::*;
     let context = SynchronizationTarget::Context {
