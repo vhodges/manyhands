@@ -2,10 +2,12 @@
 slug: vh-q7sk2
 queue: implementation
 priority: 5
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-27T14:48:16Z
 id: 01MAVX40TPJMJYN3J92FJ365G7
 title: Five tests still expect behaviour that vh-vsfbp, vh-6k4q6 and vh-0r6wv changed (nightly 2026-12-27)
 type: defect
-status: changes_requested
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
