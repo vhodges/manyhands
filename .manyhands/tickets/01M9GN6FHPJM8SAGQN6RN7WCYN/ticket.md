@@ -1,5 +1,7 @@
 ---
 slug: vh-2twr9
+queue: implementation
+priority: 10
 id: 01M9GN6FHPJM8SAGQN6RN7WCYN
 title: A factory close stopped after its checkpoint cannot be abandoned
 type: bug
@@ -18,3 +20,5 @@ No command abandons such an operation. `operation abandon` refuses every lifecyc
 So the operator's choices are to resume it after checking what moved, or to leave it unfinished. Cycle 06c's `close:` notice and RFC text say so (its decision of 2026-12-10).
 
 Wanted: a way to end an unfinished factory close without merging what moved, so that the operator can put the clone back to its published tips and have the ticket approved again. Options to weigh: let `operation abandon` reach a factory close's record (one whose request carries tips) after its checkpoint, with what it must undo or leave said; or a factory verb that does it. It touches the closure's recovery semantics, so it needs its own planning and review.
+
+Owner decision, 2026-12-27: a new factory verb that ends an unfinished factory close without merging what moved, rather than extending `operation abandon`. It still needs its own planning and review, as above: what the verb undoes and what it leaves, how it puts the factory's clone back to the published tips, how the ticket is then approved again, and what `factory status` and the `close:` notice say.
