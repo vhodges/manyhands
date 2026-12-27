@@ -377,6 +377,11 @@ struct PendingWork {
     /// A pull-request close with a publication remote only: what the remote
     /// history says of the ticket's branch, for a new branch (Part F).
     history: Option<NewBranchHistory>,
+    /// A direct close with a publication remote only: the commit the newest
+    /// proven push put on the context's remote branch, when no deletion of
+    /// it is recorded. It guards the delete of a contained context's branch
+    /// that has no tracking ref.
+    pushed_tip: Option<Oid>,
 }
 
 /// What a pull-request close reads of the remote history of the ticket's
@@ -495,6 +500,7 @@ fn observe_for_at(
     let (repository, root, config) = shared::open_observation(KIND, service, &request.root)?;
     let mode = mode.unwrap_or_else(|| config.integration());
     let plan = history_plan(&config, mode, verb, &root)?;
+    let pushed_plan = pushed_plan(&config, mode, verb, &root)?;
     // One read-only registry transaction: history, conflicts and pending work.
     let (repository_id, snapshot, pending_conflict, pending) =
         shared::read_view_with(service, &root, |tx, id| {
@@ -504,6 +510,7 @@ fn observe_for_at(
                 item,
                 branch_observed(mode, verb),
                 plan.as_ref().map(|plan| (root.as_path(), plan)),
+                pushed_plan.as_ref().map(|plan| (root.as_path(), plan)),
             )
         })?;
     let (facts, seal) = ObservationSeal::discover(KIND, &repository, &root, &config, item, || {
@@ -567,6 +574,7 @@ pub(in super::super) fn revalidate_observation_under_lease(
     let item = prepared.seal.item();
     let root = prepared.seal.root();
     let plan = history_plan(&prepared.configuration, prepared.mode, prepared.verb, root)?;
+    let pushed_plan = pushed_plan(&prepared.configuration, prepared.mode, prepared.verb, root)?;
     let (id, snapshot, pending_conflict, pending) =
         shared::read_view_with(service, root, |tx, id| {
             pending_work(
@@ -575,6 +583,7 @@ pub(in super::super) fn revalidate_observation_under_lease(
                 item,
                 branch_observed(prepared.mode, prepared.verb),
                 plan.as_ref().map(|plan| (root, plan)),
+                pushed_plan.as_ref().map(|plan| (root, plan)),
             )
         })?;
     if id != prepared.repository_id {
@@ -669,6 +678,7 @@ fn pending_work(
     item: &ItemId,
     branch: bool,
     history: Option<(&Path, &RemoteRefPlan)>,
+    pushed: Option<(&Path, &RemoteRefPlan)>,
 ) -> Result<PendingWork, RepositoryError> {
     let (local_operation, comment_publication) =
         pending_local_work(tx, repository_id, KIND.authoring(), item)?;
@@ -689,12 +699,19 @@ fn pending_work(
             })
         })
         .transpose()?;
+    let pushed_tip = pushed
+        .map(|(root, plan)| {
+            sync::pushed_tip_in(tx, repository_id, root, plan, KIND.authoring(), item)
+        })
+        .transpose()?
+        .flatten();
     Ok(PendingWork {
         local_operation,
         comment_publication,
         synchronization,
         record_unfinished: branch && super::record::holds_new_requests(tx, repository_id, item)?,
         history,
+        pushed_tip,
     })
 }
 
@@ -747,6 +764,27 @@ fn history_plan(
     root: &Path,
 ) -> Result<Option<RemoteRefPlan>, RepositoryError> {
     if mode != Integration::PullRequest || verb != Verb::Close {
+        return Ok(None);
+    }
+    config
+        .publication_remote
+        .as_ref()
+        .map(|remote| {
+            RemoteRefPlan::from_configuration(remote, &config.primary_branch)
+                .map_err(|_| shared::unavailable(root))
+        })
+        .transpose()
+}
+
+/// The plan of a direct close with a publication remote, whose observation
+/// reads the newest proven push of the ticket's context in its transaction.
+fn pushed_plan(
+    config: &canonical::RepositoryConfig,
+    mode: Integration,
+    verb: Verb,
+    root: &Path,
+) -> Result<Option<RemoteRefPlan>, RepositoryError> {
+    if branch_observed(mode, verb) {
         return Ok(None);
     }
     config
@@ -1376,7 +1414,10 @@ fn observe_git(
     let cleanup = PlannedCleanup {
         worktree: true,
         local_branch: true,
-        remote_branch: remote.is_some() && !(contained && tracking_context.is_none()),
+        // A contained context runs no child: its remote branch is deleted
+        // at the tracking ref's tip, else at the tip its proven push left.
+        remote_branch: remote.is_some()
+            && (!contained || tracking_context.is_some() || pending.pushed_tip.is_some()),
     };
     let mut observation = ClosureObservation {
         item_id: item.clone(),

@@ -2682,6 +2682,78 @@ fn contained_remote_cache_recovery_skips_deleted_context_child_and_does_not_reme
     );
 }
 
+/// A contained context with no tracking ref whose branch a proven push put
+/// on the remote runs no child, and its delete is guarded by that push's tip;
+/// the preview plans the delete.
+#[test]
+fn a_contained_context_without_a_tracking_ref_is_deleted_at_its_proven_push() {
+    let f = Fixture::new();
+    f.remote();
+    checkout(&f.repo, f.context.head().unwrap().target().unwrap());
+    f.repo
+        .reference("refs/remotes/origin/main", f.primary(), true, "fixture")
+        .unwrap();
+    f.repo
+        .find_reference(&format!("refs/remotes/origin/manyhands/document/{ITEM}"))
+        .unwrap()
+        .delete()
+        .unwrap();
+    let pushed = f.context.head().unwrap().target().unwrap();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    let configuration = f
+        .service
+        .observation_configuration(f.root.path(), &plan)
+        .unwrap();
+    remote::state::with_transaction(&f.service, f.root.path(), |tx, id| {
+        remote::state::configure_endpoints(tx, id, &plan, &configuration.endpoint_digest())
+    })
+    .unwrap();
+    let target = RemoteOperationTarget::for_context(
+        &plan,
+        RemoteOperationAction::SynchronizeContext,
+        AuthoringKind::Document,
+        ITEM.parse().unwrap(),
+    )
+    .unwrap();
+    let operation = OperationId::new();
+    assert!(matches!(
+        f.service
+            .reserve_remote_operation(f.root.path(), operation, &target)
+            .unwrap(),
+        RemoteReservationOutcome::Reserved(_)
+    ));
+    f.db().execute("UPDATE remote_operation_records SET phase='completed',outcome='completed',reconciliation_required=0,sync_checkpoint='discovery_pending',authoritative_kind='published',authoritative_oid=?2,expected_oid=?2,local_oid=?2,primary_tracking_oid=?2,push_oid=?2,push_advertised_oid=?2 WHERE operation_ulid=?1", rusqlite::params![operation.to_string(), pushed.to_string()]).unwrap();
+    let preview = match f
+        .service
+        .preview_document_promotion(PreviewDocumentPromotionRequest {
+            root: f.root.path().into(),
+            item_id: ITEM.parse().unwrap(),
+        })
+        .unwrap()
+    {
+        DocumentPromotionPreflight::Ready(p) => p,
+        other => panic!("{other:?}"),
+    };
+    assert!(preview.cleanup().remote_branch);
+    let req = f.request();
+    let mut io = FakeIo::default();
+    let result = outcome(f.run_io(req, &mut io).unwrap());
+    assert!(matches!(
+        result.integration(),
+        PromotionIntegration::AlreadyContained { .. }
+    ));
+    assert_eq!(io.calls.borrow().guards, [pushed]);
+    assert_eq!(io.calls.borrow().sent, 1);
+    assert!(
+        io.calls
+            .borrow()
+            .children
+            .iter()
+            .all(|(t, _, _)| *t == SynchronizationTarget::Primary)
+    );
+    assert_eq!(result.cleanup(), PromotionCleanup::Complete);
+}
+
 #[test]
 fn f6_rechecks_a_dirty_context_under_lease_before_deletion() {
     let f = Fixture::new();

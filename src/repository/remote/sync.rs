@@ -8880,6 +8880,39 @@ pub(crate) fn republish_evidence_in(
     Ok((evidence, counted, newest.map(|(row, _)| row)))
 }
 
+/// The commit the newest proven push of the item's context put on its
+/// remote branch, when no fetch has seen that branch gone and no push
+/// evidence of it is ambiguous or of another configuration. It is what a
+/// guarded delete of a branch with no tracking ref expects: a branch that
+/// holds any other commit has moved and is not deleted. `None` when the
+/// context was never pushed or the evidence does not say.
+pub(crate) fn pushed_tip_in(
+    tx: &rusqlite::Connection,
+    id: i64,
+    root: &Path,
+    plan: &RemoteRefPlan,
+    kind: AuthoringKind,
+    item_id: &crate::canonical::ItemId,
+) -> Result<Option<git2::Oid>, RepositoryError> {
+    let (evidence, ..) = republish_evidence_in(tx, id, root, plan, kind, item_id)?;
+    // `Pushed` is a proven push no fetch has yet seen the branch of: it
+    // stands until a fetch says otherwise.
+    if !matches!(
+        evidence.deletion,
+        DeletionEvidence::None | DeletionEvidence::Pushed
+    ) {
+        return Ok(None);
+    }
+    let target = SynchronizationTarget::Context {
+        kind,
+        item_id: item_id.clone(),
+    }
+    .operation_target(plan);
+    let generation = state::generation(tx, id)?;
+    let (_, newest, _) = push_absence(tx, id, root, generation, &target, None, None)?;
+    Ok(newest.map(|(_, published)| published))
+}
+
 /// The last commit published on the item's branch when its deletion is
 /// recorded and every publication the push evidence counts is recorded and
 /// lies at or below it, so that whatever holds it holds all of them. `None`

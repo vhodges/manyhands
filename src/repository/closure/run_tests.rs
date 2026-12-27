@@ -2008,6 +2008,89 @@ fn without_a_child_or_tracking_context_nothing_is_reserved_or_deleted() {
     f.assert_cleaned();
 }
 
+/// A contained context with no tracking ref whose branch a proven push put on
+/// the remote: no child runs, the delete is guarded by that push's tip, and
+/// the preview plans the delete the run makes. An intended push nothing proved
+/// leaves the evidence ambiguous: nothing is planned or deleted.
+#[test]
+fn without_a_tracking_ref_the_proven_push_guards_the_delete() {
+    for (proven, planned) in [(true, true), (false, false)] {
+        let f = contained(false);
+        let pushed = f.context_oid();
+        let sync = || {
+            let plan = f.configure_endpoints();
+            let target = f.manual_context_sync(&plan);
+            let operation = OperationId::new();
+            assert!(matches!(
+                f.service
+                    .reserve_remote_operation(f.root(), operation, &target)
+                    .unwrap(),
+                RemoteReservationOutcome::Reserved(_)
+            ));
+            operation
+        };
+        let operation = sync();
+        if proven {
+            f.db().execute("UPDATE remote_operation_records SET phase='completed',outcome='completed',reconciliation_required=0,sync_checkpoint='discovery_pending',authoritative_kind='published',authoritative_oid=?2,expected_oid=?2,local_oid=?2,primary_tracking_oid=?2,push_oid=?2,push_advertised_oid=?2 WHERE operation_ulid=?1", rusqlite::params![operation.to_string(), pushed.to_string()]).unwrap();
+        } else {
+            f.db().execute("UPDATE remote_operation_records SET phase='interrupted',sync_checkpoint='push_prepared',expected_oid=?2,local_oid=?2,primary_tracking_oid=?2,push_oid=?2 WHERE operation_ulid=?1", rusqlite::params![operation.to_string(), pushed.to_string()]).unwrap();
+        }
+        let req = f.request();
+        assert_eq!(f.preview().cleanup().remote_branch, planned);
+        let mut io = GuardIo::default();
+        let result = outcome(f.run_io(&f.service, req.clone(), &mut io).unwrap());
+        assert!(matches!(
+            result.closure(),
+            ClosureRecording::Recorded { .. }
+        ));
+        assert_eq!(io.child_targets(), [SynchronizationTarget::Primary]);
+        let r = f.stored(req.operation_id);
+        assert_eq!(r.context_attempt, 0);
+        if planned {
+            assert_eq!(*io.guards.borrow(), [pushed]);
+            assert_eq!(r.remote_context_oid, Some(pushed));
+            assert_eq!(io.inner.calls.borrow().sent, 1);
+            assert_eq!(close_reservations(&f, req.operation_id), 1);
+        } else {
+            assert!(io.guards.borrow().is_empty());
+            assert_eq!(io.inner.calls.borrow().deletes, 0);
+            assert_eq!(r.remote_context_oid, None);
+            assert_eq!(close_reservations(&f, req.operation_id), 0);
+        }
+        f.assert_cleaned();
+    }
+}
+
+/// The delete guarded by the proven push's tip finds the branch moved on (the
+/// transport refuses a guard that does not hold): the cleanup waits with the
+/// worktree kept.
+#[test]
+fn a_delete_guarded_by_the_proven_push_that_finds_the_branch_moved_keeps_the_context() {
+    let f = contained(false);
+    let pushed = f.context_oid();
+    let plan = f.configure_endpoints();
+    let target = f.manual_context_sync(&plan);
+    let operation = OperationId::new();
+    assert!(matches!(
+        f.service
+            .reserve_remote_operation(f.root(), operation, &target)
+            .unwrap(),
+        RemoteReservationOutcome::Reserved(_)
+    ));
+    f.db().execute("UPDATE remote_operation_records SET phase='completed',outcome='completed',reconciliation_required=0,sync_checkpoint='discovery_pending',authoritative_kind='published',authoritative_oid=?2,expected_oid=?2,local_oid=?2,primary_tracking_oid=?2,push_oid=?2,push_advertised_oid=?2 WHERE operation_ulid=?1", rusqlite::params![operation.to_string(), pushed.to_string()]).unwrap();
+    let req = f.request();
+    let mut io = GuardIo::default();
+    io.inner.deletion = Some(DeleteObservation::Changed(f.primary()));
+    let result = authoritative(f.run_io(&f.service, req.clone(), &mut io).unwrap());
+    assert!(
+        matches!(result.cleanup(), PromotionCleanup::Pending { .. }),
+        "{:?}",
+        result.cleanup()
+    );
+    assert_eq!(*io.guards.borrow(), [pushed]);
+    assert!(f.root().join(".manyhands/worktrees").join(ID).exists());
+}
+
 /// R-T5-2: only a closure that minted no context attempt falls back to the
 /// tracking OID, the same proxy as the required-delete rule. A minted
 /// attempt that never reserved (its child state is absent) has no guard:
@@ -2054,7 +2137,7 @@ fn a_minted_context_attempt_that_never_reserved_has_no_delete_guard() {
 
 /// (e) After a `PrimaryAdvanced` reset, a collaborator merges the context
 /// into the primary and no tracking context is left: the cleanup set the
-/// consent binds changes (`remote_branch` no longer planned), so the same ID
+/// consent binds changes (the integration is now contained), so the same ID
 /// stops `ReconfirmationRequired` before any write and never reaches a
 /// cleanup that would need an absent guard.
 #[test]
@@ -2114,7 +2197,9 @@ fn a_reset_that_leaves_the_context_contained_without_tracking_reconfirms() {
         .delete()
         .unwrap();
     let preview = f.preview();
-    assert!(!preview.cleanup().remote_branch);
+    // The context child's proven push is stored evidence of a branch that
+    // stands: the contained close plans its guarded delete.
+    assert!(preview.cleanup().remote_branch);
     assert_ne!(preview.expectation(), req.expected);
     assert!(matches!(
         f.run_io(&f.service, req.clone(), &mut io),
