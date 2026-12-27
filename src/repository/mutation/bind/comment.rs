@@ -409,7 +409,11 @@ pub(super) fn resumed(
             }),
             _,
         ) => {
-            let Ran { answer, standing } = ran;
+            let Ran {
+                mut answer,
+                standing,
+            } = ran;
+            answer.host = answer.host_named();
             let published = match answer.effects.publication {
                 effect @ (PublicationEffect::Published | PublicationEffect::Current) => effect,
                 PublicationEffect::NotRequested | PublicationEffect::Pending => pending,
@@ -772,6 +776,9 @@ fn saved(
     // The operation the synchronization was refused for, when its answer
     // names one: the comment's answer names it too, as `data.blocker`.
     let mut blocker = None;
+    // The host the synchronization stopped for, which the comment's data
+    // does not name.
+    let mut host = None;
     let (code, reason, standing) = match publication {
         // Publication is off: the comment is saved, which is all the
         // request asked for, and nothing is pending.
@@ -816,6 +823,7 @@ fn saved(
                 succeeded: false,
             }) => {
                 let Ran { answer, standing } = ran;
+                host = answer.host_named();
                 blocker = answer.blocker;
                 // A push the remote took before the stop is published.
                 if matches!(
@@ -870,6 +878,7 @@ fn saved(
         answer: Answer {
             effects,
             blocker,
+            host,
             ..Answer::stopped(code)
         }
         .with_data(MutationDataDto::Comment(data)),

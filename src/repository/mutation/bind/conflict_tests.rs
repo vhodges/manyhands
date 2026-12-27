@@ -63,3 +63,42 @@ fn a_continued_lifecycle_child_owing_its_index_offers_a_refresh_and_no_resume() 
     assert_eq!(pending.answer.code, ResultCode::DiscoveryPending);
     assert_eq!(actions(&pending), [RecoveryActionKind::OperationResume]);
 }
+
+/// A continuation that stopped for a host that is not trusted keeps the
+/// host the synchronization's data named: the resolution's own data names
+/// none, and the answer offers the host's approval from it.
+#[test]
+fn a_continuation_stopped_for_an_untrusted_host_keeps_the_host() {
+    let synchronization = OperationId::new();
+    let commit = git2::Oid::from_str("0123456789abcdef0123456789abcdef01234567").unwrap();
+    let ran = Ran {
+        answer: Answer::stopped(ResultCode::HostApprovalRequired).with_data(
+            MutationDataDto::Synchronization(crate::repository::SynchronizationMutationDto {
+                host: "example.invalid".into(),
+                port: 22,
+                presented_algorithm: "ssh-ed25519".into(),
+                presented_fingerprint: "SHA256:abc".into(),
+                pinned_algorithm: None,
+                pinned_fingerprint: None,
+            }),
+        ),
+        standing: Standing::Owed,
+    };
+    let stopped = published(synchronization, commit, ran, None);
+    assert_eq!(stopped.answer.code, ResultCode::HostApprovalRequired);
+    assert_eq!(stopped.answer.host.as_deref(), Some("example.invalid:22"));
+    assert!(matches!(
+        stopped.answer.data,
+        Some(MutationDataDto::ConflictResolution(_))
+    ));
+    assert_eq!(
+        outcome::host_action(
+            stopped.answer.code,
+            "/repository",
+            stopped.answer.host.as_deref().unwrap(),
+            RequestId::new()
+        )[0]
+        .action,
+        RecoveryActionKind::HostApprove
+    );
+}

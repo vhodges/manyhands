@@ -102,6 +102,7 @@ fn without_preview(command: Command, scope: Scope, answer: Answer) -> Envelope<P
         host_replacement,
         lifecycle_blocked,
         blocker,
+        host: _,
     } = answer;
     // The operation a preview was refused for, as an execute names it: the
     // data of a `busy` or `recovery_required` answer that names nothing
