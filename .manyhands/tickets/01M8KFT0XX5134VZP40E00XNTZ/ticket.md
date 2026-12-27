@@ -2,8 +2,6 @@
 slug: vh-0aka2
 queue: implementation
 priority: 10
-worker: Dijkstra <noreply@manyhands.invalid>
-worker_since: 2026-12-27T21:56:04Z
 id: 01M8KFT0XX5134VZP40E00XNTZ
 title: Retiring a closed ticket drops commits on its deleted branch's stale remote tip without listing them
 type: defect
