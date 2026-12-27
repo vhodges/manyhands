@@ -4529,15 +4529,17 @@ impl RepositoryService {
         }
         let repository =
             git2::Repository::open(root).map_err(|_| SynchronizationError::RecoveryRequired)?;
-        Ok(
-            match repository.find_reference(plan.primary().tracking_ref()) {
-                Ok(_) => RemotePublicationEvidence::ObservedPublished,
-                Err(error) if error.code() == git2::ErrorCode::NotFound => {
-                    RemotePublicationEvidence::NeverPublished
-                }
+        for name in [
+            plan.primary().tracking_ref().to_owned(),
+            primary_publication_marker(plan),
+        ] {
+            match repository.find_reference(&name) {
+                Ok(_) => return Ok(RemotePublicationEvidence::ObservedPublished),
+                Err(error) if error.code() == git2::ErrorCode::NotFound => {}
                 Err(_) => return Err(SynchronizationError::RecoveryRequired),
-            },
-        )
+            }
+        }
+        Ok(RemotePublicationEvidence::NeverPublished)
     }
     /// The tail of a publishing synchronization, from R-30's push decision
     /// to the push: a ticket context does not push a head whose ticket lacks
@@ -7062,10 +7064,7 @@ impl RepositoryService {
         let keep = !pull_only && (push_intent || execution.is_some());
         // Only the first publication of a primary this remote never had goes
         // on without a fetched primary.
-        if primary.is_none()
-            && !(matches!(request.target, SynchronizationTarget::Primary)
-                && publication == RemotePublicationEvidence::NeverPublished)
-        {
+        if primary.is_none() && !primary_may_be_published(&request.target, pull_only, publication) {
             return Err(self.ended_if_unresolved(
                 &root,
                 &owner,
@@ -9700,6 +9699,31 @@ enum PushIntent {
     Attempt { advertised: Option<git2::Oid> },
 }
 
+/// Whether a synchronization that fetched no primary goes on to publish
+/// one: only a direct-mode primary synchronization, for a primary this
+/// remote never had. A pull-only operation never pushes.
+fn primary_may_be_published(
+    target: &SynchronizationTarget,
+    pull_only: bool,
+    publication: RemotePublicationEvidence,
+) -> bool {
+    matches!(target, SynchronizationTarget::Primary)
+        && !pull_only
+        && publication == RemotePublicationEvidence::NeverPublished
+}
+
+/// The ref that records that this repository published the primary, kept
+/// whether or not Fetch and Push are one endpoint (a tracking ref describes
+/// Fetch only).
+fn primary_publication_marker(plan: &RemoteRefPlan) -> String {
+    format!(
+        "refs/manyhands/published/{}",
+        plan.primary()
+            .tracking_ref()
+            .trim_start_matches("refs/remotes/")
+    )
+}
+
 /// What a push's call found after its listing.
 enum Listed {
     /// The push endpoint advertises the target at a commit not here.
@@ -9734,9 +9758,6 @@ fn advance_tracking_to_authority(
     target: &SynchronizationTarget,
     oid: git2::Oid,
 ) {
-    if !configuration.fetch_and_push_share_endpoint() {
-        return;
-    }
     let Ok(repository) = git2::Repository::open(root) else {
         return;
     };
@@ -9744,6 +9765,20 @@ fn advance_tracking_to_authority(
     else {
         return;
     };
+    if !configuration.fetch_and_push_share_endpoint() {
+        if matches!(target, SynchronizationTarget::Primary) {
+            // No tracking ref describes the Push endpoint, which now holds
+            // the primary: keep the record that it was published, for a
+            // deletion after it.
+            let _ = repository.reference(
+                &primary_publication_marker(plan),
+                oid,
+                true,
+                "manyhands: a primary publication",
+            );
+        }
+        return;
+    }
     let pushed = target_ref(plan, target);
     let tracking = pushed.tracking_ref();
     let Some(current) = repository

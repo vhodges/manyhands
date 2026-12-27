@@ -1318,6 +1318,54 @@ fn primary_absence_means_never_published_until_a_fetch_has_seen_it() {
     );
 }
 #[test]
+fn a_published_primary_is_remembered_whatever_the_endpoints() {
+    let (root, _data, service) = fixture();
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    let head = repo.head().unwrap().target().unwrap();
+    // No tracking ref, as with a separate push endpoint: the marker speaks.
+    repo.reference(&primary_publication_marker(&plan), head, false, "published")
+        .unwrap();
+    assert!(repo.find_reference(plan.primary().tracking_ref()).is_err());
+    assert_eq!(
+        service
+            .primary_publication_evidence(root.path(), &plan)
+            .ok(),
+        Some(RemotePublicationEvidence::ObservedPublished)
+    );
+}
+#[test]
+fn only_a_direct_never_published_primary_goes_on_without_a_remote_primary() {
+    use RemotePublicationEvidence::*;
+    let context = SynchronizationTarget::Context {
+        kind: AuthoringKind::Ticket,
+        item_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+    };
+    for (target, pull_only, evidence, expected) in [
+        (&SynchronizationTarget::Primary, false, NeverPublished, true),
+        (&SynchronizationTarget::Primary, true, NeverPublished, false),
+        (
+            &SynchronizationTarget::Primary,
+            false,
+            ObservedPublished,
+            false,
+        ),
+        (
+            &SynchronizationTarget::Primary,
+            false,
+            HistoryUnknown,
+            false,
+        ),
+        (&context, false, NeverPublished, false),
+    ] {
+        assert_eq!(
+            primary_may_be_published(target, pull_only, evidence),
+            expected,
+            "{target:?} pull_only={pull_only} {evidence:?}"
+        );
+    }
+}
+#[test]
 fn materialized_context_uses_existing_authoring_identity_and_checks_its_own_worktree() {
     let (root, _data, service) = fixture();
     let item_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
