@@ -3072,7 +3072,7 @@ fn assert_unborn_configuration_obstacle_rolls_back(fixture: support::TestReposit
         .enable(enable_request(&fixture.root, "trunk"))
         .unwrap_err();
 
-    assert_eq!(error.kind, RepositoryErrorKind::Io);
+    assert_eq!(error.kind, RepositoryErrorKind::DirtyConfigurationPath);
     assert_eq!(error.operation, RepositoryOperation::Enable);
     assert_eq!(error.root, Some(fixture_root_key(&fixture.root)));
     assert_eq!(
@@ -3126,7 +3126,7 @@ fn enable_unborn_obstacle_restores_supplied_local_identity() {
         })
         .unwrap_err();
 
-    assert_eq!(error.kind, RepositoryErrorKind::Io);
+    assert_eq!(error.kind, RepositoryErrorKind::DirtyConfigurationPath);
     assert_eq!(
         repository_snapshot(&fixture.repository, &fixture.root),
         before
