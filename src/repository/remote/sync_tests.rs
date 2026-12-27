@@ -1410,6 +1410,273 @@ fn a_worktree_beyond_the_traversal_bound_is_reported_as_invalid_path() {
         Err(SynchronizationError::TargetNotMaterialized)
     ));
 }
+/// An inspection that fails after a local checkpoint is `RecoveryRequired`,
+/// except the one that fails the same way on every resume, the traversal
+/// bound's `InvalidPath`, which is answered as itself.
+#[test]
+fn a_resumed_inspection_that_always_fails_is_answered_with_its_own_error() {
+    use state::SynchronizationCheckpoint as C;
+    let bound = || {
+        SynchronizationError::Repository(RepositoryError::new(
+            RepositoryOperation::RepositorySnapshot,
+            None,
+            RepositoryErrorKind::InvalidPath,
+            "bound",
+        ))
+    };
+    assert!(matches!(
+        resumed_inspection_error(Some(C::LocalFastForwarded), bound()),
+        SynchronizationError::Repository(RepositoryError {
+            kind: RepositoryErrorKind::InvalidPath,
+            ..
+        })
+    ));
+    assert!(matches!(
+        resumed_inspection_error(
+            Some(C::LocalFastForwarded),
+            SynchronizationError::TargetNotMaterialized
+        ),
+        SynchronizationError::RecoveryRequired
+    ));
+    assert!(matches!(
+        resumed_inspection_error(
+            Some(C::FetchObserved),
+            SynchronizationError::TargetNotMaterialized
+        ),
+        SynchronizationError::TargetNotMaterialized
+    ));
+}
+/// A synchronization that merged locally and is taken up again by a request
+/// whose worktree fails the traversal bound is answered with the bound's own
+/// error, however often it is asked again, and does not hold the
+/// reservation: it is interrupted with its checkpoint kept, and listed to be
+/// resumed.
+#[test]
+fn a_resumed_synchronization_whose_worktree_always_fails_is_interrupted_not_held() {
+    use state::SynchronizationCheckpoint as C;
+    let (root, data, service) = fixture();
+    let item_id: crate::repository::canonical::ItemId =
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    let saved = service.save_ticket(SaveTicketRequest {
+        target: AuthoringTarget {
+            root: root.path().into(),
+            kind: AuthoringKind::Ticket,
+            item_id: item_id.clone(),
+            intent: ContextIntent::Create,
+            operation_id: OperationId::new(),
+        },
+        draft: TicketDraft {
+            title: "Fixture".into(),
+            body: "fixture".into(),
+            ticket_type: "task".into(),
+            status: "open".into(),
+            project: None,
+            team: None,
+        },
+        expected_path: ExpectedPathObservation::Missing,
+    });
+    let context = match saved.unwrap() {
+        SaveOutcome::Saved { context, .. } | SaveOutcome::IndexPending { context, .. } => context,
+        _ => panic!("missing context"),
+    };
+    fs::write(
+        root.path().join(".manyhands/config.toml"),
+        "format_version = 1\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n",
+    )
+    .unwrap();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    state::with_transaction(&service, root.path(), |tx, id| {
+        state::configure(tx, id, Some(&plan), state::ConfigurationChange::Plan)
+    })
+    .unwrap();
+    // The endpoints a request freezes, so that a restart finds the
+    // generation its row was made in.
+    let configuration = service
+        .observation_configuration(root.path(), &plan)
+        .unwrap();
+    state::with_transaction(&service, root.path(), |tx, id| {
+        state::configure_endpoints(tx, id, &plan, &configuration.endpoint_digest())
+    })
+    .unwrap();
+    let target = SynchronizationTarget::Context {
+        kind: AuthoringKind::Ticket,
+        item_id,
+    };
+    let operation = target.operation_target(&plan);
+    let owner = match service
+        .reserve_remote_operation(root.path(), OperationId::new(), &operation)
+        .unwrap()
+    {
+        RemoteReservationOutcome::Reserved(owner) => owner,
+        _ => panic!("reservation"),
+    };
+    // The local merge: main merged into the context's branch, as a real
+    // commit the context's branch then points at.
+    let context_repository = git2::Repository::open(&context.worktree).unwrap();
+    let primary_repository = git2::Repository::open(root.path()).unwrap();
+    let main = primary_repository
+        .find_branch("main", git2::BranchType::Local)
+        .unwrap()
+        .get()
+        .peel_to_commit()
+        .unwrap();
+    let before = context_repository.head().unwrap().peel_to_commit().unwrap();
+    let signature = git2::Signature::now("Fixture", "fixture@example.invalid").unwrap();
+    let head = context_repository
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "merge main",
+            &before.tree().unwrap(),
+            &[&before, &main],
+        )
+        .unwrap();
+    let evidence = state::SynchronizationEvidence {
+        expected_oid: Some(head),
+        local_oid: Some(head),
+        tracking_oid: Some(head),
+        primary_tracking_oid: Some(head),
+        ..state::SynchronizationEvidence::default()
+    };
+    service
+        .checkpoint_synchronization(root.path(), &owner, C::FetchPrepared, &evidence)
+        .unwrap();
+    service
+        .remote_safe_point(root.path(), &owner, RemoteOperationSafePoint::BeforeFetch)
+        .unwrap();
+    let observation =
+        RemoteRefObservation::from_advertisement(&plan, "refs/heads/main", head, None).unwrap();
+    commit_observation_batch(&service, root.path(), &owner, &plan, &[observation], 1).unwrap();
+    service
+        .checkpoint_synchronization(root.path(), &owner, C::LocalPrepared, &evidence)
+        .unwrap();
+    service
+        .remote_safe_point(
+            root.path(),
+            &owner,
+            RemoteOperationSafePoint::BeforeLocalUpdate,
+        )
+        .unwrap();
+    service
+        .checkpoint_synchronization(root.path(), &owner, C::LocalFastForwarded, &evidence)
+        .unwrap();
+    assert!(
+        service
+            .active_remote_operation(root.path())
+            .unwrap()
+            .is_some()
+    );
+    // The merge took the worktree past the bound.
+    let comments = context.worktree.join(".manyhands/comments");
+    fs::create_dir_all(comments.join("entry-0/nested")).unwrap();
+    for _ in 0..2 {
+        let mut resume = request(root.path());
+        resume.operation_id = owner.operation_id();
+        resume.target = target.clone();
+        resume.restart = true;
+        let result = service.synchronize_remote(resume, &mut SessionCredentials::new(NoPrompt));
+        let Err(SynchronizationError::Repository(error)) = result else {
+            panic!("the traversal bound's own error, not {result:?}");
+        };
+        assert_eq!(error.kind, RepositoryErrorKind::InvalidPath);
+        let row = state::with_transaction(&service, root.path(), |tx, id| {
+            state::read_operation(tx, id, owner.operation_id())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(row.phase, RemoteOperationPhase::Interrupted);
+        assert_eq!(row.sync_checkpoint, Some(C::LocalFastForwarded));
+        assert!(
+            service
+                .active_remote_operation(root.path())
+                .unwrap()
+                .is_none()
+        );
+        // The merge is kept.
+        assert_eq!(
+            context_repository.head().unwrap().target(),
+            Some(head),
+            "the local merge stays"
+        );
+    }
+    // Another synchronization is no longer excluded; it is set aside so
+    // that the interrupted one can be taken up again below.
+    let other = OperationId::new();
+    let primary = RemoteOperationTarget::for_primary_synchronization(&plan);
+    assert!(matches!(
+        service
+            .reserve_remote_operation(root.path(), other, &primary)
+            .unwrap(),
+        RemoteReservationOutcome::Reserved(_)
+    ));
+    let registry = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+    registry
+        .execute(
+            "UPDATE remote_operation_records SET phase='cancelled' WHERE operation_ulid=?1",
+            [other.to_string()],
+        )
+        .unwrap();
+    // The operation list says why it stopped and what to run, (that it holds no reservation is
+    // asserted above).
+    let repository = service.resolve_repository(root.path()).unwrap();
+    let listed = service.list_operations(&repository).unwrap();
+    let listed = listed
+        .items
+        .iter()
+        .find(|item| item.operation_id.as_deref() == Some(&owner.operation_id().to_string()))
+        .expect("the interrupted operation is listed");
+    assert_eq!(
+        listed.next_action,
+        Some(crate::repository::OperationNextAction::Resume)
+    );
+    assert_eq!(
+        listed.failure_code,
+        Some(crate::results::OperationFailureCode::RepositoryUnavailable)
+    );
+    let detail = listed
+        .failure_detail
+        .as_deref()
+        .expect("the list says what to fix");
+    assert!(detail.contains("traversal limit"), "{detail}");
+    assert!(
+        detail.contains(&format!("item {}", "01ARZ3NDEKTSV4RRFFQ69G5FAV")),
+        "{detail}"
+    );
+    assert!(detail.contains("resume this operation"), "{detail}");
+    // Once the worktree is repaired the same operation is taken up again
+    // (its stored detail goes), past the traversal bound.
+    fs::remove_dir_all(comments.join("entry-0/nested")).unwrap();
+    let mut resume = request(root.path());
+    resume.operation_id = owner.operation_id();
+    resume.target = target.clone();
+    resume.restart = true;
+    let result = service.synchronize_remote(resume, &mut SessionCredentials::new(NoPrompt));
+    assert!(
+        !matches!(
+            &result,
+            Err(SynchronizationError::Repository(RepositoryError {
+                kind: RepositoryErrorKind::InvalidPath,
+                ..
+            }))
+        ),
+        "{result:?}"
+    );
+    // The inspection that stopped it passes again. What the fixture's
+    // evidence and missing transport then answer is not this test's subject:
+    // it does not prove a push.
+    inspected_target(&service, root.path(), "main", &target).unwrap();
+    // The detail went with the stop, and the merge was never undone.
+    let details: i64 = registry
+        .query_row(
+            "SELECT count(*) FROM remote_operation_failure_details",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(details, 0);
+    assert_eq!(context_repository.head().unwrap().target(), Some(head));
+}
 /// R-SDD-52: a context tree the service accepted is not walked again for
 /// the same item. Another item, another kind or another tree is walked; a
 /// refused tree is walked each time; and the key also holds the tree's
@@ -20864,5 +21131,204 @@ mod an_edit_after_a_merge {
         assert_ne!(sync(&world), ResultCode::Ok);
         assert_eq!(world.bare_tip(&branch()), None);
         assert_eq!(world.clone_tip(&branch()), Some(edit));
+    }
+}
+
+/// A synchronization stopped after its real local merge by the traversal
+/// bound, over the publication seam's world (a bare repository for the
+/// remote, a peer that moves the primary): it is answered with the bound's
+/// own error, holds no reservation and keeps its merge, and once the worktree
+/// is repaired the same request finishes the same operation by publishing it.
+mod a_stop_after_a_local_merge_by_a_repeating_check {
+    use super::*;
+    use crate::{
+        canonical::metadata::MetadataPatch,
+        repository::{
+            TicketFieldsWrite,
+            mutation::{ItemSyncInput, Mutation, TicketCreateInput},
+            transport::local_remote::RemoteWorld,
+        },
+        results::ResultCode,
+    };
+
+    const TICKET: &str = "01ARZ3NDEKTSV4RRFFQ69G5FD0";
+
+    /// Takes the worktree past the bound once the local merge is made.
+    struct Overgrow {
+        nested: PathBuf,
+        done: bool,
+    }
+
+    impl SynchronizationObserver for Overgrow {
+        fn safe_point(&mut self, point: RemoteOperationSafePoint) -> SafePointRequest {
+            if point == RemoteOperationSafePoint::BeforePush && !self.done {
+                self.done = true;
+                fs::create_dir_all(&self.nested).unwrap();
+            }
+            SafePointRequest::Continue
+        }
+    }
+
+    #[test]
+    fn is_interrupted_with_its_merge_and_completes_once_repaired() {
+        let world = RemoteWorld::new();
+        let id: crate::canonical::ItemId = TICKET.parse().unwrap();
+        let created = world.execute(Mutation::TicketCreate(TicketCreateInput {
+            root: world.root.clone(),
+            id: id.clone(),
+            draft: TicketDraft {
+                title: "Ticket".into(),
+                ticket_type: "task".into(),
+                status: "open".into(),
+                project: None,
+                team: None,
+                body: "Body.\n".into(),
+            },
+            deps: Vec::new(),
+            parent: None,
+            initials: None,
+            metadata: MetadataPatch::default(),
+            fields: TicketFieldsWrite::default(),
+        }));
+        assert_eq!(created.code, ResultCode::Ok, "{created:?}");
+        let published = world.execute(Mutation::ItemSync(ItemSyncInput {
+            root: world.root.clone(),
+            kind: AuthoringKind::Ticket,
+            id: id.clone(),
+        }));
+        assert_eq!(published.code, ResultCode::Ok, "{published:?}");
+        let target = SynchronizationTarget::Context {
+            kind: AuthoringKind::Ticket,
+            item_id: id,
+        };
+        let operation_id = OperationId::new();
+        let ask = |restart: bool| SynchronizeRemoteRequest {
+            root: world.root.clone(),
+            operation_id,
+            target: target.clone(),
+            approval: None,
+            confirmed_identity: None,
+            restart,
+        };
+        let branch = format!("refs/heads/manyhands/ticket/{TICKET}");
+        let worktree = world.root.join(".manyhands/worktrees").join(TICKET);
+        // The branch diverges: a peer pushes a commit to it, and the context
+        // has one of its own, so that the synchronization merges.
+        let peer = git2::Repository::open(&world.peer).unwrap();
+        let mut origin = peer.find_remote("origin").unwrap();
+        origin
+            .fetch(&[format!("+{branch}:{branch}")], None, None)
+            .unwrap();
+        let theirs = peer
+            .find_reference(&branch)
+            .unwrap()
+            .peel_to_commit()
+            .unwrap();
+        let mut builder = peer.treebuilder(Some(&theirs.tree().unwrap())).unwrap();
+        builder
+            .insert("peer.txt", peer.blob(b"from a peer\n").unwrap(), 0o100644)
+            .unwrap();
+        let signature = git2::Signature::now("Peer", "peer@example.invalid").unwrap();
+        let pushed = peer
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "A peer's commit",
+                &peer.find_tree(builder.write().unwrap()).unwrap(),
+                &[&theirs],
+            )
+            .unwrap();
+        origin.push(&[&format!("{pushed}:{branch}")], None).unwrap();
+        let context_repository = git2::Repository::open(&worktree).unwrap();
+        fs::write(worktree.join("local.txt"), "from here\n").unwrap();
+        let mut index = context_repository.index().unwrap();
+        index.add_path(Path::new("local.txt")).unwrap();
+        index.write().unwrap();
+        let ours = context_repository.head().unwrap().peel_to_commit().unwrap();
+        context_repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "A local commit",
+                &context_repository
+                    .find_tree(index.write_tree().unwrap())
+                    .unwrap(),
+                &[&ours],
+            )
+            .unwrap();
+        let mut overgrow = Overgrow {
+            nested: worktree.join(".manyhands/comments/entry-0/nested"),
+            done: false,
+        };
+        let result = world.service.synchronize_remote_observed(
+            ask(false),
+            &mut SessionCredentials::new(NoPrompt),
+            SynchronizationSettings::default(),
+            &mut overgrow,
+        );
+        let Err(SynchronizationError::Repository(error)) = result else {
+            panic!("the traversal bound's own error, not {result:?}");
+        };
+        assert_eq!(error.kind, RepositoryErrorKind::InvalidPath);
+        // The merge is the context's head and is not published.
+        let head = world.clone_tip(&branch).unwrap();
+        let repository = git2::Repository::open(&world.root).unwrap();
+        assert_eq!(repository.find_commit(head).unwrap().parent_count(), 2);
+        assert_ne!(world.bare_tip(&branch), Some(head));
+        // The operation is interrupted, holds nothing and lists its repair.
+        let phase = |world: &RemoteWorld| {
+            state::with_transaction(&world.service, &world.root, |tx, id| {
+                state::read_operation(tx, id, operation_id)
+            })
+            .unwrap()
+            .unwrap()
+            .phase
+        };
+        assert_eq!(phase(&world), RemoteOperationPhase::Interrupted);
+        assert!(
+            world
+                .service
+                .active_remote_operation(&world.root)
+                .unwrap()
+                .is_none()
+        );
+        let repository_view = world.service.resolve_repository(&world.root).unwrap();
+        let listed = world.service.list_operations(&repository_view).unwrap();
+        let listed = listed
+            .items
+            .iter()
+            .find(|item| item.operation_id.as_deref() == Some(&operation_id.to_string()))
+            .expect("the interrupted operation is listed");
+        assert_eq!(
+            listed.next_action,
+            Some(crate::repository::OperationNextAction::Resume)
+        );
+        assert!(listed.failure_detail.is_some());
+        // The same request, once the worktree is repaired, finishes it.
+        fs::remove_dir_all(worktree.join(".manyhands/comments/entry-0")).unwrap();
+        let finished = world
+            .service
+            .synchronize_remote(ask(true), &mut SessionCredentials::new(NoPrompt))
+            .unwrap();
+        assert!(
+            matches!(
+                finished,
+                SynchronizationResult::Complete(SynchronizationOutcome::Published { oid, .. })
+                    if oid == head
+            ),
+            "{finished:?}"
+        );
+        assert_eq!(world.bare_tip(&branch), Some(head));
+        assert_eq!(world.clone_tip(&branch), Some(head));
+        assert_ne!(phase(&world), RemoteOperationPhase::Interrupted);
+        assert!(
+            world
+                .service
+                .active_remote_operation(&world.root)
+                .unwrap()
+                .is_none()
+        );
     }
 }

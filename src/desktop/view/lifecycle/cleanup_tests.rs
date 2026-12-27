@@ -773,6 +773,7 @@ async fn cleanup_lifecycle(
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: OperationAttributionDto {
             command: Some("context cleanup".to_owned()),
             ..Default::default()
@@ -1160,6 +1161,7 @@ async fn a_cleanup_says_cleaning_up_in_the_drafts_row(cx: &mut TestAppContext) {
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: OperationAttributionDto {
             command: Some("context cleanup".to_owned()),
             ..Default::default()

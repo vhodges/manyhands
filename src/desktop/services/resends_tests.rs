@@ -269,6 +269,7 @@ fn rows(operations: &mut Operations, root: &Path, operation: OperationId) {
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: Default::default(),
     };
     operations.locks_mut().rows_read(
@@ -518,6 +519,7 @@ fn resume_dead_check_now() {
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: Default::default(),
     };
 
@@ -681,6 +683,7 @@ fn lp3_a_resend_is_rebuilt_from_the_row_s_verb() {
             worktree: None,
             updated_at: None,
             failure_code: None,
+            failure_detail: None,
             attribution: OperationAttributionDto {
                 command: command.map(str::to_owned),
                 ..Default::default()
@@ -765,6 +768,7 @@ fn lp3_a_resend_is_rebuilt_from_the_row_s_verb() {
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: OperationAttributionDto {
             command: Some("ticket withdraw-closure".to_owned()),
             ..Default::default()
@@ -821,6 +825,7 @@ fn lp3_a_resend_is_rebuilt_from_the_row_s_verb() {
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: OperationAttributionDto {
             command: Some("context cleanup".to_owned()),
             ..Default::default()
@@ -913,6 +918,7 @@ fn a_cleanup_s_operation_is_its_answers() {
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: manyhands::repository::OperationAttributionDto {
             command: Some("context cleanup".to_owned()),
             ..Default::default()

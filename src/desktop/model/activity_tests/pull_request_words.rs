@@ -187,6 +187,7 @@ fn pull_request_request_words() {
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: manyhands::repository::OperationAttributionDto {
             command: command.map(str::to_owned),
             ..Default::default()
@@ -629,6 +630,7 @@ fn pull_request_answer_lines() {
                     worktree: None,
                     updated_at: None,
                     failure_code: None,
+                    failure_detail: None,
                     attribution: manyhands::repository::OperationAttributionDto {
                         command: command.map(str::to_owned),
                         ..Default::default()

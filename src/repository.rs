@@ -1721,6 +1721,12 @@ impl RepositoryError {
         }
     }
 
+    /// What the error says went wrong, without the operation and kind that
+    /// `Display` adds.
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
     pub fn external_change(&self) -> Option<&ExternalChangeDiagnostic> {
         self.external_change.as_deref()
     }

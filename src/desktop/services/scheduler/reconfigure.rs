@@ -1803,6 +1803,7 @@ mod tests {
                 worktree: None,
                 updated_at: None,
                 failure_code: None,
+                failure_detail: None,
                 attribution: OperationAttributionDto {
                     command: command.map(str::to_owned),
                     ..Default::default()

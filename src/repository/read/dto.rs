@@ -1098,6 +1098,11 @@ pub struct OperationDto {
     /// Why a remote or key-material operation did not complete. Always
     /// null for a local operation, which stores no reason.
     pub failure_code: Option<OperationFailureCode>,
+    /// What a remote synchronization that stopped on an error that repeats
+    /// says to fix before it is resumed, in the error's own words: the
+    /// directory or bound that failed, and what to remove. Null for every
+    /// other operation, and once the operation is taken up again.
+    pub failure_detail: Option<String>,
     /// Whose the operation is. It serializes as eight more fields of the
     /// operation, flat.
     #[serde(flatten)]
