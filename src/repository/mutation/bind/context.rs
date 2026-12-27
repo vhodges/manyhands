@@ -375,7 +375,7 @@ impl ContextPrepareBinding {
         service: &RepositoryService,
         repository: &ResolvedRepository,
     ) -> Result<(), Answer> {
-        match service.show_item(repository, &self.id) {
+        match service.show_item_for_write(repository, &self.id) {
             Ok(_) => Err(Answer::stopped(ResultCode::OccupiedPath)),
             Err(error) if error.code() == ResultCode::ItemNotFound => Ok(()),
             Err(error) => Err(Answer::of_read(&error)),

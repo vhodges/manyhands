@@ -3168,6 +3168,26 @@ impl RepositoryService {
         })
     }
 
+    /// `show_item` for a write that looks an item up before it acts: an item
+    /// that only its authoring branch holds, whose worktree is not a valid
+    /// context, is `item_not_found` here, as every write has always answered
+    /// it. A read presents that item (see `show_item`); a write never acts
+    /// on a broken context.
+    pub fn show_item_for_write(
+        &self,
+        repo: &ResolvedRepository,
+        id: &ItemId,
+    ) -> Result<ItemDto, ReadError> {
+        let item = self.show_item(repo, id)?;
+        if item.context.kind == ItemContextKind::Invalid {
+            let mut error =
+                repo.failure(item_not_found(repo, item.index.state != IndexState::Current));
+            error.scope.item_id = Some(id.to_string());
+            return Err(error);
+        }
+        Ok(item)
+    }
+
     /// Whether the index holds a context of this item's own: the worktree
     /// and authoring branch made to edit it, at `.manyhands/worktrees/<ID>`.
     /// An unknown ID has none.

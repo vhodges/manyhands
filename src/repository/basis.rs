@@ -1425,6 +1425,7 @@ mod tests {
             branch: Some("manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FAW".to_owned()),
             worktree: PathBuf::from("/repository/.manyhands/worktrees/01ARZ3NDEKTSV4RRFFQ69G5FAW"),
             config_blob: Some(oid(2)),
+            item_branches: vec!["manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FAW".to_owned()],
             item_commit: Some(CommitActivity {
                 oid: oid(3),
                 at: OffsetDateTime::from_unix_timestamp(30).unwrap(),

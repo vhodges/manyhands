@@ -3456,6 +3456,7 @@ fn every_index_problem_matches_its_schema() {
                 code,
                 path,
                 worktree,
+                reason: None,
             })
             .unwrap();
             schema::check_published("index_problem.schema.json", &problem).unwrap();

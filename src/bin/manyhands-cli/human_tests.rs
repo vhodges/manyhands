@@ -1114,6 +1114,7 @@ fn index_status_reports_counts_problems_operations_times_and_state_notes() {
             code: ProblemCode::RetryRequired,
             path: Some("docs/a.md".into()),
             worktree: Some("/repository".into()),
+            reason: None,
         }],
         pending_operations: vec![operation()],
     };
@@ -1368,6 +1369,7 @@ fn host_and_status_metadata_escape_controls_consistently() {
                 code: ProblemCode::RetryRequired,
                 path: Some(CONTROL_FIELD.into()),
                 worktree: Some(CONTROL_FIELD.into()),
+                reason: None,
             }],
             pending_operations: vec![operation],
         }),

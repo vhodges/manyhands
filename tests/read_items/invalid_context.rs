@@ -276,3 +276,168 @@ fn a_directory_no_branch_names_is_no_item() {
             .any(|problem| problem.code == ProblemCode::ContextProblem)
     );
 }
+
+fn branch_only_ticket(
+    break_it: Break,
+) -> (
+    support::TestRepository,
+    support::EnabledRepository,
+    ResolvedRepository,
+) {
+    let fixture = support::born_repository();
+    let enabled = support::enabled_repository(&fixture);
+    items::commit(&fixture, &[], 0);
+    create_ticket(&enabled.service, &fixture.root, items::TICKET_A);
+    items::refresh_completely(&enabled.service, &fixture.root);
+    break_it(&fixture.root, items::TICKET_A);
+    items::rebuild(&enabled.service, &fixture.root);
+    let repo = enabled.service.resolve_repository(&fixture.root).unwrap();
+    (fixture, enabled, repo)
+}
+
+#[test]
+fn an_unfinished_operation_holding_the_item_changes_the_reason_and_the_guidance() {
+    let (fixture, enabled, repo) = branch_only_ticket(REASONS[3].1);
+    let id = items::TICKET_A;
+    let reason_of = || {
+        enabled
+            .service
+            .show_item(&repo, &items::item_id(id))
+            .unwrap()
+            .problems[0]
+            .reason
+    };
+    assert_eq!(reason_of(), Some(ContextProblemReason::WrongBranch));
+
+    // A poll's materialization of the item has not finished.
+    // (Without its operation row, which the row is only checked against.)
+    let registry = items::index(enabled.data_directory.path());
+    registry.pragma_update(None, "foreign_keys", "OFF").unwrap();
+    registry
+        .execute(
+            "INSERT INTO remote_poll_materializations
+                 (repository_id, kind, item_id, operation_ulid, target_oid, step)
+             SELECT id, 'ticket', ?1, '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+                    '0000000000000000000000000000000000000001', 'intended'
+               FROM repositories",
+            [id],
+        )
+        .unwrap();
+    assert_eq!(reason_of(), Some(ContextProblemReason::OperationPending));
+    let status = enabled.service.index_status(&repo).unwrap();
+    assert!(status.problems.iter().any(|problem| {
+        problem.code == ProblemCode::ContextProblem
+            && problem.reason == Some(ContextProblemReason::OperationPending)
+            && problem.guidance() == ContextProblemReason::OperationPending.guidance()
+    }));
+
+    // It ended: the reason the context was observed with is back, with no
+    // refresh in between.
+    items::index(enabled.data_directory.path())
+        .execute("UPDATE remote_poll_materializations SET step = 'complete'", [])
+        .unwrap();
+    assert_eq!(reason_of(), Some(ContextProblemReason::WrongBranch));
+    drop(fixture);
+}
+
+#[test]
+fn comments_of_an_item_whose_context_is_invalid_say_why_there_are_none() {
+    let (_fixture, enabled, repo) = branch_only_ticket(REASONS[3].1);
+    let list = enabled
+        .service
+        .list_comments(&repo, &items::item_id(items::TICKET_A))
+        .unwrap();
+    assert!(list.items.is_empty());
+    assert!(!list.complete);
+    assert_eq!(list.context.kind, ItemContextKind::Invalid);
+    assert_eq!(list.problems.len(), 1);
+    assert_eq!(list.problems[0].code, ProblemCode::ContextProblem);
+    assert_eq!(
+        list.problems[0].reason,
+        Some(ContextProblemReason::WrongBranch)
+    );
+}
+
+#[test]
+fn an_item_on_the_primary_keeps_its_copy_and_carries_the_problem() {
+    let fixture = support::born_repository();
+    let enabled = support::enabled_repository(&fixture);
+    let root = &fixture.root;
+    let id = items::TICKET_A;
+    let path = items::ticket_path(id);
+    items::write(root, &path, &items::ticket_source(id, "On main", ""));
+    items::commit(&fixture, &[&path], 0);
+    // A folder where its worktree would be, which Git does not register.
+    fs::create_dir_all(worktree(root, id)).unwrap();
+    items::rebuild(&enabled.service, root);
+    let repo = enabled.service.resolve_repository(root).unwrap();
+    let folder = format!(".manyhands/worktrees/{id}");
+
+    let shown = enabled.service.show_item(&repo, &items::item_id(id)).unwrap();
+    assert_eq!(shown.context.kind, ItemContextKind::Primary);
+    assert_eq!(shown.title.as_deref(), Some("On main"));
+    assert!(shown.source.is_some());
+    let own = shown
+        .problems
+        .iter()
+        .find(|problem| problem.code == ProblemCode::ContextProblem)
+        .unwrap();
+    assert_eq!(own.path.as_deref(), Some(folder.as_str()));
+    assert_eq!(own.reason, Some(ContextProblemReason::NotRegistered));
+
+    let listed = enabled
+        .service
+        .list_tickets(&repo, &TicketFilter::default())
+        .unwrap();
+    assert_eq!(listed.items.len(), 1);
+    assert_eq!(listed.items[0].title.as_deref(), Some("On main"));
+    assert!(
+        listed.items[0]
+            .problems
+            .iter()
+            .any(|problem| problem.code == ProblemCode::ContextProblem)
+    );
+    // The filters apply to it as to any item.
+    assert!(
+        enabled
+            .service
+            .list_tickets(&repo, &nothing_matches())
+            .unwrap()
+            .items
+            .is_empty()
+    );
+
+    let by_path = enabled
+        .service
+        .show_path(&repo, None, Path::new(&path))
+        .unwrap();
+    assert!(
+        by_path
+            .problems
+            .iter()
+            .any(|problem| problem.code == ProblemCode::ContextProblem)
+    );
+
+    let comments = enabled
+        .service
+        .list_comments(&repo, &items::item_id(id))
+        .unwrap();
+    assert!(!comments.complete);
+    assert!(
+        comments
+            .problems
+            .iter()
+            .any(|problem| problem.code == ProblemCode::ContextProblem)
+    );
+}
+
+#[test]
+fn a_write_looks_up_an_item_with_an_invalid_context_as_a_missing_one() {
+    let (_fixture, enabled, repo) = branch_only_ticket(REASONS[1].1);
+    let id = items::item_id(items::TICKET_A);
+
+    assert!(enabled.service.show_item(&repo, &id).is_ok());
+    let error = enabled.service.show_item_for_write(&repo, &id).unwrap_err();
+    assert_eq!(error.code(), ResultCode::ItemNotFound);
+    assert_eq!(error.scope.item_id.as_deref(), Some(items::TICKET_A));
+}

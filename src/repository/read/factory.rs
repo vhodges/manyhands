@@ -10,7 +10,7 @@ use git2::{ErrorCode, Oid, Repository};
 use super::{
     AgentCheckDto, AgentListDto, AgentShowDto, AgentSummaryDto, ClosureFilter, ClosureState,
     CoveredRegistrationDto, DefinitionFileDto, DefinitionGovernanceDto, DefinitionProblemDto,
-    ItemDto, ItemDtoKind, MetadataConditionDto, PresenceFilter, QueueListDto, QueueRepositoryDto,
+    ItemContextKind, ItemDto, ItemDtoKind, MetadataConditionDto, PresenceFilter, QueueListDto, QueueRepositoryDto,
     QueueShowDto, QueueSummaryDto, QueueTicketDto, ReadError, ReadinessState, RepositorySummaryDto,
     ResolvedRepository, TakeAlternativeDto, TicketFilter, TicketOrder, UnreadableRegistrationDto,
     WorkflowActionDto, WorkflowQueueDto, WorkflowSummaryDto,
@@ -365,10 +365,16 @@ impl RepositoryService {
             registrations.push(QueueRegistration {
                 root: item.root.clone(),
                 owners: declarations.owners(index),
-                // A nonconforming entry has no ID and no queue.
+                // A nonconforming entry has no ID and no queue, and nor has
+                // one whose worktree is not a valid context: it is in no
+                // queue and is never ready.
                 tickets: tickets
                     .into_iter()
-                    .filter(|ticket| ticket.kind == ItemDtoKind::Ticket && ticket.id.is_some())
+                    .filter(|ticket| {
+                        ticket.kind == ItemDtoKind::Ticket
+                            && ticket.id.is_some()
+                            && ticket.context.kind != ItemContextKind::Invalid
+                    })
                     .collect(),
             });
         }
