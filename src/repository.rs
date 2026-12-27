@@ -12918,13 +12918,15 @@ fn read_configuration_for(
     operation: RepositoryOperation,
 ) -> Result<ConfigurationInspection, RepositoryError> {
     let source = match guarded_configuration_file(root) {
-        Ok(Some(GuardedFile::Found { bytes, .. })) => String::from_utf8(bytes).map_err(|error| {
-            RepositoryError::io(
-                operation,
-                Some(root.to_owned()),
-                std::io::Error::new(std::io::ErrorKind::InvalidData, error),
-            )
-        })?,
+        Ok(Some(GuardedFile::Found { bytes, .. })) => {
+            String::from_utf8(bytes).map_err(|error| {
+                RepositoryError::io(
+                    operation,
+                    Some(root.to_owned()),
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+                )
+            })?
+        }
         Ok(Some(GuardedFile::Missing)) => return Ok(ConfigurationInspection::Missing),
         // A link, a file that is not a regular file, or one over the bound:
         // something at the path that the person can fix, as the path check
@@ -14858,12 +14860,19 @@ mod tests {
                 std::fs::write(root.join("elsewhere.toml"), b"x").unwrap();
                 std::os::unix::fs::symlink(root.join("elsewhere.toml"), config).unwrap();
             }),
-            ("directory", |_, config| std::fs::create_dir(config).unwrap()),
-            ("oversized", |_, config| {
-                std::fs::write(config, vec![b'#'; MAX_READ_CONFIGURATION_BYTES as usize + 1])
-                    .unwrap();
+            ("directory", |_, config| {
+                std::fs::create_dir(config).unwrap()
             }),
-            ("not UTF-8", |_, config| std::fs::write(config, [0xff, 0xfe]).unwrap()),
+            ("oversized", |_, config| {
+                std::fs::write(
+                    config,
+                    vec![b'#'; MAX_READ_CONFIGURATION_BYTES as usize + 1],
+                )
+                .unwrap();
+            }),
+            ("not UTF-8", |_, config| {
+                std::fs::write(config, [0xff, 0xfe]).unwrap()
+            }),
         ];
         for (name, setup) in cases {
             let root = path_identity::test_support::canonical_tempdir();
