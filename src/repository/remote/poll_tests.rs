@@ -3848,6 +3848,90 @@ fn the_document_pre_filter_reads_only_the_changed_files() {
     assert_eq!(held(&primary, &none), (None, 0), "no docs on the branch");
 }
 
+// R-43: a branch the forge deleted at a stale remote tip `R` other than the
+// local tip `L` reads `closed` or `promoted` only when `R` holds nothing the
+// primary lacks; else `unheld`, which sends it to `context cleanup`'s
+// confirmed preview, and an `R` whose proof cannot be decided reads neither.
+#[test]
+fn detection_deleted_at_a_stale_remote_tip() {
+    use AuthoringKind::{Document, Ticket};
+    use PollDisposition as D;
+    #[derive(Clone, Copy)]
+    enum Stale {
+        Equal,
+        HeldByPrimary,
+        NotHeld,
+        Unreadable,
+    }
+    for (name, kind, stale, expected) in [
+        ("ticket, R equal to L", Ticket, Stale::Equal, D::Closed),
+        (
+            "ticket, R held by the primary",
+            Ticket,
+            Stale::HeldByPrimary,
+            D::Closed,
+        ),
+        ("ticket, R not held", Ticket, Stale::NotHeld, D::Unheld),
+        (
+            "ticket, R undecidable",
+            Ticket,
+            Stale::Unreadable,
+            D::RemotelyDeleted,
+        ),
+        (
+            "document, R equal to L",
+            Document,
+            Stale::Equal,
+            D::Promoted,
+        ),
+        (
+            "document, R held by the primary",
+            Document,
+            Stale::HeldByPrimary,
+            D::Promoted,
+        ),
+        ("document, R not held", Document, Stale::NotHeld, D::Unheld),
+        (
+            "document, R undecidable",
+            Document,
+            Stale::Unreadable,
+            D::RemotelyDeleted,
+        ),
+    ] {
+        let f = LocalFixture::new();
+        let (context, local) = f.detected(Branch {
+            kind,
+            primary: Primary::Descends,
+            code: false,
+            shallow: false,
+            no_local_ref: false,
+        });
+        let primary = f.repository.refname_to_id("refs/heads/main").unwrap();
+        let tip = match stale {
+            Stale::Equal => local,
+            Stale::HeldByPrimary => primary,
+            Stale::NotHeld => f.incoming(local, Some("pushed")),
+            Stale::Unreadable => {
+                git2::Oid::from_str("1111111111111111111111111111111111111111").unwrap()
+            }
+        };
+        let result = classify_local_target(
+            &f.root,
+            "main",
+            &context.target,
+            PollTrackingState::RemotelyDeletedStale {
+                last_shared: None,
+                stale: tip,
+            },
+        )
+        .unwrap();
+        let LocalPollClassification::Unchanged { disposition, .. } = result else {
+            panic!("{name}: detection must not fast-forward")
+        };
+        assert_eq!(disposition, expected, "{name}");
+    }
+}
+
 // Part D's table: each poll classifies a context against the local primary,
 // after the primary moved. A ticket's closure needs the content proof as
 // well (decision 8), and only a content mismatch gives `unheld`; a document

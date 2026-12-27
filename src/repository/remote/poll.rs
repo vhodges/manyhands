@@ -104,6 +104,12 @@ pub(super) enum PollTrackingState {
     RemotelyDeleted,
     /// `RemotelyDeleted`, with the commit a fetch last found on the branch.
     RemotelyDeletedAt(git2::Oid),
+    /// `RemotelyDeleted`, with the stale tip `R` the local tracking ref still
+    /// holds and, when known, the commit a fetch last found on the branch.
+    RemotelyDeletedStale {
+        last_shared: Option<git2::Oid>,
+        stale: git2::Oid,
+    },
     HistoryUnknown,
     Unpublished,
 }
@@ -300,13 +306,18 @@ pub(super) fn classify_local_target(
     };
     let incoming = match tracking {
         PollTrackingState::Present(oid) => oid,
-        PollTrackingState::RemotelyDeleted | PollTrackingState::RemotelyDeletedAt(_) => {
-            let last_shared = match tracking {
-                PollTrackingState::RemotelyDeletedAt(oid) => Some(oid),
-                _ => None,
+        PollTrackingState::RemotelyDeleted
+        | PollTrackingState::RemotelyDeletedAt(_)
+        | PollTrackingState::RemotelyDeletedStale { .. } => {
+            let (last_shared, stale) = match tracking {
+                PollTrackingState::RemotelyDeletedAt(oid) => (Some(oid), None),
+                PollTrackingState::RemotelyDeletedStale { last_shared, stale } => {
+                    (last_shared, Some(stale))
+                }
+                _ => (None, None),
             };
             return Ok(unchanged(
-                completed_deleted_context(root, primary, target)
+                completed_deleted_context(root, primary, target, stale)
                     .or_else(|| edited_after_merge(root, primary, target, last_shared))
                     .unwrap_or(PollDisposition::RemotelyDeleted),
                 None,
@@ -381,6 +392,7 @@ fn completed_deleted_context(
     root: &Path,
     primary: &str,
     target: &SynchronizationTarget,
+    stale: Option<git2::Oid>,
 ) -> Option<PollDisposition> {
     use crate::repository::context_retirement::proof::{self, ProofRefusal};
     let SynchronizationTarget::Context { kind, item_id } = target else {
@@ -395,6 +407,17 @@ fn completed_deleted_context(
             crate::repository::authoring_kind_segment(kind)
         ),
     );
+    // The tips the retirement would leave unreferenced: `L`, and the stale
+    // remote tip `R` of a branch observed deleted at another tip, whose
+    // commits the tracking ref's deletion drops (R-43). An `R` whose proof
+    // cannot be decided is no proof: it reads neither `closed` nor `promoted`.
+    let stale = stale.filter(|stale| Some(*stale) != local);
+    let stale_proof =
+        stale.map(|stale| proof::preservation(&repository, stale, primary, *kind, item_id));
+    if matches!(&stale_proof, Some(Err(refusal)) if *refusal != ProofRefusal::ContentMismatch) {
+        return None;
+    }
+    let stale_unheld = stale_proof.is_some_and(|proof| proof.is_err());
     match kind {
         AuthoringKind::Ticket => {
             proof::completion(&repository, primary, *kind, item_id).ok()?;
@@ -407,13 +430,18 @@ fn completed_deleted_context(
                     .map(|local| proof::preservation(&repository, local, primary, *kind, item_id))
                 {
                     Some(Err(ProofRefusal::ContentMismatch)) => PollDisposition::Unheld,
+                    _ if stale_unheld => PollDisposition::Unheld,
                     _ => PollDisposition::Closed,
                 },
             )
         }
         AuthoringKind::Document => {
             proof::preservation(&repository, local?, primary, *kind, item_id).ok()?;
-            Some(PollDisposition::Promoted)
+            Some(if stale_unheld {
+                PollDisposition::Unheld
+            } else {
+                PollDisposition::Promoted
+            })
         }
     }
 }
@@ -2390,8 +2418,17 @@ impl RepositoryService {
                                 }
                                 _ => None,
                             };
-                            match (state, last_shared) {
-                                (PollTrackingState::RemotelyDeleted, Some(oid)) => {
+                            let stale = match state {
+                                PollTrackingState::RemotelyDeleted => {
+                                    repository.refname_to_id(reference.tracking_ref()).ok()
+                                }
+                                _ => None,
+                            };
+                            match (state, last_shared, stale) {
+                                (PollTrackingState::RemotelyDeleted, last_shared, Some(stale)) => {
+                                    PollTrackingState::RemotelyDeletedStale { last_shared, stale }
+                                }
+                                (PollTrackingState::RemotelyDeleted, Some(oid), None) => {
                                     PollTrackingState::RemotelyDeletedAt(oid)
                                 }
                                 _ => state,
