@@ -655,6 +655,38 @@ fn checked_target(
     Ok(linked)
 }
 
+/// The error of the inspection a synchronization makes when it is taken up
+/// again, as it is answered. After a local checkpoint the inspection's
+/// failure is `RecoveryRequired`, since the target may have been changed
+/// under the operation. An `InvalidPath` (a worktree beyond the traversal's
+/// bound) fails the same way on every resume, whatever the operation did:
+/// it is answered as itself, which names what to fix, and the same request
+/// goes on once it is fixed.
+fn resumed_inspection_error(
+    checkpoint: Option<Checkpoint>,
+    error: SynchronizationError,
+) -> SynchronizationError {
+    let after_local_work = matches!(
+        checkpoint,
+        Some(
+            Checkpoint::LocalPrepared
+                | Checkpoint::LocalFastForwarded
+                | Checkpoint::PushPrepared
+                | Checkpoint::PushReturned
+                | Checkpoint::PushVerified
+        )
+    );
+    let repeats = matches!(
+        &error,
+        SynchronizationError::Repository(inner) if inner.kind == RepositoryErrorKind::InvalidPath
+    );
+    if after_local_work && !repeats {
+        SynchronizationError::RecoveryRequired
+    } else {
+        error
+    }
+}
+
 /// Identity validation is also needed before inspecting an owned unfinished
 /// merge. It deliberately makes no claim about cleanliness or effect proof.
 pub(in super::super) fn materialized_target(
@@ -4868,8 +4900,10 @@ impl RepositoryService {
     }
 
     fn conflict_configuration(root: &Path) -> Result<[u8; 32], SynchronizationError> {
-        let bytes = std::fs::read(root.join(".manyhands/config.toml"))
-            .map_err(|_| SynchronizationError::RecoveryRequired)?;
+        let bytes = crate::repository::read_configuration_bytes(root)
+            .ok()
+            .flatten()
+            .ok_or(SynchronizationError::RecoveryRequired)?;
         Ok(*blake3::hash(&bytes).as_bytes())
     }
 
@@ -6591,6 +6625,47 @@ impl RepositoryService {
     }
     fn synchronize_remote_observed_inner<P: SessionCredentialProvider>(
         &self,
+        request: SynchronizeRemoteRequest,
+        session: &mut SessionCredentials<P>,
+        settings: SynchronizationSettings,
+        observer: &mut dyn SynchronizationObserver,
+        execution: Option<&ChildExecution>,
+        refuse_local_update: bool,
+    ) -> Result<SynchronizationResult, SynchronizationError> {
+        let root = request.root.clone();
+        let operation_id = request.operation_id;
+        let whose = match &request.target {
+            SynchronizationTarget::Primary => "the primary checkout".to_owned(),
+            SynchronizationTarget::Context { item_id, .. } => {
+                format!("the worktree of the context of item {item_id}")
+            }
+        };
+        let result = self.synchronize_remote_observed_body(
+            request,
+            session,
+            settings,
+            observer,
+            execution,
+            refuse_local_update,
+        );
+        // A bound that fails the same way on every resume would leave the
+        // operation holding the reservation with nothing to run: it is
+        // interrupted instead, with its local work kept, and the request
+        // asked again with `restart` takes it up once the bound is met.
+        if execution.is_none()
+            && let Err(SynchronizationError::Repository(error)) = &result
+            && error.kind == RepositoryErrorKind::InvalidPath
+        {
+            let detail = format!(
+                "{}: bring {whose} back within the bound (remove the extra folders or entries under its .manyhands directory), then resume this operation",
+                error.message()
+            );
+            self.interrupt_stopped_synchronization(&root, operation_id, &detail)?;
+        }
+        result
+    }
+    fn synchronize_remote_observed_body<P: SessionCredentialProvider>(
+        &self,
         mut request: SynchronizeRemoteRequest,
         session: &mut SessionCredentials<P>,
         settings: SynchronizationSettings,
@@ -6935,22 +7010,10 @@ impl RepositoryService {
             _ => self.inspect_synchronization_local(&root, &config.primary_branch, &request.target),
         };
         let initial = initial.map_err(|error| {
-            if prior.as_ref().is_some_and(|record| {
-                matches!(
-                    record.sync_checkpoint(),
-                    Some(
-                        Checkpoint::LocalPrepared
-                            | Checkpoint::LocalFastForwarded
-                            | Checkpoint::PushPrepared
-                            | Checkpoint::PushReturned
-                            | Checkpoint::PushVerified
-                    )
-                )
-            }) {
-                SynchronizationError::RecoveryRequired
-            } else {
-                error
-            }
+            resumed_inspection_error(
+                prior.as_ref().and_then(|record| record.sync_checkpoint()),
+                error,
+            )
         })?;
         if prior.is_none() {
             evidence = Evidence {
@@ -6994,8 +7057,20 @@ impl RepositoryService {
         } else {
             context
         };
+        // A branch deleted at its merge, then edited: what the primary
+        // lacks was never shared, so it reads as an unpublished branch and
+        // the absence is no deletion.
+        let edited_after_merge = match (&request.target, primary) {
+            (SynchronizationTarget::Context { kind, item_id }, Some(primary)) => self
+                .edited_after_merge(&root, &plan, *kind, item_id, primary, initial)
+                .map_err(SynchronizationError::Repository)?,
+            _ => false,
+        };
         let publication = match &request.target {
             SynchronizationTarget::Primary => RemotePublicationEvidence::HistoryUnknown,
+            SynchronizationTarget::Context { .. } if edited_after_merge => {
+                RemotePublicationEvidence::NeverPublished
+            }
             SynchronizationTarget::Context { kind, item_id } => self
                 .remote_snapshot(&root)?
                 .fetch_publication_evidence_for(*kind, item_id),
@@ -7037,8 +7112,9 @@ impl RepositoryService {
             configuration: &configuration,
             primary_branch: &config.primary_branch,
         };
-        let push_absence_boundary =
-            self.synchronization_push_absence_boundary(&root, &owner, prior.is_some())?;
+        let push_absence_boundary = self
+            .synchronization_push_absence_boundary(&root, &owner, prior.is_some())?
+            .filter(|_| !edited_after_merge);
         // The absence check comes before any local update. A new
         // synchronization whose plan, read from its initial head, makes none
         // leaves it to its push's call: that call's listing is the same
@@ -7367,7 +7443,11 @@ impl RepositoryService {
                         configuration: &configuration,
                         selected: &selected,
                         primary_tracking: evidence.primary_tracking_oid,
-                        selected_tracking: evidence.tracking_oid,
+                        // The tracking ref as it is here: a branch deleted
+                        // at its merge advertises nothing, and its stale
+                        // tracking ref is still the one the recheck must
+                        // find unchanged.
+                        selected_tracking: repository.refname_to_id(selected.tracking_ref()).ok(),
                         context,
                         primary: primary.ok_or(SynchronizationError::PrimaryMissing)?,
                         publish_past_primary_conflict: settings.publish_past_primary_conflict,
@@ -7759,6 +7839,34 @@ impl RepositoryService {
         )?)?;
         Ok(self.synchronization_publication_authority(root, owner)?)
     }
+    /// Whether the published branch of the item is recorded as deleted, the
+    /// primary at `primary` holds the last commit published on it, and the
+    /// branch at `local` is past that commit: its deletion was the end of a
+    /// merge, and `local` carries an edit made since.
+    fn edited_after_merge(
+        &self,
+        root: &Path,
+        plan: &RemoteRefPlan,
+        kind: AuthoringKind,
+        item_id: &crate::canonical::ItemId,
+        primary: git2::Oid,
+        local: git2::Oid,
+    ) -> Result<bool, RepositoryError> {
+        let shared = state::with_transaction(self, root, |tx, id| {
+            merged_tip_in(tx, id, root, plan, kind, item_id)
+        })?;
+        let Some(shared) = shared else {
+            return Ok(false);
+        };
+        let repository = git2::Repository::open(root).map_err(|_| state::recovery_required())?;
+        Ok(super::poll::edited_past_merged_tip(
+            &repository,
+            primary,
+            local,
+            shared,
+        ))
+    }
+
     /// Endpoint-qualified proof stays in the existing envelope, never in Fetch
     /// history. Endpoint/plan edits monotonically fence configuration generations.
     fn synchronization_push_absence_boundary(
@@ -8715,6 +8823,35 @@ pub(crate) fn republish_evidence_in(
     Ok((evidence, counted, newest.map(|(row, _)| row)))
 }
 
+/// The last commit published on the item's branch when its deletion is
+/// recorded and every publication the push evidence counts is recorded and
+/// lies at or below it, so that whatever holds it holds all of them. `None`
+/// otherwise, including for ambiguous, unknown or newer unrecorded push
+/// evidence: the deletion then stands. Poll and synchronization read the
+/// same evidence through this.
+pub(crate) fn merged_tip_in(
+    tx: &rusqlite::Connection,
+    id: i64,
+    root: &Path,
+    plan: &RemoteRefPlan,
+    kind: AuthoringKind,
+    item_id: &crate::canonical::ItemId,
+) -> Result<Option<git2::Oid>, RepositoryError> {
+    let (evidence, counted, _) = republish_evidence_in(tx, id, root, plan, kind, item_id)?;
+    let Some(shared) = evidence.last_published.filter(|_| evidence.deleted()) else {
+        return Ok(None);
+    };
+    let repository = git2::Repository::open(root).map_err(|_| state::recovery_required())?;
+    Ok(counted
+        .iter()
+        .all(|published| {
+            published.is_some_and(|oid| {
+                oid == shared || repository.graph_descendant_of(shared, oid) == Ok(true)
+            })
+        })
+        .then_some(shared))
+}
+
 impl RepositoryService {
     /// How the deletion of the editing branch of the item `item_id`, of
     /// `kind`, in the repository at `root` is recorded. Read only: it
@@ -9101,6 +9238,16 @@ enum AfterThePush {
     Unverified,
 }
 
+/// A fetch that failed on a held repository lease is answered `busy`, to be
+/// repeated; any other failure keeps its own answer.
+fn held_lease_is_busy(error: SynchronizationError, lease_busy: bool) -> SynchronizationError {
+    if lease_busy {
+        SynchronizationError::Busy
+    } else {
+        error
+    }
+}
+
 impl RepositoryService {
     /// The opening a synchronization's call and a republish's share. The
     /// request's root is made canonical, and the operation of its ID is
@@ -9219,14 +9366,23 @@ impl RepositoryService {
             direction,
             approval: request.approval.clone(),
         };
-        let before = self.with_synchronization_remote(
-            transport_request(SshDirection::Fetch),
-            session,
-            owner,
-            plan,
-            configuration,
-            |r| r.fetch_exact_advertised(plan, &request.target),
-        )?;
+        // A held lease is another's short local work, not a protocol failure
+        // of this fetch: the call is answered `busy`, to be repeated.
+        let lease_busy = std::cell::Cell::new(false);
+        let before = self
+            .with_synchronization_remote(
+                transport_request(SshDirection::Fetch),
+                session,
+                owner,
+                plan,
+                configuration,
+                |r| {
+                    let fetched = r.fetch_exact_advertised(plan, &request.target);
+                    lease_busy.set(fetched.is_err() && r.lease_was_busy());
+                    fetched
+                },
+            )
+            .map_err(|error| held_lease_is_busy(error, lease_busy.get()))?;
         self.synchronization_boundary(root, owner)?;
         let after = self.with_synchronization_remote(
             transport_request(SshDirection::Fetch),

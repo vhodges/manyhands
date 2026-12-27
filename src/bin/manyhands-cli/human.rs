@@ -329,8 +329,13 @@ pub fn operation_list(data: &OperationListDto) -> Human {
 }
 
 pub fn operation_show(data: &OperationDto) -> Human {
+    let detail = data
+        .failure_detail
+        .as_deref()
+        .map(|detail| format!("Failure detail: {}\n", field(detail)))
+        .unwrap_or_default();
     text(format!(
-        "Operation ID: {}\nFamily: {}\nOwner: {}\nAction: {}\nState: {}\nCompleted step: {}\nNext action: {}\nItem ID: {}\nKey ID: {}\nWorktree: {}\nUpdated at: {}\nFailure code: {}\n",
+        "Operation ID: {}\nFamily: {}\nOwner: {}\nAction: {}\nState: {}\nCompleted step: {}\nNext action: {}\nItem ID: {}\nKey ID: {}\nWorktree: {}\nUpdated at: {}\nFailure code: {}\n{}",
         optional(data.operation_id.as_deref()),
         data.family.as_str(),
         data.owner.as_str(),
@@ -342,7 +347,8 @@ pub fn operation_show(data: &OperationDto) -> Human {
         optional(data.key_id.as_deref()),
         optional(data.worktree.as_deref()),
         optional(data.updated_at.as_deref()),
-        optional(data.failure_code.map(|value| value.as_str()))
+        optional(data.failure_code.map(|value| value.as_str())),
+        detail
     ))
 }
 

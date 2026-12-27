@@ -51,9 +51,10 @@ use crate::desktop::model::stamp::SettingsPage;
 
 const CLOSED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FQ0";
 
-/// How long a wait of the journey may take. The whole journey takes about
-/// 5 s; a wait stuck for this long says so, not after the harness's 180 s.
-const BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long a wait of the journey may take: the harness's own wait. The
+/// journey takes about 5 s alone but far longer under load, where a shorter
+/// bound failed it.
+const BOUND: std::time::Duration = crate::desktop::test_support::WAIT;
 
 /// Draws frames, with the worker running, until `done` holds of the window,
 /// for at most `BOUND`.
@@ -79,6 +80,23 @@ async fn bounded(
             .timer(std::time::Duration::from_millis(10))
             .await;
     }
+}
+
+/// Waits until the worker has nothing in flight and the scheduler no read
+/// out: a mutation sent before then can meet the read's lock and answer
+/// busy, which a loaded machine makes likely.
+async fn at_rest(
+    shell: &crate::desktop::view::harness::Shell,
+    services: &crate::desktop::services::Services,
+    cx: &mut TestAppContext,
+) {
+    bounded(shell, cx, "the worker and the reads to rest", |_, cx| {
+        !services.worker().in_flight(|_| true)
+            && !services
+                .scheduler()
+                .read_with(cx, |scheduler, _| scheduler.is_reading())
+    })
+    .await;
 }
 
 /// The one hold the log lists: the locked key's.
@@ -207,6 +225,7 @@ async fn polling_keyboard(cx: &mut TestAppContext) {
         .len()
     };
     assert_eq!(configured(&walk, cx), 1, "Every 10 minutes was asked for");
+    at_rest(&walk.shell, &services, cx).await;
 
     // The switch: Space turns checking off, which pauses, and Space again
     // turns it on.
@@ -228,6 +247,12 @@ async fn polling_keyboard(cx: &mut TestAppContext) {
         matches!(intent, Intent::PollPause { .. })
     });
     walk.shell.until_ended(paused[0], cx).await;
+    // The switch follows the policy read after the pause: pressing it
+    // before then pauses again.
+    bounded(&walk.shell, cx, "the switch to turn off", |shell, cx| {
+        shell.checked(("polling-switch-toggle", row_a), cx) == Some(false)
+    })
+    .await;
     walk.on(("polling-switch", row_a), Region::Content, cx);
     walk.shell.press("space", cx);
     assert_eq!(verbs(&walk, cx, true), 1, "on resumes");
@@ -235,6 +260,7 @@ async fn polling_keyboard(cx: &mut TestAppContext) {
         matches!(intent, Intent::PollResume { .. })
     });
     walk.shell.until_ended(resumed[0], cx).await;
+    at_rest(&walk.shell, &services, cx).await;
 
     // Check now, of `b`: Enter. Its answer is canned.
     inner.answer_job(JobKind::PollOnce, checked());

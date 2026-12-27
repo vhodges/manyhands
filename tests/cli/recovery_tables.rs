@@ -392,7 +392,14 @@ fn check_golden(row: &Row) {
         assert_eq!(code, row.code, "{row:?}");
         let nexts: Vec<&str> = text
             .lines()
-            .filter_map(|line| line.strip_prefix("next: "))
+            .filter_map(|line| {
+                // `request.retry` is no verb: human mode prints it as a hint.
+                if line.starts_with("hint: send request ") {
+                    Some("request.retry")
+                } else {
+                    line.strip_prefix("next: ")
+                }
+            })
             .collect();
         match row.next.as_str() {
             "none" => assert!(nexts.is_empty(), "{row:?}: prints {nexts:?}"),

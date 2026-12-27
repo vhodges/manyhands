@@ -156,7 +156,7 @@ impl Workspace {
         resolved: ResolvedRepository,
         cx: &mut Context<Self>,
     ) {
-        let root = resolved.root().to_string_lossy().into_owned();
+        let root = crate::desktop::model::stamp::repo_key(resolved.root());
         self.status_read = Some(self.services.read(
             ReadKind::IndexStatus,
             documents,

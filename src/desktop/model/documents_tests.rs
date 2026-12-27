@@ -161,6 +161,53 @@ fn folders_nest_by_path() {
     );
 }
 
+/// A repository with thousands of folders and documents builds the same
+/// tree as a small one: each folder is found by its path, in the read's
+/// order, however many are listed, and a folder listed twice holds its
+/// children once, under its first entry.
+#[test]
+fn a_large_tree_keeps_its_nesting_and_order() {
+    const COUNT: usize = 5_000;
+    let mut listed: Vec<(String, bool)> = (0..COUNT)
+        .map(|n| (format!("docs/folder-{n:05}"), false))
+        .collect();
+    listed.push(("docs/folder-00007".to_owned(), false));
+    listed.push(("docs/folder-00007/sub".to_owned(), true));
+    let listed: Vec<(&str, bool)> = listed.iter().map(|(p, e)| (p.as_str(), *e)).collect();
+    let items: Vec<ItemDto> = (0..COUNT)
+        .map(|n| document(&format!("docs/folder-{n:05}/note.md"), Some(ID_A)))
+        .collect();
+    let tree = build_tree(&folders(&listed), &documents(items));
+
+    // The duplicate is a folder of its own, at the top, with no children;
+    // the first entry holds the document and the sub-folder.
+    assert_eq!(tree.len(), COUNT + 1);
+    let shapes = shape(&tree);
+    assert_eq!(
+        shapes[7],
+        folder(
+            "docs/folder-00007",
+            false,
+            vec![
+                folder("docs/folder-00007/sub", true, Vec::new()),
+                doc("docs/folder-00007/note.md"),
+            ],
+        )
+    );
+    assert_eq!(
+        shapes[COUNT],
+        folder("docs/folder-00007", false, Vec::new())
+    );
+    assert_eq!(
+        shapes[COUNT - 1],
+        folder(
+            &format!("docs/folder-{:05}", COUNT - 1),
+            false,
+            vec![doc(&format!("docs/folder-{:05}/note.md", COUNT - 1))],
+        )
+    );
+}
+
 #[test]
 fn a_nonconforming_document_is_placed_in_its_folder() {
     let marker = document("docs/full/marker.md", None);

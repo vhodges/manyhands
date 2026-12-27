@@ -664,6 +664,16 @@ impl RepositoryService {
         Ok(AbandonableRemote::Pending(Box::new(remains)))
     }
 
+    /// This host as the registry `connection` reads names it: this host's
+    /// name and the registry's installation id, which rows of it are
+    /// judged by.
+    pub(in super::super) fn host_identity(
+        &self,
+        connection: &rusqlite::Connection,
+    ) -> liveness::HostIdentity {
+        liveness::HostIdentity::this(recovery::installation_id(connection).ok().flatten())
+    }
+
     /// Whether the holder a remote row names, `host` and `pid`, still works
     /// under it while it is in `phase`, as an operation read judges it
     /// (`liveness::holder_liveness`): a process of `this_host` that exists,
@@ -671,14 +681,15 @@ impl RepositoryService {
     /// very process left is no call's, as for a resume.
     pub(in super::super) fn remote_holder_works(
         &self,
-        this_host: &str,
-        host: Option<String>,
-        pid: Option<i64>,
+        this: &liveness::HostIdentity,
+        holder: liveness::StoredHolder,
         phase: RemoteOperationPhase,
     ) -> bool {
         let holder = liveness::AttributionRow {
-            host,
-            pid,
+            host: holder.host,
+            installation: holder.installation,
+            pid: holder.pid,
+            pid_started: holder.pid_started,
             index_heartbeat_fresh: false,
         };
         let worked = liveness::Worked::ByProcess {
@@ -686,7 +697,7 @@ impl RepositoryService {
         };
         liveness::holder_liveness(
             &holder,
-            this_host,
+            this,
             std::process::id(),
             &*self.process_probe,
             worked,
@@ -710,9 +721,10 @@ impl RepositoryService {
         let Some(id) = registration(connection, root_key)? else {
             return Ok(Vec::new());
         };
-        let candidates: Vec<(String, Option<String>, Option<i64>)> = connection
+        let candidates: Vec<(String, liveness::StoredHolder)> = connection
             .prepare(
-                "SELECT operation_ulid, host, pid FROM remote_operation_records
+                "SELECT operation_ulid, host, installation, pid, pid_started
+                   FROM remote_operation_records
                   WHERE repository_id = ?1
                     AND action IN ('synchronize_context', 'synchronize_primary')
                     AND authoritative_kind IS NULL AND index_pending = 0
@@ -720,11 +732,14 @@ impl RepositoryService {
                          OR (phase = 'cancelled' AND reconciliation_required = 1))
                   ORDER BY id",
             )?
-            .query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .query_map([id], |row| {
+                Ok((row.get(0)?, liveness::StoredHolder::from_row(row, 1)?))
+            })?
             .collect::<Result<_, _>>()?;
         let invalid = |_| ReadError::new(ResultCode::RecoveryRequired);
         let mut offered = Vec::new();
-        for (operation, holder_host, holder_pid) in candidates {
+        let this = self.host_identity(connection);
+        for (operation, holder) in candidates {
             let operation_id = OperationId::parse(&operation)
                 .map_err(|_| ReadError::new(ResultCode::InternalError))?;
             let Some(record) =
@@ -732,7 +747,7 @@ impl RepositoryService {
             else {
                 continue;
             };
-            if self.closes_now(connection, &record, holder_host, holder_pid)? {
+            if self.closes_now(connection, &record, &this, holder)? {
                 offered.push(operation);
             }
         }
@@ -768,12 +783,14 @@ impl RepositoryService {
         else {
             return Ok(false);
         };
-        let (holder_host, holder_pid): (Option<String>, Option<i64>) = connection.query_row(
-            "SELECT host, pid FROM remote_operation_records WHERE id = ?1",
+        let holder = connection.query_row(
+            "SELECT host, installation, pid, pid_started FROM remote_operation_records
+              WHERE id = ?1",
             [record.id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| liveness::StoredHolder::from_row(row, 0),
         )?;
-        self.closes_now(connection, &record, holder_host, holder_pid)
+        let this = self.host_identity(connection);
+        self.closes_now(connection, &record, &this, holder)
     }
 
     /// Whether the abandon closes `record` now: it has not ended, it is one
@@ -783,8 +800,8 @@ impl RepositoryService {
         &self,
         connection: &rusqlite::Connection,
         record: &StoredRemoteOperation,
-        holder_host: Option<String>,
-        holder_pid: Option<i64>,
+        this: &liveness::HostIdentity,
+        holder: liveness::StoredHolder,
     ) -> Result<bool, ReadError> {
         let invalid = |_| ReadError::new(ResultCode::RecoveryRequired);
         let unanswered = reservation::abandon_evidence(connection, record)
@@ -792,12 +809,7 @@ impl RepositoryService {
             .unanswered;
         Ok(ended(record, unanswered).is_none()
             && reservation::abandonable(connection, record).map_err(invalid)?
-            && !self.remote_holder_works(
-                &super::super::this_host(),
-                holder_host,
-                holder_pid,
-                record.phase,
-            ))
+            && !self.remote_holder_works(this, holder, record.phase))
     }
 
     /// Closes the pending remote operation `operation_id` of the
@@ -826,7 +838,6 @@ impl RepositoryService {
         self.require_index_available(operation, Some(root))?;
         let root = journal_root(root)?;
         let root_key = super::super::registry_root_key(&root, operation)?;
-        let host = super::super::this_host();
         let _cache_guard = cache_write_guard(&self.registry_path, &root, operation)?;
         let mut connection = self
             .open_migrated_registry(operation)
@@ -851,14 +862,16 @@ impl RepositoryService {
         if expected.is_some_and(|expected| *expected != RemoteStanding::of(&record)) {
             return Ok(RemoteAbandonOutcome::Changed);
         }
-        let (holder_host, holder_pid): (Option<String>, Option<i64>) = transaction
+        let holder = transaction
             .query_row(
-                "SELECT host, pid FROM remote_operation_records WHERE id = ?1",
+                "SELECT host, installation, pid, pid_started FROM remote_operation_records
+                  WHERE id = ?1",
                 [record.id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| liveness::StoredHolder::from_row(row, 0),
             )
             .map_err(sqlite)?;
-        if self.remote_holder_works(&host, holder_host, holder_pid, record.phase) {
+        let host = self.host_identity(&transaction);
+        if self.remote_holder_works(&host, holder, record.phase) {
             return Err(RepositoryError::new(
                 operation,
                 Some(root.clone()),
@@ -1251,19 +1264,21 @@ impl RepositoryService {
             return Ok(None);
         }
         let row = state::read_operation(db, repository, op)?;
-        let (host, pid): (Option<String>, Option<i64>) = match &row {
+        let holder = match &row {
             Some(row) => db
                 .query_row(
-                    "SELECT host, pid FROM remote_operation_records WHERE id = ?1",
+                    "SELECT host, installation, pid, pid_started FROM remote_operation_records
+                      WHERE id = ?1",
                     [row.id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| liveness::StoredHolder::from_row(r, 0),
                 )
                 .map_err(invalid)?,
-            None => (None, None),
+            None => liveness::StoredHolder::default(),
         };
-        let live = row.as_ref().is_some_and(|row| {
-            self.remote_holder_works(&super::super::this_host(), host, pid, row.phase)
-        });
+        let this = self.host_identity(db);
+        let live = row
+            .as_ref()
+            .is_some_and(|row| self.remote_holder_works(&this, holder, row.phase));
         let stranded = row
             .as_ref()
             .is_some_and(|row| reservation::holds_reservation(row.phase));

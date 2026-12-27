@@ -8,6 +8,7 @@
     "comment_id": null,
     "completed_step": "after_advertisement",
     "failure_code": "protocol_rejected",
+    "failure_detail": null,
     "family": "remote",
     "host": null,
     "item_id": null,
