@@ -4501,7 +4501,14 @@ fn poll_materialization_after_context_retirement_starts_a_new_intent() {
             git2::Signature::new("Fixture", "fixture@example.invalid", &git2::Time::new(2, 0))
                 .unwrap();
         let second_oid = repository
-            .commit(None, &sig, &sig, "again", &parent.tree().unwrap(), &[&parent])
+            .commit(
+                None,
+                &sig,
+                &sig,
+                "again",
+                &parent.tree().unwrap(),
+                &[&parent],
+            )
             .unwrap();
         f.local.tracking(
             &SynchronizationTarget::Context {
