@@ -7,7 +7,7 @@ use serde::{Serialize, Serializer};
 
 use super::command::Command;
 use crate::{
-    repository::{IdentityDto, ItemDtoKind, OperationAction, OperationFamily},
+    repository::{IdentityDto, ItemDtoKind, OperationAction, OperationFamily, Publication},
     results::{Effects, Outcome, PublicationEffect, ResultCode, Scope, contract_enum},
 };
 
@@ -267,10 +267,17 @@ pub struct RepositoryPreviewDto {
     /// The repository's root, as the request's records name it.
     pub root: String,
     pub primary_branch: String,
-    pub identity: PreviewIdentityDto,
+    /// Null when the request only registers a repository that is already
+    /// enabled: it writes no configuration and makes no commit, so no
+    /// identity is involved.
+    pub identity: Option<PreviewIdentityDto>,
     /// The short code prefix the configuration will hold. Null when the
     /// request supplies none: the configuration then holds no prefix.
     pub slug_prefix: Option<String>,
+    /// The publication setting the registration will have: `off` for
+    /// `repo enable --local-only`, null for every other request, which
+    /// leaves the registration's setting as it is or makes it `on`.
+    pub publication: Option<Publication>,
 }
 
 /// The forge a setup's configuration names: the `[forge]` table. Every key
@@ -1272,6 +1279,9 @@ pub enum MutationDataDto {
     /// Of an `item sync` that published, or found current, a branch whose
     /// ticket holds a provisional closure: where to open the pull request.
     PullRequestLink(Box<PullRequestLinkDataDto>),
+    /// Of an `item sync` or an `operation resume` that published a branch
+    /// without merging the primary into it, because that merge conflicts.
+    PrimaryMergeConflict(Box<PrimaryMergeConflictDto>),
     PollPolicy(PollPolicyMutationDto),
     Poll(PollMutationDto),
     PollRetirement(PollRetirementMutationDto),
@@ -1285,9 +1295,98 @@ pub enum MutationDataDto {
     /// Of a `repo setup-cancel`: what became of the setup's branches and
     /// registration (design Part H).
     SetupCancel(Box<SetupCancelDto>),
+    /// Of an `agent add`, `agent save`, `queue add` or `queue save` that
+    /// wrote, or found written, its definition file.
+    DefinitionWrite(DefinitionWriteMutationDto),
     /// Of a `busy` or `recovery_required` answer that names the operation
     /// in its way. It is never stored: a record keeps the command's own.
     Blocked(BlockedDto),
+}
+
+contract_enum!(
+    /// The tag of `DefinitionWriteMutationDto`: one value, so that the data
+    /// of a definition write is told apart by it alone.
+    DefinitionWriteType {
+        DefinitionWrite => "definition_write",
+    }
+);
+
+/// What `agent add`, `agent save`, `queue add` and `queue save` report: the
+/// definition file written, and what became of its approval (Cycle 04
+/// K-8, K-10). A write that changed nothing (`already_applied`) has a null
+/// `change` and a null `approval`; the commit is in the envelope's effects.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DefinitionWriteMutationDto {
+    pub r#type: DefinitionWriteType,
+    /// The definition file's path in the repository.
+    pub path: String,
+    /// The agent's or the queue's name.
+    pub name: String,
+    /// The normalised URL the approval is keyed by. Null when the
+    /// repository has none.
+    pub source: Option<String>,
+    /// `added` or `changed`.
+    pub change: Option<String>,
+    /// The digest of the file as it stands after the write, as 64
+    /// lowercase hexadecimal digits.
+    pub digest: String,
+    /// `recorded`, `waiting`, `unrecorded` or `not_applicable`.
+    pub approval: Option<String>,
+}
+
+impl DefinitionWriteMutationDto {
+    /// The data of a write the domain made, or found made.
+    pub(crate) fn of(outcome: &crate::repository::DefinitionWriteOutcome) -> Self {
+        Self {
+            r#type: DefinitionWriteType::DefinitionWrite,
+            path: outcome.path.clone(),
+            name: outcome.name.clone(),
+            source: outcome.source.as_ref().map(|url| url.as_str().to_owned()),
+            change: outcome.change.map(|change| change.as_str().to_owned()),
+            digest: outcome.digest.to_hex(),
+            approval: outcome
+                .approval
+                .map(|approval| approval.as_str().to_owned()),
+        }
+    }
+
+    /// The data as a finished record stored it: a closed object of seven
+    /// keys, each of its shape.
+    pub(crate) fn from_stored(stored: &serde_json::Value) -> Option<Self> {
+        let object = stored.as_object()?;
+        if object.len() != 7 || stored.get("type")?.as_str()? != "definition_write" {
+            return None;
+        }
+        let text = |key: &str| Some(stored.get(key)?.as_str()?.to_owned());
+        let nullable = |key: &str| -> Option<Option<String>> {
+            match stored.get(key)? {
+                serde_json::Value::Null => Some(None),
+                value => Some(Some(value.as_str()?.to_owned())),
+            }
+        };
+        let change = nullable("change")?;
+        let approval = nullable("approval")?;
+        if change.as_deref().is_some_and(|change| {
+            !crate::repository::DefinitionChange::ALL
+                .iter()
+                .any(|known| known.as_str() == change)
+        }) || approval.as_deref().is_some_and(|approval| {
+            !crate::repository::ApprovalByWrite::ALL
+                .iter()
+                .any(|known| known.as_str() == approval)
+        }) {
+            return None;
+        }
+        Some(Self {
+            r#type: DefinitionWriteType::DefinitionWrite,
+            path: text("path")?,
+            name: text("name")?,
+            source: nullable("source")?,
+            change,
+            digest: text("digest")?,
+            approval,
+        })
+    }
 }
 
 contract_enum!(
@@ -1985,6 +2084,73 @@ impl PullRequestClosureMutationDto {
 }
 
 contract_enum!(
+    /// The tag of `PrimaryMergeConflictDto`: one value, so that the data of a
+    /// synchronization that published past a conflict is told apart by it
+    /// alone.
+    PrimaryMergeConflictType {
+        PrimaryMergeConflict => "primary_merge_conflict",
+    }
+);
+
+/// A warning of a synchronization that published a branch as it stood
+/// because merging the primary into it conflicts: the branch is published
+/// without the merge, which is left to whoever works the branch next. It is
+/// the data of an `item sync` or `operation resume`, and the
+/// `primary_merge_conflict` of a `comment add`. It names the conflicted
+/// paths, sorted, and holds no content. Nothing remembers it: the next
+/// synchronization tries the merge again and warns again. It carries the
+/// pull request link the same `item sync` would have given as its data, or
+/// null, so that the warning never takes the link's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PrimaryMergeConflictDto {
+    pub r#type: PrimaryMergeConflictType,
+    pub paths: Vec<String>,
+    pub pull_request: Option<Box<crate::repository::PullRequestDto>>,
+}
+
+impl PrimaryMergeConflictDto {
+    pub(crate) fn of(paths: Vec<String>) -> Self {
+        Self {
+            r#type: PrimaryMergeConflictType::PrimaryMergeConflict,
+            paths,
+            pull_request: None,
+        }
+    }
+
+    /// The warning, with the link of the answer it takes the data of.
+    pub(crate) fn with_link(mut self, link: Option<&PullRequestLinkDataDto>) -> Self {
+        self.pull_request = link.map(|link| Box::new(link.pull_request.clone()));
+        self
+    }
+
+    /// The data as a finished record stored it: a closed object of its
+    /// three keys.
+    pub(crate) fn from_stored(stored: &serde_json::Value) -> Option<Self> {
+        if stored.as_object()?.len() != 3
+            || stored.get("type")?.as_str()?
+                != PrimaryMergeConflictType::PrimaryMergeConflict.as_str()
+        {
+            return None;
+        }
+        Some(Self {
+            r#type: PrimaryMergeConflictType::PrimaryMergeConflict,
+            paths: stored
+                .get("paths")?
+                .as_array()?
+                .iter()
+                .map(|path| path.as_str().map(str::to_owned))
+                .collect::<Option<_>>()?,
+            pull_request: match stored.get("pull_request")? {
+                serde_json::Value::Null => None,
+                link => Some(Box::new(crate::repository::PullRequestDto::from_stored(
+                    link,
+                )?)),
+            },
+        })
+    }
+}
+
+contract_enum!(
     /// The tag of `PullRequestLinkDataDto`: one value, so that the data of an
     /// `item sync` that gives a link is told apart by it alone.
     PullRequestLinkDataType {
@@ -2253,13 +2419,18 @@ pub struct CommentMutationDto {
     /// The synchronization that publishes the comment: the ID it is
     /// inspected, resolved and resumed by.
     pub synchronization_id: String,
-    /// As the result's effects say, and never `not_requested`.
+    /// As the result's effects say: `not_requested` when the registration's
+    /// publication is off.
     pub publication: PublicationEffect,
     /// Set exactly when the publication is pending.
     pub pending_reason: Option<CommentPendingReason>,
     /// The next step of the conflict the synchronization stopped on, when
     /// it stopped on one.
     pub conflict: Option<ConflictNextDto>,
+    /// Set when the synchronization published the comment's branch without
+    /// merging the primary into it, because that merge conflicts. Null
+    /// otherwise, and in a record stored before it existed.
+    pub primary_merge_conflict: Option<PrimaryMergeConflictDto>,
 }
 
 impl CommentMutationDto {
@@ -2296,6 +2467,10 @@ impl CommentMutationDto {
             conflict: match stored.get("conflict")? {
                 serde_json::Value::Null => None,
                 conflict => Some(ConflictNextDto::from_stored(conflict)?),
+            },
+            primary_merge_conflict: match stored.get("primary_merge_conflict") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(warning) => Some(PrimaryMergeConflictDto::from_stored(warning)?),
             },
         })
     }
@@ -3447,6 +3622,8 @@ impl MutationDataDto {
             | Self::Key(_)
             | Self::Operation(_)
             | Self::Identity(_)
+            // A definition is written to a local file: no host is named.
+            | Self::DefinitionWrite(_)
             // A host command is itself the approval: its results offer
             // none.
             | Self::Host(_)
@@ -3458,6 +3635,7 @@ impl MutationDataDto {
             | Self::PullRequestClosure(_)
             | Self::PullRequestPromotion(_)
             | Self::PullRequestLink(_)
+            | Self::PrimaryMergeConflict(_)
             // A cleanup's category carries no authority either.
             | Self::ContextCleanup(_)
             | Self::PollPolicy(_)
@@ -3557,6 +3735,9 @@ impl MutationDataDto {
             Command::RemoteAdd | Command::RemoteSelect | Command::RemoteRemove => {
                 RemoteMutationDto::from_stored(stored).map(Self::Remote)
             }
+            Command::AgentAdd | Command::AgentSave | Command::QueueAdd | Command::QueueSave => {
+                DefinitionWriteMutationDto::from_stored(stored).map(Self::DefinitionWrite)
+            }
             Command::KeyGenerate
             | Command::KeyImport
             | Command::KeySelect
@@ -3607,7 +3788,9 @@ impl MutationDataDto {
             Command::ContextRetire => {
                 ContextRetirementMutationDto::from_stored(stored).map(Self::ContextRetirement)
             }
-            Command::ContextPrepare => ContextMutationDto::from_stored(stored).map(Self::Context),
+            Command::ContextPrepare | Command::ContextMaterialize => {
+                ContextMutationDto::from_stored(stored).map(Self::Context)
+            }
             // A cleanup's data, finished or stopped.
             Command::ContextCleanup => ContextCleanupMutationDto::from_stored(stored)
                 .map(|data| Self::ContextCleanup(Box::new(data))),
@@ -3671,6 +3854,15 @@ impl MutationDataDto {
             {
                 PullRequestLinkDataDto::from_stored(stored)
                     .map(|data| Self::PullRequestLink(Box::new(data)))
+            }
+            // An `item sync` or a resume that published past a conflict with
+            // the primary reports it, told apart by its tag.
+            Command::ItemSync | Command::OperationResume
+                if stored.get("type").and_then(|t| t.as_str())
+                    == Some(PrimaryMergeConflictType::PrimaryMergeConflict.as_str()) =>
+            {
+                PrimaryMergeConflictDto::from_stored(stored)
+                    .map(|data| Self::PrimaryMergeConflict(Box::new(data)))
             }
             // A resume reports data only of a synchronization it took
             // up: the host that synchronization stopped for, or the

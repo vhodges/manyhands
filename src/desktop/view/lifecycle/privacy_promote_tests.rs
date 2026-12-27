@@ -64,6 +64,7 @@ pub(super) fn saved_document(fixture: &Fixture, root: &Path) {
                     body: format!("{BODY} is the body.\n"),
                 },
                 observation: shown.observation,
+                metadata: Default::default(),
             }),
         },
         &mut SessionCredentials::new(NoPassphrase),

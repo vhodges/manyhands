@@ -1706,6 +1706,139 @@ fn a_promotion_lost_after_its_merge_leaves_the_primary_owed_until_it_is_sent_aga
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+/// What a store between a promotion's merge and its cleanup does to the
+/// marks: every context reads indexed again.
+fn clear_marks(f: &Fixture) {
+    let db = f.db();
+    db.execute_batch("UPDATE contexts SET dirty = 0; UPDATE repositories SET refresh_required = 0")
+        .unwrap();
+}
+
+/// The cleanup marks the item's context owed an indexing under its lease
+/// before it removes the worktree and before it deletes the branch, each
+/// time it reaches them: with no remote it reserves nothing, so a store
+/// may have cleared the marks the promotion's earlier steps wrote, and a
+/// process lost once the worktree is gone must not leave the removed
+/// context's rows reading current. Each row loses the process at a
+/// boundary, has a store clear the marks, and loses it again after the
+/// effect the mark guards.
+#[test]
+fn a_promotion_lost_during_its_cleanup_leaves_the_context_owed() {
+    let mut wrong = Vec::new();
+    // (the window, the boundary the first attempt is lost at, the boundary
+    // the second is lost at, once the effect the mark guards has run), in
+    // `EXIT_POINTS`
+    for (window, first, second) in [("worktree removal", 7, 8), ("branch deletion", 8, 9)] {
+        let f = Fixture::new();
+        let root = f.root.path();
+        let refreshed = f.service.refresh_repository(RefreshRepositoryRequest {
+            root: root.into(),
+            operation_id: OperationId::new(),
+        });
+        assert!(
+            matches!(refreshed, Ok(RefreshOutcome::Refreshed { .. })),
+            "{window}: {refreshed:?}"
+        );
+        let item: crate::canonical::ItemId = ITEM.parse().unwrap();
+        let req = f.request();
+        exit_at(&f, &req, first);
+        clear_marks(&f);
+        let status = |service: &RepositoryService| {
+            service
+                .index_status(&service.resolve_repository(root).unwrap())
+                .unwrap()
+                .state
+        };
+        let reopened = RepositoryService::open_at(f.data.path()).unwrap();
+        if status(&reopened) != IndexStatusState::Current {
+            wrong.push(format!("{window}: premise, status {:?}", status(&reopened)));
+        }
+        exit_at(&f, &req, second);
+        let reopened = RepositoryService::open_at(f.data.path()).unwrap();
+        if reopened.contexts_indexed(root, &[discovery::ContextKey::Item(item)]) {
+            wrong.push(format!("{window}: the context reads indexed"));
+        }
+        if status(&reopened) != IndexStatusState::Stale {
+            wrong.push(format!("{window}: index status {:?}", status(&reopened)));
+        }
+        let retried = run::promote_with_io(&reopened, req, &mut FakeIo::default());
+        if !matches!(&retried, Ok(DocumentPromotionResult::Complete(o)) if o.cleanup() == PromotionCleanup::Complete)
+        {
+            wrong.push(format!("{window}: sent again, it ended as {retried:?}"));
+        }
+        if status(&reopened) != IndexStatusState::Current {
+            wrong.push(format!(
+                "{window}: sent again, index status {:?}",
+                status(&reopened)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A mark that cannot be written refuses the step it guards with nothing
+/// changed, and the same request finishes once it can: the merge's mark
+/// (main stays where it was), the worktree removal's (the worktree stays)
+/// and the branch deletion's (the branch stays).
+#[test]
+fn a_promotion_whose_mark_cannot_be_written_moves_nothing() {
+    let mut wrong = Vec::new();
+    // (the step the mark guards, the boundary a lost process leaves the
+    // promotion at before it, in `EXIT_POINTS`, and the step it is left at)
+    for (step, lost, stays) in [
+        ("merge", 1, None),
+        (
+            "worktree removal",
+            3,
+            Some(record::PromotionStep::WorktreeRemoving),
+        ),
+        (
+            "branch deletion",
+            8,
+            Some(record::PromotionStep::WorktreeRemoved),
+        ),
+    ] {
+        let f = Fixture::new();
+        let root = f.root.path();
+        let refreshed = f.service.refresh_repository(RefreshRepositoryRequest {
+            root: root.into(),
+            operation_id: OperationId::new(),
+        });
+        assert!(
+            matches!(refreshed, Ok(RefreshOutcome::Refreshed { .. })),
+            "{step}: {refreshed:?}"
+        );
+        let req = f.request();
+        exit_at(&f, &req, lost);
+        let reopened = RepositoryService::open_at(f.data.path()).unwrap();
+        let before = f.primary();
+        f.db()
+            .execute_batch(
+                "CREATE TRIGGER no_mark BEFORE UPDATE OF dirty ON contexts
+                 BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+            )
+            .unwrap();
+        let refused = run::promote_with_io(&reopened, req.clone(), &mut FakeIo::default());
+        if matches!(&refused, Ok(DocumentPromotionResult::Complete(o)) if o.cleanup() == PromotionCleanup::Complete)
+        {
+            wrong.push(format!("{step}: finished without its mark"));
+        }
+        let at = f.stored(req.operation_id).step;
+        if stays.is_some_and(|stays| at != stays) {
+            wrong.push(format!("{step}: its step is {at:?}"));
+        }
+        if f.primary() != before {
+            wrong.push(format!("{step}: main moved"));
+        }
+        f.db().execute_batch("DROP TRIGGER no_mark").unwrap();
+        let retried = run::promote_with_io(&reopened, req, &mut FakeIo::default());
+        if !matches!(&retried, Ok(DocumentPromotionResult::Complete(o)) if o.cleanup() == PromotionCleanup::Complete)
+        {
+            wrong.push(format!("{step}: sent again, it ended as {retried:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
 fn directory_image(root: &std::path::Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn walk(
         base: &std::path::Path,
@@ -3059,19 +3192,262 @@ fn integrating_retry_with_partial_checkout_is_pending_until_verified_baseline_re
         .unwrap();
     assert_eq!(f.primary(), base);
     let before = directory_image(f.root.path());
-    let pending = authoritative(f.run(req.clone()).unwrap());
-    assert_eq!(
-        pending.cleanup(),
-        PromotionCleanup::Pending {
-            reason: PromotionCleanupPending::RecoveryRequired
-        }
-    );
+    // The candidate is not main's: no integration is reported, the row stays.
+    assert!(matches!(
+        f.run(req.clone()),
+        Err(DocumentPromotionError::RecoveryRequired)
+    ));
+    let kept = f.stored(req.operation_id);
+    assert_eq!(kept.step, record::PromotionStep::Integrating);
+    assert_eq!(kept.integration_oid, Some(candidate));
     assert!(before == directory_image(f.root.path()));
     // Disposable fixture's verified operator baseline repair; never performed
     // automatically by the production retry path.
     checkout(&f.repo, base);
     outcome(f.run(req).unwrap());
     assert_eq!(promotion_commits(&f.repo), 1);
+}
+/// Cancel-like stop at `integrating`, after the candidate merge is recorded
+/// and before main takes it.
+fn stop_at_integrating(f: &Fixture, req: &PromoteDocumentRequest) -> record::PromotionRecord {
+    let (root, op, mut once) = (f.root.path().to_owned(), req.operation_id, false);
+    hook(f, move |s, p| {
+        if p == FailurePoint::BeforeIntegrationRef && !once {
+            once = true;
+            assert!(s.cancel_document_promotion(&root, op).unwrap());
+        }
+    });
+    assert!(matches!(
+        f.run_io(req.clone(), &mut FakeIo::default()),
+        Err(DocumentPromotionError::Interrupted)
+    ));
+    let stale = f.stored(op);
+    assert_eq!(stale.step, record::PromotionStep::Integrating);
+    assert!(stale.integration_oid.is_some());
+    stale
+}
+fn promotion_merges_on_main(repo: &git2::Repository) -> usize {
+    let mut walk = repo.revwalk().unwrap();
+    walk.push(repo.refname_to_id("refs/heads/main").unwrap())
+        .unwrap();
+    walk.map(|oid| repo.find_commit(oid.unwrap()).unwrap())
+        .filter(|c| c.summary() == Some(format!("Promote document {ITEM}").as_str()))
+        .count()
+}
+fn assert_reset_before_integration(f: &Fixture, op: OperationId) {
+    let reset = f.stored(op);
+    assert_eq!(reset.step, record::PromotionStep::ContextSynchronized);
+    assert_eq!((reset.base_oid, reset.integration_oid), (None, None));
+    assert_eq!(reset.integration_kind, None);
+    assert_eq!(promotion_merges_on_main(&f.repo), 0);
+}
+#[test]
+fn integrating_retry_after_main_moved_resets_the_unapplied_candidate() {
+    // Local only: the consent binds the primary, so the moved primary ends
+    // the retry that follows the reset at reconfirmation, with nothing merged.
+    let f = Fixture::new();
+    let req = f.request();
+    stop_at_integrating(&f, &req);
+    write(&f.repo, "primary-only", "advance");
+    let moved = commit(&f.repo);
+    let mut io = FakeIo::default();
+    assert!(matches!(
+        f.run_io(req.clone(), &mut io),
+        Err(DocumentPromotionError::PrimaryAdvanced)
+    ));
+    assert_eq!(f.primary(), moved);
+    assert_reset_before_integration(&f, req.operation_id);
+    assert!(matches!(
+        f.run_io(req, &mut io),
+        Err(DocumentPromotionError::ReconfirmationRequired)
+    ));
+    assert_eq!(promotion_merges_on_main(&f.repo), 0);
+}
+#[test]
+fn integrating_retry_with_main_diverged_from_the_base_stops_without_reporting_integration() {
+    let f = Fixture::new();
+    let req = f.request();
+    let stale = stop_at_integrating(&f, &req);
+    let base = stale.base_oid.unwrap();
+    let parent = f.repo.find_commit(base).unwrap().parent_id(0).unwrap();
+    let sibling = commit_on(&f.repo, parent, "ordinary.txt", b"diverged\n");
+    f.repo
+        .reference("refs/heads/main", sibling, true, "diverge")
+        .unwrap();
+    checkout(&f.repo, sibling);
+    for _ in 0..2 {
+        assert!(matches!(
+            f.run(req.clone()),
+            Err(DocumentPromotionError::RecoveryRequired)
+        ));
+        let kept = f.stored(req.operation_id);
+        assert_eq!(kept.step, record::PromotionStep::Integrating);
+        assert_eq!(kept.integration_oid, stale.integration_oid);
+    }
+    assert_eq!(f.primary(), sibling);
+}
+#[test]
+fn integrating_retry_with_a_different_merge_on_main_reports_no_integration() {
+    let f = Fixture::new();
+    let req = f.request();
+    let stale = stop_at_integrating(&f, &req);
+    let candidate = f.repo.find_commit(stale.integration_oid.unwrap()).unwrap();
+    // The same merge as the candidate, made at another time: main holds it,
+    // not the recorded candidate.
+    let sig = git2::Signature::new(
+        "Fixture",
+        "fixture@example.invalid",
+        &git2::Time::new(candidate.time().seconds() + 10, 0),
+    )
+    .unwrap();
+    let parents: Vec<_> = candidate.parents().collect();
+    let other = f
+        .repo
+        .commit(
+            None,
+            &sig,
+            &sig,
+            candidate.message().unwrap(),
+            &candidate.tree().unwrap(),
+            &parents.iter().collect::<Vec<_>>(),
+        )
+        .unwrap();
+    assert_ne!(other, candidate.id());
+    f.repo
+        .reference("refs/heads/main", other, true, "other merge")
+        .unwrap();
+    checkout(&f.repo, other);
+    for _ in 0..2 {
+        assert!(matches!(
+            f.run(req.clone()),
+            Err(DocumentPromotionError::RecoveryRequired)
+        ));
+        let kept = f.stored(req.operation_id);
+        assert_eq!(kept.step, record::PromotionStep::Integrating);
+        assert_eq!(kept.integration_oid, stale.integration_oid);
+    }
+    assert_eq!(f.primary(), other);
+}
+#[test]
+fn integrating_retry_with_invalid_configuration_and_an_unapplied_candidate_reports_no_integration()
+{
+    let f = Fixture::new();
+    let req = f.request();
+    let stale = stop_at_integrating(&f, &req);
+    let base = stale.base_oid.unwrap();
+    let parent = f.repo.find_commit(base).unwrap().parent_id(0).unwrap();
+    let moved = commit_on(&f.repo, parent, "ordinary.txt", b"diverged\n");
+    f.repo
+        .reference("refs/heads/main", moved, true, "diverge")
+        .unwrap();
+    checkout(&f.repo, moved);
+    fs::write(
+        f.root.path().join(".manyhands/config.toml"),
+        "invalid configuration",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            f.run(req.clone()),
+            Err(DocumentPromotionError::RecoveryRequired)
+        ));
+        let kept = f.stored(req.operation_id);
+        assert_eq!(kept.step, record::PromotionStep::Integrating);
+        assert_eq!(kept.integration_oid, stale.integration_oid);
+    }
+    assert_eq!(f.primary(), moved);
+}
+#[test]
+fn integrating_retry_with_unreadable_recorded_configuration_reports_no_integration() {
+    let f = Fixture::new();
+    let req = f.request();
+    let stale = stop_at_integrating(&f, &req);
+    let base = f.repo.find_commit(stale.base_oid.unwrap()).unwrap();
+    let blob = base
+        .tree()
+        .unwrap()
+        .get_path(Path::new(".manyhands/config.toml"))
+        .unwrap()
+        .id();
+    // The base's configuration blob is gone: the recorded primary cannot be read, so nothing proves main holds the
+    // candidate.
+    let hex = blob.to_string();
+    let loose = f
+        .repo
+        .path()
+        .join("objects")
+        .join(&hex[..2])
+        .join(&hex[2..]);
+    assert!(loose.exists(), "the fixture's blob is a loose object");
+    fs::remove_file(loose).unwrap();
+    // The live configuration is invalid, then valid again: neither exit
+    // reports the unverified candidate.
+    let live = f.root.path().join(".manyhands/config.toml");
+    let valid = fs::read(&live).unwrap();
+    for contents in [b"invalid configuration".to_vec(), valid] {
+        fs::write(&live, contents).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(
+                f.run(req.clone()),
+                Err(DocumentPromotionError::RecoveryRequired)
+            ));
+            let kept = f.stored(req.operation_id);
+            assert_eq!(kept.step, record::PromotionStep::Integrating);
+            assert_eq!(kept.integration_oid, stale.integration_oid);
+        }
+    }
+}
+#[test]
+fn an_apply_that_needs_recovery_reports_no_integration() {
+    let f = Fixture::new();
+    let req = f.request();
+    let base = f.primary();
+    let head = f.repo.path().join("HEAD");
+    // A checkout effect without the ref move, as the integration's own test
+    // makes it: the apply answers recovery required with main at its base.
+    let _hook = remote::observation_tests::install_hook(move |point| {
+        if point == RemoteOperationSafePoint::BeforeLocalMutation {
+            fs::write(&head, format!("{base}\n")).unwrap();
+        }
+    });
+    assert!(matches!(
+        f.run(req.clone()),
+        Err(DocumentPromotionError::RecoveryRequired)
+    ));
+    let kept = f.stored(req.operation_id);
+    assert_eq!(kept.step, record::PromotionStep::Integrating);
+    assert!(kept.integration_oid.is_some());
+    assert_eq!(f.primary(), base);
+}
+#[test]
+fn integrating_retry_after_published_primary_moved_resets_and_resynchronizes_the_context() {
+    // With a remote the consent binds no commit: the moved published primary
+    // is not in the context, so after the reset the ordinary advance path
+    // takes the record back to `confirmed` for a new context attempt, and no
+    // retry reports a merge main never took.
+    let f = Fixture::new();
+    f.remote();
+    let req = f.request();
+    stop_at_integrating(&f, &req);
+    let tracking = f.repo.refname_to_id("refs/remotes/origin/main").unwrap();
+    let moved = commit_on(&f.repo, tracking, "ordinary.txt", b"primary-only\n");
+    f.repo
+        .reference("refs/remotes/origin/main", moved, true, "fixture poll")
+        .unwrap();
+    let mut io = FakeIo::default();
+    for step in [
+        record::PromotionStep::ContextSynchronized,
+        record::PromotionStep::Confirmed,
+    ] {
+        assert!(matches!(
+            f.run_io(req.clone(), &mut io),
+            Err(DocumentPromotionError::PrimaryAdvanced)
+        ));
+        let stored = f.stored(req.operation_id);
+        assert_eq!(stored.step, step);
+        assert_eq!((stored.base_oid, stored.integration_oid), (None, None));
+        assert_eq!(promotion_merges_on_main(&f.repo), 0);
+    }
 }
 #[test]
 fn already_current_publication_is_stored_and_replayed_without_children_or_deletion() {

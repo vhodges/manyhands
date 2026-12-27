@@ -401,7 +401,7 @@ async fn ctrl_enter_saves_and_enter_is_a_newline(cx: &mut TestAppContext) {
     shell.run(cx);
     assert!(resolves(&shell, cx).is_empty(), "Enter saves nothing");
 
-    shell.keys("ctrl-enter", cx);
+    shell.keys("secondary-enter", cx);
     let sent = resolves(&shell, cx);
     assert_eq!(sent.len(), 1, "Ctrl+Enter saves");
     let (_, paths) = submitted(&request(&shell, sent[0], cx).intent);
@@ -571,7 +571,7 @@ async fn save_writes_the_text_after_an_undo(cx: &mut TestAppContext) {
     // Held, so the answer is not waited for: what is asserted is what was
     // sent.
     let _held = shell.backend.hold_job(JobKind::LocalContextResolve);
-    shell.keys("ctrl-enter", cx);
+    shell.keys("secondary-enter", cx);
     let sent = resolves(&shell, cx);
     assert_eq!(sent.len(), 1);
     let (_, paths) = submitted(&request(&shell, sent[0], cx).intent);

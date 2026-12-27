@@ -33,6 +33,10 @@
 //!   of the same open; one landing after that open closed clears its text
 //!   and check (decision 16); a later open keeps its text and focus, and
 //!   forgets only a stale check of the folder added (Ruling 19; B10).
+//!   A pull-request add that did not go ahead leaves the sheet open with a
+//!   notice of why: the remote's refusal in its own words, any other stop
+//!   in the library's message, also while the add waits for its Retry
+//!   (Wave 06 Cycle 06 Part B, R-41).
 
 use std::{
     collections::HashMap,
@@ -43,16 +47,20 @@ use gpui_kit::{
     AppContext, Context, Entity, FocusHandle, Subscription, WeakFocusHandle, Window,
     component::WindowExt,
 };
-use manyhands::results::{Outcome, RecoveryActionKind, ResultCode};
+use manyhands::{
+    canonical::Integration,
+    results::{Outcome, RecoveryActionKind, ResultCode},
+};
 
 use super::{
     QuitPhase, Region, Workspace, content::SheetOwner, render::modal_open,
     settings_sheet::SettingsReturn,
 };
 use crate::desktop::{
+    model::activity::copy::add_refusal,
     services::{
         Services,
-        requests::{DesktopRequestId, RequestState},
+        requests::{DesktopRequestId, Intent, RequestState},
     },
     view::{
         add_repository::{AddEvent, AddRepositorySheet},
@@ -411,7 +419,11 @@ impl Workspace {
         if self.add.pending.is_empty() {
             return;
         }
-        let mut done: Vec<(DesktopRequestId, Option<PathBuf>)> = Vec::new();
+        let mut done: Vec<(DesktopRequestId, Option<PathBuf>, Option<String>)> = Vec::new();
+        // What a pending add of this open says in the sheet while it waits
+        // for a Retry, and whether one runs again (R-41).
+        let (mut waiting, mut retrying) = (None, false);
+        let session = self.add.session;
         {
             let operations = self.services.operations().read(cx);
             for (id, entry) in self.add.pending.iter_mut() {
@@ -423,8 +435,10 @@ impl Workspace {
                 }
                 entry.attempt = request.attempt;
                 match &request.state {
-                    RequestState::Queued | RequestState::Running { .. } => {}
-                    RequestState::Finished(outcome, code, _, recovery, _) => {
+                    RequestState::Queued | RequestState::Running { .. } => {
+                        retrying |= entry.session == session;
+                    }
+                    RequestState::Finished(outcome, code, _, recovery, message) => {
                         if offers_prepare_again(*code, recovery) {
                             continue;
                         }
@@ -440,29 +454,56 @@ impl Workspace {
                                     | RecoveryActionKind::RequestPrepare
                             )
                         });
+                        // A pull-request add that did not go ahead says why in
+                        // the sheet: the remote's refusal in its own words,
+                        // any other stop in the library's (R-41; U-8).
+                        let notice = (!registered
+                            && matches!(
+                                outcome,
+                                Outcome::Partial | Outcome::Blocked | Outcome::Error
+                            )
+                            && matches!(
+                                request.intent,
+                                Intent::RepoEnable {
+                                    integration: Some(Integration::PullRequest),
+                                    ..
+                                }
+                            ))
+                        .then(|| {
+                            add_refusal(&request.intent, *code).unwrap_or_else(|| message.clone())
+                        });
                         if registered {
                             let root = request
                                 .registered_root
                                 .clone()
                                 .or_else(|| request.intent.root().map(Path::to_owned));
-                            done.push((*id, root));
+                            done.push((*id, root, None));
                         } else if !again {
-                            done.push((*id, None));
+                            done.push((*id, None, notice));
+                        } else if entry.session == session {
+                            waiting = waiting.or(notice);
                         }
                     }
                     RequestState::Removed | RequestState::NotSent(_) | RequestState::Dismissed => {
-                        done.push((*id, None))
+                        done.push((*id, None, None))
                     }
                 }
             }
         }
+        // A pending add waiting on its Retry keeps the sheet's "Adding…", and
+        // says why it stopped.
+        if waiting.is_some() || retrying {
+            self.add
+                .sheet
+                .update(cx, |sheet, cx| sheet.set_notice(waiting, cx));
+        }
         if done.is_empty() {
             return;
         }
-        for (id, root) in done {
+        for (id, root, notice) in done {
             if let Some(entry) = self.add.pending.remove(&id) {
                 cx.defer_in(window, move |this, window, cx| {
-                    this.add_ended(entry, root, window, cx)
+                    this.add_ended(entry, root, notice, window, cx)
                 });
             }
         }
@@ -477,10 +518,18 @@ impl Workspace {
         &mut self,
         entry: PendingAdd,
         root: Option<PathBuf>,
+        notice: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(root) = root else {
+            // Not added: the sheet of the same open stays, saying why when it
+            // is a pull-request add (R-41).
+            if entry.session == self.add.session {
+                self.add
+                    .sheet
+                    .update(cx, |sheet, cx| sheet.set_notice(notice, cx));
+            }
             return;
         };
         self.send_share(entry.share, &root);

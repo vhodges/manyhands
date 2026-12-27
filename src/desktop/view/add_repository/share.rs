@@ -42,7 +42,7 @@ use manyhands::repository::{ConfigurationState, IdentityAvailability, Repository
 
 use super::{
     AddRepositorySheet, KEEP_LOCAL, SHARE_HELP, SHARE_NEEDS_IDENTITY, SHARE_THROUGH, SSH_ONLY,
-    checks::Inspection,
+    checks::Inspection, way::pull_request_configured,
 };
 use crate::desktop::{
     assets::icon_path,
@@ -186,17 +186,23 @@ fn items(inspection: &Inspection) -> (Vec<Share>, Option<String>) {
     let Inspection::Checked { inspection, .. } = inspection else {
         return (vec![keep], None);
     };
+    let configured = inspection.configuration.publication_remote.as_deref();
+    // A folder set up to use pull requests shares through its configured
+    // remote, and Keep on this computer is not offered (R-31).
+    let fixed = pull_request_configured(inspection);
     let mut items: Vec<Share> = inspection
         .remotes
         .iter()
+        .filter(|remote| !fixed || Some(remote.name.as_str()) == configured)
         .map(|remote| Share {
             remote: Some(remote.name.clone()),
             location: Some(remote.fetch_location.clone()),
             eligible: remote.publication_eligible,
         })
         .collect();
-    items.push(keep);
-    let configured = inspection.configuration.publication_remote.as_deref();
+    if !fixed {
+        items.push(keep);
+    }
     let chosen = (!held(inspection) && usable(inspection, configured))
         .then(|| configured.map(str::to_owned))
         .flatten();
@@ -244,6 +250,7 @@ impl AddRepositorySheet {
         let (items, chosen) = items(&self.inspection);
         self.shares = items.clone();
         self.share_choice = chosen;
+        self.forget_way(true, window, cx);
         self.show_share_choice(Shares::new(items), window, cx);
     }
 
@@ -281,7 +288,13 @@ impl AddRepositorySheet {
                     .any(|share| share.remote == **named && share.eligible)
         });
         match allowed {
-            Some(named) => self.share_choice = named.clone(),
+            Some(named) => {
+                // Another remote: the mode is the preset's again (item 2).
+                if self.share_choice != *named {
+                    self.forget_way(false, window, cx);
+                }
+                self.share_choice = named.clone();
+            }
             None => self.show_share_choice(None, window, cx),
         }
         cx.notify();
@@ -304,6 +317,8 @@ impl AddRepositorySheet {
         }
         let colors = chrome_colors(cx);
         let is_held = self.held_on_keep();
+        let fixed = matches!(&self.inspection, Inspection::Checked { inspection, .. }
+            if pull_request_configured(inspection));
         let select = h_flex()
             .gap(px(6.))
             .items_center()
@@ -319,7 +334,7 @@ impl AddRepositorySheet {
                     Select::new(&self.share)
                         .id("add-share-select")
                         .accessibility_label(SHARE_THROUGH)
-                        .disabled(is_held),
+                        .disabled(is_held || fixed),
                 ),
             );
         let line = |id: &'static str, text: &'static str| {

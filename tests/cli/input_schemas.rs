@@ -133,7 +133,7 @@ fn keys_import_schema_matches_required_optional_and_closed_shapes() {
     let file = "key_import.schema.json";
     schema::validate(&directory(), file).unwrap();
     let definition = read_json(&directory().join(file));
-    assert_closed(&definition);
+    assert_closed(file, &definition, "", &mut BTreeSet::new());
     assert_eq!(
         definition["$schema"],
         "https://json-schema.org/draft/2020-12/schema"
@@ -430,7 +430,21 @@ fn every_input_taking_command_has_exactly_one_schema_and_every_schema_is_reached
     assert_eq!(reached, files, "orphaned input schema");
 }
 
-fn assert_closed(node: &Value) {
+/// The only objects an input schema leaves open, by file and location: the
+/// `metadata` of the five inputs that write front-matter keys, whose keys are
+/// the project's own and whose per-kind refusals the schema subset cannot say.
+const OPEN_OBJECTS: [(&str, &str); 5] = [
+    ("comment_add.schema.json", "/properties/metadata"),
+    ("document_create.schema.json", "/properties/metadata"),
+    ("document_save.schema.json", "/properties/metadata"),
+    ("ticket_create.schema.json", "/properties/metadata"),
+    ("ticket_save.schema.json", "/properties/metadata"),
+];
+
+/// Requires every object in `node` closed except the ones `OPEN_OBJECTS`
+/// allows, which must be a plain `{"type": "object"}`; records each allowed
+/// one it met in `seen`.
+fn assert_closed(file: &str, node: &Value, location: &str, seen: &mut BTreeSet<(String, String)>) {
     if node.get("$ref").is_some() {
         return;
     }
@@ -439,24 +453,43 @@ fn assert_closed(node: &Value) {
         Some(kind) => kind == "object",
         None => true,
     };
+    if allows_object
+        && OPEN_OBJECTS
+            .iter()
+            .any(|(allowed, at)| *allowed == file && *at == location)
+    {
+        assert_eq!(
+            node,
+            &serde_json::json!({"type": "object"}),
+            "{file}{location}"
+        );
+        seen.insert((file.to_owned(), location.to_owned()));
+        return;
+    }
     if allows_object {
         assert_eq!(
             node["additionalProperties"], false,
-            "input objects must be closed"
+            "input objects must be closed: {file}{location}"
         );
     }
     if let Some(properties) = node.get("properties").and_then(Value::as_object) {
-        for property in properties.values() {
-            assert_closed(property);
+        for (name, property) in properties {
+            assert_closed(
+                file,
+                property,
+                &format!("{location}/properties/{name}"),
+                seen,
+            );
         }
     }
     if let Some(items) = node.get("items") {
-        assert_closed(items);
+        assert_closed(file, items, &format!("{location}/items"), seen);
     }
 }
 
 #[test]
 fn every_input_schema_uses_only_the_checked_keywords_and_is_closed() {
+    let mut open = BTreeSet::new();
     for file in schema_files() {
         schema::validate(&directory(), &file).unwrap();
         let value = read_json(&directory().join(&file));
@@ -469,8 +502,16 @@ fn every_input_schema_uses_only_the_checked_keywords_and_is_closed() {
                 .as_str()
                 .is_some_and(|title| !title.is_empty())
         );
-        assert_closed(&value);
+        assert_closed(&file, &value, "", &mut open);
     }
+    // Exactly the allowed objects are open, in the files that name them.
+    assert_eq!(
+        open,
+        OPEN_OBJECTS
+            .iter()
+            .map(|(file, at)| ((*file).to_owned(), (*at).to_owned()))
+            .collect()
+    );
 }
 
 #[test]

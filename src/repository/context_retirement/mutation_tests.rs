@@ -82,6 +82,18 @@ fn present_with_publication_history(f: &Fixture, previously_published: bool) -> 
             &[&parent],
         )
         .unwrap();
+    attach_context(f, branch, tip, previously_published)
+}
+
+/// The ticket's authoring branch at `tip` (primary's commit that holds the
+/// ticket), its worktree, and the registry's record of an earlier fetch.
+fn attach_context(
+    f: &Fixture,
+    branch: String,
+    tip: git2::Oid,
+    previously_published: bool,
+) -> String {
+    let git = git2::Repository::open(f.root.path()).unwrap();
     git.reference(&branch, tip, true, "fixture").unwrap();
     let reference = git.find_reference(&branch).unwrap();
     let path = f.root.path().join(".manyhands/worktrees").join(ITEM);
@@ -1637,7 +1649,12 @@ fn retirement_batch_original_handoff_and_crash_table_never_restarts_cleanup() {
                 .expect("I1 safe host recovery route survives composition");
             assert_eq!(
                 action.arguments.get("root"),
-                Some(&serde_json::json!(f.root.path().to_str().unwrap()))
+                Some(&serde_json::json!(
+                    std::fs::canonicalize(f.root.path())
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                ))
             );
             assert_eq!(
                 action.arguments.get("authority"),
@@ -3481,11 +3498,10 @@ fn ordinary_retirement_index_only_resume_spends_own_request_and_preserves_recrea
     assert_eq!(pending.code, ResultCode::DiscoveryPending, "{pending:?}");
     let row = f.service.request_record(abandon).unwrap().unwrap();
     let accepted = mutation::Accepted::of_record(&row, row.attempt).unwrap();
-    assert!(
-        context_retirement::preserve::owns(&f.service, f.root.path(), operation, &accepted)
-            .unwrap()
-    );
-    let wrong_root = f.root.path().join("unrelated");
+    // The root the registry binds the operation to is the canonical one.
+    let root = std::fs::canonicalize(f.root.path()).unwrap();
+    assert!(context_retirement::preserve::owns(&f.service, &root, operation, &accepted).unwrap());
+    let wrong_root = root.join("unrelated");
     assert_eq!(
         context_retirement::preserve::owns(&f.service, &wrong_root, operation, &accepted)
             .unwrap_err()
@@ -3494,7 +3510,7 @@ fn ordinary_retirement_index_only_resume_spends_own_request_and_preserves_recrea
     );
     let stale = mutation::Accepted::of_record(&row, row.attempt + 1).unwrap();
     assert_eq!(
-        context_retirement::preserve::owns(&f.service, f.root.path(), operation, &stale)
+        context_retirement::preserve::owns(&f.service, &root, operation, &stale)
             .unwrap_err()
             .code(),
         ResultCode::RecoveryRequired

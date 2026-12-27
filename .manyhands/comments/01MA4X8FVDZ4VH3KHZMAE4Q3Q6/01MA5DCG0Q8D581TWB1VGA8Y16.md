@@ -1,0 +1,17 @@
+---
+id: 01MA5DCG0Q8D581TWB1VGA8Y16
+item_id: 01MA4X8FVDZ4VH3KHZMAE4Q3Q6
+created_at: 2026-12-18T20:27:12.442904891Z
+created_by: Vince Hodges <vince@imbas.ca>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Checkpoint 2, 2026-12-18: Windows' complete list, Build (regression, Windows) https://github.com/vhodges/manyhands/actions/runs/50365398322 on `012670a4`. All 8,525 tests ran across the six jobs: 602 failed and 5 timed out. Each job took 64 to 89 minutes (compile 17 to 25, tests 43 to 63), so the split fits.
+
+By binary: lib 265, `mutation_remote` 97, `--bin manyhands` 85, `cli` 72, `mutation_replay` 60, `cli_remote` 7, `read_items` 5, `drafts` 3, and 13 more across `remote_polling`, `--bin manyhands-cli`, `local_authoring`, `document_promotion`, `read_status`, `e2e` (vh-8ntfh's `collaborator::two_clones_share_and_retire`), `mutation_contract` and `mutation_confirmation`.
+
+By cause, from the panic sites: about 300 are local sync's observation answering `ExternalChange` (the lib's `record_tests.rs:125` fixture 145, `tests/cli/local_sync.rs:120` 42, `tests/mutation_replay/local_sync.rs:196` 36 and its inspection spec 18, `src/desktop/test_support/local_conflict.rs:58` 30, `tests/read_items/local_sync.rs:28` 5); about 130 are context retirement (`mutation_remote`'s `retirement_*` 83, about 40 lib, the 18 refused poll retirements, `e2e`'s journey); a third path form appears, the 8.3 short name `C:\Users\RUNNER~1\…` from `TEMP`, answering `RegistryRefreshPending` "the repository registration is missing" (`src/repository/remote/sync_tests.rs:6985`); about 20 read the RFC or docs through `include_str!` and miss their markers under the checkout's CRLF (`tests/cli/recovery_tables.rs:215`, `tests/cli/authoring_exits.rs:295`, the factory's two); 5 time out in the directory-entry-limit tests (`repository::discovery::tests::reports_*_entry_limit_overflow`, `reports_worktree_base_entry_overflow_without_descending_into_candidates`, `local_authoring`'s two `context_rejects_*_exceeding_the_traversal_entry_limit_without_mutation`); `key generate` answers `internal_error` (`tests/cli/mutation.rs:99` and `cli` `keys`); Settings compares paths (`src/desktop/view/settings/repositories_manage_tests.rs:125`: left `None`, right the verbatim path); and a few polling, scheduler and `drafts` golden-file tests.
+
+Owner decisions in chat, 2026-12-18, for the plan: (3) Path identity is fixed by one rule, audited: one helper decides whether two paths name the same place, and every comparison of repository, worktree and common-directory paths goes through it; Linux tests reproduce the macOS class with a symlinked temporary root, and the helper's unit tests cover Windows' forms. (4) The Settings Manage button is fixed in the product: the path text shrinks and truncates so the button stays on screen, with a Linux test that uses a long path. (5) A test whose subject is absent on a platform (a case-sensitive file system on APFS, a Unix signal) may be gated to the platforms where it applies without asking one by one; each gate states its reason in code, and the review-ready comment lists them all for the owner's approval before the close. A test that fails for any other reason is fixed, never gated. (6) Cycle 04 stays one Cycle, its tasks ordered by cause, path identity first.
+
+Correction to checkpoint 1: the raw library comparison it cites is in `src/repository/context_retirement/request_scope.rs`, not `src/repository/mutation/`.

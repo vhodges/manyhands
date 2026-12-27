@@ -300,13 +300,14 @@ pub fn repo_enable(
     spec: &'static CommandSpec,
     args: &ArgMatches,
 ) -> Output {
+    let local_only = args.get_flag("local-only");
     repo_onboard(
         service,
         session,
         spec,
         args,
         true,
-        |root, input, identity| {
+        move |root, input, identity| {
             Mutation::RepoEnable(RepoEnableInput {
                 root,
                 primary_branch: input.primary_branch.clone(),
@@ -315,6 +316,7 @@ pub fn repo_enable(
                 publication_remote: input.publication_remote.clone(),
                 integration: input.integration,
                 forge: input.forge.clone(),
+                local_only,
             })
         },
     )

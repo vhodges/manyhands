@@ -305,6 +305,7 @@ impl Plain {
             publication_remote: None,
             integration: None,
             forge: None,
+            local_only: false,
         }
     }
 
@@ -815,6 +816,7 @@ impl Unregistered {
             publication_remote: None,
             integration: None,
             forge: None,
+            local_only: false,
         })
     }
 }

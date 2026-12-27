@@ -32,6 +32,20 @@ pub(super) fn link_of(
         .optional()
 }
 
+/// The `(kind, item)` of every link row of the registration, in order.
+pub(super) fn linked_items(
+    connection: &Connection,
+    repository_id: i64,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    connection
+        .prepare(
+            "SELECT kind, item_ulid FROM pull_request_links
+              WHERE repository_id = ?1 ORDER BY kind, item_ulid",
+        )?
+        .query_map([repository_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
+}
+
 /// Gives the item `item_id` of `kind` its link, or replaces the one it has,
 /// in the caller's transaction. The forge is stored under the name `link_of`
 /// reads it back by.

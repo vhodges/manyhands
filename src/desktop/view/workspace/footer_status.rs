@@ -108,6 +108,7 @@ impl Workspace {
     /// Update check's text and tooltip, To share's text, its name as drawn,
     /// and its name as each repository would give it, chosen next or already
     /// chosen (Part I's sweep reads these).
+    #[cfg(unix)]
     pub(crate) fn footer_texts(&self, cx: &App) -> Vec<String> {
         use crate::desktop::view::footer::update_tooltip;
         let facts = self.share_facts(cx);

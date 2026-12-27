@@ -22,6 +22,10 @@ pub(crate) const CASES: &[ssh_harness::Case] = &[
         request_fence::identity,
     ),
     (
+        "retirement_f2_request_shape_and_owner_mismatch_is_not_caller_authority",
+        request_fence::identity_request,
+    ),
+    (
         "retirement_f2_held_network_advance_fences_old_return_and_new_reentry",
         request_fence::network,
     ),

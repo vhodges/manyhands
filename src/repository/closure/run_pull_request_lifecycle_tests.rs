@@ -1008,8 +1008,10 @@ impl Peer {
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let data = tempfile::tempdir().unwrap();
         let repo = git2::Repository::clone(&forge.url(), root.path()).unwrap();
+        // `core.autocrlf` is left as the machine has it: the clone's files
+        // were checked out under it, so a pin made after the clone would read
+        // them as changed.
         let mut config = repo.config().unwrap();
-        config.set_bool("core.autocrlf", false).unwrap();
         config.set_str("user.name", "Peer").unwrap();
         config
             .set_str("user.email", "peer@example.invalid")

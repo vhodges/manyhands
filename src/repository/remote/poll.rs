@@ -102,6 +102,8 @@ pub(super) enum PollRelation {
 pub(super) enum PollTrackingState {
     Present(git2::Oid),
     RemotelyDeleted,
+    /// `RemotelyDeleted`, with the commit a fetch last found on the branch.
+    RemotelyDeletedAt(git2::Oid),
     HistoryUnknown,
     Unpublished,
 }
@@ -154,25 +156,24 @@ fn poll_materialized_target(
     }
     .canonicalize()
     .map_err(|_| invalid())?;
-    if linked
-        .workdir()
-        .and_then(|p| p.canonicalize().ok())
-        .as_ref()
-        != Some(&expected_path)
-    {
+    if !linked.workdir().is_some_and(|workdir| {
+        super::super::path_identity::is_at(workdir, &expected_path).unwrap_or(false)
+    }) {
         return Err(invalid());
     }
     if let SynchronizationTarget::Context { item_id, .. } = target {
         let owner = git2::Repository::open(root).map_err(|_| invalid())?;
         let common = owner.commondir().canonicalize().map_err(|_| invalid())?;
-        if !linked.is_worktree() || linked.commondir().canonicalize().ok().as_ref() != Some(&common)
+        if !linked.is_worktree()
+            || !super::super::path_identity::is_at(linked.commondir(), &common).unwrap_or(false)
         {
             return Err(invalid());
         }
         let name = item_id.to_string();
         let registered = owner.find_worktree(&name).map_err(|_| invalid())?;
         if registered.name() != Some(name.as_str())
-            || registered.path().canonicalize().ok().as_ref() != Some(&expected_path)
+            || !super::super::path_identity::is_at(registered.path(), &expected_path)
+                .unwrap_or(false)
         {
             return Err(invalid());
         }
@@ -185,7 +186,7 @@ fn poll_materialized_target(
             }
         }
         let admin = admin.canonicalize().map_err(|_| invalid())?;
-        if linked.path().canonicalize().ok().as_ref() != Some(&admin) {
+        if !super::super::path_identity::is_at(linked.path(), &admin).unwrap_or(false) {
             return Err(invalid());
         }
         let gitfile = expected_path.join(".git");
@@ -208,9 +209,7 @@ fn poll_materialized_target(
         } else {
             admin.join(backlink)
         };
-        if backlink.canonicalize().map_err(|_| invalid())?
-            != gitfile.canonicalize().map_err(|_| invalid())?
-        {
+        if !super::super::path_identity::same(&backlink, &gitfile).map_err(|_| invalid())? {
             return Err(invalid());
         }
     }
@@ -301,9 +300,14 @@ pub(super) fn classify_local_target(
     };
     let incoming = match tracking {
         PollTrackingState::Present(oid) => oid,
-        PollTrackingState::RemotelyDeleted => {
+        PollTrackingState::RemotelyDeleted | PollTrackingState::RemotelyDeletedAt(_) => {
+            let last_shared = match tracking {
+                PollTrackingState::RemotelyDeletedAt(oid) => Some(oid),
+                _ => None,
+            };
             return Ok(unchanged(
                 completed_deleted_context(root, primary, target)
+                    .or_else(|| edited_after_merge(root, primary, target, last_shared))
                     .unwrap_or(PollDisposition::RemotelyDeleted),
                 None,
             ));
@@ -333,6 +337,44 @@ pub(super) fn classify_local_target(
         PollRelation::LocalAhead => unchanged(PollDisposition::LocalAhead, Some(local)),
         PollRelation::Diverged => unchanged(PollDisposition::Diverged, Some(local)),
     })
+}
+
+/// A context whose remote branch is gone after a merge, edited since:
+/// `Unpublished` when the primary holds the commit a fetch last found on the
+/// branch and the local branch has moved past it. What the primary lacks is
+/// then not shared yet, rather than deleted. A branch the forge deleted while
+/// it held commits the primary never had fails the first test.
+fn edited_after_merge(
+    root: &Path,
+    primary: &str,
+    target: &SynchronizationTarget,
+    last_shared: Option<git2::Oid>,
+) -> Option<PollDisposition> {
+    let SynchronizationTarget::Context { kind, item_id } = target else {
+        return None;
+    };
+    let repository = git2::Repository::open(root).ok()?;
+    let primary = direct_oid(&repository, &format!("refs/heads/{primary}"))?;
+    let local = direct_oid(
+        &repository,
+        &format!(
+            "refs/heads/manyhands/{}/{item_id}",
+            crate::repository::authoring_kind_segment(kind)
+        ),
+    )?;
+    edited_past_merged_tip(&repository, primary, local, last_shared?)
+        .then_some(PollDisposition::Unpublished)
+}
+
+/// Whether `primary` holds `shared` and `local` is strictly past it.
+pub(super) fn edited_past_merged_tip(
+    repository: &git2::Repository,
+    primary: git2::Oid,
+    local: git2::Oid,
+    shared: git2::Oid,
+) -> bool {
+    let holds = primary == shared || repository.graph_descendant_of(primary, shared) == Ok(true);
+    holds && local != shared && repository.graph_descendant_of(local, shared) == Ok(true)
 }
 
 fn completed_deleted_context(
@@ -1137,7 +1179,7 @@ fn poll_retiring_directory_obstructed(
     Ok(false)
 }
 
-pub(super) fn conforming_context_tree(
+pub(in super::super) fn conforming_context_tree(
     repository: &git2::Repository,
     tree: &git2::Tree<'_>,
     kind: AuthoringKind,
@@ -1234,6 +1276,9 @@ pub enum PollIneligibility {
     Paused,
     RecoverySuspended,
     NotDue,
+    /// The registration has publication off (Wave 07 Cycle 03): nothing
+    /// polls it, so no deadline is given.
+    PublicationOff,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1311,6 +1356,25 @@ fn automatic_poll_eligibility_at(
     root: &Path,
     now: OffsetDateTime,
 ) -> Result<AutomaticPollEligibility, RepositoryError> {
+    // Before the transaction, so that not even the `NotDue` clamp is written
+    // for a registration with publication off (R-11). A registry that cannot
+    // be read here is an error, not an answer of on (the final review's I-1).
+    match service.registration_publication(root) {
+        Ok(Some(crate::repository::Publication::Off)) => {
+            return Ok(AutomaticPollEligibility::NotEligible {
+                reason: PollIneligibility::PublicationOff,
+                next_eligible_at: None,
+            });
+        }
+        Ok(Some(crate::repository::Publication::On) | None) => {}
+        Err(error) => {
+            return Err(crate::repository::publication::unreadable(
+                &error,
+                RepositoryOperation::RepositorySnapshot,
+                root,
+            ));
+        }
+    }
     state::with_transaction(service, root, |tx, id| {
         let (policy, _, next) = state::select_polling_status(tx, id)
             .map_err(|_| state::recovery_required())?
@@ -1656,6 +1720,9 @@ pub enum RemotePollError {
     PollYielding,
     Interrupted,
     ConflictPending,
+    /// The registration has publication off: nothing is polled, written or
+    /// contacted (Wave 07 Cycle 03, design Part B item 7).
+    PublicationOff,
 }
 impl std::fmt::Debug for RemotePollError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1671,6 +1738,7 @@ impl std::fmt::Display for RemotePollError {
             Self::PollYielding => "remote poll yielding",
             Self::Interrupted => "remote poll interrupted",
             Self::ConflictPending => "remote poll conflict pending",
+            Self::PublicationOff => "publication is off for this registration",
         })
     }
 }
@@ -1738,6 +1806,27 @@ impl RepositoryService {
         original: Option<&crate::repository::mutation::Accepted>,
         live: &mut Option<crate::repository::context_retirement::handoff::Live>,
     ) -> Result<RemotePollResult, RemotePollError> {
+        // First, before anything is read for the poll or written, the setup
+        // completion below included: a registration with publication off is
+        // never polled, whichever entry asked (R-11, R-31). An unregistered
+        // root refuses nothing: the poll's own reads answer for it as they
+        // always have. A registry that cannot be read here refuses: the
+        // setting is not read as on (the final review's I-1).
+        match self.registration_publication(&request.root) {
+            Ok(Some(crate::repository::Publication::Off)) => {
+                return Err(RemotePollError::PublicationOff);
+            }
+            Ok(Some(crate::repository::Publication::On) | None) => {}
+            Err(error) => {
+                return Err(RemotePollError::Repository(
+                    crate::repository::publication::unreadable(
+                        &error,
+                        RepositoryOperation::RepositorySnapshot,
+                        &request.root,
+                    ),
+                ));
+            }
+        }
         let root = request.root.clone();
         let result = self.poll_probed_inner(request, session, probe, original, live);
         let _ = crate::repository::setup::complete::finish(self, &root);
@@ -1833,7 +1922,7 @@ impl RepositoryService {
         let plan = match super::observation::observation_plan(&root) {
             Ok(plan) => plan,
             Err(error) => {
-                session.clear_cached_passphrase();
+                session.clear_cached_passphrase_for_root(&root);
                 state::with_transaction(self, &root, |tx, id| {
                     crate::repository::context_retirement::record::require_update_poll_id_available(
                         tx,
@@ -2288,9 +2377,26 @@ impl RepositoryService {
                             PollTrackingState::Present(o.advertised_oid())
                         }
                         Some(_) => return Err(RemotePollError::Interrupted),
-                        None => absent_tracking_state(row.kind.zip(row.item_id.as_ref()).map(
-                            |(kind, item)| previous.fetch_publication_evidence_for(kind, item),
-                        )),
+                        None => {
+                            let context = row.kind.zip(row.item_id.as_ref());
+                            let state = absent_tracking_state(context.map(|(kind, item)| {
+                                previous.fetch_publication_evidence_for(kind, item)
+                            }));
+                            let last_shared = match (state, context) {
+                                (PollTrackingState::RemotelyDeleted, Some((kind, item))) => {
+                                    state::with_transaction(self, root, |tx, id| {
+                                        super::sync::merged_tip_in(tx, id, root, plan, kind, item)
+                                    })?
+                                }
+                                _ => None,
+                            };
+                            match (state, last_shared) {
+                                (PollTrackingState::RemotelyDeleted, Some(oid)) => {
+                                    PollTrackingState::RemotelyDeletedAt(oid)
+                                }
+                                _ => state,
+                            }
+                        }
                     };
                     let target = match (row.kind, row.item_id.as_ref()) {
                         (Some(kind), Some(item)) => SynchronizationTarget::Context {

@@ -9,7 +9,7 @@ use manyhands::{
     drafts::DraftFields,
     repository::{
         ClosureDto, ClosureState, DependencyDto, DependencyState, IndexState, IndexStateDto,
-        ItemContextDto, ItemContextKind, ItemDto, ItemDtoKind,
+        ItemContextDto, ItemContextKind, ItemDto, ItemDtoKind, TicketFieldsDto,
     },
 };
 use time::{Duration, OffsetDateTime};
@@ -48,6 +48,7 @@ fn ticket() -> ItemDto {
         status: Some("open".to_owned()),
         project: None,
         team: None,
+        fields: TicketFieldsDto::default(),
         parent: None,
         deps: vec![dependency(DEP_B), dependency(DEP_A)],
         readiness: None,

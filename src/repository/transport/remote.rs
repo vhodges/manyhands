@@ -102,6 +102,8 @@ pub(crate) struct AuthenticatedSshRemote<'repo, 'a> {
     agent: Option<&'a super::agent::AgentSigner>,
     observed: HostKeyIdentity,
     trust: super::trust::HostTrustSnapshot,
+    /// Set when a download failed because the repository's lease is held.
+    lease_busy: std::cell::Cell<bool>,
 }
 impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
     #[allow(clippy::too_many_arguments)]
@@ -134,6 +136,7 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
             agent,
             observed,
             trust,
+            lease_busy: std::cell::Cell::new(false),
         }
     }
     /// Pin the actual authenticated handle to the action's original endpoint;
@@ -155,11 +158,15 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
         expected
             .check(self.prepared)
             .map_err(|kind| self.context.with_kind(kind))?;
-        if effective
+        let handle_is_expected = effective
             .and_then(|url| super::endpoint::parse_ssh_endpoint(url).ok())
             .as_ref()
-            != Some(&expected.endpoint)
-        {
+            == Some(&expected.endpoint);
+        // Test seam (R-1, place 5): the handle holds a bare repository's path.
+        #[cfg(test)]
+        let handle_is_expected = handle_is_expected
+            || super::local_remote::redirected(&self.prepared.endpoint.connection_url).is_some();
+        if !handle_is_expected {
             return Err(self
                 .context
                 .with_kind(SshTransportErrorKind::EndpointChanged));
@@ -212,6 +219,12 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
             );
         }
         Ok(advertised)
+    }
+
+    /// Whether a download of this connection failed on a held repository
+    /// lease, which its error's kind doesn't tell from a protocol failure.
+    pub(crate) fn lease_was_busy(&self) -> bool {
+        self.lease_busy.get()
     }
 
     pub(crate) fn fetch_exact(
@@ -273,7 +286,8 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
     }
 
     /// `lease_busy` tells a held lease from a protocol failure, which the
-    /// error's kind doesn't: only a poll answers it differently.
+    /// error's kind doesn't: a poll and a synchronization both answer it
+    /// `busy`.
     pub(crate) fn fetch_poll_set_noting_lease(
         &mut self,
         plan: &RemoteRefPlan,
@@ -402,12 +416,18 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
             self.context
                 .with_kind(SshTransportErrorKind::ProtocolFailure)
         })?;
-        let mut remote = repository
-            .remote_anonymous(&self.prepared.endpoint.connection_url)
-            .map_err(|_| {
-                self.context
-                    .with_kind(SshTransportErrorKind::ProtocolFailure)
-            })?;
+        // Test seam (R-1, place 6, as places 1 to 4 of `connect_ssh`).
+        #[cfg(test)]
+        let (opened, redirected) =
+            super::local_remote::open_url(&self.prepared.endpoint.connection_url);
+        #[cfg(test)]
+        let open_url = opened.as_str();
+        #[cfg(not(test))]
+        let open_url = self.prepared.endpoint.connection_url.as_str();
+        let mut remote = repository.remote_anonymous(open_url).map_err(|_| {
+            self.context
+                .with_kind(SshTransportErrorKind::ProtocolFailure)
+        })?;
         let source = match target {
             SynchronizationTarget::Primary => plan.primary().clone(),
             SynchronizationTarget::Context { kind, item_id } => plan.context(*kind, item_id),
@@ -435,11 +455,21 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
                 self.context
                     .with_kind(backend_failure(&attempt, &error, self.passphrase.is_some()))
             })?;
-        let observed = attempt.observed_host().ok_or_else(|| {
+        let observed = attempt.observed_host();
+        let key_submissions = attempt.key_submissions();
+        #[cfg(test)]
+        let observed = if redirected {
+            Some(super::local_remote::synthetic_host())
+        } else {
+            observed
+        };
+        #[cfg(test)]
+        let key_submissions = if redirected { 1 } else { key_submissions };
+        let observed = observed.ok_or_else(|| {
             self.context
                 .with_kind(SshTransportErrorKind::HostVerificationUnavailable)
         })?;
-        if attempt.key_submissions() != 1 {
+        if key_submissions != 1 {
             return Err(self.context.with_kind(SshTransportErrorKind::KeyRejected));
         }
         self.service
@@ -461,6 +491,7 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
             agent: self.agent,
             observed: self.observed.clone(),
             trust: self.trust.clone(),
+            lease_busy: std::cell::Cell::new(false),
         };
         let advertised = scoped.transfer(
             &[source.remote_ref()],
@@ -898,10 +929,11 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
                 crate::repository::RepositoryOperation::Inspect,
             )
             .map_err(|error| {
-                if let Some(poll) = poll.as_ref()
-                    && error.kind == crate::repository::RepositoryErrorKind::RepositoryBusy
-                {
-                    poll.lease_busy.set(true);
+                if error.kind == crate::repository::RepositoryErrorKind::RepositoryBusy {
+                    self.lease_busy.set(true);
+                    if let Some(poll) = poll.as_ref() {
+                        poll.lease_busy.set(true);
+                    }
                 }
                 self.context
                     .with_kind(SshTransportErrorKind::ProtocolFailure)

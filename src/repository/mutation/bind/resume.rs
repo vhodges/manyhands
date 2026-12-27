@@ -62,9 +62,9 @@ use crate::{
 use super::{
     super::{
         super::{
-            AuthoringKind, Blocker, ClosureAction, OperationFamily, OperationId, ReadError,
-            RefreshRepositoryRequest, RepositoryErrorKind, RepositoryOperation, RepositoryService,
-            SynchronizationTarget, closure, keys, promotion,
+            AuthoringKind, Blocker, ClosureAction, OperationFamily, OperationId, Publication,
+            ReadError, RefreshRepositoryRequest, RepositoryErrorKind, RepositoryOperation,
+            RepositoryService, SynchronizationTarget, closure, keys, promotion,
             promotion::lifecycle::{LifecycleRecord, ParentStep},
             recovery::{self, FinalKind, JournalRow, LocalStanding, PendingOperation},
             remote::{self, state::ResolutionAttemptPhase},
@@ -572,6 +572,22 @@ fn checkpointed(
     };
     let item_id = item_id.parse().map_err(|_| unreadable())?;
     Ok(Some(SynchronizationTarget::Context { kind, item_id }))
+}
+
+/// Whether `operation resume` of `synchronization`, the synchronization a
+/// comment's binding keeps, takes up the comment's publication: what the
+/// operation list offers Resume for. It is decided by `found_comment`, the
+/// read the resume itself makes.
+#[allow(clippy::result_large_err)] // `ReadError` carries its scope by value.
+pub(crate) fn resumes_a_comment_publication(
+    connection: &rusqlite::Connection,
+    root: &str,
+    synchronization: OperationId,
+) -> Result<bool, ReadError> {
+    Ok(matches!(
+        found_comment(connection, root, synchronization)?,
+        Some(Named::Comment { .. })
+    ))
 }
 
 /// How a comment's publication stands for a resume (R-20), when
@@ -1701,6 +1717,34 @@ impl Binding for OperationResumeBinding {
         let (scope, found) = self.observe(call.service)?;
         if let Some(answer) = Self::refusal(&found) {
             return Err(answer);
+        }
+        // What it names is known only now, and only a lifecycle record, a
+        // comment or a synchronization is taken up through the remote: in a
+        // registration with publication off that is refused before anything
+        // is recorded (R-10). A hand-off, a local row and a key operation
+        // are resumed as ever.
+        if matches!(
+            found,
+            Named::Synchronization(_)
+                | Named::Comment {
+                    comment: _,
+                    synchronization: _,
+                    target: _,
+                }
+                | Named::Lifecycle {
+                    command: _,
+                    item_id: _,
+                }
+        ) {
+            match call.service.registration_publication(&self.root) {
+                Ok(Some(Publication::Off)) => {
+                    return Err(Answer::stopped(ResultCode::PublicationOff));
+                }
+                Ok(Some(Publication::On) | None) => {}
+                // The setting is not known: nothing is taken up through the
+                // remote, and nothing is recorded.
+                Err(error) => return Err(Answer::of_read(&error)),
+            }
         }
         if let Some(answer) = self.held(call.service, Path::new(scope.as_str()), &found) {
             return Err(answer);
