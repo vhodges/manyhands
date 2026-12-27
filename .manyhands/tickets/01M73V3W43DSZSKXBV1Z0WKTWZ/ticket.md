@@ -1,5 +1,7 @@
 ---
 slug: vh-wfhnd
+queue: implementation
+priority: 10
 id: 01M73V3W43DSZSKXBV1Z0WKTWZ
 title: Put the error kind in a Check now's result envelope
 type: gap
