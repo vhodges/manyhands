@@ -181,6 +181,9 @@ impl Row {
 
 /// What a confirmed binding observed on re-entry under a row that reads
 /// `Row::Unrecorded`: what `Confirmed::observe_again` answers.
+// `Answer` is built a few times per request and moved once, so boxing it
+// at every `EndState` site would only add noise.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Seen {
     /// The command's end state holds, by the request's work or by
     /// another's. With no row the request is finished with this answer,
