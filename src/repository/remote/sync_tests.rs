@@ -1335,6 +1335,68 @@ fn a_published_primary_is_remembered_whatever_the_endpoints() {
     );
 }
 #[test]
+fn a_primary_publication_that_cannot_be_recorded_fails_and_is_recorded_on_the_next_pass() {
+    let (root, _data, service) = fixture();
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    let head = repo.head().unwrap().target().unwrap();
+    let context = SynchronizationTarget::Context {
+        kind: AuthoringKind::Ticket,
+        item_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+    };
+    // Each record's name is blocked by a ref that is a directory of it.
+    let blockers = [
+        (false, "refs/manyhands/published"),
+        (true, "refs/remotes/origin"),
+    ];
+    for (shared, blocker) in blockers {
+        repo.reference(blocker, head, true, "blocker").unwrap();
+        assert!(matches!(
+            advance_tracking(
+                root.path(),
+                &plan,
+                shared,
+                &SynchronizationTarget::Primary,
+                head
+            ),
+            Err(SynchronizationError::RecoveryRequired)
+        ));
+        // A cache that cannot be written fails nothing for a context.
+        assert!(advance_tracking(root.path(), &plan, shared, &context, head).is_ok());
+        assert_eq!(
+            service
+                .primary_publication_evidence(root.path(), &plan)
+                .ok(),
+            // The blocker itself is not the record.
+            Some(RemotePublicationEvidence::NeverPublished)
+        );
+        repo.find_reference(blocker).unwrap().delete().unwrap();
+        advance_tracking(
+            root.path(),
+            &plan,
+            shared,
+            &SynchronizationTarget::Primary,
+            head,
+        )
+        .unwrap();
+        // Once recorded, a primary deleted since is never published again.
+        assert_eq!(
+            service
+                .primary_publication_evidence(root.path(), &plan)
+                .ok(),
+            Some(RemotePublicationEvidence::ObservedPublished)
+        );
+        for name in [
+            plan.primary().tracking_ref().to_owned(),
+            primary_publication_marker(&plan),
+        ] {
+            if let Ok(mut reference) = repo.find_reference(&name) {
+                reference.delete().unwrap();
+            }
+        }
+    }
+}
+#[test]
 fn a_recorded_primary_push_intent_reads_push_evidence_before_refusing() {
     let context = SynchronizationTarget::Context {
         kind: AuthoringKind::Ticket,

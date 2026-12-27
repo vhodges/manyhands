@@ -7764,7 +7764,7 @@ impl RepositoryService {
         self.synchronization_boundary(root, owner)?;
         // Before the row is completed: a stop between the two leaves a verified
         // row whose next pass comes back here (decision 29).
-        advance_tracking_to_authority(root, plan, configuration, &request.target, authority.oid());
+        advance_tracking_to_authority(root, plan, configuration, &request.target, authority.oid())?;
         decision(self.classify_synchronization(root, owner, authority)?)?;
         self.synchronization_refresh(
             request,
@@ -9774,39 +9774,74 @@ enum PushCalled {
 /// Decision 29: moves the pushed ref's tracking ref forward to `oid`, which
 /// the Push endpoint is verified to hold. Only when Fetch and Push are one
 /// endpoint, since tracking describes Fetch, and only a ref that exists: one
-/// made here would outlive a remote deletion that a cache loss forgot. The
-/// primary is the exception: its first publication makes its tracking ref,
-/// the record that the remote once held it, so that a deletion after it is
-/// never answered by publishing the primary again. A ref
+/// made here would outlive a remote deletion that a cache loss forgot. A ref
 /// already at `oid`, or past or beside it, is left. A failure leaves tracking
 /// as stale as before, for the next fetch to correct, and fails nothing.
+///
+/// The primary is the exception, and its record is not a cache: its first
+/// publication makes its tracking ref (or, with separate endpoints, its
+/// published marker), the only record that the remote once held it, so that
+/// a deletion after it is never answered by publishing the primary again.
+/// A failure to write that record fails the synchronization, whose verified
+/// operation is kept, and the next pass writes it again.
 fn advance_tracking_to_authority(
     root: &Path,
     plan: &RemoteRefPlan,
     configuration: &super::observation::ObservationConfiguration,
     target: &SynchronizationTarget,
     oid: git2::Oid,
-) {
-    let Ok(repository) = git2::Repository::open(root) else {
-        return;
+) -> Result<(), SynchronizationError> {
+    advance_tracking(
+        root,
+        plan,
+        configuration.fetch_and_push_share_endpoint(),
+        target,
+        oid,
+    )
+}
+
+/// `advance_tracking_to_authority`, given whether Fetch and Push are one
+/// endpoint.
+fn advance_tracking(
+    root: &Path,
+    plan: &RemoteRefPlan,
+    shared_endpoint: bool,
+    target: &SynchronizationTarget,
+    oid: git2::Oid,
+) -> Result<(), SynchronizationError> {
+    let primary = matches!(target, SynchronizationTarget::Primary);
+    let open = git2::Repository::open(root);
+    let repository = match open {
+        Ok(repository) => repository,
+        Err(_) if primary => return Err(SynchronizationError::RecoveryRequired),
+        Err(_) => return Ok(()),
     };
-    let Ok(_lease) = repository_lease(&repository, root, RepositoryOperation::RepositorySnapshot)
-    else {
-        return;
+    let lease = repository_lease(&repository, root, RepositoryOperation::RepositorySnapshot);
+    if lease.is_err() {
+        return if primary {
+            Err(SynchronizationError::RecoveryRequired)
+        } else {
+            Ok(())
+        };
+    }
+    let record = |name: &str, force: bool, message: &str| {
+        repository
+            .reference(name, oid, force, message)
+            .map(drop)
+            .map_err(|_| SynchronizationError::RecoveryRequired)
     };
-    if !configuration.fetch_and_push_share_endpoint() {
-        if matches!(target, SynchronizationTarget::Primary) {
-            // No tracking ref describes the Push endpoint, which now holds
-            // the primary: keep the record that it was published, for a
-            // deletion after it.
-            let _ = repository.reference(
+    if !shared_endpoint {
+        // No tracking ref describes the Push endpoint, which now holds
+        // the primary: keep the record that it was published.
+        return if primary {
+            record(
                 &primary_publication_marker(plan),
-                oid,
                 true,
                 "manyhands: a primary publication",
-            );
-        }
-        return;
+            )
+        } else {
+            Ok(())
+        };
     }
     let pushed = target_ref(plan, target);
     let tracking = pushed.tracking_ref();
@@ -9815,22 +9850,22 @@ fn advance_tracking_to_authority(
         .ok()
         .and_then(|reference| reference.target())
     else {
-        if matches!(target, SynchronizationTarget::Primary) {
-            let _ = repository.reference(
+        return if primary {
+            record(
                 tracking,
-                oid,
                 false,
                 "manyhands: tracking a first primary publication",
-            );
-        }
-        return;
+            )
+        } else {
+            Ok(())
+        };
     };
     if current == oid
         || !repository
             .graph_descendant_of(oid, current)
             .unwrap_or(false)
     {
-        return;
+        return Ok(());
     }
     let _ = repository.reference_matching(
         tracking,
@@ -9839,6 +9874,7 @@ fn advance_tracking_to_authority(
         current,
         "manyhands: tracking a verified push",
     );
+    Ok(())
 }
 
 fn authority_outcome(
