@@ -2294,7 +2294,7 @@ impl RepositoryService {
         observed_from: i64,
     ) -> Result<Option<PathBuf>, RepositoryError> {
         let operation = RepositoryOperation::RefreshRepository;
-        let (listed, listing) = discovery::list_again(root, found.valid);
+        let (listed, listing) = discovery::list_again(repository, root, found.valid);
         let still_listed = |key: &ContextKey| listed.iter().any(|context| context.key == *key);
         let now = StoredContexts::read(&self.registry_path, root, repository_id)?;
         let mut store = Vec::new();

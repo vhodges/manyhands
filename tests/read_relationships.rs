@@ -2071,6 +2071,16 @@ fn two_merged_branches_form_a_cycle_and_share_a_short_code_on_the_primary_branch
         assert!(merged.contains("deps: [") && merged.contains(SHARED_SLUG));
     }
     assert!(!root.join(".manyhands/worktrees").exists());
+    // Merged and cleaned up: a branch left behind, with no worktree, is a
+    // context that needs repair.
+    for id in [TICKET_A, TICKET_B] {
+        fixture
+            .repository
+            .find_branch(&format!("manyhands/ticket/{id}"), git2::BranchType::Local)
+            .unwrap()
+            .delete()
+            .unwrap();
+    }
     refresh_completely(service, root);
     let repo = service.resolve_repository(root).unwrap();
     let before = support::repository_and_worktree_snapshot(&fixture);
