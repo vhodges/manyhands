@@ -2,10 +2,12 @@
 slug: vh-kx76k
 queue: implementation
 priority: 10
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-28T16:33:00Z
 id: 01M4H33R34Z7C7EEKTY1ZCT950
 title: Let the user abandon a pending synchronization conflict
 type: task
-status: open
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
