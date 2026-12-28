@@ -613,6 +613,34 @@ fn materialize_from_a_local_branch() {
     refused_rows();
     held_rows();
     replayed_rows();
+    stale_registration_rows();
+}
+
+/// The recovery the `no_worktree` and `not_a_folder` guidance gives for a
+/// worktree folder removed by hand: its Git registration is left behind, a
+/// materialization refuses until `git worktree prune` has dropped it, and
+/// then it makes the worktree.
+fn stale_registration_rows() {
+    let f = Fixture::off();
+    let tip = f.branch_at_primary(AuthoringKind::Ticket, TICKET);
+    assert_eq!(f.materialize(TICKET).code, ResultCode::Ok);
+    fs::remove_dir_all(f.worktree(TICKET)).unwrap();
+    assert_refused(
+        &f,
+        TICKET,
+        ResultCode::RecoveryRequired,
+        "stale registration",
+    );
+    let repository = f.repository();
+    let names = repository.worktrees().unwrap();
+    assert_eq!(names.len(), 1);
+    repository
+        .find_worktree(names.get(0).unwrap())
+        .unwrap()
+        .prune(None)
+        .unwrap();
+    let materialized = f.materialize(TICKET);
+    assert_created(&f, &materialized, AuthoringKind::Ticket, TICKET, tip);
 }
 
 /// A branch made by Git is given a worktree, in an off registration and in
