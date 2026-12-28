@@ -95,6 +95,7 @@ use bind::{
     cleanup::ContextCleanupBinding,
     comment::CommentAddBinding,
     conflict::ConflictResolveBinding,
+    conflict_abandon::ConflictAbandonBinding,
     context::{ContextMaterializeBinding, ContextPrepareBinding, ContextReleaseBinding},
     definition::DefinitionWriteBinding,
     document::DocumentBinding,
@@ -124,6 +125,7 @@ pub use bind::{
     cleanup::ContextCleanupInput,
     comment::CommentAddInput,
     conflict::{ConflictResolutionInput, ConflictResolveInput},
+    conflict_abandon::ConflictAbandonInput,
     context::{
         ContextMaterializeInput, ContextPrepareInput, ContextPrepareIntent, ContextReleaseInput,
     },
@@ -157,7 +159,7 @@ use command::Command;
 pub use confirm::CONFIRMATION_LIFETIME_SECONDS;
 pub use dto::{
     BlockedDto, BlockerDto, CancelDto, CommentMutationDto, CommentMutationType,
-    CommentPendingReason, ConflictNextAction, ConflictNextDto, ConflictResolutionMutationDto,
+    CommentPendingReason, ConflictAbandonPathDto, ConflictAbandonPreviewDto, ConflictNextAction, ConflictNextDto, ConflictResolutionMutationDto,
     ConflictResolutionMutationType, ContextCleanupConfigurationDto, ContextCleanupMutationDto,
     ContextCleanupMutationType, ContextCleanupPending, ContextCleanupPreviewDto,
     ContextCleanupPreviewType, ContextCleanupRemoteBranch, ContextMutationDto,
@@ -724,6 +726,7 @@ pub enum Mutation {
     RepoSetupCancel(RepoSetupCancelInput),
     KeyDelete(KeyDeleteInput),
     OperationAbandon(OperationAbandonInput),
+    ConflictAbandon(ConflictAbandonInput),
     ItemSync(ItemSyncInput),
     RepoSync(RepoSyncInput),
     OperationResume(OperationResumeInput),
@@ -790,6 +793,7 @@ impl Mutation {
             Self::RepoSetupCancel(_) => Command::RepoSetupCancel,
             Self::KeyDelete(_) => Command::KeyDelete,
             Self::OperationAbandon(_) => Command::OperationAbandon,
+            Self::ConflictAbandon(_) => Command::ConflictAbandon,
             Self::ItemSync(_) => Command::ItemSync,
             Self::RepoSync(_) => Command::RepoSync,
             Self::OperationResume(_) => Command::OperationResume,
@@ -844,6 +848,9 @@ impl Mutation {
             Self::KeyDelete(input) => Some(Box::new(KeyDeleteBinding::from(input.clone()))),
             Self::OperationAbandon(input) => {
                 Some(Box::new(OperationAbandonBinding::from(input.clone())))
+            }
+            Self::ConflictAbandon(input) => {
+                Some(Box::new(ConflictAbandonBinding::from(input.clone())))
             }
             Self::RepoIdentitySet(input) => {
                 Some(Box::new(RepoIdentityBinding::from(input.clone())))
@@ -926,6 +933,7 @@ impl Mutation {
             Self::RepoSetupCancel(input) => Box::new(RepoSetupCancelBinding::from(input)),
             Self::KeyDelete(input) => Box::new(KeyDeleteBinding::from(input)),
             Self::OperationAbandon(input) => Box::new(OperationAbandonBinding::from(input)),
+            Self::ConflictAbandon(input) => Box::new(ConflictAbandonBinding::from(input)),
             Self::ItemSync(input) => Box::new(SyncBinding::from(input)),
             Self::RepoSync(input) => Box::new(SyncBinding::from(input)),
             Self::OperationResume(input) => Box::new(OperationResumeBinding::from(input)),

@@ -56,6 +56,7 @@ commands! {
     RepoRemove => "repo remove",
     KeyDelete => "key delete",
     OperationAbandon => "operation abandon",
+    ConflictAbandon => "conflict abandon",
     ItemSync => "item sync",
     RepoSync => "repo sync",
     OperationResume => "operation resume",
@@ -206,6 +207,7 @@ impl Command {
             // is its target. The abandon itself is one transaction, with
             // no operation ID and no row of its own.
             Self::OperationAbandon => false,
+            Self::ConflictAbandon => false,
             // So is the operation a resume names: it is taken up under
             // its own ID, in its own journal, and the resume's record
             // holds none.
@@ -272,6 +274,7 @@ impl Command {
             | Self::RepoSetupCancel
             | Self::KeyDelete
             | Self::OperationAbandon
+            | Self::ConflictAbandon
             | Self::ItemSync
             | Self::RepoSync
             | Self::OperationResume
@@ -335,6 +338,7 @@ impl Command {
             | Self::RepoSetupCancel
             | Self::KeyDelete
             | Self::OperationAbandon
+            | Self::ConflictAbandon
             | Self::ItemSync
             | Self::RepoSync
             | Self::OperationResume
@@ -408,6 +412,7 @@ impl Command {
             | Self::HostReplace
             | Self::OperationResume
             | Self::OperationAbandon
+            | Self::ConflictAbandon
             | Self::PollOnce
             | Self::PollConfigure
             | Self::PollPause
@@ -461,6 +466,7 @@ impl Command {
             | Self::RepoSetupCancel
             | Self::KeyDelete
             | Self::OperationAbandon
+            | Self::ConflictAbandon
             | Self::OperationResume
             | Self::RepoIdentitySet
             | Self::FolderCreate
@@ -524,6 +530,7 @@ impl Command {
             | Self::RepoSetupCancel
             | Self::KeyDelete
             | Self::OperationAbandon
+            | Self::ConflictAbandon
             | Self::ItemSync
             | Self::RepoSync
             | Self::OperationResume
@@ -598,6 +605,7 @@ impl Command {
             | Self::RepoSetupCancel
             | Self::KeyDelete
             | Self::OperationAbandon
+            | Self::ConflictAbandon
             | Self::RepoIdentitySet
             | Self::HostApprove
             | Self::HostReplace
@@ -681,6 +689,7 @@ impl Command {
             | Self::RepoSetupCancel
             | Self::KeyDelete
             | Self::OperationAbandon
+            | Self::ConflictAbandon
             | Self::RepoIdentitySet
             | Self::HostApprove
             | Self::HostReplace
@@ -748,6 +757,7 @@ impl Command {
             | Self::RepoSetupCancel
             | Self::KeyDelete
             | Self::OperationAbandon
+            | Self::ConflictAbandon
             | Self::RepoIdentitySet
             // What a folder creation does first is make the directory.
             | Self::FolderCreate
@@ -824,6 +834,7 @@ impl Command {
             | Self::RepoSetupCancel
             | Self::KeyDelete
             | Self::OperationAbandon
+            | Self::ConflictAbandon
             | Self::ItemSync
             | Self::RepoSync
             | Self::OperationResume
@@ -870,6 +881,7 @@ impl Command {
             | Self::RepoSetupCancel
             | Self::KeyDelete
             | Self::OperationAbandon
+            | Self::ConflictAbandon
             | Self::RepoIdentitySet
             | Self::HostApprove
             | Self::HostReplace

@@ -39,6 +39,7 @@ pub(crate) mod abandon;
 pub(crate) mod cleanup;
 pub(crate) mod comment;
 pub(crate) mod conflict;
+pub(crate) mod conflict_abandon;
 pub(crate) mod context;
 pub(crate) mod definition;
 pub(crate) mod document;
@@ -1228,7 +1229,7 @@ pub(crate) fn recorded_effects(service: &RepositoryService, record: &RequestReco
         Some(Command::RepoSetupCancel) => Recorded::nothing(),
         // An abandon has no operation, so none is ever found to have
         // run: this is not reached, and nothing is claimed.
-        Some(Command::OperationAbandon) => Recorded::nothing(),
+        Some(Command::OperationAbandon | Command::ConflictAbandon) => Recorded::nothing(),
         // A republish's operation is a synchronization of the context, and
         // what it published is shown as a synchronization's is.
         Some(Command::ItemSync | Command::RepoSync | Command::ItemRepublish) => {

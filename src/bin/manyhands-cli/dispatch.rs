@@ -739,6 +739,7 @@ pub fn dispatch(
         }
         "conflict show" => return crate::conflict::show(service, session, command, args),
         "conflict resolve" => return crate::conflict::resolve(service, session, command, args),
+        "conflict abandon" => return crate::conflict::abandon(service, session, command, args),
         "operation resume" => {
             return crate::collaboration::operation_resume(service, session, command, args);
         }

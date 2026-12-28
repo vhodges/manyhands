@@ -1,4 +1,4 @@
-//! `conflict show` and `conflict resolve`, C4's two verbs on a
+//! `conflict show`, `conflict resolve` and `conflict abandon`, C4's verbs on a
 //! synchronization's conflict.
 //!
 //! `conflict show` is a read of the library's `show_conflict` (R-12). It
@@ -17,7 +17,7 @@
 use clap::ArgMatches;
 use manyhands::{
     repository::{
-        ConflictDto, ConflictResolutionInput, ConflictResolveInput, Mutation, ReadError,
+        ConflictAbandonInput, ConflictDto, ConflictResolutionInput, ConflictResolveInput, Mutation, ReadError,
         RepositoryService,
     },
     results::Envelope,
@@ -133,6 +133,27 @@ pub fn resolve(
             })
         },
     )
+}
+
+/// `conflict abandon`: C2's confirmed flow (`--prepare`, `--confirm`, or consent
+/// at a terminal) on a conflict, which `--operation-id` names as `conflict
+/// show` takes it. It takes no input file.
+pub fn abandon(
+    service: &RepositoryService,
+    session: &mut Session,
+    spec: &'static CommandSpec,
+    args: &ArgMatches,
+) -> Output {
+    let (flags, root, operation_id) = match collaboration::operation(session, spec, args) {
+        Ok(values) => values,
+        Err(out) => return out,
+    };
+    collaboration::run(service, session, spec, flags, None, &mut |_| {
+        Mutation::ConflictAbandon(ConflictAbandonInput {
+            root: root.clone(),
+            operation_id,
+        })
+    })
 }
 
 #[cfg(test)]

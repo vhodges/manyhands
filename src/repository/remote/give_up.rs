@@ -89,7 +89,12 @@ pub(crate) struct ConflictGiveUpPlan {
     /// The comment's operation, when the synchronization publishes a comment.
     pub(crate) comment_operation_id: Option<OperationId>,
     pub(crate) target: SynchronizationTarget,
-    pub(crate) stage: IntegrationStage,
+    /// The merge of the synchronization the conflict is in: `context` or
+    /// `primary`.
+    pub(crate) stage: &'static str,
+    /// The promotion or closure the synchronization is the child of, which
+    /// waits once the conflict is given up.
+    pub(crate) parent: Option<OperationId>,
     /// The worktree the conflict is in.
     pub(crate) worktree: PathBuf,
     /// The paths the merge wrote, ordered by raw path bytes.
@@ -374,7 +379,11 @@ impl RepositoryService {
             operation_id: recorded.operation_id,
             comment_operation_id: recorded.comment_operation_id,
             target: recorded.target.clone(),
-            stage: step.intent.stage,
+            stage: match step.intent.stage {
+                IntegrationStage::Context => "context",
+                IntegrationStage::Primary => "primary",
+            },
+            parent: None,
             worktree: workdir.clone(),
             paths,
             standing: standing(worktree),

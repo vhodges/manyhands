@@ -1,5 +1,5 @@
 pub(super) mod conflict_read;
-mod give_up;
+pub(crate) mod give_up;
 mod history;
 mod merge;
 pub(super) mod observation;
