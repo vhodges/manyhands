@@ -272,7 +272,8 @@ pub fn status(directory: &Path, lock: Option<&Path>, probe: &dyn ProcessProbe) -
 
 /// [`status`], with the harnesses this machine can run: an agent whose
 /// harness is not among them shows as paused with `harness_unavailable`.
-/// With `None`, no agent is paused for its harness.
+/// With `None`, no agent is paused for its harness, unless a running
+/// dispatcher's recorded set judges it (see [`status_of`]).
 pub fn status_with_harnesses(
     directory: &Path,
     lock: Option<&Path>,
