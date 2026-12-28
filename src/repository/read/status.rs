@@ -1034,6 +1034,7 @@ fn index_problems_with(
             // that is empty once made relative to it.
             path: problem.path.filter(|path| !path.is_empty()),
             worktree: problem.context.map(|context| context.worktree),
+            reason: problem.reason,
         })
         .collect())
 }

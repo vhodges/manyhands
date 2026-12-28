@@ -318,6 +318,7 @@ pub const CLI_CASES: &[&str] = &[
     "cli_document_list",
     "cli_document_show",
     "cli_document_show_nonconforming",
+    "cli_ticket_show_invalid_context",
     "cli_document_folder_list",
     "cli_ticket_list",
     "cli_ticket_show",

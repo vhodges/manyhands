@@ -22,6 +22,7 @@ Every verb here takes `--repo <repo-root>`, the repository's main checkout root,
 | `recovery_required` with `data.type` `pull_request_closure`, `outcome` `partial`, exit 4 (`blocked`, exit 3, if nothing was written yet) | A pull-request `ticket close` or `ticket withdraw-closure` finished with its commit on the ticket's local branch, because the publication remote was changed or removed while it ran. Nothing is lost and the record is complete: once a publication remote is selected again, `item sync` of the ticket publishes the commit (the human output's `next:` line names it). See [tickets](../manyhands-tickets/SKILL.md), "Close in a pull-request repository". |
 | `already_closing` (0), `outcome` `success` | Not a problem: a pull-request close found the closure already on the ticket's branch. [Tickets](../manyhands-tickets/SKILL.md), "Close in a pull-request repository". |
 | `index_unavailable` (3) | The index is damaged. [Polling and the index](../manyhands-polling-and-index/SKILL.md): `index rebuild`, and tell the person what it loses. |
+| `ok` (0), but the item's `problems` hold a `context_problem` (or `item show` has `context.kind` `invalid`) | The item exists and its own worktree or branch is broken. Not `item_not_found`: the item is not deleted. See "An item that needs repair" below. |
 | `repository_not_registered` (3) | This data directory does not know the repository. See "Not registered" below. Do not start with `index rebuild`, whatever `recovery` suggests. |
 
 `recovery[]` lists suggested actions, each with `arguments`. They are suggestions, not commands. Use these meanings:
@@ -206,6 +207,21 @@ If the person saved the document, committed to its branch with Git, or changed t
 | `recovery_required` naming a cleanup as the holder (a new close, promote, withdraw or cleanup, `context retire`, a write, `index refresh`) | An unfinished cleanup holds the item or the repository. | The request that holds it, sent again; "What an unfinished operation holds" above. When `operation list` shows the cleanup with the state `abandoned` and no `next_action` (an abandon finished its request, and a process that was lost left the reservation held), sending the request again only replays `external_change`: take `operation abandon` of its operation ID (prepare, show the person what it will end, then confirm). |
 
 The abandon of a cleanup is the person's, as every `operation abandon` is ("Abandon and removals are the person's"): you may run `--prepare`, which is a read, and never `--confirm`. Its preview has `details.action` `close` or `promote` and `details.state` the cleanup's step: `confirmed` (the remote branch was not deleted), `remote_deleting` (a delete may have been sent, so the remote branch may be gone) or `abandoned` (a lost process left a reservation row behind: only the row is ended). Show the person which. A live process that works under the cleanup answers `busy`, naming it, to the prepare and to the confirm: leave it. The confirm marks the cleanup abandoned, ends its reservation and finishes its request with `external_change`, and touches nothing else: the context, its worktree and branches, and the remote branch stay as they are, and the next poll reads the item as it then is (`current`, `merged`, `unheld`, `closed`, `promoted` or `remotely_deleted`), so a new cleanup or a retirement can finish it. Once the delete was observed the abandon is refused `recovery_required`, naming the request that finishes the cleanup. The abandoned request, sent again, answers `external_change`; a new prepare starts over.
+
+## An item that needs repair
+
+A `ticket show`, `document show`, list or `comment list` that answers `ok` with a `context_problem` at `.manyhands/worktrees/<ID>` says the item's own worktree or branch is broken. No command repairs it: the fix is by hand in Git, then `index refresh`. Never choose a copy for the person, and never delete the folder to make it go away. Read the problem's `guidance`; it is one of these:
+
+| Guidance begins | What it is | What to do |
+| --- | --- | --- |
+| "The item's worktree cannot be read." | The folder or its repository cannot be read. | Check the folder and its permissions, then refresh. |
+| "The item's worktree folder is not a Git worktree of this repository." | The folder exists and Git has no worktree for it. | The person moves the folder aside; for an open item, `context materialize` recreates its worktree. Then refresh. |
+| "Git records the item's worktree at another path." | Git's record and the folder disagree. | `git worktree repair`, or move the folder back. Then refresh. |
+| "The item's worktree has another branch checked out." | Its HEAD is not the item's own branch. | Check out the item's branch there. Then refresh. |
+| "The item's branch has no valid copy of the item, or has two files with its ID." | The item's file is missing, malformed or duplicated on its branch. | The person fixes the file on the branch; further `problems` at paths inside the folder say which. Then refresh. |
+| "An unfinished Manyhands operation holds this item's worktree." | A close, promote, retirement, cleanup or materialization stopped. | `operation list`, and finish it as in section 3; the worktree is that operation's. Then refresh. |
+
+Writes to the item (`comment add`, `item sync`, `ticket save`) keep answering `item_not_found` while it is broken, and `ticket ready` and `queue show` leave it out. `index status` lists the same problem.
 
 ## A pending setup
 

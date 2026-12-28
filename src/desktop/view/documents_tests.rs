@@ -62,7 +62,7 @@ fn find_document(node: &TreeNode, path: &str) -> Option<TreeNode> {
         TreeNode::Folder { children, .. } => {
             children.iter().find_map(|child| find_document(child, path))
         }
-        TreeNode::Document(_) | TreeNode::Unreadable(_) => None,
+        TreeNode::Document(_) | TreeNode::NeedsRepair(_) | TreeNode::Unreadable(_) => None,
     }
 }
 

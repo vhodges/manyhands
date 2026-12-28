@@ -3848,6 +3848,90 @@ fn the_document_pre_filter_reads_only_the_changed_files() {
     assert_eq!(held(&primary, &none), (None, 0), "no docs on the branch");
 }
 
+// R-43: a branch the forge deleted at a stale remote tip `R` other than the
+// local tip `L` reads `closed` or `promoted` only when `R` holds nothing the
+// primary lacks; else `unheld`, which sends it to `context cleanup`'s
+// confirmed preview, and an `R` whose proof cannot be decided reads neither.
+#[test]
+fn detection_deleted_at_a_stale_remote_tip() {
+    use AuthoringKind::{Document, Ticket};
+    use PollDisposition as D;
+    #[derive(Clone, Copy)]
+    enum Stale {
+        Equal,
+        HeldByPrimary,
+        NotHeld,
+        Unreadable,
+    }
+    for (name, kind, stale, expected) in [
+        ("ticket, R equal to L", Ticket, Stale::Equal, D::Closed),
+        (
+            "ticket, R held by the primary",
+            Ticket,
+            Stale::HeldByPrimary,
+            D::Closed,
+        ),
+        ("ticket, R not held", Ticket, Stale::NotHeld, D::Unheld),
+        (
+            "ticket, R undecidable",
+            Ticket,
+            Stale::Unreadable,
+            D::RemotelyDeleted,
+        ),
+        (
+            "document, R equal to L",
+            Document,
+            Stale::Equal,
+            D::Promoted,
+        ),
+        (
+            "document, R held by the primary",
+            Document,
+            Stale::HeldByPrimary,
+            D::Promoted,
+        ),
+        ("document, R not held", Document, Stale::NotHeld, D::Unheld),
+        (
+            "document, R undecidable",
+            Document,
+            Stale::Unreadable,
+            D::RemotelyDeleted,
+        ),
+    ] {
+        let f = LocalFixture::new();
+        let (context, local) = f.detected(Branch {
+            kind,
+            primary: Primary::Descends,
+            code: false,
+            shallow: false,
+            no_local_ref: false,
+        });
+        let primary = f.repository.refname_to_id("refs/heads/main").unwrap();
+        let tip = match stale {
+            Stale::Equal => local,
+            Stale::HeldByPrimary => primary,
+            Stale::NotHeld => f.incoming(local, Some("pushed")),
+            Stale::Unreadable => {
+                git2::Oid::from_str("1111111111111111111111111111111111111111").unwrap()
+            }
+        };
+        let result = classify_local_target(
+            &f.root,
+            "main",
+            &context.target,
+            PollTrackingState::RemotelyDeletedStale {
+                last_shared: None,
+                stale: tip,
+            },
+        )
+        .unwrap();
+        let LocalPollClassification::Unchanged { disposition, .. } = result else {
+            panic!("{name}: detection must not fast-forward")
+        };
+        assert_eq!(disposition, expected, "{name}");
+    }
+}
+
 // Part D's table: each poll classifies a context against the local primary,
 // after the primary moved. A ticket's closure needs the content proof as
 // well (decision 8), and only a content mismatch gives `unheld`; a document
@@ -4447,6 +4531,126 @@ fn poll_materialization_document_and_ticket_once_reopen_and_later_poll() {
                 .active_contexts
                 .len(),
             1
+        );
+    }
+}
+
+/// The lifecycle-to-repoll sequence of vh-hrbr4: the poll checks an item out,
+/// a close, promote or `context cleanup` retires its context (they share
+/// `retire_context`), and the item's branch appears again at a new tip. The
+/// next poll starts a new intent from that tip. It does not take up the
+/// retired one's operation, owner and target.
+#[test]
+fn poll_materialization_after_context_retirement_starts_a_new_intent() {
+    use crate::repository::cleanup::ContextCleanup;
+    for kind in [AuthoringKind::Document, AuthoringKind::Ticket] {
+        let f = MaterializationFixture::new(kind, false);
+        assert_eq!(
+            f.run(&f.local.service).unwrap(),
+            PollMaterializationOutcome::Materialized
+        );
+        f.assert_complete();
+        let first = f.request.clone();
+        let cleanup = ContextCleanup::acquire(&f.local.root).unwrap();
+        assert_eq!(
+            cleanup.remove_context_worktree(&f.local.service, kind, &first.item_id, first.oid),
+            crate::repository::cleanup::WorktreeRemoval::Removed
+        );
+        assert_eq!(
+            cleanup.delete_context_branch(kind, &first.item_id, first.oid),
+            crate::repository::cleanup::BranchDeletion::Deleted
+        );
+        let evidence = cleanup
+            .delete_tracking_ref(
+                Some(&f.local.plan),
+                kind,
+                &first.item_id,
+                Some(first.oid),
+                first.operation_id,
+                first.oid,
+            )
+            .unwrap();
+        state::with_transaction(&f.local.service, &f.local.root, |tx, id| {
+            crate::repository::cleanup::retire_context(tx, id, &evidence)
+        })
+        .unwrap();
+        drop(evidence);
+        drop(cleanup);
+        assert_eq!(f.intent(), None, "{kind:?}: retirement settles the row");
+
+        // The branch appears again, at a tip the first poll never saw.
+        let repository = &f.local.repository;
+        let parent = repository.find_commit(first.oid).unwrap();
+        let sig =
+            git2::Signature::new("Fixture", "fixture@example.invalid", &git2::Time::new(2, 0))
+                .unwrap();
+        let second_oid = repository
+            .commit(
+                None,
+                &sig,
+                &sig,
+                "again",
+                &parent.tree().unwrap(),
+                &[&parent],
+            )
+            .unwrap();
+        f.local.tracking(
+            &SynchronizationTarget::Context {
+                kind,
+                item_id: first.item_id.clone(),
+            },
+            second_oid,
+        );
+        let second = PollMaterializationRequest {
+            operation_id: crate::repository::OperationId::new(),
+            kind,
+            item_id: first.item_id.clone(),
+            oid: second_oid,
+        };
+        // The first poll's operation is over; the next poll reserves its own.
+        f.db()
+            .execute(
+                "UPDATE remote_operation_records SET phase='completed' WHERE operation_ulid=?1",
+                [first.operation_id.to_string()],
+            )
+            .unwrap();
+        assert!(matches!(
+            f.local
+                .service
+                .reserve_remote_poll(
+                    &f.local.root,
+                    second.operation_id,
+                    &super::super::RemoteOperationTarget::for_poll(&f.local.plan),
+                    super::super::RemoteOperationPriority::Poll
+                )
+                .unwrap(),
+            super::super::reservation::RemotePollReservationOutcome::Reservation(
+                super::super::RemoteReservationOutcome::Reserved(_)
+            )
+        ));
+        assert_eq!(
+            f.local
+                .service
+                .materialize_context(&f.local.root, &f.local.plan, &f.configuration, &second)
+                .unwrap(),
+            PollMaterializationOutcome::Materialized
+        );
+        assert_eq!(
+            f.intent(),
+            Some((
+                second.operation_id.to_string(),
+                second_oid.to_string(),
+                "complete".into()
+            )),
+            "{kind:?}"
+        );
+        assert_eq!(
+            repository
+                .find_branch(&f.branch(), git2::BranchType::Local)
+                .unwrap()
+                .get()
+                .target(),
+            Some(second_oid)
         );
     }
 }
