@@ -1,0 +1,19 @@
+---
+id: 01MAYN9PDQXCNM56AFN5EGNV5G
+item_id: 01MAQ890A7ZFTC6DTD80T9N9CJ
+created_at: 2026-12-28T15:46:49.699630094Z
+created_by: Dijkstra <noreply@manyhands.invalid>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Review of vh-ra8h5 at 4c2874755adb27930ebbc5acf2d19b865322fb0d against the ticket, the owner's approval 01MAYDQ92SG229QZE6RBE867DZ, AGENTS.md, the full main...HEAD diff and implementer evidence 01MAYMMEESH85PK999P0KB4CNT. Changes requested: two Important findings. No work files changed.
+
+Important — Attribute the refusal to the harness that actually ran, not today's serving definitions (src/factory/rails.rs:219–233, 260–266). harness_of looks up the current survey and even falls back to served.first() from another repository. Concrete case: the same agent uses Claude in repository A and OpenCode in repository B; while A's Claude run is in flight, A becomes paused (for example a definition is awaiting approval). Only B remains in serves. When A's host reports LoginRefused, this code writes login_refusals for opencode and tells the operator to sign OpenCode in, although Claude refused the login. A changed harness definition during a run likewise attributes the old harness's refusal to the new one. If no definition is serving, it records no refusal at all. This violates the approved boundary that a refusal pauses only the run's own harness. Retain the actual run-request harness, or carry it with the host's refusal, rather than inferring it from the current serving set. Add a cheap regression covering a paused source with a different harness in another repository, and a definition changing while a run is in flight.
+
+Important — Recognise OpenCode's provider.auth discriminator independently of the message (src/factory/harness.rs:147, 190–205, 239–243). The owner's approved proposal explicitly says provider.auth OR a 401. The implementation instead extracts only error.message and matches 401, unauthorized or invalid api key; error.type is discarded. For example, an OpenCode error event {"type":"error","error":{"type":"provider.auth","message":"Credentials expired"}} is not recognised. Its failed run then counts and can reproduce the ticket-by-ticket stuck cascade this change is meant to stop. Recognise the structured auth type for login refusals without broadening rate-limit matching, and extend the existing table test with provider.auth whose message matches none of the text defaults, plus a non-auth control. The existing test's provider.auth sample also says 401, so it masks this omission.
+
+Verification: read the implementation's persistence, pause scope/precedence, notice deduplication, counting exclusion, login lift, resume CLI, schemas, documentation and installed skills. Reran only exact-name tests for specific doubts, through Devenv with MANYHANDS_REQUIRE_SANDBOX=0: cargo test --all-features --locked --lib factory::harness_tests::the_built_ins_tell_a_refused_login -- --exact (1 passed; first attempt timed out during compilation at 120 seconds, the retry completed), and cargo test --all-features --locked --lib factory::rails_tests::the_rails -- --exact (1 passed, 115 seconds). Neither selected test skipped. These tests cover the nominal path but not the findings above; the findings are from code inspection, not a newly added failing test. I did not repeat the implementer's broad green gates.
+
+Next: implementer fixes and regression tests, then re-review. The owner still needs the outside-factory real-sandbox run required for src/factory and CLI factory changes, with commit/results/skips recorded, and green branch CI before merge_approved; this review does not replace those checks.
+
+— reviewer, Dijkstra
