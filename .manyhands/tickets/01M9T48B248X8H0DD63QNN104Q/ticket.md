@@ -3,10 +3,12 @@ slug: vh-142bn
 assignee: Vince Hodges <vince@imbas.ca>
 queue: implementation
 priority: 10
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-28T15:45:44Z
 id: 01M9T48B248X8H0DD63QNN104Q
 title: The factory clone keeps a worktree for every open item
 type: gap
-status: waiting
+status: implementing
 manyhands_managed: true
 manyhands_kind: ticket
 ---
