@@ -5,7 +5,7 @@ priority: 10
 id: 01M73V3W43DSZSKXBV1Z0WKTWZ
 title: Put the error kind in a Check now's result envelope
 type: gap
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
