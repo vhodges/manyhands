@@ -166,9 +166,17 @@ fn promotion_remote_delete_is_guarded_by_the_context_child_publication() {
     let tracking = Oid::from_str(&"1".repeat(40)).unwrap();
     let published = Oid::from_str(&"2".repeat(40)).unwrap();
     r.remote_context_oid = Some(tracking);
-    // Promotion is unchanged: always the child's verified publication, and
-    // no guard without one, whatever tracking evidence the record holds.
+    // A promotion that ran a child is guarded by the child's verified
+    // publication alone, and by none without one, whatever tracking evidence
+    // the record holds.
+    r.context_sync_id = Some(OperationId::new());
     assert_eq!(r.remote_delete_guard(Some(published)), Some(published));
+    assert_eq!(r.remote_delete_guard(None), None);
+    // One that ran none (a contained context) is guarded by the tip its
+    // context step recorded: the tracking ref's, else its newest proven push's.
+    r.context_sync_id = None;
+    assert_eq!(r.remote_delete_guard(None), Some(tracking));
+    r.remote_context_oid = None;
     assert_eq!(r.remote_delete_guard(None), None);
 }
 

@@ -743,8 +743,8 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
         LifecycleMadeReadyState, LifecycleMutationType, LifecyclePathChangeKind,
         LifecyclePlannedIntegration, LifecyclePlannedPublication,
         LifecyclePublicationPendingReason, LifecyclePublicationState, LifecycleRecording,
-        LocalBranch, PollMadeReadyState, PollMutationCompletion, PollTargetDisposition,
-        PrimaryMergeConflictType, Publication, PullRequestClosureAction,
+        LocalBranch, PollFailureKind, PollFailureType, PollMadeReadyState, PollMutationCompletion,
+        PollTargetDisposition, PrimaryMergeConflictType, Publication, PullRequestClosureAction,
         PullRequestClosureMutationType, PullRequestClosurePreviewType,
         PullRequestClosurePublication, PullRequestClosureRecording, PullRequestLinkDataType,
         PullRequestPromotionMutationType, PullRequestPromotionPreviewType,
@@ -1000,6 +1000,16 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             "setup_cancel_preview.schema.json",
             "details.state",
             vec!["recorded", "published"],
+        ),
+        (
+            "poll_failure.schema.json",
+            "type",
+            PollFailureType::ALL.map(PollFailureType::as_str).to_vec(),
+        ),
+        (
+            "poll_failure.schema.json",
+            "error_kind",
+            PollFailureKind::ALL.map(PollFailureKind::as_str).to_vec(),
         ),
         (
             "setup_poll.schema.json",

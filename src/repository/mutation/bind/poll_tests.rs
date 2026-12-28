@@ -15,9 +15,9 @@ use serde_json::Value;
 use crate::{
     forge,
     repository::{
-        Mutation, MutationDataDto, PollOnceInput, ReadError, RemotePollError, RepositoryError,
-        RepositoryService, RequestId, RequestState, SetupPollError, SetupPollOutcome,
-        SetupPollReport,
+        Mutation, MutationDataDto, PollFailureDto, PollFailureKind, PollOnceInput, ReadError,
+        RemotePollError, RepositoryError, RepositoryService, RequestId, RequestState,
+        SetupPollError, SetupPollOutcome, SetupPollReport,
         keys::{PassphraseResponse, SessionCredentialProvider, SessionCredentials, UnlockRequest},
         mutation::{Accepted, CancellationToken, progress::Session},
         open_registry,
@@ -498,6 +498,66 @@ fn the_setup_poll_s_stops_are_final() {
         assert_eq!(fresh.code, ResultCode::Ok, "{what}");
         assert_eq!(next.log(), ["poll_setup"], "{what}");
     }
+}
+
+/// A transport stop with no host to approve carries its error's kind, so that
+/// causes that share a code are told apart: `host_verification_unavailable`
+/// from other `recovery_required`, and `protocol_failure` and
+/// `runtime_uninitialized` from each other and from other `internal_error`.
+/// The replay of the finished request answers the same data.
+#[test]
+fn a_poll_s_transport_stop_carries_its_error_kind() {
+    type Row = (fn() -> SetupPollError, ResultCode, &'static str);
+    let rows: [Row; 3] = [
+        (
+            || transport(SshTransportErrorKind::HostVerificationUnavailable),
+            ResultCode::RecoveryRequired,
+            "host_verification_unavailable",
+        ),
+        (
+            || transport(SshTransportErrorKind::ProtocolFailure),
+            ResultCode::InternalError,
+            "protocol_failure",
+        ),
+        (
+            || transport(SshTransportErrorKind::RuntimeUninitialized),
+            ResultCode::InternalError,
+            "runtime_uninitialized",
+        ),
+    ];
+    let mut seen = Vec::new();
+    for (fail, code, name) in rows {
+        let world = World::new(SetupKind::Enable, OTHER, true);
+        let session = Scripted::new(vec![Step::Fail(fail)]);
+
+        let answer = run(&world, &session, false);
+
+        assert_eq!(answer.code, code, "{name}");
+        let data = data_of(&answer);
+        assert_eq!(
+            data,
+            serde_json::json!({"type": "poll_failure", "error_kind": name}),
+            "{name}"
+        );
+        let replayed = run(&world, &Scripted::new(vec![]), false);
+        assert_eq!(data_of(&replayed), data, "{name}: replay");
+        assert!(!seen.contains(&data), "{name}: distinguishable");
+        seen.push(data);
+    }
+    // Every kind has a name of its own, and a stored one decodes to it.
+    for kind in PollFailureKind::ALL {
+        let stored = serde_json::json!({"type": "poll_failure", "error_kind": kind.as_str()});
+        assert_eq!(
+            PollFailureDto::from_stored(&stored).map(|dto| dto.error_kind),
+            Some(kind)
+        );
+    }
+    assert!(
+        PollFailureDto::from_stored(
+            &serde_json::json!({"type": "poll_failure", "error_kind": "x"})
+        )
+        .is_none()
+    );
 }
 
 /// A crash between a first-time setup's fast-forward and its finish leaves a

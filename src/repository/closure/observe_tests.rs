@@ -2210,7 +2210,7 @@ fn pending_work_leaves_out_a_record_s_own_children_and_finds_the_record() {
     let f = pull_request_fixture();
     let read_pending = |f: &Fixture| {
         state::with_transaction(&f.service, f.root.path(), |tx, rid| {
-            pending_work(tx, rid, &id(), true, None)
+            pending_work(tx, rid, &id(), true, None, None)
         })
         .unwrap()
     };
@@ -2726,7 +2726,7 @@ fn withdraw_prepare_decides_its_answers_and_blockers() {
             assert_eq!((record.integration_mode, record.action), holder, "{case}");
             // The holder is found, as the binding's `held` finds it.
             let found = state::with_transaction(&f.service, f.root.path(), |tx, rid| {
-                pending_work(tx, rid, &id(), true, None)
+                pending_work(tx, rid, &id(), true, None, None)
             })
             .unwrap();
             assert!(found.record_unfinished, "{case}");
