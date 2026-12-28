@@ -2657,10 +2657,12 @@ fn conflicted_worktree_digests(
         let Ok(relative) = std::str::from_utf8(&entry.path) else {
             continue;
         };
-        digests.push((
-            entry.path.clone(),
-            conflict_worktree_digest(workdir, Path::new(relative))?,
-        ));
+        // A path the worktree holds as no regular file (a symlink, a
+        // directory, a file that is gone) has no digest: the give-up of such
+        // a conflict is refused as unproven, and the install goes on.
+        if let Ok(digest) = conflict_worktree_digest(workdir, Path::new(relative)) {
+            digests.push((entry.path.clone(), digest));
+        }
     }
     Ok(digests)
 }

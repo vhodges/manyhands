@@ -69,6 +69,10 @@ pub(crate) const CASES: &[ssh_harness::Case] = &[
     ),
     ("c4_conflict_read_cancelled", c4_conflict_read_cancelled),
     (
+        "c4_conflict_abandon_conformance",
+        c4_conflict_abandon_conformance,
+    ),
+    (
         "c4_conflict_abandon_frees_the_repository_and_the_divergence_remains",
         c4_conflict_abandon_frees_the_repository_and_the_divergence_remains,
     ),
@@ -1254,6 +1258,86 @@ fn c4_conflict_abandon_frees_the_repository_and_the_divergence_remains()
         "a new synchronization began"
     );
     Ok(())
+}
+
+/// The row of `conflict abandon` in the conformance table: a primary conflict
+/// a real synchronization left, given up under the request. Another actor
+/// outdates the preview by taking the row up again (a new owner epoch).
+pub(super) fn conforming_abandon(
+    rule: &mut dyn FnMut(&conformance::Subject<'_>),
+) -> Result<(), String> {
+    use conformance::{Ask, NO_SUCH_CONFIRMATION, Recorded as Held, Subject};
+    use std::cell::OnceCell;
+    let w = world().map_err(|_| "a world with a server".to_owned())?;
+    let (operation, ..) = plain_conflict(&w);
+    let abandon = |operation_id| {
+        Mutation::ConflictAbandon(ConflictAbandonInput {
+            root: w.root.clone(),
+            operation_id,
+        })
+    };
+    let preview = OnceCell::new();
+    let confirmation = || -> String {
+        preview
+            .get_or_init(|| {
+                let prepared = w.service.prepare(&abandon(operation));
+                assert_eq!(prepared.code, ResultCode::Ok, "{}", prepared.message);
+                prepared
+                    .data
+                    .as_ref()
+                    .and_then(PrepareDataDto::preview)
+                    .expect("a preview")
+                    .confirmation_id
+                    .clone()
+            })
+            .clone()
+    };
+    rule(&Subject {
+        outdate: Some(&|| {
+            confirmation();
+            w.db()
+                .expect("the database")
+                .execute(
+                    "UPDATE remote_operation_records SET owner_epoch=owner_epoch+1 WHERE operation_ulid=?1",
+                    [operation.to_string()],
+                )
+                .expect("another owner takes the row up");
+        }),
+        call: &|id, ask| {
+            let presented = match ask {
+                Ask::Same | Ask::Changed => Some(confirmation()),
+                Ask::Refused => Some(NO_SUCH_CONFIRMATION.to_owned()),
+                Ask::Unconsented => None,
+            };
+            let mutation = match ask {
+                // Another conflict: a changed input under a finished
+                // request's ID.
+                Ask::Changed => abandon(OperationId::new()),
+                Ask::Same | Ask::Refused | Ask::Unconsented => abandon(operation),
+            };
+            let envelope = presenting(&w, id, presented.as_deref(), mutation);
+            serde_json::to_vec(&envelope).expect("an envelope serializes")
+        },
+        record: &|id| {
+            record(&w, id).map(|record| Held {
+                finished: record.state == RequestState::Finished,
+                image: format!("{record:?}"),
+            })
+        },
+        request_rows: &|| {
+            w.db()
+                .expect("the database")
+                .query_row("SELECT COUNT(*) FROM request_records", [], |row| row.get(0))
+                .expect("the request records")
+        },
+    });
+    Ok(())
+}
+
+/// The row of `conflict abandon`. The rows of the other commands of this
+/// target are driven by their own cases.
+fn c4_conflict_abandon_conformance() -> Result<(), FixtureError> {
+    conformance_row("conflict abandon")
 }
 
 fn c4_conflict_read_complete() -> Result<(), FixtureError> {
