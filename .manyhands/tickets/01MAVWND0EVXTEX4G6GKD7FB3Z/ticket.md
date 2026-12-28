@@ -7,7 +7,7 @@ priority: 10
 id: 01MAVWND0EVXTEX4G6GKD7FB3Z
 title: A first poll of an empty remote reports main as history_unknown instead of unpublished
 type: task
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
