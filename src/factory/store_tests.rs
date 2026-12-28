@@ -311,6 +311,7 @@ fn the_store_is_private_and_migrates_once() {
             "dispatcher",
             "runs",
             "rails",
+            "harnesses",
             "login_refusals"
         ]
     );

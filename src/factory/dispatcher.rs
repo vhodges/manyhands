@@ -3132,9 +3132,12 @@ impl Dispatcher<'_> {
         let mut reason = None;
         if !dry {
             let started = self.options.clock.now();
+            // The runnable set goes first, so that a status that finds this
+            // dispatcher running finds the set it judged by.
             let began = self
                 .store
-                .dispatcher_started(std::process::id(), started)
+                .record_runnable(self.harnesses.as_ref())
+                .and_then(|()| self.store.dispatcher_started(std::process::id(), started))
                 .and_then(|()| self.store.untell("dispatcher"));
             match began {
                 Ok(()) => self.running = true,

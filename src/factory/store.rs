@@ -34,6 +34,10 @@ pub(super) const RUNS_MIGRATION: &str = "runs";
 /// requests (Cycle 06c).
 pub(super) const RAILS_MIGRATION: &str = "rails";
 
+/// The migration that adds the runnable set the dispatcher recorded at its
+/// start.
+pub(super) const HARNESSES_MIGRATION: &str = "harnesses";
+
 /// The migration that adds the harnesses whose login their provider refused.
 pub(super) const LOGIN_REFUSALS_MIGRATION: &str = "login_refusals";
 
@@ -734,6 +738,14 @@ const RAILS_SQL: &str = "CREATE TABLE run_progress_rails (
                PRIMARY KEY (source, ticket, run));
              INSERT INTO store_migrations (name) VALUES ('rails');";
 
+/// The SQL of the `harnesses` migration: the harnesses the running dispatcher
+/// judged runnable, one row of names joined by newlines. No row means none was
+/// recorded.
+const HARNESSES_SQL: &str = "CREATE TABLE dispatcher_harnesses (
+               id INTEGER PRIMARY KEY CHECK (id = 1),
+               names TEXT NOT NULL);
+             INSERT INTO store_migrations (name) VALUES ('harnesses');";
+
 /// The SQL of the `login_refusals` migration: a harness is in the table from
 /// the run whose end its provider's refusal of the login was, until
 /// `factory login` or `factory resume` lifts it.
@@ -745,11 +757,12 @@ const LOGIN_REFUSALS_SQL: &str = "CREATE TABLE login_refusals (
              INSERT INTO store_migrations (name) VALUES ('login_refusals');";
 
 /// The migrations in the order they apply (R-2). Each one's SQL records it.
-const MIGRATIONS: [(&str, &str); 5] = [
+const MIGRATIONS: [(&str, &str); 6] = [
     (APPROVALS_MIGRATION, APPROVALS_SQL),
     (DISPATCHER_MIGRATION, DISPATCHER_SQL),
     (RUNS_MIGRATION, RUNS_SQL),
     (RAILS_MIGRATION, RAILS_SQL),
+    (HARNESSES_MIGRATION, HARNESSES_SQL),
     (LOGIN_REFUSALS_MIGRATION, LOGIN_REFUSALS_SQL),
 ];
 

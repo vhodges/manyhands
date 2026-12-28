@@ -35,14 +35,14 @@ use manyhands::{
         Candidate, CheckInput, CheckReport, ClearListing, ClearRefusal, ConfigProblem,
         ConfigProblemCode, Consent as SetupConsent, ConsentRequest, Dispatcher, DispatcherOptions,
         Event, FOLLOW_IDLE, FactoryConfig, FactoryLock, FactoryStatus, FactoryStore, FollowEnd,
-        FollowFault, FollowSession, HarnessCheck, HarnessCheckInput, INBOUND_MILLIS, LOCK_PATH,
-        LockError, MarkStatus, NIX_DAEMON_SOCKET, NixTrust, Part, PromptGate, RefusedRoots,
-        ServicePolls, ServiceSteps, SetupCheck, SetupFacts, SetupOptions, SetupReport, SetupStop,
-        StopKind, StopReason, TicketDetail, Until, Unused, WorkerHost, WorkerProgram,
-        a_harness_is_usable, check, check_directory, choose_run, follow, gather_setup_facts,
-        machine_harness_checks, nix_trust, quote_text, read_factory_config, refuse_home_sources,
-        refuse_sandbox_paths, request_clear, runnable_harnesses, running, setup, setup_checks,
-        setup_ready, status_of, tools_found,
+        FollowFault, FollowSession, HarnessCheck, HarnessCheckInput, HarnessJudge, INBOUND_MILLIS,
+        LOCK_PATH, LockError, MarkStatus, NIX_DAEMON_SOCKET, NixTrust, Part, PromptGate,
+        RefusedRoots, ServicePolls, ServiceSteps, SetupCheck, SetupFacts, SetupOptions,
+        SetupReport, SetupStop, StopKind, StopReason, TicketDetail, Until, Unused, WorkerHost,
+        WorkerProgram, a_harness_is_usable, check, check_directory, choose_run, follow,
+        gather_setup_facts, machine_harness_checks, nix_trust, quote_text, read_factory_config,
+        refuse_home_sources, refuse_sandbox_paths, request_clear, runnable_harnesses, running,
+        setup, setup_checks, setup_ready, status_of, tools_found,
     },
     repository::{
         CancellationToken, ProcessProbe, REGISTRY_FILE, ReadError, RepositoryService, SystemClock,
@@ -1216,6 +1216,7 @@ pub struct FactoryStatusDto {
     pub set_up: bool,
     pub modes_ok: bool,
     pub running: bool,
+    pub harnesses_judged_by: Option<&'static str>,
     pub stopped_cleanly: Option<bool>,
     pub started_at: Option<String>,
     pub lock_held_elsewhere: bool,
@@ -1252,6 +1253,7 @@ pub fn status_data(status: &FactoryStatus) -> FactoryStatusDto {
         set_up: status.set_up,
         modes_ok: status.modes_ok,
         running: status.running,
+        harnesses_judged_by: status.harnesses_judged_by.map(HarnessJudge::as_str),
         stopped_cleanly: status.stopped_cleanly,
         started_at: status.started_at.clone(),
         lock_held_elsewhere: status.lock_held_elsewhere,
@@ -1518,8 +1520,11 @@ pub fn status_text(status: &FactoryStatus) -> Human {
         status.modes_ok
     );
     out.push_str(&format!(
-        "dispatcher running={} stopped_cleanly={} started_at={} lock_held_elsewhere={} lock_invalid={}\n",
+        "dispatcher running={} harnesses_judged_by={} stopped_cleanly={} started_at={} lock_held_elsewhere={} lock_invalid={}\n",
         status.running,
+        status
+            .harnesses_judged_by
+            .map_or_else(|| "null".to_owned(), |judge| judge.as_str().to_owned()),
         flag(status.stopped_cleanly),
         quoted_or_null(status.started_at.as_deref()),
         status.lock_held_elsewhere,
