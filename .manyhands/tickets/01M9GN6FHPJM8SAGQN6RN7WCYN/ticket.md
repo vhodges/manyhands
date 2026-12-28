@@ -2,10 +2,12 @@
 slug: vh-2twr9
 queue: implementation
 priority: 10
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2026-12-28T16:02:07Z
 id: 01M9GN6FHPJM8SAGQN6RN7WCYN
 title: A factory close stopped after its checkpoint cannot be abandoned
 type: bug
-status: changes_requested
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
