@@ -1150,6 +1150,7 @@ mod tests {
                         | Command::RepoSetupCancel
                         | Command::KeyDelete
                         | Command::OperationAbandon
+                        | Command::ConflictAbandon
                         | Command::RepoIdentitySet
                         | Command::HostApprove
                         | Command::HostReplace
@@ -1176,8 +1177,10 @@ mod tests {
             // none of its own. An import, a selection and a clearing of
             // a key are one transaction each as well, and are recorded
             // against an operation in it.
-            let single_transaction =
-                matches!(command, Command::KeyRemove | Command::OperationAbandon);
+            let single_transaction = matches!(
+                command,
+                Command::KeyRemove | Command::OperationAbandon | Command::ConflictAbandon
+            );
             // A resume takes up another request's operation, and has
             // none of its own either.
             let names_another_s = matches!(
@@ -1420,6 +1423,7 @@ mod tests {
                     "host replace",
                     "operation resume",
                     "operation abandon",
+                    "conflict abandon",
                     "poll once",
                     "poll configure",
                     "poll pause",
@@ -1474,6 +1478,7 @@ mod tests {
                 &[
                     "operation resume",
                     "operation abandon",
+                    "conflict abandon",
                     "comment add",
                     "repo enable",
                     "repo create",

@@ -504,11 +504,8 @@ impl RepositoryService {
                 unproven = true;
                 continue;
             };
-            if resolution::conflict_worktree_digest(&workdir, std::path::Path::new(relative))
-                .ok()
-                .as_ref()
-                != Some(recorded_digest)
-            {
+            let current = resolution::conflict_worktree_digest(&workdir, relative.as_ref()).ok();
+            if current.as_ref() != Some(recorded_digest) {
                 changed.push(path.clone());
             }
         }
