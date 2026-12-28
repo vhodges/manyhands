@@ -68,7 +68,7 @@ pub fn observe(
         Err(error) => return failed(error, None),
     };
     // Not found here is an unknown item, with nothing to offer.
-    let item = match service.show_item(&repo, &id) {
+    let item = match service.show_item_for_write(&repo, &id) {
         Ok(item) => item,
         Err(error) => return failed(error, None),
     };

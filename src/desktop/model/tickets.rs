@@ -300,6 +300,14 @@ pub(crate) struct TicketRow {
 }
 
 impl TicketRow {
+    /// Whether the ticket's own worktree or branch is broken and only its
+    /// branch holds it: the library gives its ID and kind and the problem,
+    /// and nothing of a ticket's fields. It is no conforming ticket, and it
+    /// opens by its ID to the recovery view.
+    pub(crate) fn needs_repair(&self) -> bool {
+        self.id.is_some() && self.context.kind == ItemContextKind::Invalid
+    }
+
     pub(crate) fn from_item(item: &ItemDto) -> Self {
         let id = item.id.as_deref().and_then(|id| id.parse().ok());
         Self {

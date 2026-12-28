@@ -1033,6 +1033,14 @@ pub(super) fn retire_context(
     )
     .map_err(|_| state::recovery_required())?;
     tx.execute("INSERT INTO retired_contexts(repository_id,kind,item_id,operation_id,retired_oid) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(repository_id,kind,item_id) DO UPDATE SET operation_id=excluded.operation_id,retired_oid=excluded.retired_oid",rusqlite::params![repository_id,kind,evidence.item_id.to_string(),evidence.operation_id.to_string(),evidence.retired_oid.to_string()]).map_err(|_|state::recovery_required())?;
+    // The poll's record of checking the item out goes with the context, as
+    // context retirement's does: a later poll that finds the item's branch
+    // again starts a new intent, and does not take up this one's.
+    tx.execute(
+        "DELETE FROM remote_poll_materializations WHERE repository_id=?1 AND kind=?2 AND item_id=?3",
+        rusqlite::params![repository_id, kind, evidence.item_id.to_string()],
+    )
+    .map_err(|_| state::recovery_required())?;
     // The link goes with the context it was given for.
     pull_request_links::delete_link(tx, repository_id, kind, &evidence.item_id.to_string())
         .map_err(|_| state::recovery_required())?;

@@ -279,7 +279,7 @@ fn items(
                         .expanded(expansion.is_expanded(path))
                         .children(children)
                 }
-                TreeNode::Document(item) => {
+                TreeNode::Document(item) | TreeNode::NeedsRepair(item) => {
                     let id: SharedString = document_id(item).into();
                     facts.insert(
                         id.clone(),

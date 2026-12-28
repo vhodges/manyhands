@@ -19,7 +19,7 @@
       "$ref": "item_context.schema.json"
     },
     "problems": {
-      "description": "retire_pending when the item is a ticket the primary has closed and the context read is still its active one; empty otherwise.",
+      "description": "retire_pending when the item is a ticket the primary has closed and the context read is still its active one; a context_problem when the item's own worktree is not a valid context, with complete false, since the comments on its branch cannot be read (an item only its branch holds lists none, and context.kind is invalid); empty otherwise.",
       "type": "array",
       "items": {
         "$ref": "problem.schema.json"

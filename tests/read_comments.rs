@@ -1521,11 +1521,32 @@ fn a_worktree_removed_outside_presents_the_primary_copy_again() {
 }
 
 fn an_invalid_worktree_stored_as_its_own_context_presents_the_primary_copy() {
-    assert_read_from_the_primary(&presentation::invalid_worktree(true));
+    assert_read_from_the_primary_with_its_context_problem(&presentation::invalid_worktree(true));
 }
 
 fn an_invalid_worktree_as_the_refresh_stores_it_presents_the_primary_copy() {
-    assert_read_from_the_primary(&presentation::invalid_worktree(false));
+    assert_read_from_the_primary_with_its_context_problem(&presentation::invalid_worktree(false));
+}
+
+/// The primary's comments, as above, and the list says it is not whole: the
+/// comments on the item's own branch cannot be read while its worktree is
+/// not a valid context, and the list carries that context's problem.
+fn assert_read_from_the_primary_with_its_context_problem(world: &World) {
+    let list = comments(world.service(), &world.repo, EDITED);
+    assert_eq!(
+        read_from(&list),
+        (ItemContextKind::Primary, world.root.clone())
+    );
+    assert_eq!(ids(&list.items), [Some(COMMITTED_COMMENT)]);
+    assert_eq!(list.index.state, IndexState::Current);
+    assert!(!list.complete);
+    assert_eq!(
+        list.problems
+            .iter()
+            .map(|problem| problem.code)
+            .collect::<Vec<_>>(),
+        [ProblemCode::ContextProblem]
+    );
 }
 
 /// The comments of a ticket only its worktree holds.

@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Manyhands JSON v1 item context",
-  "description": "The working tree an item was read from, as the index last observed it.",
+  "description": "The working tree an item was read from, as the index last observed it. invalid is the entry of an item whose own worktree is not a valid context: nothing was read from it, branch is the item's authoring branch, worktree is the repository root, and the item's problems say what is wrong.",
   "type": "object",
   "additionalProperties": false,
   "required": ["kind", "branch", "worktree", "head_oid"],
   "properties": {
     "kind": {
       "type": "string",
-      "enum": ["primary", "unverified", "active"]
+      "enum": ["primary", "unverified", "active", "invalid"]
     },
     "branch": {
       "type": ["string", "null"]
