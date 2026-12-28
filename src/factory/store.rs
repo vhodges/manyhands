@@ -34,6 +34,10 @@ pub(super) const RUNS_MIGRATION: &str = "runs";
 /// requests (Cycle 06c).
 pub(super) const RAILS_MIGRATION: &str = "rails";
 
+/// The migration that adds the runnable set the dispatcher recorded at its
+/// start.
+pub(super) const HARNESSES_MIGRATION: &str = "harnesses";
+
 /// What can go wrong with the store.
 #[derive(Debug)]
 pub enum FactoryStoreError {
@@ -731,12 +735,21 @@ const RAILS_SQL: &str = "CREATE TABLE run_progress_rails (
                PRIMARY KEY (source, ticket, run));
              INSERT INTO store_migrations (name) VALUES ('rails');";
 
+/// The SQL of the `harnesses` migration: the harnesses the running dispatcher
+/// judged runnable, one row of names joined by newlines. No row means none was
+/// recorded.
+const HARNESSES_SQL: &str = "CREATE TABLE dispatcher_harnesses (
+               id INTEGER PRIMARY KEY CHECK (id = 1),
+               names TEXT NOT NULL);
+             INSERT INTO store_migrations (name) VALUES ('harnesses');";
+
 /// The migrations in the order they apply (R-2). Each one's SQL records it.
-const MIGRATIONS: [(&str, &str); 4] = [
+const MIGRATIONS: [(&str, &str); 5] = [
     (APPROVALS_MIGRATION, APPROVALS_SQL),
     (DISPATCHER_MIGRATION, DISPATCHER_SQL),
     (RUNS_MIGRATION, RUNS_SQL),
     (RAILS_MIGRATION, RAILS_SQL),
+    (HARNESSES_MIGRATION, HARNESSES_SQL),
 ];
 
 /// Creates what is missing, one migration at a time: check, then take the

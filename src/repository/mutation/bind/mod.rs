@@ -310,9 +310,21 @@ pub(crate) struct Answer {
     /// carries it as its data, in place of the command's own, and offers
     /// `operation.show` for it. It is no part of a stored result.
     pub(crate) blocker: Option<Box<BlockerDto>>,
+    /// The host a transport stop is about, as a recovery action names it,
+    /// when the answer's own data names none: a comment's data is not its
+    /// synchronization's, so the synchronization's host is kept here.
+    pub(crate) host: Option<String>,
 }
 
 impl Answer {
+    /// The host this answer's data names, for an answer whose data is
+    /// replaced by another command's.
+    pub(crate) fn host_named(&self) -> Option<String> {
+        self.host
+            .clone()
+            .or_else(|| self.data.as_ref().and_then(MutationDataDto::authority))
+    }
+
     /// Retirement cancellation after an owned/possible removal is partial,
     /// not an empty cancelled refusal. Other commands retain their old rule.
     pub(crate) fn cancelled_outcome(&self) -> bool {
@@ -337,6 +349,7 @@ impl Answer {
             host_replacement: None,
             lifecycle_blocked: None,
             blocker: None,
+            host: None,
         }
     }
 

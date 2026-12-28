@@ -923,16 +923,22 @@ pub enum ContextProblemReason {
     ItemMissing,
     /// An unfinished Manyhands operation holds the item's worktree.
     OperationPending,
+    /// The item's worktree path is a link or a file, not a folder.
+    NotAFolder,
+    /// The item's authoring branch has no worktree.
+    NoWorktree,
 }
 
 impl ContextProblemReason {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Unreadable,
         Self::NotRegistered,
         Self::Misplaced,
         Self::WrongBranch,
         Self::ItemMissing,
         Self::OperationPending,
+        Self::NotAFolder,
+        Self::NoWorktree,
     ];
 
     /// The text the index stores for the reason, which is also its name.
@@ -944,6 +950,8 @@ impl ContextProblemReason {
             Self::WrongBranch => "wrong_branch",
             Self::ItemMissing => "item_missing",
             Self::OperationPending => "operation_pending",
+            Self::NotAFolder => "not_a_folder",
+            Self::NoWorktree => "no_worktree",
         }
     }
 
@@ -974,6 +982,12 @@ impl ContextProblemReason {
             }
             Self::OperationPending => {
                 "An unfinished Manyhands operation holds this item's worktree. Find it with operation list and finish it, then refresh the index."
+            }
+            Self::NotAFolder => {
+                "The item's worktree path is a link or a file, not a folder. Move it aside; if git worktree list still shows the path, run git worktree prune; for an open item, recreate its worktree with context materialize; then refresh the index."
+            }
+            Self::NoWorktree => {
+                "The item's branch has no worktree. If git worktree list still shows its path, run git worktree prune; recreate the worktree with context materialize; then refresh the index."
             }
         }
     }

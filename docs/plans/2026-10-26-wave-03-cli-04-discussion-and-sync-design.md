@@ -2394,7 +2394,12 @@ Each ruling is listed with its cost if wrong.
   the pinned fingerprint as the old one, is not blocked by the held
   reservation. Then the same `comment add` request, sent again as
   `request.retry` offers, publishes the comment and releases the
-  reservation.
+  reservation. Amended 2026-12-27 by vh-rbqz2: fixed. The three answers
+  (`comment add`, the resume of a comment's publication and a resolution's
+  comment continuation) offer `host.approve` or `host.replace` first, for
+  the host the comment's synchronization stopped for, taken from that
+  synchronization's data (`Answer.host`); `request.retry` follows. No new
+  result code or recovery action kind (decision 8).
 - Two requests resolving one conflict at once can leave an attempt with no
   owner. Amended 2026-10-30 by C4 (final review, the library review's
   verdict on Task 6's M8). Request B's supersede can commit between request
