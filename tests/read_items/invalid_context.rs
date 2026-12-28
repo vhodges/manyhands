@@ -540,29 +540,82 @@ fn an_item_on_the_primary_with_no_folder_or_no_worktree_carries_the_problem() {
 }
 
 #[test]
-fn an_unfinished_release_leaves_a_branch_with_no_worktree_pending_not_missing() {
-    let (_fixture, enabled, repo) = branch_only_ticket(REASONS[7].1);
-    let id = items::TICKET_A;
-    let reason_of = || {
-        enabled
-            .service
-            .show_item(&repo, &items::item_id(id))
-            .unwrap()
-            .problems[0]
-            .reason
-    };
-    assert_eq!(reason_of(), Some(ContextProblemReason::NoWorktree));
-
-    // A release removed the worktree, and has not deleted the branch yet.
-    let registry = items::index(enabled.data_directory.path());
-    registry
-        .execute(
-            "INSERT INTO operation_records
-                 (repository_id, root_path, action, target, state, completed_step, observed_at)
-             SELECT id, root_path, 'release_context', ?1, 'created', 'context_worktree_released', 0
-               FROM repositories",
-            [format!("authoring-context-v1/ticket/{id}/Release")],
-        )
-        .unwrap();
-    assert_eq!(reason_of(), Some(ContextProblemReason::OperationPending));
+fn an_unfinished_operation_leaves_a_branch_with_no_worktree_pending_not_missing() {
+    // (action, target's last part, state, step, held): a release that
+    // removed the worktree and has not deleted the branch, and a context
+    // made or materialized and not finished, hold the item; one that
+    // finished, was abandoned or was refused does not.
+    let rows = [
+        (
+            "release_context",
+            "Release",
+            "created",
+            "context_worktree_released",
+            true,
+        ),
+        ("prepare_context", "Materialize", "failed", "", true),
+        (
+            "prepare_context",
+            "Create",
+            "created",
+            "worktree_observed",
+            true,
+        ),
+        (
+            "prepare_context",
+            "Materialize",
+            "completed",
+            "authoritative_observed",
+            false,
+        ),
+        (
+            "prepare_context",
+            "Materialize",
+            "completed",
+            "abandoned",
+            false,
+        ),
+        (
+            "prepare_context",
+            "Materialize",
+            "failed",
+            "rejected",
+            false,
+        ),
+    ];
+    for (action, last, state, step, held) in rows {
+        let row = format!("{action} {last} {state} {step}");
+        let (_fixture, enabled, repo) = branch_only_ticket(REASONS[7].1);
+        let id = items::TICKET_A;
+        let reason_of = || {
+            enabled
+                .service
+                .show_item(&repo, &items::item_id(id))
+                .unwrap()
+                .problems[0]
+                .reason
+        };
+        assert_eq!(reason_of(), Some(ContextProblemReason::NoWorktree), "{row}");
+        let registry = items::index(enabled.data_directory.path());
+        registry
+            .execute(
+                "INSERT INTO operation_records
+                     (repository_id, root_path, action, target, state, completed_step, observed_at)
+                 SELECT id, root_path, ?1, ?2, ?3, NULLIF(?4, ''), 0
+                   FROM repositories",
+                rusqlite::params![
+                    action,
+                    format!("authoring-context-v1/ticket/{id}/{last}"),
+                    state,
+                    step
+                ],
+            )
+            .unwrap();
+        let expected = if held {
+            ContextProblemReason::OperationPending
+        } else {
+            ContextProblemReason::NoWorktree
+        };
+        assert_eq!(reason_of(), Some(expected), "{row}");
+    }
 }

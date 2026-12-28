@@ -219,9 +219,9 @@ A `ticket show`, `document show`, list or `comment list` that answers `ok` with 
 | "Git records the item's worktree at another path." | Git's record and the folder disagree. | `git worktree repair`, or move the folder back. Then refresh. |
 | "The item's worktree has another branch checked out." | Its HEAD is not the item's own branch. | Check out the item's branch there. Then refresh. |
 | "The item's branch has no valid copy of the item, or has two files with its ID." | The item's file is missing, malformed or duplicated on its branch. | The person fixes the file on the branch; further `problems` at paths inside the folder say which. Then refresh. |
-| "The item's worktree path is a link or a file, not a folder." | Something that is not a folder is where the worktree belongs. | The person moves it aside; for an open item, `context materialize` recreates its worktree. Then refresh. |
-| "The item's branch has no worktree." | The item's local authoring branch exists and its folder does not. | `context materialize` recreates the worktree. Then refresh. |
-| "An unfinished Manyhands operation holds this item's worktree." | A close, promote, retirement, cleanup, release or materialization stopped. | `operation list`, and finish it as in section 3; the worktree is that operation's. Then refresh. |
+| "The item's worktree path is a link or a file, not a folder." | Something that is not a folder is where the worktree belongs. | The person moves it aside, and runs `git worktree prune` if `git worktree list` still shows the path; for an open item, `context materialize` recreates its worktree. Then refresh. |
+| "The item's branch has no worktree." | The item's local authoring branch exists and its folder does not. | `git worktree prune` if `git worktree list` still shows the path (a folder removed by hand leaves its registration, and `context materialize` refuses until it is pruned); then `context materialize` recreates the worktree. Then refresh. |
+| "An unfinished Manyhands operation holds this item's worktree." | A close, promote, retirement, cleanup, release, context creation or materialization stopped. | `operation list`, and finish it as in section 3; the worktree is that operation's. Then refresh. |
 
 Writes to the item (`comment add`, `item sync`, `ticket save`) keep answering `item_not_found` while it is broken, and `ticket ready` and `queue show` leave it out. `index status` lists the same problem.
 

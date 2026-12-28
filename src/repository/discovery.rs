@@ -691,10 +691,12 @@ pub(super) fn list_again(
     )
 }
 
-/// The contexts of the repository at `root`: the primary, then each
-/// directory under `.manyhands/worktrees/` named by an item's ULID, in name
-/// order, whether or not it holds a valid item context. A directory named
-/// otherwise is not a context.
+/// The contexts of the repository at `root`: the primary, then each entry
+/// under `.manyhands/worktrees/` named by an item's ULID (a link or a file
+/// too, which reads as `not_a_folder`) and each local `manyhands/ticket/<ULID>`
+/// or `manyhands/document/<ULID>` branch no entry is named for (which reads
+/// as `no_worktree`), in name order, whether or not it holds a valid item
+/// context. An entry named otherwise is not a context.
 ///
 /// `Err` when the worktree base cannot be listed whole: it is a link or not
 /// a directory, it cannot be read, it holds more entries than a listing
@@ -702,8 +704,9 @@ pub(super) fn list_again(
 /// incomplete, no context can be taken to have gone. The problem is the
 /// first the root's observation reports for the listing.
 ///
-/// Git is not asked: a context is listed by its directory, so a worktree
-/// removed outside Manyhands is not listed, whatever Git still registers.
+/// Git is asked only for the local authoring branches: a worktree folder
+/// removed outside Manyhands is not listed for what Git still registers, and
+/// is listed only when its branch remains.
 pub(super) fn list_contexts(
     repository: &Repository,
     root: &Path,

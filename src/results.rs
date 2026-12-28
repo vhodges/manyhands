@@ -978,10 +978,10 @@ impl ContextProblemReason {
                 "An unfinished Manyhands operation holds this item's worktree. Find it with operation list and finish it, then refresh the index."
             }
             Self::NotAFolder => {
-                "The item's worktree path is a link or a file, not a folder. Move it aside; for an open item, recreate its worktree with context materialize; then refresh the index."
+                "The item's worktree path is a link or a file, not a folder. Move it aside; if git worktree list still shows the path, run git worktree prune; for an open item, recreate its worktree with context materialize; then refresh the index."
             }
             Self::NoWorktree => {
-                "The item's branch has no worktree. Recreate it with context materialize, then refresh the index."
+                "The item's branch has no worktree. If git worktree list still shows its path, run git worktree prune; recreate the worktree with context materialize; then refresh the index."
             }
         }
     }

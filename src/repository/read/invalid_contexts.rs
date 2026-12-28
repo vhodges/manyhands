@@ -183,14 +183,15 @@ pub(super) fn stored_invalid_contexts(
 
 /// Whether an unfinished Manyhands operation holds the item's worktree: its
 /// close, withdraw, branch, promote or cleanup record, its context retirement
-/// a poll's materialization of it or a context release that removed its worktree. Decided when the index is read, since
+/// a poll's materialization of it, a context release that removed its
+/// worktree or a context made or materialized and not finished. Decided when the index is read, since
 /// an operation can end without the context being observed again.
 pub(super) fn operation_holds(
     connection: &Connection,
     registration_id: i64,
     item_id: &str,
 ) -> rusqlite::Result<bool> {
-    const HELD: [&str; 5] = [
+    const HELD: [&str; 6] = [
         "SELECT EXISTS(SELECT 1 FROM ticket_closures WHERE repository_id = ?1 AND item_id = ?2
                         AND step NOT IN ('complete', 'abandoned', 'superseded'))",
         "SELECT EXISTS(SELECT 1 FROM document_promotions WHERE repository_id = ?1 AND item_id = ?2
@@ -203,6 +204,12 @@ pub(super) fn operation_holds(
         "SELECT EXISTS(SELECT 1 FROM operation_records WHERE repository_id = ?1
                         AND action = 'release_context' AND state != 'completed'
                         AND target LIKE 'authoring-context-v1/%/' || ?2 || '/Release')",
+        // A context made or materialized and not finished: a branch made
+        // and no worktree yet. A refused one is rejected and holds nothing.
+        "SELECT EXISTS(SELECT 1 FROM operation_records WHERE repository_id = ?1
+                        AND action = 'prepare_context' AND state != 'completed'
+                        AND completed_step IS NOT 'rejected'
+                        AND target LIKE 'authoring-context-v1/%/' || ?2 || '/%')",
     ];
     for statement in HELD {
         if connection.query_row(
