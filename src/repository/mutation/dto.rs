@@ -1292,6 +1292,9 @@ pub enum MutationDataDto {
     /// Of a `poll once` of a repository whose first-time setup is pending:
     /// what the setup poll saw, and what it did (design Part G).
     SetupPoll(Box<SetupPollDto>),
+    /// Of a `poll once` that stopped on a transport error that has no host
+    /// data: the error's kind.
+    PollFailure(PollFailureDto),
     /// Of a `repo setup-cancel`: what became of the setup's branches and
     /// registration (design Part H).
     SetupCancel(Box<SetupCancelDto>),
@@ -1557,6 +1560,114 @@ impl SetupPollDto {
             integration,
             differs: stored.get("differs")?.as_bool()?,
             pull_request,
+        })
+    }
+}
+
+contract_enum!(
+    /// The tag of `PollFailureDto`: one value, so that the data of a poll's
+    /// transport failure is told apart by it alone.
+    PollFailureType {
+        PollFailure => "poll_failure",
+    }
+);
+
+contract_enum!(
+    /// The kind of the transport error a poll stopped on, one for each
+    /// `SshTransportErrorKind`: what a client reads to tell causes apart that
+    /// share a result code.
+    PollFailureKind {
+        ConfigurationInvalid => "configuration_invalid",
+        PublicationRemoteMissing => "publication_remote_missing",
+        UsernameRequired => "username_required",
+        NoSelectedKey => "no_selected_key",
+        KeyMissing => "key_missing",
+        KeyUnreadable => "key_unreadable",
+        KeySourceChanged => "key_source_changed",
+        SelectionChanged => "selection_changed",
+        EndpointChanged => "endpoint_changed",
+        KeyInvalidOrUnsupported => "key_invalid_or_unsupported",
+        KeyRejected => "key_rejected",
+        UnlockCancelled => "unlock_cancelled",
+        ProviderUnavailable => "provider_unavailable",
+        UnlockFailed => "unlock_failed",
+        HostApprovalRequired => "host_approval_required",
+        HostReplacementRequired => "host_replacement_required",
+        HostTrustChanged => "host_trust_changed",
+        HostVerificationUnavailable => "host_verification_unavailable",
+        RegistryUnavailable => "registry_unavailable",
+        RuntimeUninitialized => "runtime_uninitialized",
+        TransportUnavailable => "transport_unavailable",
+        RemoteUnavailable => "remote_unavailable",
+        PushRejected => "push_rejected",
+        ProtocolFailure => "protocol_failure",
+    }
+);
+
+impl PollFailureKind {
+    /// The kind of a transport error.
+    pub(crate) fn of(kind: &crate::repository::transport::SshTransportErrorKind) -> Self {
+        use crate::repository::transport::SshTransportErrorKind;
+        match kind {
+            SshTransportErrorKind::ConfigurationInvalid => Self::ConfigurationInvalid,
+            SshTransportErrorKind::PublicationRemoteMissing => Self::PublicationRemoteMissing,
+            SshTransportErrorKind::UsernameRequired => Self::UsernameRequired,
+            SshTransportErrorKind::NoSelectedKey => Self::NoSelectedKey,
+            SshTransportErrorKind::KeyMissing => Self::KeyMissing,
+            SshTransportErrorKind::KeyUnreadable => Self::KeyUnreadable,
+            SshTransportErrorKind::KeySourceChanged => Self::KeySourceChanged,
+            SshTransportErrorKind::SelectionChanged => Self::SelectionChanged,
+            SshTransportErrorKind::EndpointChanged => Self::EndpointChanged,
+            SshTransportErrorKind::KeyInvalidOrUnsupported => Self::KeyInvalidOrUnsupported,
+            SshTransportErrorKind::KeyRejected => Self::KeyRejected,
+            SshTransportErrorKind::UnlockCancelled => Self::UnlockCancelled,
+            SshTransportErrorKind::ProviderUnavailable => Self::ProviderUnavailable,
+            SshTransportErrorKind::UnlockFailed => Self::UnlockFailed,
+            SshTransportErrorKind::HostApprovalRequired { .. } => Self::HostApprovalRequired,
+            SshTransportErrorKind::HostReplacementRequired { .. } => Self::HostReplacementRequired,
+            SshTransportErrorKind::HostTrustChanged => Self::HostTrustChanged,
+            SshTransportErrorKind::HostVerificationUnavailable => Self::HostVerificationUnavailable,
+            SshTransportErrorKind::RegistryUnavailable => Self::RegistryUnavailable,
+            SshTransportErrorKind::RuntimeUninitialized => Self::RuntimeUninitialized,
+            SshTransportErrorKind::TransportUnavailable => Self::TransportUnavailable,
+            SshTransportErrorKind::RemoteUnavailable => Self::RemoteUnavailable,
+            SshTransportErrorKind::PushRejected => Self::PushRejected,
+            SshTransportErrorKind::ProtocolFailure => Self::ProtocolFailure,
+        }
+    }
+}
+
+/// What a `poll once` that stopped on a transport error answers when it has
+/// no host data to give: the error's kind, and nothing else. It holds no
+/// message, path, host or remote location.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PollFailureDto {
+    pub r#type: PollFailureType,
+    pub error_kind: PollFailureKind,
+}
+
+impl PollFailureDto {
+    /// The data of a poll that stopped on `kind`.
+    pub(crate) fn of(kind: &crate::repository::transport::SshTransportErrorKind) -> Self {
+        Self {
+            r#type: PollFailureType::PollFailure,
+            error_kind: PollFailureKind::of(kind),
+        }
+    }
+
+    /// The data as a finished record stored it: a closed object of the two
+    /// keys.
+    pub(crate) fn from_stored(stored: &serde_json::Value) -> Option<Self> {
+        let object = stored.as_object()?;
+        if object.len() != 2 || stored.get("type")?.as_str()? != "poll_failure" {
+            return None;
+        }
+        let error_kind = stored.get("error_kind")?.as_str()?;
+        Some(Self {
+            r#type: PollFailureType::PollFailure,
+            error_kind: PollFailureKind::ALL
+                .into_iter()
+                .find(|known| known.as_str() == error_kind)?,
         })
     }
 }
@@ -3655,6 +3766,8 @@ impl MutationDataDto {
             | Self::Setup(_)
             // Nor does a setup poll's.
             | Self::SetupPoll(_)
+            // A poll failure names its kind only.
+            | Self::PollFailure(_)
             // Nor does a cancellation's.
             | Self::SetupCancel(_)
             // Nor is a request refused for another operation's row
@@ -3840,6 +3953,8 @@ impl MutationDataDto {
             Command::PollOnce => {
                 if stored.get("type").and_then(|t| t.as_str()) == Some("setup_poll") {
                     SetupPollDto::from_stored(stored).map(|data| Self::SetupPoll(Box::new(data)))
+                } else if stored.get("type").and_then(|t| t.as_str()) == Some("poll_failure") {
+                    PollFailureDto::from_stored(stored).map(Self::PollFailure)
                 } else if stored.get("type").and_then(|t| t.as_str()) == Some("poll_retirement") {
                     PollRetirementMutationDto::from_stored(stored).map(Self::PollRetirement)
                 } else if stored.get("completion").is_some() {
