@@ -242,7 +242,7 @@ Read AGENTS.md there, then follow .agents/skills/working-on-a-ticket/SKILL.md, s
 | `nix_daemon` | Whether a worker's sandbox may reach the Nix daemon, so that a harness can run `nix build`; false when absent. |
 | `[[repository]]` | One table for each repository served, at least one: `name` (lower case letters, digits and `-`, starting with a letter; it is the clone's folder) and `url` (an SSH URL). |
 | `[agents.<agent>]` | One table for each agent that runs on this machine, named as its file is: `workers`, the names of its workers. A worker's name starts with a letter, holds letters, digits, spaces, `.`, `-` and `_`, is at most 64 bytes and is unique across all agents; `Manyhands Factory` is the dispatcher's. A name goes into the paths of its folders, so prefer one without a space. |
-| `[harness.<name>]` | `claude`, `codex` and `opencode` are built in and need no table; a table of one of those names changes only the keys it sets. Any other name is a harness of your own and needs a `command`. Further keys: `model_args`, `environment`, `rate_limit_patterns`, `home_sources`, `rewrite` and, for your own harness, `login`. |
+| `[harness.<name>]` | `claude`, `codex` and `opencode` are built in and need no table; a table of one of those names changes only the keys it sets. Any other name is a harness of your own and needs a `command`. Further keys: `model_args`, `environment`, `rate_limit_patterns`, `login_refused_patterns`, `home_sources`, `rewrite` and, for your own harness, `login`. |
 
 `nix_daemon = true` has a cost: a user the Nix daemon trusts is as powerful as root over Nix builds. `factory run` refuses to start (`sandbox_unavailable`) and `factory check` fails when the dispatcher's user is trusted, or the daemon does not say. The factory is meant to run as an account the daemon does not trust. Leave the key off unless a harness needs Nix.
 
@@ -261,6 +261,7 @@ A worker cannot start a sandbox of its own that uses the network, and no setting
 | `factory follow` | Prints a run's log and follows it as it grows. | You, alone. |
 | `factory stop` | Asks the running dispatcher to stop. | You, after showing the person and waiting. |
 | `factory clear` | Records a request to clear a ticket's flag, park or stuck mark. | You, after showing the person and waiting. |
+| `factory resume` | Lifts the pause that a refused login put on a harness's agents. | You, after showing the person and waiting. |
 | `factory approve` | Lists what waits for approval; with `--digest`, approves it. | You list; the person approves. |
 
 ```sh
@@ -275,6 +276,7 @@ manyhands-cli --json factory status --id <ITEM_ID>
 manyhands-cli factory follow --worker <name>
 manyhands-cli --json factory stop --now
 manyhands-cli --json factory clear --id <ITEM_ID>
+manyhands-cli --json factory resume --harness <name>
 manyhands-cli --json factory approve
 manyhands-cli --json factory approve --digest <DIGEST>
 ```
@@ -286,6 +288,7 @@ None of these takes `--repo`: the factory verbs work on the factory directory, a
 - **`factory run`** takes at most one of `--dry-run`, `--once` (stop after one run that reached the host has ended) and `--until-idle` (stop when nothing is left to do), and prints one line for each event, or one JSON object with `--json`. A key's passphrase is asked for once, at the first tick, on the terminal device, or taken from ssh-agent; a key it cannot use stops the dispatcher. Starting it is the operator's standing consent to publish what the factory does, so it is never yours, even after an OK. A dry run takes the machine's lock too, so while a dispatcher runs it answers `factory_running`: use `factory status` then.
 - **`factory stop`** asks the running dispatcher to stop: it lets the runs in progress finish and exits as soon as the last one has ended and its work is published, not at the next tick; `--now` also ends the runs in progress, each with a grace of 60 seconds, and then exits the same way. A run a stop ends keeps its ticket and the worker's record, so after a restart that worker takes the ticket again, even ahead of a more urgent one; a stop does not free a worker for other work. It answers when the request is written, with `already_applied` when no dispatcher runs.
 - **`factory clear --id <ticket>`** lists what can be cleared of that ticket and records one request, which the running dispatcher carries out at a later tick: it answers when the request is recorded, not when it is carried out, and with `already_applied` when nothing can be cleared. A conflict that parked a ticket is resolved by the person in the ticket's worktree in the factory's clone, and `factory clear` then asks the dispatcher to look again. The clone's own `user.name` and `user.email` are the factory's, so the person gives their own identity on the command line of the merge and of any other commit the resolution makes, for example `git -c user.name='<name>' -c user.email='<email>' merge <ref>`, or the commit is recorded under the factory's name (`Manyhands Factory <noreply@manyhands.invalid>`) and a person's act reads as the factory's.
+- **A refused login.** A run whose harness's error event matches the harness's `login_refused_patterns` (a 401, an expired token) ends `login_refused`: it counts for nothing, writes no backoff and marks no ticket stuck, and every agent of that harness is paused (`factory status` shows `login_refused` for each, and the operator is told once, naming the harness). The pause ends at the next `factory login --harness <name>` that keeps a login, or at **`factory resume --harness <name>`**, which lifts it without signing in (for a provider's outage, or a refusal that was false) and answers `already_applied` when the harness is not paused. A worker can forge its harness's error event, which pauses only the agents of its own harness until the person signs in or resumes; that is all it can do. Signing in is the person's; show the person before you resume, since the agents then start runs again.
 - **`factory status`** and **`factory follow`** write nothing. `factory follow` goes on until the run it follows has ended, or until no dispatcher runs and the log has not grown for 10 seconds.
 
 ## A person's part
@@ -319,7 +322,7 @@ The factory works only on what a person puts in front of it, and only a person a
 | `host_approval_required` (3) | `factory setup` needs consent at a host fingerprint (a `confirmation_required` is the CI rule's) and cannot ask: no terminal, or `--non-interactive`. Hand `factory setup` to the person at their terminal. |
 | `host_replacement_required` (3) | `factory setup` found a host pinned to another key and never replaces a pin. Hand it to the person: [keys and hosts](../manyhands-keys-and-hosts/SKILL.md). |
 | `unlock_required` (3) | A step needs a passphrase key and there is no terminal, and ssh-agent does not hold it. Hand the step to the person at their terminal, or ask them to load the key into ssh-agent. `factory check`'s `key` says which. |
-| `already_applied` (0) | A repeat that changes nothing: a definition write of what the file already holds, `factory stop` with no dispatcher running, `factory clear` with nothing to clear, or a second `factory approve --digest`. Nothing to do. |
+| `already_applied` (0) | A repeat that changes nothing: a definition write of what the file already holds, `factory stop` with no dispatcher running, `factory clear` with nothing to clear, `factory resume` of a harness that is not paused, or a second `factory approve --digest`. Nothing to do. |
 | `invalid_input` (2) | A missing or unknown member, a wrong type, or a definition with a problem its base did not have (an unknown status, an empty list, a reserved status in `may_set`). Rerun without `--json` to read it. |
 | `external_change` (3) | `agent save`'s `observation` is stale, or the primary moved. Run `agent show`, merge, save again with a new request ID. |
 | `wrong_branch` (3), `worktree_not_clean` (3) | A definition write needs the primary checked out and its own file unchanged in the working tree. Tell the person; do not discard what they changed. |
