@@ -43,6 +43,11 @@ struct StoredView {
     snapshot: RemoteSnapshot,
     pending: bool,
     link: Option<crate::forge::PullRequestLink>,
+    /// A direct promotion with a publication remote only: the commit the
+    /// newest proven push put on the context's remote branch, when no
+    /// deletion of it is recorded. It guards the delete of a contained
+    /// context's branch that has no tracking ref.
+    pushed_tip: Option<Oid>,
 }
 
 pub(in super::super) fn unavailable(root: &Path) -> RepositoryError {
@@ -87,7 +92,7 @@ impl PreparedObservation {
             service,
             &self.seal.root,
             &self.seal.item,
-            self.configuration.integration() == Integration::PullRequest,
+            &self.configuration,
         )?;
         if id != self.repository_id {
             return Err(changed());
@@ -375,12 +380,7 @@ pub(super) fn prepare_for(
     let (repository, root, config) = open_observation(kind, service, &request.root)?;
     // A read-only SQLite transaction provides one coherent history/conflict view.
     // No repository lease, reservation, refresh, migration or transport is used.
-    let (repository_id, view) = read_view(
-        service,
-        &root,
-        &request.item_id,
-        config.integration() == Integration::PullRequest,
-    )?;
+    let (repository_id, view) = read_view(service, &root, &request.item_id, &config)?;
     let (facts, seal) =
         ObservationSeal::discover(kind, &repository, &root, &config, &request.item_id, || {
             item_preview_facts(kind, service, &root, &request.item_id)
@@ -411,22 +411,38 @@ fn read_view(
     service: &RepositoryService,
     root: &Path,
     item: &ItemId,
-    pull_request: bool,
+    config: &canonical::RepositoryConfig,
 ) -> Result<(i64, StoredView), RepositoryError> {
+    let pull_request = config.integration() == Integration::PullRequest;
+    let plan = config
+        .publication_remote
+        .as_ref()
+        .filter(|_| !pull_request)
+        .map(|remote| {
+            RemoteRefPlan::from_configuration(remote, &config.primary_branch)
+                .map_err(|_| unavailable(root))
+        })
+        .transpose()?;
     read_view_with(service, root, |tx, id| {
+        let pushed_tip = match &plan {
+            Some(plan) => sync::pushed_tip_in(tx, id, root, plan, AuthoringKind::Document, item)?,
+            None => None,
+        };
         if !pull_request {
-            return Ok(None);
+            return Ok((None, pushed_tip));
         }
         crate::repository::pull_request_links::link_of(tx, id, "document", &item.to_string())
+            .map(|link| (link, None))
             .map_err(RepositoryError::sqlite)
     })
-    .map(|(id, snapshot, pending, link)| {
+    .map(|(id, snapshot, pending, (link, pushed_tip))| {
         (
             id,
             StoredView {
                 snapshot,
                 pending,
                 link,
+                pushed_tip,
             },
         )
     })
@@ -727,6 +743,22 @@ pub(in super::super) fn ancestor(
     repository
         .graph_descendant_of(newer, older)
         .map_err(|_| unavailable(root))
+}
+
+/// Whether the work a proven push left on a remote branch with no tracking
+/// ref is held by `base`: the commit is here and is `base` or below it. Only
+/// then may a contained context's remote branch be deleted at that tip; any
+/// other tip holds work the integrated result does not.
+pub(in super::super) fn pushed_tip_held(
+    repository: &git2::Repository,
+    tip: Oid,
+    base: Oid,
+    root: &Path,
+) -> Result<bool, RepositoryError> {
+    if repository.find_commit(tip).is_err() {
+        return Ok(false);
+    }
+    ancestor(repository, tip, base, root)
 }
 
 pub(in super::super) fn reference_oid(
@@ -1132,6 +1164,15 @@ fn observe_git(
             }
         }
     }
+    // A contained context's remote branch with no tracking ref is deleted at
+    // its proven push tip, so that tip's work must be in the base too.
+    if integration == Some(PlannedIntegration::AlreadyContained)
+        && tracking_context.is_none()
+        && let (Some(tip), Some(base)) = (view.pushed_tip, base)
+        && !pushed_tip_held(repository, tip, base, root)?
+    {
+        blockers.insert(PromotionBlocker::ContextBehindRemote);
+    }
     if config.publication_remote.is_some()
         && tracking_context.is_none()
         && integration != Some(PlannedIntegration::AlreadyContained)
@@ -1169,9 +1210,13 @@ fn observe_git(
             let cleanup = PlannedCleanup {
                 worktree: true,
                 local_branch: true,
+                // A contained context runs no child: its remote branch is
+                // deleted at the tracking ref's tip, else at the tip its
+                // proven push left.
                 remote_branch: config.publication_remote.is_some()
-                    && !(integration == PlannedIntegration::AlreadyContained
-                        && tracking_context.is_none()),
+                    && (integration != PlannedIntegration::AlreadyContained
+                        || tracking_context.is_some()
+                        || view.pushed_tip.is_some()),
             };
             let mut preview = DocumentPromotionPreview {
                 item_id: item.clone(),

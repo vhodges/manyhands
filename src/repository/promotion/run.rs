@@ -1717,6 +1717,27 @@ fn context_step<L: Lifecycle>(
     else {
         return Ok(ContextStep::Gone);
     };
+    // A contained context ran no child and has no tracking ref: the tip its
+    // proven push left guards the delete of its remote branch, which the
+    // preview planned only with that evidence (the same read).
+    let tracking = match (tracking, r.remote_name()) {
+        (None, Some(remote)) if cleanup_only => {
+            let plan = RemoteRefPlan::from_configuration(remote, primary)
+                .map_err(|_| stop(observe::unavailable(root)))?;
+            state::with_transaction(service, root, |tx, id| {
+                crate::repository::remote::sync::pushed_tip_in(
+                    tx,
+                    id,
+                    root,
+                    &plan,
+                    L::KIND.authoring(),
+                    r.item_id(),
+                )
+            })
+            .map_err(stop)?
+        }
+        _ => tracking,
+    };
     r.set_context_oid(Some(context));
     r.set_remote_context_oid(tracking);
     r.set_step(Step::ContextSynchronized);

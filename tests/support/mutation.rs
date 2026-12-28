@@ -820,6 +820,7 @@ pub fn ticket_data(envelope: &Envelope<MutationDataDto>) -> &TicketMutationDto {
         MutationDataDto::Blocked(_) => panic!("the operation in the request's way"),
         MutationDataDto::Setup(_) => panic!("a setup's data"),
         MutationDataDto::SetupPoll(_) => panic!("a setup poll's data"),
+        MutationDataDto::PollFailure(_) => panic!("a poll failure's data"),
         MutationDataDto::SetupCancel(_) => panic!("a setup cancellation's data"),
         MutationDataDto::DefinitionWrite(_) => panic!("a definition write's data"),
         MutationDataDto::PollPolicy(_)
@@ -861,6 +862,7 @@ pub fn document_data(envelope: &Envelope<MutationDataDto>) -> &DocumentMutationD
         MutationDataDto::Blocked(_) => panic!("the operation in the request's way"),
         MutationDataDto::Setup(_) => panic!("a setup's data"),
         MutationDataDto::SetupPoll(_) => panic!("a setup poll's data"),
+        MutationDataDto::PollFailure(_) => panic!("a poll failure's data"),
         MutationDataDto::SetupCancel(_) => panic!("a setup cancellation's data"),
         MutationDataDto::DefinitionWrite(_) => panic!("a definition write's data"),
         MutationDataDto::PollPolicy(_)
@@ -1008,6 +1010,7 @@ pub fn remote_data(envelope: &Envelope<MutationDataDto>) -> &RemoteMutationDto {
         MutationDataDto::Blocked(_) => panic!("the operation in the request's way"),
         MutationDataDto::Setup(_) => panic!("a setup's data"),
         MutationDataDto::SetupPoll(_) => panic!("a setup poll's data"),
+        MutationDataDto::PollFailure(_) => panic!("a poll failure's data"),
         MutationDataDto::SetupCancel(_) => panic!("a setup cancellation's data"),
         MutationDataDto::DefinitionWrite(_) => panic!("a definition write's data"),
         MutationDataDto::PollPolicy(_)
@@ -1049,6 +1052,7 @@ pub fn operation_data(envelope: &Envelope<MutationDataDto>) -> &OperationMutatio
         MutationDataDto::Blocked(_) => panic!("the operation in the request's way"),
         MutationDataDto::Setup(_) => panic!("a setup's data"),
         MutationDataDto::SetupPoll(_) => panic!("a setup poll's data"),
+        MutationDataDto::PollFailure(_) => panic!("a poll failure's data"),
         MutationDataDto::SetupCancel(_) => panic!("a setup cancellation's data"),
         MutationDataDto::DefinitionWrite(_) => panic!("a definition write's data"),
         MutationDataDto::PollPolicy(_)
@@ -1090,6 +1094,7 @@ pub fn key_data(envelope: &Envelope<MutationDataDto>) -> &KeyMutationDto {
         MutationDataDto::Blocked(_) => panic!("the operation in the request's way"),
         MutationDataDto::Setup(_) => panic!("a setup's data"),
         MutationDataDto::SetupPoll(_) => panic!("a setup poll's data"),
+        MutationDataDto::PollFailure(_) => panic!("a poll failure's data"),
         MutationDataDto::SetupCancel(_) => panic!("a setup cancellation's data"),
         MutationDataDto::DefinitionWrite(_) => panic!("a definition write's data"),
         MutationDataDto::PollPolicy(_)
@@ -1131,6 +1136,7 @@ pub fn identity_data(envelope: &Envelope<MutationDataDto>) -> &IdentityMutationD
         MutationDataDto::Blocked(_) => panic!("the operation in the request's way"),
         MutationDataDto::Setup(_) => panic!("a setup's data"),
         MutationDataDto::SetupPoll(_) => panic!("a setup poll's data"),
+        MutationDataDto::PollFailure(_) => panic!("a poll failure's data"),
         MutationDataDto::SetupCancel(_) => panic!("a setup cancellation's data"),
         MutationDataDto::DefinitionWrite(_) => panic!("a definition write's data"),
         MutationDataDto::PollPolicy(_)

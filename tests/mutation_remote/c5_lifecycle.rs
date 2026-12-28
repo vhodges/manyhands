@@ -123,6 +123,10 @@ const ONE: &[ssh_harness::Case] = &[
     ),
     ("c5_lifecycle_tracking_item_sync", tracking_item_sync),
     (
+        "c5_lifecycle_contained_context_without_tracking_is_deleted_at_its_push",
+        contained_context_without_tracking_is_deleted_at_its_push,
+    ),
+    (
         "c5_lifecycle_tracking_published_untracked_context_is_unknown",
         tracking_published_untracked_context_is_unknown,
     ),
@@ -3598,6 +3602,58 @@ fn never_pushed_context_is_published_then_deleted(verb: Verb) -> Result<(), Fixt
     assert_eq!(updates.len(), 2, "published, then deleted");
     assert!(updates[0].old_oid.is_zero() && !updates[0].new_oid.is_zero());
     assert!(updates[1].new_oid.is_zero());
+    assert!(
+        fixed(w.bare())?.find_reference(verb.branch()).is_err(),
+        "deleted"
+    );
+    Ok(())
+}
+
+/// A contained context that `item sync` pushed has no tracking ref (a first
+/// push makes none): the close deletes its remote branch, guarded by the tip
+/// that push put there, and the preview said it would.
+fn contained_context_without_tracking_is_deleted_at_its_push() -> Result<(), FixtureError> {
+    let verb = Verb::Close;
+    let w = remote(verb)?;
+    let path = format!(".manyhands/tickets/{ITEM}/ticket.md");
+    let worktree = verb.worktree(&w.root);
+    let source = fixed(std::fs::read_to_string(worktree.join(&path)))?;
+    let closed = source.replacen(
+        "---\n",
+        "---\nclosed_at: 2027-01-15T08:00:00Z\nclosed_by: Fixture <fixture@example.invalid>\n",
+        1,
+    );
+    commit_in(&worktree, verb.branch(), &path, closed.as_bytes())?;
+    let synced = execute(&w, SECOND, item_sync(&w));
+    assert_eq!(synced.code, ResultCode::Ok, "{:?}", synced.data);
+    let repo = w.repo()?;
+    let tip = fast_forward_primary(&repo, verb)?;
+    push_peer(&repo, &w.server, MAIN)?;
+    fixed(w.sync(w.primary()))?;
+    assert_eq!(tracking_of(&w, &context_tracking(verb))?, None);
+    assert_eq!(fixed(w.bare()?.refname_to_id(verb.branch()))?, tip);
+    let preview = prepared(&w.service, verb, &w.root, verb.id());
+    assert!(
+        preview_details(&preview)?.cleanup.remote_branch,
+        "{:?}",
+        preview.data
+    );
+    let before = w.server.receive_updates().len();
+    let done = called(
+        &w.service,
+        FIRST,
+        Some(&confirmation_of(&preview)),
+        verb.mutation(&w.root, verb.id()),
+    );
+    assert_eq!(done.code, ResultCode::Ok, "{:?}", done.data);
+    let updates: Vec<_> = w.server.receive_updates()[before..]
+        .iter()
+        .filter(|update| update.accepted && update.reference == verb.branch())
+        .cloned()
+        .collect();
+    assert_eq!(updates.len(), 1, "deleted, not published again");
+    assert_eq!(updates[0].old_oid, tip);
+    assert!(updates[0].new_oid.is_zero());
     assert!(
         fixed(w.bare())?.find_reference(verb.branch()).is_err(),
         "deleted"
