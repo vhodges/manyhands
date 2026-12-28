@@ -4,10 +4,12 @@ deps:
 - 01MA29EDX0RMGA1SNRSV9QQVM9
 queue: implementation
 priority: 10
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-28T00:34:19Z
 id: 01MAVWND0EVXTEX4G6GKD7FB3Z
 title: A first poll of an empty remote reports main as history_unknown instead of unpublished
 type: task
-status: open
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
