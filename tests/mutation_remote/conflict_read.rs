@@ -68,6 +68,10 @@ pub(crate) const CASES: &[ssh_harness::Case] = &[
         c4_conflict_read_merge_aborted,
     ),
     ("c4_conflict_read_cancelled", c4_conflict_read_cancelled),
+    (
+        "c4_conflict_abandon_frees_the_repository_and_the_divergence_remains",
+        c4_conflict_abandon_frees_the_repository_and_the_divergence_remains,
+    ),
     ("c4_conflict_read_complete", c4_conflict_read_complete),
     ("c4_conflict_read_busy", c4_conflict_read_busy),
     (
@@ -1148,6 +1152,106 @@ fn c4_conflict_read_cancelled() -> Result<(), FixtureError> {
             ConflictState::Cancelled,
             ConflictReadNextAction::Synchronize
         )
+    );
+    Ok(())
+}
+
+/// The one end-to-end check that the pieces of `conflict abandon` connect, over
+/// a conflict a real synchronization installed: while it is pending every other
+/// synchronization is `busy` and names it; the verb previews what it will put
+/// back, gives the conflict up, and the repository is free; the item's own
+/// divergence remains, so the next synchronization of the same target meets the
+/// same conflict again.
+fn c4_conflict_abandon_frees_the_repository_and_the_divergence_remains()
+-> Result<(), FixtureError> {
+    let w = world()?;
+    let (operation, local, _incoming) = plain_conflict(&w);
+    let input = || {
+        Mutation::ConflictAbandon(ConflictAbandonInput {
+            root: w.root.clone(),
+            operation_id: operation,
+        })
+    };
+    let run = |request: &str, confirmation, mutation| {
+        w.service.execute(
+            MutationCall {
+                request_id: RequestId::parse(request).unwrap(),
+                confirmation,
+                mutation,
+            },
+            &mut SessionCredentials::new(Provider),
+            &mut NoProgress,
+            &CancellationToken::new(),
+        )
+    };
+    // Held: another synchronization is `busy`, and says which conflict holds
+    // the repository and how to deal with it.
+    let held = run(
+        "01ARZ3NDEKTSV4RRFFQ69G5FZ1",
+        None,
+        Mutation::RepoSync(RepoSyncInput {
+            root: w.root.clone(),
+        }),
+    );
+    assert_eq!(held.code, ResultCode::Busy, "{held:?}");
+    for kind in [
+        RecoveryActionKind::ConflictShow,
+        RecoveryActionKind::ConflictAbandon,
+    ] {
+        assert!(
+            held.recovery.iter().any(|action| action.action == kind
+                && action.operation_id.as_deref() == Some(&operation.to_string())),
+            "{kind:?}: {:?}",
+            held.recovery
+        );
+    }
+    // The preview names the path the merge wrote and what will be put back.
+    let prepared = w.service.prepare(&input());
+    assert_eq!(prepared.code, ResultCode::Ok, "{prepared:?}");
+    let preview = prepared
+        .data
+        .as_ref()
+        .and_then(PrepareDataDto::preview)
+        .unwrap();
+    let PreviewDetailsDto::ConflictAbandon(details) = &preview.details else {
+        panic!("{:?}", preview.details)
+    };
+    assert_eq!(
+        details
+            .paths
+            .iter()
+            .map(|path| (path.path.as_str(), path.conflicted))
+            .collect::<Vec<_>>(),
+        vec![(PLAIN, true)]
+    );
+    assert!(details.worktree_restored);
+    let confirmation = ConfirmationId::parse(&preview.confirmation_id).unwrap();
+    let done = run("01ARZ3NDEKTSV4RRFFQ69G5FZ2", Some(confirmation), input());
+    assert_eq!(done.code, ResultCode::Ok, "{done:?}");
+    let repo = w.repo().unwrap();
+    assert_eq!(repo.refname_to_id(MAIN).unwrap(), local);
+    assert!(!repo.path().join("MERGE_HEAD").exists());
+    assert!(!repo.index().unwrap().has_conflicts());
+    assert!(repo.statuses(None).unwrap().is_empty());
+    assert_eq!(phase(&w, operation)?, "cancelled");
+    // Free: the repository is no longer held, and the same target meets the
+    // same divergence, so the same conflict, again.
+    let again = w.sync(w.primary());
+    assert!(
+        matches!(again, Err(SynchronizationError::ConflictPending { .. })),
+        "{again:?}"
+    );
+    assert_ne!(
+        w.db()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM remote_operation_records WHERE action='synchronize_primary'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1,
+        "a new synchronization began"
     );
     Ok(())
 }
