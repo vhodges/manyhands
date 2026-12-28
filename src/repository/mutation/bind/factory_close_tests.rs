@@ -1306,3 +1306,252 @@ fn the_factory_close() {
     }
     assert!(red.is_empty(), "rows that failed: {red:#?}");
 }
+
+// --- The factory's abandon of a stopped close --------------------------------
+
+use crate::repository::{FactoryCloseAbandon, FactoryCloseAbandonError};
+
+impl Scene {
+    /// A close stopped after its checkpoint, with the primary moved: the clone
+    /// holds the closure merge, and the operation is unfinished.
+    fn stopped_with_the_primary_moved(&self) -> (RequestId, OperationId, Oid) {
+        let request = RequestId::new();
+        let stopped = self.send_cancelled_at(request, ProgressStage::Integrating);
+        assert_eq!(stopped.code, ResultCode::Cancelled, "{stopped:?}");
+        let operation = OperationId::parse(&self.unfinished().expect("unfinished")).unwrap();
+        let pushed = self.world.peer_pushes("peer.txt", "a peer's file\n");
+        assert_eq!(
+            self.close(request, self.tips).code,
+            ResultCode::RecoveryRequired
+        );
+        (request, operation, pushed)
+    }
+    fn abandon(
+        &self,
+        request: RequestId,
+        apply: bool,
+    ) -> Result<FactoryCloseAbandon, FactoryCloseAbandonError> {
+        self.world
+            .service
+            .factory_abandon_close(&self.root(), &id(), request, self.tips, apply)
+    }
+    /// The clone shows the tips: its refs, its operation ended, no
+    /// reservation held, and the worktree without the closure.
+    fn is_back_at_the_tips(&self, label: &str, operation: OperationId) {
+        assert_eq!(
+            self.world.clone_tip(&ticket_ref()),
+            Some(self.tips.context),
+            "{label}: the ticket branch"
+        );
+        assert_eq!(
+            self.world.clone_tip("refs/heads/main"),
+            Some(self.tips.published_primary),
+            "{label}: the primary"
+        );
+        let step = self
+            .written()
+            .closures
+            .into_iter()
+            .find(|closure| closure.0 == operation.to_string())
+            .map(|closure| closure.1);
+        assert_eq!(step.as_deref(), Some("abandoned"), "{label}: the record");
+        assert_eq!(self.unfinished(), None, "{label}: unfinished");
+        assert!(!self.reserved(), "{label}: a reservation is held");
+        let worktree = fs::read_to_string(self.worktree().join(ticket_file())).unwrap();
+        assert!(!worktree.contains("closed_at"), "{label}: the worktree");
+    }
+}
+
+/// The closure merged into the clone and the primary moved: a preview writes
+/// nothing, the abandon puts both refs back and leaves what moved published.
+fn abandoned_with_the_closure_merged() {
+    let label = "the closure merged into the clone";
+    let scene = Scene::new();
+    let (request, operation, pushed) = scene.stopped_with_the_primary_moved();
+    let written = scene.written();
+    let closure = scene.world.clone_tip(&ticket_ref());
+    assert!(matches!(
+        scene.abandon(request, false),
+        Ok(FactoryCloseAbandon::Abandoned {
+            applied: false,
+            context_reset: true,
+            primary_reset: true,
+            ..
+        })
+    ));
+    assert_eq!(scene.written(), written, "{label}: the preview wrote");
+    assert_eq!(scene.world.clone_tip(&ticket_ref()), closure);
+    assert_eq!(
+        scene.abandon(request, true).unwrap(),
+        FactoryCloseAbandon::Abandoned {
+            applied: true,
+            operation_id: operation,
+            step: "publication_pending",
+            context_reset: true,
+            primary_reset: true,
+        }
+    );
+    scene.is_back_at_the_tips(label, operation);
+    assert_eq!(scene.world.bare_tip("refs/heads/main"), Some(pushed));
+    assert_eq!(
+        scene.abandon(request, true).unwrap(),
+        FactoryCloseAbandon::NothingUnfinished,
+        "{label}: sent again"
+    );
+}
+
+/// A poll brought the moved primary in: it is published, so it stays; only the
+/// ticket's branch goes back.
+fn abandoned_after_a_poll_brought_the_primary_in() {
+    let scene = Scene::new();
+    let (request, operation, pushed) = scene.stopped_with_the_primary_moved();
+    let _ = scene.poll();
+    let local = scene.world.clone_tip("refs/heads/main").unwrap();
+    let Ok(FactoryCloseAbandon::Abandoned { context_reset, .. }) = scene.abandon(request, true)
+    else {
+        panic!("not abandoned");
+    };
+    assert!(context_reset);
+    let now = scene.world.clone_tip("refs/heads/main").unwrap();
+    assert!(
+        now == local || now == scene.tips.published_primary,
+        "the primary"
+    );
+    assert_eq!(scene.world.bare_tip("refs/heads/main"), Some(pushed));
+    assert_eq!(
+        scene.world.clone_tip(&ticket_ref()),
+        Some(scene.tips.context)
+    );
+    assert_eq!(scene.unfinished(), None);
+    let _ = operation;
+}
+
+/// What the close did not add is the person's, and a worktree with changes of
+/// its own where a ref must move is too: each refuses, nothing changed.
+fn not_abandoned_what_a_person_changed() {
+    for dirty in [false, true] {
+        let scene = Scene::new();
+        let (request, operation, _) = scene.stopped_with_the_primary_moved();
+        let at = if dirty {
+            fs::write(scene.worktree().join("notes.txt"), "uncommitted\n").unwrap();
+            scene.world.clone_tip(&ticket_ref()).unwrap()
+        } else {
+            scene.person_commits_locally()
+        };
+        let written = scene.written();
+        let refused = scene.abandon(request, true);
+        assert!(
+            matches!(refused, Err(FactoryCloseAbandonError::Moved)),
+            "dirty {dirty}: {refused:?}"
+        );
+        assert_eq!(scene.world.clone_tip(&ticket_ref()), Some(at));
+        assert_eq!(scene.written(), written, "dirty {dirty}");
+        assert_eq!(scene.unfinished(), Some(operation.to_string()));
+    }
+}
+
+/// An unfinished close that another request left stands in the way of the
+/// factory's close, which is stopped by it: the abandon of the factory's
+/// request never ends someone else's operation.
+fn not_abandoned_a_close_that_is_not_the_requests() {
+    let scene = Scene::new();
+    let first = RequestId::new();
+    let stopped = scene.send_cancelled_at(first, ProgressStage::Integrating);
+    assert_eq!(stopped.code, ResultCode::Cancelled, "{stopped:?}");
+    let operation = scene.unfinished().unwrap();
+    let blocked = RequestId::new();
+    assert_eq!(
+        scene.close(blocked, scene.tips).code,
+        ResultCode::RecoveryRequired
+    );
+    let written = scene.written();
+    let closure = scene.world.clone_tip(&ticket_ref());
+    let refused = scene.abandon(blocked, true);
+    assert!(
+        matches!(refused, Err(FactoryCloseAbandonError::Foreign)),
+        "{refused:?}"
+    );
+    assert_eq!(scene.written(), written);
+    assert_eq!(scene.world.clone_tip(&ticket_ref()), closure);
+    assert_eq!(scene.unfinished(), Some(operation.clone()));
+    // The request that began it ends it.
+    assert!(scene.abandon(first, true).is_ok());
+    assert_eq!(scene.unfinished(), None);
+}
+
+/// A stop between the safe checkout and the ref move leaves the worktrees at
+/// the tips' trees with the refs still at the closure: the same abandon ends
+/// it, for the ticket's branch and the primary both.
+fn an_interrupted_reset_is_finished() {
+    let label = "an interrupted reset";
+    let scene = Scene::new();
+    let (request, operation, _) = scene.stopped_with_the_primary_moved();
+    for (path, at) in [
+        (scene.worktree(), scene.tips.context),
+        (scene.root(), scene.tips.published_primary),
+    ] {
+        let repository = git2::Repository::open(path).unwrap();
+        let commit = repository.find_commit(at).unwrap();
+        let mut checkout = git2::build::CheckoutBuilder::new();
+        checkout.safe();
+        repository
+            .checkout_tree(commit.as_object(), Some(&mut checkout))
+            .unwrap();
+    }
+    assert_ne!(
+        scene.world.clone_tip(&ticket_ref()),
+        Some(scene.tips.context),
+        "{label}: the ref has not moved"
+    );
+    assert!(scene.abandon(request, true).is_ok(), "{label}");
+    scene.is_back_at_the_tips(label, operation);
+}
+
+/// A close that finished has nothing to abandon.
+fn nothing_to_abandon() {
+    let scene = Scene::new();
+    let request = RequestId::new();
+    assert_eq!(
+        scene.abandon(request, true).unwrap(),
+        FactoryCloseAbandon::NothingUnfinished
+    );
+    let _ = scene.close(request, scene.tips);
+    assert_eq!(
+        scene.abandon(request, true).unwrap(),
+        FactoryCloseAbandon::NothingUnfinished
+    );
+}
+
+#[test]
+fn a_factory_close_abandoned() {
+    let rows: &[(&str, fn())] = &[
+        (
+            "the closure merged into the clone, the primary moved",
+            abandoned_with_the_closure_merged,
+        ),
+        (
+            "a poll brought the moved primary in",
+            abandoned_after_a_poll_brought_the_primary_in,
+        ),
+        (
+            "a person's commit or a dirty worktree",
+            not_abandoned_what_a_person_changed,
+        ),
+        (
+            "an unfinished close that is not the request's",
+            not_abandoned_a_close_that_is_not_the_requests,
+        ),
+        (
+            "a reset interrupted between checkout and ref move",
+            an_interrupted_reset_is_finished,
+        ),
+        ("nothing unfinished", nothing_to_abandon),
+    ];
+    let mut failed = Vec::new();
+    for (name, row) in rows {
+        if std::panic::catch_unwind(AssertUnwindSafe(row)).is_err() {
+            failed.push(*name);
+        }
+    }
+    assert!(failed.is_empty(), "rows that failed: {failed:#?}");
+}

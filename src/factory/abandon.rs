@@ -27,7 +27,8 @@ use super::{
 use crate::{
     canonical::ItemId,
     repository::{
-        ClosureTips, FactoryCloseAbandon, FactoryCloseAbandonError, ProcessProbe, RepositoryService,
+        ClosureTips, FactoryCloseAbandon, FactoryCloseAbandonError, ProcessProbe,
+        RepositoryService, RequestId,
     },
 };
 
@@ -72,6 +73,9 @@ pub enum AbandonRefusal {
     Published,
     /// A ref or a worktree of the clone holds what the close did not add.
     Moved,
+    /// The ticket's unfinished closure operation is not the one the stopped
+    /// close's request began: another close stands in the way.
+    Foreign,
     /// A live process works under the operation.
     Busy,
     /// The store, the configuration or the registry could not be read or
@@ -85,9 +89,9 @@ impl From<FactoryStoreError> for AbandonRefusal {
     }
 }
 
-/// The close of `run` as the store holds it: the tips its owed close carries,
-/// when its action is a stopped close.
-pub(super) fn stopped_tips(run: &RunProgress) -> Option<ClosureTips> {
+/// The close of `run` as the store holds it: the request its owed close was
+/// sent under and the tips it carries, when its action is a stopped close.
+pub(super) fn stopped_tips(run: &RunProgress) -> Option<(RequestId, ClosureTips)> {
     let Some(RunAction::Act {
         action: Action::Close,
         result: Some(ActionResult::CloseStopped),
@@ -98,10 +102,14 @@ pub(super) fn stopped_tips(run: &RunProgress) -> Option<ClosureTips> {
     };
     let owed = run.owed.iter().find(|owed| owed.kind == OwedKind::Close)?;
     let oid = |key: &str| Oid::from_str(owed.arguments.get(key)?.as_str()?).ok();
-    Some(ClosureTips {
-        context: oid("context")?,
-        published_primary: oid("published_primary")?,
-    })
+    let request = RequestId::parse(&owed.id).ok()?;
+    Some((
+        request,
+        ClosureTips {
+            context: oid("context")?,
+            published_primary: oid("published_primary")?,
+        },
+    ))
 }
 
 /// The clone of `source`: its folder under `clones`, named by `factory.toml`.
@@ -134,18 +142,18 @@ pub fn abandon_close(
     // What the store says first, so that a ticket with no stopped close is
     // answered without the lock; read again under it, since a dispatcher that
     // ran between may have sent another close.
-    let find = || -> Result<Option<(RepositoryUrl, i64, ClosureTips)>, AbandonRefusal> {
-        for source in &sources {
-            let runs = store.ticket_runs(source, ticket, RUNS_LOOKED_AT)?;
-            if let Some((run, tips)) = runs
-                .iter()
-                .find_map(|run| stopped_tips(run).map(|tips| (run.run, tips)))
-            {
-                return Ok(Some((source.clone(), run, tips)));
+    let find =
+        || -> Result<Option<(RepositoryUrl, i64, RequestId, ClosureTips)>, AbandonRefusal> {
+            for source in &sources {
+                let runs = store.ticket_runs(source, ticket, RUNS_LOOKED_AT)?;
+                if let Some(run) = runs.iter().find_map(|run| {
+                    stopped_tips(run).map(|(request, tips)| (run.run, request, tips))
+                }) {
+                    return Ok(Some((source.clone(), run.0, run.1, run.2)));
+                }
             }
-        }
-        Ok(None)
-    };
+            Ok(None)
+        };
     if find()?.is_none() {
         return Err(AbandonRefusal::NothingToAbandon);
     }
@@ -168,13 +176,13 @@ pub fn abandon_close(
         Err(LockError::Unsupported) => return Err(AbandonRefusal::PlatformUnsupported),
         Err(_) => return Err(AbandonRefusal::InvalidPath),
     };
-    let Some((source, run, tips)) = find()? else {
+    let Some((source, run, request, tips)) = find()? else {
         return Err(AbandonRefusal::NothingToAbandon);
     };
     let Some((name, root)) = clone_of(directory, &source) else {
         return Err(AbandonRefusal::ItemNotFound);
     };
-    match own.factory_abandon_close(&root, ticket, tips, apply) {
+    match own.factory_abandon_close(&root, ticket, request, tips, apply) {
         Ok(FactoryCloseAbandon::NothingUnfinished) => Err(AbandonRefusal::NothingToAbandon),
         Ok(FactoryCloseAbandon::Abandoned {
             applied,
@@ -199,6 +207,7 @@ pub fn abandon_close(
         }
         Err(FactoryCloseAbandonError::Published) => Err(AbandonRefusal::Published),
         Err(FactoryCloseAbandonError::Moved) => Err(AbandonRefusal::Moved),
+        Err(FactoryCloseAbandonError::Foreign) => Err(AbandonRefusal::Foreign),
         Err(FactoryCloseAbandonError::Busy) => Err(AbandonRefusal::Busy),
         Err(FactoryCloseAbandonError::Repository(error)) => {
             Err(AbandonRefusal::Failed(error.to_string()))

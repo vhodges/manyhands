@@ -26,6 +26,7 @@ use crate::{
     repository::{
         OperationId, RepositoryError, RepositoryErrorKind, RepositoryOperation, RepositoryService,
         lifecycle_contexts, liveness, mark_contexts_dirty,
+        mutation::RequestId,
         promotion::{
             lifecycle::{LifecycleKind, RecordPath},
             lifecycle_record as parent, observe as shared,
@@ -37,8 +38,8 @@ use crate::{
         repository_lease,
     },
 };
-use git2::{Oid, Repository, RepositoryOpenFlags, StatusOptions};
-use std::path::Path;
+use git2::{DiffOptions, Oid, Repository, RepositoryOpenFlags};
+use std::{collections::BTreeSet, path::Path};
 
 const KIND: LifecycleKind = LifecycleKind::TicketClosure;
 
@@ -69,6 +70,10 @@ pub(crate) enum FactoryCloseAbandonError {
     /// where the close did not put it, or a worktree that must move holds
     /// uncommitted changes.
     Moved,
+    /// The ticket's unfinished closure operation was not begun by the
+    /// request the factory's close was sent under: someone else's close
+    /// stands in the way, and is left alone.
+    Foreign,
     /// A live process works under the operation or one of its children.
     Busy,
     Repository(RepositoryError),
@@ -88,15 +93,34 @@ fn head_ref(repo: &Repository) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Whether the worktree of `repo` holds a change of its own: anything
-/// tracked that differs or anything untracked that is not ignored.
-fn dirty(repo: &Repository) -> Result<bool, git2::Error> {
-    let mut options = StatusOptions::new();
+/// The paths where the worktree (and index) of `repo` differs from `tree`,
+/// untracked files that are not ignored included.
+fn differing(repo: &Repository, tree: &git2::Tree<'_>) -> Result<BTreeSet<Vec<u8>>, git2::Error> {
+    let mut options = DiffOptions::new();
     options
         .include_untracked(true)
         .recurse_untracked_dirs(true)
         .include_ignored(false);
-    Ok(!repo.statuses(Some(&mut options))?.is_empty())
+    let diff = repo.diff_tree_to_workdir_with_index(Some(tree), Some(&mut options))?;
+    Ok(diff
+        .deltas()
+        .flat_map(|delta| [delta.old_file().path(), delta.new_file().path()])
+        .flatten()
+        .map(|path| path.as_os_str().as_encoded_bytes().to_vec())
+        .collect())
+}
+
+/// Whether the worktree of `repo` holds a change of its own, between the
+/// commit `from` it stands at and the commit `to` it is moved to: a path that
+/// matches neither. A path that matches `to` is what a checkout that was
+/// interrupted before the ref moved has already written, and is not a
+/// person's.
+fn dirty_between(repo: &Repository, from: Oid, to: Oid) -> Result<bool, git2::Error> {
+    let at = |oid| repo.find_commit(oid)?.tree();
+    let (from, to) = (at(from)?, at(to)?);
+    let against_from = differing(repo, &from)?;
+    let against_to = differing(repo, &to)?;
+    Ok(against_from.intersection(&against_to).next().is_some())
 }
 
 /// A ref to put back: its repository (a worktree's), its name and the commits
@@ -149,6 +173,7 @@ impl RepositoryService {
         &self,
         root: &Path,
         ticket: &ItemId,
+        request: RequestId,
         tips: ClosureTips,
         apply: bool,
     ) -> Result<FactoryCloseAbandon, FactoryCloseAbandonError> {
@@ -181,7 +206,7 @@ impl RepositoryService {
             )?;
         }
         state::with_transaction(self, &root, |tx, id| {
-            self.abandon_in(tx, id, &root, &primary_repo, ticket, tips, apply)
+            self.abandon_in(tx, id, &root, &primary_repo, ticket, request, tips, apply)
         })
         .map_err(FactoryCloseAbandonError::from)
         .and_then(|outcome| outcome)
@@ -195,6 +220,7 @@ impl RepositoryService {
         root: &Path,
         primary_repo: &Repository,
         ticket: &ItemId,
+        request: RequestId,
         tips: ClosureTips,
         apply: bool,
     ) -> Result<Result<FactoryCloseAbandon, FactoryCloseAbandonError>, RepositoryError> {
@@ -202,7 +228,20 @@ impl RepositoryService {
         let Some(record) = parent::unfinished_record::<ClosureRecord>(tx, id, ticket)? else {
             return Ok(Ok(FactoryCloseAbandon::NothingUnfinished));
         };
-        // Only the dispatcher's own kind of close: direct, whole, of these tips.
+        // Only the close the factory sent under `request`: the operation is one
+        // that request began (its link in the request's record), never one a
+        // person's close or another request left.
+        let begun: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM request_operations WHERE request_ulid = ?1 AND operation_ulid = ?2)",
+                rusqlite::params![request.to_string(), record.operation_id.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(|_| state::recovery_required())?;
+        if !begun {
+            return refuse(FactoryCloseAbandonError::Foreign);
+        }
+        // And of the dispatcher's own kind: direct, whole, of these tips.
         if record.path() != RecordPath::Direct
             || record.action != ClosureAction::Close
             || record.context_oid.is_some_and(|oid| oid != tips.context)
@@ -263,7 +302,8 @@ impl RepositoryService {
                 return Ok(None);
             }
             if !context_at(repo, &branch, current)
-                || dirty(repo).map_err(|_| shared::unavailable(repo.path()))?
+                || dirty_between(repo, current, start)
+                    .map_err(|_| shared::unavailable(repo.path()))?
             {
                 return Ok(None);
             }

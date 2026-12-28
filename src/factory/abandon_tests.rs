@@ -93,7 +93,8 @@ fn a_stopped_close_is_read_from_the_store() {
         let progress = store.run_progress(run).unwrap().unwrap();
         let tips = stopped_tips(&progress);
         assert_eq!(tips.is_some(), stopped, "{result:?}");
-        if let Some(tips) = tips {
+        if let Some((request, tips)) = tips {
+            assert_eq!(request.to_string(), "01M9GN6FHPJM8SAGQN6RN7WCYN");
             assert_eq!(tips.context.to_string(), CONTEXT);
             assert_eq!(tips.published_primary.to_string(), PRIMARY);
         }

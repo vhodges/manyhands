@@ -2099,7 +2099,7 @@ fn abandon_close_answer(
         Err(AbandonRefusal::FactoryRunning) => refused(ResultCode::FactoryRunning),
         Err(AbandonRefusal::PlatformUnsupported) => refused(ResultCode::PlatformUnsupported),
         Err(AbandonRefusal::InvalidPath) => refused(ResultCode::InvalidPath),
-        Err(AbandonRefusal::Moved) => refused(ResultCode::ExternalChange),
+        Err(AbandonRefusal::Moved | AbandonRefusal::Foreign) => refused(ResultCode::ExternalChange),
         Err(AbandonRefusal::Busy) => refused(ResultCode::Busy),
         Err(AbandonRefusal::Failed(_)) => refused(ResultCode::InternalError),
     }
