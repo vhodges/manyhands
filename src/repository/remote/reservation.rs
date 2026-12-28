@@ -613,7 +613,7 @@ pub(in super::super) fn retains_promotion_child(
                 step.phase,
                 state::IntegrationStepPhase::Applied | state::IntegrationStepPhase::GivenUp
             ) || state::integration_has_resolution_attempt(db, record, &step)?
-                    && !state::integration_resolution_released(db, record, &step)?)
+                && !state::integration_resolution_released(db, record, &step)?)
         {
             return Ok(true);
         }

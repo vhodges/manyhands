@@ -385,6 +385,9 @@ pub(in super::super) fn step_given_up(
         .map_err(|_| recovery_required())
 }
 
+/// The digest of a conflicted path's worktree file, by the path's bytes.
+pub(super) type WrittenPaths = Vec<(Vec<u8>, [u8; 32])>;
+
 /// Records the digest of each conflicted path's worktree file as the install
 /// of the merge wrote it, so that a give-up can prove the file is untouched.
 /// One record per step: a step that has one keeps it.
@@ -418,7 +421,7 @@ pub(super) fn conflict_written_paths(
     operation_ulid: &str,
     window_number: u32,
     ordinal: u8,
-) -> Result<Vec<(Vec<u8>, [u8; 32])>, RepositoryError> {
+) -> Result<WrittenPaths, RepositoryError> {
     connection
         .prepare("SELECT path,worktree_digest FROM remote_conflict_written_paths WHERE operation_ulid=?1 AND window_number=?2 AND ordinal=?3 ORDER BY path")
         .and_then(|mut statement| {

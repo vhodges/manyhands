@@ -1170,8 +1170,8 @@ fn c4_conflict_read_cancelled() -> Result<(), FixtureError> {
 /// back, gives the conflict up, and the repository is free; the item's own
 /// divergence remains, so the next synchronization of the same target meets the
 /// same conflict again.
-fn c4_conflict_abandon_frees_the_repository_and_the_divergence_remains()
--> Result<(), FixtureError> {
+fn c4_conflict_abandon_frees_the_repository_and_the_divergence_remains() -> Result<(), FixtureError>
+{
     let w = world()?;
     let (operation, local, _incoming) = plain_conflict(&w);
     let input = || {
@@ -1450,8 +1450,11 @@ fn c4_conflict_abandon_a_comment_stays_saved_and_nothing_stale_is_listed()
         .list_operations(&w.service.resolve_repository(&w.root).unwrap())
         .unwrap();
     assert!(
-        listed.items.iter().all(|row| row.failure_code
-            != Some(crate::results::OperationFailureCode::ConflictPending)),
+        listed
+            .items
+            .iter()
+            .all(|row| row.failure_code
+                != Some(crate::results::OperationFailureCode::ConflictPending)),
         "{listed:?}"
     );
     let stale: Vec<_> = listed

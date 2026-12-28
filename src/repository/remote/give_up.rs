@@ -281,7 +281,7 @@ impl RepositoryService {
         let root_key = repo
             .root()
             .to_str()
-            .ok_or_else(|| state::recovery_required())?
+            .ok_or_else(state::recovery_required)?
             .to_owned();
         let found = self
             .read_session(RepositoryOperation::Read, |db| {
@@ -368,9 +368,7 @@ impl RepositoryService {
                 .ok()
                 .is_some_and(|repository| {
                     !merge_metadata_present(&repository)
-                        && repository
-                            .index()
-                            .is_ok_and(|index| !index.has_conflicts())
+                        && repository.index().is_ok_and(|index| !index.has_conflicts())
                 })
     }
 
@@ -399,11 +397,9 @@ impl RepositoryService {
             return Ok(Err(ConflictGiveUpRefusal::NotAConflict));
         }
         let step = &recorded.step;
-        let mut repository = RepositoryService::inspect_conflict_target(
-            repo.root(),
-            &recorded.target,
-        )
-        .map_err(invalid)?;
+        let mut repository =
+            RepositoryService::inspect_conflict_target(repo.root(), &recorded.target)
+                .map_err(invalid)?;
         let workdir = repository
             .workdir()
             .ok_or_else(state::recovery_required)?
@@ -482,8 +478,8 @@ impl RepositoryService {
         // Every other change of the worktree is the person's.
         let mut dirty = dirty_paths(&repository, false)?;
         dirty.retain(|path| !conflicted.contains(path));
-        let dirty_outside = !only_paths_are_dirty(&repository, &conflicted).map_err(invalid)?
-            || !dirty.is_empty();
+        let dirty_outside =
+            !only_paths_are_dirty(&repository, &conflicted).map_err(invalid)? || !dirty.is_empty();
         changed.extend(dirty);
         // The worktree file of each conflicted path is what the install wrote.
         let digests = self
@@ -525,7 +521,9 @@ impl RepositoryService {
             unproven = true;
         }
         if !changed.is_empty() || dirty_outside {
-            return Ok(Err(ConflictGiveUpRefusal::WorktreeChanged(display(changed))));
+            return Ok(Err(ConflictGiveUpRefusal::WorktreeChanged(display(
+                changed,
+            ))));
         }
         if unproven {
             return Ok(Err(ConflictGiveUpRefusal::Unproven));
@@ -555,13 +553,15 @@ impl RepositoryService {
         if self.row_is_worked(&found) {
             return Err(busy(repo.root(), found.recorded.operation_id));
         }
-        let repository = RepositoryService::inspect_conflict_target(
+        let repository =
+            RepositoryService::inspect_conflict_target(repo.root(), &found.recorded.target)
+                .map_err(invalid)?;
+        let _lease = repository_lease(
+            &repository,
             repo.root(),
-            &found.recorded.target,
+            RepositoryOperation::RepositorySnapshot,
         )
         .map_err(invalid)?;
-        let _lease = repository_lease(&repository, repo.root(), RepositoryOperation::RepositorySnapshot)
-            .map_err(invalid)?;
         Ok(match self.judge_give_up(repo, &found)? {
             Ok(plan) => ConflictGiveUpPreview::Ready(Box::new(plan)),
             Err(refusal) => ConflictGiveUpPreview::Refused(refusal),
@@ -594,11 +594,9 @@ impl RepositoryService {
         if self.row_is_worked(&found) {
             return Err(busy(&root, found.recorded.operation_id));
         }
-        let mut repository = RepositoryService::inspect_conflict_target(
-            &root,
-            &found.recorded.target,
-        )
-        .map_err(invalid)?;
+        let mut repository =
+            RepositoryService::inspect_conflict_target(&root, &found.recorded.target)
+                .map_err(invalid)?;
         let _lease = repository_lease(&repository, &root, RepositoryOperation::RepositorySnapshot)
             .map_err(invalid)?;
         let plan = match self.judge_give_up(repo, &found)? {
@@ -619,9 +617,11 @@ impl RepositoryService {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sqlite)?;
-        let record = state::read_operation(&transaction, repo.registration_id(), plan.operation_id)?
-            .ok_or_else(state::recovery_required)?;
-        if record.owner_epoch != plan.standing.owner_epoch || record.phase != plan.standing.row_phase
+        let record =
+            state::read_operation(&transaction, repo.registration_id(), plan.operation_id)?
+                .ok_or_else(state::recovery_required)?;
+        if record.owner_epoch != plan.standing.owner_epoch
+            || record.phase != plan.standing.row_phase
         {
             return Ok(ConflictGiveUpOutcome::Changed);
         }
@@ -667,17 +667,18 @@ impl RepositoryService {
 /// Puts the worktree and the index back at the item's last commit and removes
 /// the merge's own metadata, each member only while it has the digest the
 /// operation recorded of it. Moves no reference.
-fn put_back(
-    repository: &mut git2::Repository,
-    found: &Found,
-) -> Result<(), RepositoryError> {
+fn put_back(repository: &mut git2::Repository, found: &Found) -> Result<(), RepositoryError> {
     let recorded = &found.recorded;
     let MergeMetadataRemnant::Owned(digests) =
         merge_metadata_remnant(repository, recorded.merge_metadata.as_ref()).map_err(invalid)?
     else {
         return Err(state::recovery_required());
     };
-    let head = repository.head().map_err(invalid)?.peel_to_commit().map_err(invalid)?;
+    let head = repository
+        .head()
+        .map_err(invalid)?
+        .peel_to_commit()
+        .map_err(invalid)?;
     let mut checkout = git2::build::CheckoutBuilder::new();
     checkout.force();
     repository

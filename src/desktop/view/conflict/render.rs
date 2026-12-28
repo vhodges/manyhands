@@ -20,9 +20,9 @@ use gpui_kit::{
 use manyhands::repository::ItemDtoKind;
 
 use super::{
-    BodyEditors, CANCEL, DESCRIPTION_REMOTE, GIVE_UP_CONFLICT, KEEP_MINE, LOST, NOT_READ, READ_AGAIN, READING,
-    RESULT_NOTE, RESUME, RESUME_LEAD, RETRY, ResolveSheet, SAVE_RESOLUTION, SETTLED, SheetSource,
-    description_local, external::REPAIRED,
+    BodyEditors, CANCEL, DESCRIPTION_REMOTE, GIVE_UP_CONFLICT, KEEP_MINE, LOST, NOT_READ,
+    READ_AGAIN, READING, RESULT_NOTE, RESUME, RESUME_LEAD, RETRY, ResolveSheet, SAVE_RESOLUTION,
+    SETTLED, SheetSource, description_local, external::REPAIRED,
 };
 use crate::desktop::{
     assets::icon_path,

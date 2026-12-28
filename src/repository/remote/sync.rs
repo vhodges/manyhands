@@ -2635,7 +2635,7 @@ pub(super) fn conflict_worktree_digest(
 /// give-up of such a conflict is refused as unproven.
 fn conflicted_worktree_digests(
     repository: &git2::Repository,
-) -> Result<Vec<(Vec<u8>, [u8; 32])>, SynchronizationError> {
+) -> Result<state::WrittenPaths, SynchronizationError> {
     let workdir = repository
         .workdir()
         .ok_or(SynchronizationError::RecoveryRequired)?;

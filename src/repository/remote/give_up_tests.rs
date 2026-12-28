@@ -32,7 +32,9 @@ fn borrowed<'a>(
 ) -> Vec<(&'static str, &'a str, &'a str, &'a str)> {
     files
         .iter()
-        .map(|(path, base, local, incoming)| (*path, base.as_str(), local.as_str(), incoming.as_str()))
+        .map(|(path, base, local, incoming)| {
+            (*path, base.as_str(), local.as_str(), incoming.as_str())
+        })
         .collect()
 }
 
@@ -60,7 +62,11 @@ enum Before {
 fn giving_up_a_pending_conflict_by_state() {
     use Before::*;
     // (before, whether the install recorded its worktree, expectation)
-    let cases: [(Before, Option<ConflictGiveUpRefusal>, Option<GiveUpWorktree>); 6] = [
+    let cases: [(
+        Before,
+        Option<ConflictGiveUpRefusal>,
+        Option<GiveUpWorktree>,
+    ); 6] = [
         (Nothing, None, Some(GiveUpWorktree::Restore)),
         (AbortWithGit, None, Some(GiveUpWorktree::AlreadyClean)),
         (
@@ -72,7 +78,9 @@ fn giving_up_a_pending_conflict_by_state() {
         ),
         (
             UntrackedFile,
-            Some(ConflictGiveUpRefusal::WorktreeChanged(vec!["scratch.txt".into()])),
+            Some(ConflictGiveUpRefusal::WorktreeChanged(vec![
+                "scratch.txt".into(),
+            ])),
             None,
         ),
         (
@@ -114,9 +122,15 @@ fn giving_up_a_pending_conflict_by_state() {
                 .unwrap();
             }
         }
-        assert!(pending(&db) || matches!(before, ResolutionPrepared), "{before:?}");
+        assert!(
+            pending(&db) || matches!(before, ResolutionPrepared),
+            "{before:?}"
+        );
         let resolved = service.resolve_repository(root.path()).unwrap();
-        let plan = match service.preview_conflict_give_up(&resolved, operation).unwrap() {
+        let plan = match service
+            .preview_conflict_give_up(&resolved, operation)
+            .unwrap()
+        {
             ConflictGiveUpPreview::Ready(plan) => {
                 assert_eq!(refusal, None, "{before:?}");
                 plan
@@ -124,11 +138,17 @@ fn giving_up_a_pending_conflict_by_state() {
             ConflictGiveUpPreview::Refused(found) => {
                 assert_eq!(Some(found), refusal, "{before:?}");
                 // A refusal changes nothing.
-                assert!(pending(&db) || matches!(before, ResolutionPrepared), "{before:?}");
+                assert!(
+                    pending(&db) || matches!(before, ResolutionPrepared),
+                    "{before:?}"
+                );
                 let confirmed = service
                     .give_up_conflict(&resolved, operation, None, &OperationId::new().to_string())
                     .unwrap();
-                assert!(matches!(confirmed, ConflictGiveUpOutcome::Refused(_)), "{before:?}");
+                assert!(
+                    matches!(confirmed, ConflictGiveUpOutcome::Refused(_)),
+                    "{before:?}"
+                );
                 continue;
             }
         };
@@ -157,12 +177,19 @@ fn giving_up_a_pending_conflict_by_state() {
         let outcome = service
             .give_up_conflict(&resolved, operation, Some(&plan.standing), &request)
             .unwrap();
-        assert!(matches!(outcome, ConflictGiveUpOutcome::GivenUp(_)), "{before:?}");
+        assert!(
+            matches!(outcome, ConflictGiveUpOutcome::GivenUp(_)),
+            "{before:?}"
+        );
         // The worktree is the item's last commit, the merge state is gone.
         let repository = git2::Repository::open(root.path()).unwrap();
         assert!(!repository.index().unwrap().has_conflicts(), "{before:?}");
         assert!(!sync::merge_metadata_present(&repository), "{before:?}");
-        assert_eq!(repository.head().unwrap().target(), Some(local), "{before:?}");
+        assert_eq!(
+            repository.head().unwrap().target(),
+            Some(local),
+            "{before:?}"
+        );
         assert!(repository.statuses(None).unwrap().is_empty(), "{before:?}");
         assert_eq!(
             fs::read_to_string(root.path().join("docs/document.md")).unwrap(),
@@ -269,7 +296,10 @@ fn a_resume_after_an_aborted_merge_leaves_the_conflict_to_give_up() {
     let outcome = service
         .give_up_conflict(&resolved, operation, None, &OperationId::new().to_string())
         .unwrap();
-    assert!(matches!(outcome, ConflictGiveUpOutcome::GivenUp(_)), "{outcome:?}");
+    assert!(
+        matches!(outcome, ConflictGiveUpOutcome::GivenUp(_)),
+        "{outcome:?}"
+    );
     assert!(!pending(&db));
 }
 
@@ -293,7 +323,11 @@ fn the_verb_previews_confirms_and_answers_the_same_request_again() {
     };
     let prepared = service.prepare(&input());
     assert_eq!(prepared.code, crate::results::ResultCode::Ok);
-    let preview = prepared.data.as_ref().and_then(|data| data.preview()).unwrap();
+    let preview = prepared
+        .data
+        .as_ref()
+        .and_then(|data| data.preview())
+        .unwrap();
     assert_eq!(preview.command, "conflict abandon");
     assert_eq!(
         preview
@@ -301,7 +335,10 @@ fn the_verb_previews_confirms_and_answers_the_same_request_again() {
             .iter()
             .map(|effect| effect.effect)
             .collect::<Vec<_>>(),
-        vec![PreviewEffect::WorktreeRestored, PreviewEffect::ConflictClosed]
+        vec![
+            PreviewEffect::WorktreeRestored,
+            PreviewEffect::ConflictClosed
+        ]
     );
     let PreviewDetailsDto::ConflictAbandon(details) = &preview.details else {
         panic!("{:?}", preview.details)
@@ -342,7 +379,10 @@ fn the_verb_previews_confirms_and_answers_the_same_request_again() {
         &mut NoProgress,
         &CancellationToken::new(),
     );
-    assert_eq!(refused.code, crate::results::ResultCode::ConfirmationRequired);
+    assert_eq!(
+        refused.code,
+        crate::results::ResultCode::ConfirmationRequired
+    );
     let done = run(Some(confirmation));
     assert_eq!(done.code, crate::results::ResultCode::Ok, "{done:?}");
     let Some(MutationDataDto::Operation(answer)) = &done.data else {
@@ -382,7 +422,10 @@ fn a_pending_conflict_is_named_until_it_is_given_up() {
             .find(|item| item.operation_id.as_deref() == Some(&operation.to_string()))
             .map(|item| (item.state, item.failure_code))
     };
-    assert_eq!(service.pending_conflict_operation(root_text), Some(operation));
+    assert_eq!(
+        service.pending_conflict_operation(root_text),
+        Some(operation)
+    );
     assert_eq!(
         listed(&service),
         Some((
@@ -396,8 +439,7 @@ fn a_pending_conflict_is_named_until_it_is_given_up() {
     assert!(matches!(outcome, ConflictGiveUpOutcome::GivenUp(_)));
     assert_eq!(service.pending_conflict_operation(root_text), None);
     // Ended: it is not a conflict any more, whatever else it is listed as.
-    assert!(
-        listed(&service).is_none_or(|(_, code)| code
-            != Some(crate::results::OperationFailureCode::ConflictPending))
-    );
+    assert!(listed(&service).is_none_or(
+        |(_, code)| code != Some(crate::results::OperationFailureCode::ConflictPending)
+    ));
 }

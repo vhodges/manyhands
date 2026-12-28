@@ -1976,7 +1976,7 @@ fn giving_up_a_context_conflict_leaves_the_promotion_waiting() {
             .replace("private body sentinel", with)
             .into_bytes()
     };
-    write(&f.context, DOC, &edit("local body"));
+    write(&f.context, DOC, edit("local body"));
     let local = commit(&f.context);
     let incoming = commit_on(&f.repo, base, DOC, &edit("remote body"));
     let req = f.request();
@@ -2011,7 +2011,10 @@ fn giving_up_a_context_conflict_leaves_the_promotion_waiting() {
             &OperationId::new().to_string(),
         )
         .unwrap();
-    assert!(matches!(outcome, ConflictGiveUpOutcome::GivenUp(_)), "{outcome:?}");
+    assert!(
+        matches!(outcome, ConflictGiveUpOutcome::GivenUp(_)),
+        "{outcome:?}"
+    );
     let context = git2::Repository::open(f.context.workdir().unwrap()).unwrap();
     assert!(!context.index().unwrap().has_conflicts());
     assert_eq!(context.head().unwrap().target(), Some(local));

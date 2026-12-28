@@ -17,8 +17,8 @@
 use clap::ArgMatches;
 use manyhands::{
     repository::{
-        ConflictAbandonInput, ConflictDto, ConflictResolutionInput, ConflictResolveInput, Mutation, ReadError,
-        RepositoryService,
+        ConflictAbandonInput, ConflictDto, ConflictResolutionInput, ConflictResolveInput, Mutation,
+        ReadError, RepositoryService,
     },
     results::Envelope,
 };

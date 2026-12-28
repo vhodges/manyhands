@@ -1387,7 +1387,8 @@ impl RepositoryService {
             RecoveryActionKind::ConflictAbandon,
         ] {
             if envelope.recovery.iter().any(|action| {
-                action.action == kind && action.operation_id.as_deref() == Some(operation_id.as_str())
+                action.action == kind
+                    && action.operation_id.as_deref() == Some(operation_id.as_str())
             }) {
                 continue;
             }

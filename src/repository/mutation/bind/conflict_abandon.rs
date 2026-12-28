@@ -166,9 +166,10 @@ impl ConflictAbandonBinding {
 
     fn data(&self, plan: &ConflictGiveUpPlan, root: &Path) -> MutationDataDto {
         let (action, item_id) = match &plan.target {
-            SynchronizationTarget::Primary => {
-                (crate::repository::RemoteOperationAction::SynchronizePrimary, None)
-            }
+            SynchronizationTarget::Primary => (
+                crate::repository::RemoteOperationAction::SynchronizePrimary,
+                None,
+            ),
             SynchronizationTarget::Context { item_id, .. } => (
                 crate::repository::RemoteOperationAction::SynchronizeContext,
                 Some(item_id.to_string()),
