@@ -7,6 +7,8 @@ title: Retiring a closed ticket drops commits on its deleted branch's stale remo
 type: defect
 status: done
 project: manyhands
+closed_at: 2026-12-28T14:11:50Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
