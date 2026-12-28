@@ -2,6 +2,9 @@
 slug: vh-2twr9
 queue: implementation
 priority: 10
+deps:
+- 01MAQ890A7ZFTC6DTD80T9N9CJ
+- 01MAW2NX66286JVG7SYFP0C3XT
 id: 01M9GN6FHPJM8SAGQN6RN7WCYN
 title: A factory close stopped after its checkpoint cannot be abandoned
 type: bug
