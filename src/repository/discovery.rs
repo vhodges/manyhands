@@ -782,9 +782,10 @@ fn list_item_contexts(
         }
     }
     if problems.len() == problems_before {
+        let named: BTreeSet<_> = contexts.iter().map(|listed| listed.key.clone()).collect();
         for item_id in local_authoring_branch_ids(repository) {
             let key = ContextKey::Item(item_id.clone());
-            if contexts.iter().all(|listed| listed.key != key) {
+            if !named.contains(&key) {
                 contexts.push(ListedContext {
                     key,
                     worktree: base.join(item_id.to_string()),
