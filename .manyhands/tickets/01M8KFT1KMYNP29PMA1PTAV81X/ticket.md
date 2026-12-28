@@ -7,7 +7,7 @@ worker_since: 2026-12-28T14:14:41Z
 id: 01M8KFT1KMYNP29PMA1PTAV81X
 title: Close, promote and context cleanup leave the poll's materialization record for the item
 type: gap
-status: merge_approved
+status: done
 project: manyhands
 manyhands_managed: true
 manyhands_kind: ticket
