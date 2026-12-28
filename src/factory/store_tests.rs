@@ -306,7 +306,13 @@ fn the_store_is_private_and_migrates_once() {
         .unwrap();
     assert_eq!(
         rows,
-        ["definition_approvals", "dispatcher", "runs", "rails"]
+        [
+            "definition_approvals",
+            "dispatcher",
+            "runs",
+            "rails",
+            "harnesses"
+        ]
     );
 }
 

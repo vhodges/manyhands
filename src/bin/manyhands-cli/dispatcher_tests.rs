@@ -245,6 +245,7 @@ fn a_status_built_by_hand_is_published_member_by_member() {
             "set_up": true,
             "modes_ok": false,
             "running": true,
+            "harnesses_judged_by": null,
             "stopped_cleanly": null,
             "started_at": "2026-12-08T10:00:00.000000000Z",
             "lock_held_elsewhere": false,
