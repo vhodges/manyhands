@@ -79,6 +79,7 @@ fn with_problem(mut item: ItemDto, code: ProblemCode) -> ItemDto {
         code,
         path: None,
         target_id: None,
+        reason: None,
     });
     item
 }

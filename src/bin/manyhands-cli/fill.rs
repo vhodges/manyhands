@@ -131,7 +131,7 @@ pub fn read_any_item(
 ) -> Result<(ResolvedRepository, ItemDto), Output> {
     let failure = |error: ReadError| read_failure(session, spec, request_id, error);
     let repo = service.resolve_repository(root).map_err(failure)?;
-    let item = service.show_item(&repo, id).map_err(failure)?;
+    let item = service.show_item_for_write(&repo, id).map_err(failure)?;
     Ok((repo, item))
 }
 

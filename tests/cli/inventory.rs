@@ -354,6 +354,7 @@ const DATA: &[(&str, &[&str])] = &[
             "poll_mutation",
             "poll_retirement_mutation",
             "setup_poll",
+            "poll_failure",
             "synchronization_mutation",
         ],
     ),

@@ -77,6 +77,7 @@ pub(super) fn document_row(
         DocKind::Document => ("file-text", colors.secondary, colors.text),
         DocKind::Nonconforming { .. } => ("file-exclamation-point", colors.accent, colors.accent),
         DocKind::Unreadable => ("circle-x", colors.red, colors.red),
+        DocKind::NeedsRepair => ("file-exclamation-point", colors.red, colors.red),
     };
     let label = div()
         .flex_1()

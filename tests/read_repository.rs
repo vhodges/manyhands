@@ -662,6 +662,7 @@ fn repo_inspect_answers_with_a_problem_when_the_operations_cannot_be_read() {
                 code: ProblemCode::OperationsUnreadable,
                 path: None,
                 target_id: None,
+                reason: None,
             }],
             "{case}"
         );

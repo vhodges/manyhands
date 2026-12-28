@@ -19,9 +19,9 @@ use manyhands::{
         UnplannableReasonCode, transport::SshAuthority,
     },
     results::{
-        CheckpointEffect, CleanupEffect, DiscoveryEffect, Effects, Envelope, FailureClass,
-        IntegrationEffect, OperationFailureCode, Outcome, ProblemCode, PublicationEffect,
-        RecoveryAction, RecoveryActionKind, ResultCode, Scope, WriteEffect,
+        CheckpointEffect, CleanupEffect, ContextProblemReason, DiscoveryEffect, Effects, Envelope,
+        FailureClass, IntegrationEffect, OperationFailureCode, Outcome, ProblemCode,
+        PublicationEffect, RecoveryAction, RecoveryActionKind, ResultCode, Scope, WriteEffect,
     },
 };
 use serde_json::{Value, json};
@@ -743,8 +743,8 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
         LifecycleMadeReadyState, LifecycleMutationType, LifecyclePathChangeKind,
         LifecyclePlannedIntegration, LifecyclePlannedPublication,
         LifecyclePublicationPendingReason, LifecyclePublicationState, LifecycleRecording,
-        LocalBranch, PollMadeReadyState, PollMutationCompletion, PollTargetDisposition,
-        PrimaryMergeConflictType, Publication, PullRequestClosureAction,
+        LocalBranch, PollFailureKind, PollFailureType, PollMadeReadyState, PollMutationCompletion,
+        PollTargetDisposition, PrimaryMergeConflictType, Publication, PullRequestClosureAction,
         PullRequestClosureMutationType, PullRequestClosurePreviewType,
         PullRequestClosurePublication, PullRequestClosureRecording, PullRequestLinkDataType,
         PullRequestPromotionMutationType, PullRequestPromotionPreviewType,
@@ -1000,6 +1000,16 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             "setup_cancel_preview.schema.json",
             "details.state",
             vec!["recorded", "published"],
+        ),
+        (
+            "poll_failure.schema.json",
+            "type",
+            PollFailureType::ALL.map(PollFailureType::as_str).to_vec(),
+        ),
+        (
+            "poll_failure.schema.json",
+            "error_kind",
+            PollFailureKind::ALL.map(PollFailureKind::as_str).to_vec(),
         ),
         (
             "setup_poll.schema.json",
@@ -2145,6 +2155,7 @@ fn every_problem_matches_the_problem_schema() {
                 code,
                 path,
                 target_id,
+                reason: None,
             })
             .unwrap();
             schema::check_published("problem.schema.json", &problem).unwrap();
@@ -2839,6 +2850,52 @@ fn a_nonconforming_resource_read_by_path_matches_its_schema_and_golden() {
 }
 
 #[test]
+fn an_item_only_on_its_branch_with_an_invalid_context_matches_its_schema_and_golden() {
+    let (fixture, enabled) = items::contract_repository();
+    let root = &fixture.root;
+    items::create_ticket_context(&enabled.service, root, items::TICKET_C);
+    items::refresh_completely(&enabled.service, root);
+    items::detach_context(root, items::TICKET_C);
+    items::rebuild(&enabled.service, root);
+    // What the index stores beside the problem's code is not what is read.
+    let stored = items::index(enabled.data_directory.path())
+        .execute("UPDATE problems SET guidance = ?1", [GUIDANCE_SENTINEL])
+        .unwrap();
+    assert!(stored >= 1);
+    let repo = enabled.service.resolve_repository(root).unwrap();
+
+    let item = enabled
+        .service
+        .show_item(&repo, &items::item_id(items::TICKET_C))
+        .unwrap();
+    let envelope = Envelope::read_success(
+        "ticket show",
+        item_scope(&repo, items::TICKET_C),
+        item.clone(),
+    );
+
+    assert_eq!(item.context.kind, ItemContextKind::Invalid);
+    assert_eq!(item.problems.len(), 1);
+    assert_eq!(item.problems[0].code, ProblemCode::ContextProblem);
+    assert_eq!(
+        item.problems[0].guidance(),
+        ContextProblemReason::WrongBranch.guidance()
+    );
+    assert_item_contract(
+        "ticket_show_invalid_context",
+        Some("item.schema.json"),
+        repo.root().to_str().unwrap(),
+        &[&item],
+        &[
+            GUIDANCE_SENTINEL,
+            enabled.data_directory.path().to_str().unwrap(),
+        ],
+        &envelope,
+    );
+    assert_git_transport_uninitialized();
+}
+
+#[test]
 fn a_degraded_index_matches_the_failure_golden() {
     let (fixture, enabled) = items::contract_repository();
     let repo = enabled.service.resolve_repository(&fixture.root).unwrap();
@@ -3455,6 +3512,7 @@ fn every_index_problem_matches_its_schema() {
                 code,
                 path,
                 worktree,
+                reason: None,
             })
             .unwrap();
             schema::check_published("index_problem.schema.json", &problem).unwrap();

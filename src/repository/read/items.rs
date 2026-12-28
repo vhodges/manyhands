@@ -23,6 +23,7 @@ use super::{
     RelationshipCheckDto, RelationshipRejectionDto, ResolvedRepository, TicketFieldsDto,
     graph::{MovedContexts, TicketGraph, TicketNode},
     index_state,
+    invalid_contexts::{operation_holds, stored_invalid_contexts},
     resolve::open_exactly,
     root_action,
 };
@@ -41,8 +42,8 @@ use crate::{
         pull_request_links,
     },
     results::{
-        ProblemCode, RecoveryAction, RecoveryActionKind, ResultCode, absolute_path_string,
-        relative_path_string, timestamp_string,
+        ContextProblemReason, ProblemCode, RecoveryAction, RecoveryActionKind, ResultCode,
+        absolute_path_string, relative_path_string, timestamp_string,
     },
 };
 
@@ -1070,10 +1071,10 @@ pub(super) fn invalid_stored_data() -> ReadError {
 fn stored_context_kind(stored: &str) -> Result<ItemContextKind, ReadError> {
     match stored {
         "primary" => Ok(ItemContextKind::Primary),
-        // An invalid item worktree is not one a read may act on, as a root
-        // whose branch could not be verified is not: it reads as unverified,
-        // and the contract has no kind for it.
-        "unverified" | "invalid" => Ok(ItemContextKind::Unverified),
+        "unverified" => Ok(ItemContextKind::Unverified),
+        // An invalid item worktree is not one a read may act on, nor is
+        // anything presented from it (see `presents_context`).
+        "invalid" => Ok(ItemContextKind::Invalid),
         "active" => Ok(ItemContextKind::Active),
         _ => Err(invalid_stored_data()),
     }
@@ -1176,6 +1177,11 @@ impl Presentation {
             rows.iter()
                 .map(|(kind, item_id)| (kind.as_str(), item_id.as_deref())),
         ))
+    }
+
+    /// Whether the reads present item contexts at all.
+    pub(crate) fn presents_item_contexts(&self) -> bool {
+        self.item_contexts
     }
 
     /// Whether the reads present a context stored as `kind`.
@@ -1340,15 +1346,6 @@ pub(super) fn stored_contexts_with(
 /// Every document and ticket the index holds for the registration in a
 /// context the reads present (see `presents_context`). The order is the
 /// index's; each caller sorts what it returns.
-pub(super) fn stored_items(
-    connection: &Connection,
-    repo: &ResolvedRepository,
-) -> Result<Vec<StoredItem>, ReadError> {
-    let presentation = Presentation::read(connection, repo.registration_id())?;
-    stored_items_with(connection, repo, &presentation)
-}
-
-/// `stored_items`, under the rule `presentation` that a caller read.
 pub(super) fn stored_items_with(
     connection: &Connection,
     repo: &ResolvedRepository,
@@ -1600,6 +1597,10 @@ pub(super) struct PresentedProblem {
     pub(super) context: Option<StoredContext>,
     pub(super) path: Option<String>,
     pub(super) code: ProblemCode,
+    /// Why an item worktree is not a valid context, for its
+    /// `context_problem`: as the index stored it, or `operation_pending`
+    /// while an unfinished operation holds the item.
+    pub(super) reason: Option<ContextProblemReason>,
 }
 
 /// Every stored problem the reads present, under the rule `presentation` that
@@ -1628,10 +1629,11 @@ pub(super) fn presented_problems_with(
 ) -> Result<Vec<PresentedProblem>, ReadError> {
     let root = absolute_path_string(repo.root()).ok_or_else(invalid_stored_data)?;
     let mut statement = connection.prepare(
-        "SELECT id, kind, branch, worktree_path, head_oid FROM contexts
+        "SELECT id, kind, branch, worktree_path, head_oid, item_id FROM contexts
           WHERE repository_id = ?1",
     )?;
     let mut contexts: BTreeMap<i64, (String, StoredContext)> = BTreeMap::new();
+    let mut context_items: BTreeMap<i64, String> = BTreeMap::new();
     let mut rows = statement.query([repo.registration_id()])?;
     while let Some(row) = rows.next()? {
         let kind: String = row.get(1)?;
@@ -1641,7 +1643,11 @@ pub(super) fn presented_problems_with(
             worktree: row.get(3)?,
             head_oid: row.get(4)?,
         };
-        contexts.insert(row.get(0)?, (kind, context));
+        let context_id: i64 = row.get(0)?;
+        if let Some(item_id) = row.get::<_, Option<String>>(5)? {
+            context_items.insert(context_id, item_id);
+        }
+        contexts.insert(context_id, (kind, context));
     }
     let root_context = contexts
         .values()
@@ -1650,8 +1656,9 @@ pub(super) fn presented_problems_with(
         .cloned()
         .unwrap_or_else(|| unobserved_root(root.clone()));
 
-    let mut statement = connection
-        .prepare("SELECT id, context_id, path, code FROM problems WHERE repository_id = ?1")?;
+    let mut statement = connection.prepare(
+        "SELECT id, context_id, path, code, reason FROM problems WHERE repository_id = ?1",
+    )?;
     let mut rows = statement.query([repo.registration_id()])?;
     let mut problems = Vec::new();
     while let Some(row) = rows.next()? {
@@ -1659,12 +1666,22 @@ pub(super) fn presented_problems_with(
         let context_id: Option<i64> = row.get(1)?;
         let path: Option<String> = row.get(2)?;
         let code: String = row.get(3)?;
+        let stored_reason: Option<String> = row.get(4)?;
+        let mut reason = stored_reason
+            .as_deref()
+            .and_then(ContextProblemReason::from_stored);
         let (context, path) = match context_id {
             None => (None, path),
             Some(context_id) => {
                 let (kind, context) = contexts.get(&context_id).ok_or_else(invalid_stored_data)?;
                 match presentation.place_problem(kind, context.worktree == root, path.as_deref()) {
                     ProblemPlacement::Primary => {
+                        if ProblemCode::from_stored(&code) == ProblemCode::ContextProblem
+                            && let Some(item) = context_items.get(&context_id)
+                            && operation_holds(connection, repo.registration_id(), item)?
+                        {
+                            reason = Some(ContextProblemReason::OperationPending);
+                        }
                         let worktree = context_directory(repo, &context.worktree)
                             .filter(|directory| !directory.as_os_str().is_empty())
                             .and_then(|directory| relative_path_string(&directory))
@@ -1686,6 +1703,7 @@ pub(super) fn presented_problems_with(
                 context,
                 path,
                 code: ProblemCode::from_stored(&code),
+                reason,
             },
         ));
     }
@@ -1816,6 +1834,7 @@ pub(super) fn problem(code: ProblemCode, path: &str) -> ProblemDto {
         code,
         path: Some(path.to_owned()),
         target_id: None,
+        reason: None,
     }
 }
 
@@ -1947,7 +1966,20 @@ pub(super) fn show_item_in(
 ) -> Result<ItemDto, ReadError> {
     let owed = DirtyContexts::read(connection, repo.registration_id())?;
     let (index, refreshed_at) = stored_index_state_with(connection, repo, &owed)?;
-    let stored = stored_items(connection, repo)?;
+    let presentation = Presentation::read(connection, repo.registration_id())?;
+    let stored = stored_items_with(connection, repo, &presentation)?;
+    let invalid = stored_invalid_contexts(connection, repo, &presentation)?
+        .into_iter()
+        .find(|invalid| invalid.id == id);
+    // An item that only its authoring branch holds, whose worktree is not a
+    // valid context, is here and needs repair: not a missing item.
+    if !stored.iter().any(|item| item.id == id)
+        && let Some(entry) = invalid
+            .as_ref()
+            .and_then(|invalid| invalid.entry(repo, &index))
+    {
+        return Ok(entry);
+    }
     let EffectiveCopy { row, file, index } = effective_copy(repo, &stored, id, index)?;
     let observation = observation_token(row.context.branch.as_deref(), &row.path, &file.bytes);
     let freshness = ContextFreshness::read(connection, repo, &row.context.worktree, &owed)?;
@@ -1989,6 +2021,9 @@ pub(super) fn show_item_in(
     if retire_pending(row, &stored) {
         item.problems
             .push(problem(ProblemCode::RetirePending, &item.path));
+    }
+    if let Some(invalid) = &invalid {
+        invalid.add_problems_to(&mut item);
     }
     Ok(item)
 }
@@ -3045,11 +3080,29 @@ impl RepositoryService {
                 })
                 .collect();
             let mut nonconforming = nonconforming_entries(kind, &stored, &problems, &index);
+            // An item whose own worktree is not a valid context carries its
+            // problems, and is an entry of its own when only its branch holds
+            // it, whatever the filter, as a nonconforming file is.
+            let invalid = stored_invalid_contexts(connection, repo, &presentation)?;
+            nonconforming.extend(
+                invalid
+                    .iter()
+                    .filter(|invalid| invalid.kind == Some(kind))
+                    .filter(|invalid| !stored.iter().any(|item| item.id == invalid.id))
+                    .filter_map(|invalid| invalid.entry(repo, &index)),
+            );
+            let with_problems = |item: &StoredItem| {
+                let mut dto = stored_item_dto(item, &related, &index);
+                if let Some(invalid) = invalid.iter().find(|invalid| invalid.id == item.id) {
+                    invalid.add_problems_to(&mut dto);
+                }
+                dto
+            };
             let items = match kind {
                 ItemDtoKind::Document => {
                     let mut items: Vec<ItemDto> = listed
                         .into_iter()
-                        .map(|item| stored_item_dto(item, &related, &index))
+                        .map(with_problems)
                         .chain(nonconforming)
                         .collect();
                     // A nonconforming entry has no ID and sorts before an
@@ -3074,7 +3127,7 @@ impl RepositoryService {
                     });
                     listed
                         .into_iter()
-                        .map(|item| stored_item_dto(item, &related, &index))
+                        .map(with_problems)
                         .chain(nonconforming)
                         .collect()
                 }
@@ -3118,6 +3171,28 @@ impl RepositoryService {
             error.scope.item_id = Some(id.clone());
             error
         })
+    }
+
+    /// `show_item` for a write that looks an item up before it acts: an item
+    /// that only its authoring branch holds, whose worktree is not a valid
+    /// context, is `item_not_found` here, as every write has always answered
+    /// it. A read presents that item (see `show_item`); a write never acts
+    /// on a broken context.
+    pub fn show_item_for_write(
+        &self,
+        repo: &ResolvedRepository,
+        id: &ItemId,
+    ) -> Result<ItemDto, ReadError> {
+        let item = self.show_item(repo, id)?;
+        if item.context.kind == ItemContextKind::Invalid {
+            let mut error = repo.failure(item_not_found(
+                repo,
+                item.index.state != IndexState::Current,
+            ));
+            error.scope.item_id = Some(id.to_string());
+            return Err(error);
+        }
+        Ok(item)
     }
 
     /// Whether the index holds a context of this item's own: the worktree
@@ -3212,7 +3287,9 @@ impl RepositoryService {
             let observation = observation_token(context.branch.as_deref(), path, &file.bytes);
             let freshness = ContextFreshness::read(connection, repo, &context.worktree, &owed)?;
             let newer = freshness.is_behind(&file, refreshed_at);
-            let stored = stored_items(connection, repo)?;
+            let presentation = Presentation::read(connection, repo.registration_id())?;
+            let stored = stored_items_with(connection, repo, &presentation)?;
+            let invalid = stored_invalid_contexts(connection, repo, &presentation)?;
             let read = ReadSource::of(file.bytes, path);
             let rows = effective_rows(repo, &stored).0;
             let comments = comment_targets(connection, repo, &rows, &read)?;
@@ -3230,6 +3307,15 @@ impl RepositoryService {
                             }
                             item.changed_at = listed.changed_at;
                             item.change_source = listed.change_source;
+                            // The primary's copy of an item whose own worktree
+                            // is not a valid context is read as `show_item`
+                            // reads it.
+                            if let Some(invalid) = invalid.iter().find(|invalid| {
+                                Some(&invalid.id) == item.id.as_ref()
+                                    && context.kind != ItemContextKind::Active
+                            }) {
+                                invalid.add_problems_to(&mut item);
+                            }
                         }
                         // The index holds another item at this path.
                         Some(_) => item.index = behind(&index),
