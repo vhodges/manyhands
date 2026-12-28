@@ -53,6 +53,25 @@ pub struct WorkerStatus {
     pub idle: Option<IdleReason>,
 }
 
+/// Whose runnable set `factory status` judged the harnesses by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HarnessJudge {
+    /// The one the running dispatcher recorded when it started.
+    Dispatcher,
+    /// The one the caller gave: no dispatcher is running, or the running one
+    /// recorded none.
+    Caller,
+}
+
+impl HarnessJudge {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dispatcher => "dispatcher",
+            Self::Caller => "caller",
+        }
+    }
+}
+
 /// What `factory status` shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FactoryStatus {
@@ -62,6 +81,10 @@ pub struct FactoryStatus {
     /// The directory and its folders are not links and are private (K-1).
     pub modes_ok: bool,
     pub running: bool,
+    /// Whose `PATH` the harnesses an agent needs were judged by: the running
+    /// dispatcher's, from the set it recorded at its start, or the caller's.
+    /// None when no set was judged (off Linux).
+    pub harnesses_judged_by: Option<HarnessJudge>,
     /// Whether the last dispatcher stopped cleanly; none when there is none
     /// or one is running.
     pub stopped_cleanly: Option<bool>,
@@ -249,7 +272,8 @@ pub fn status(directory: &Path, lock: Option<&Path>, probe: &dyn ProcessProbe) -
 
 /// [`status`], with the harnesses this machine can run: an agent whose
 /// harness is not among them shows as paused with `harness_unavailable`.
-/// With `None`, no agent is paused for its harness.
+/// With `None`, no agent is paused for its harness, unless a running
+/// dispatcher's recorded set judges it (see [`status_of`]).
 pub fn status_with_harnesses(
     directory: &Path,
     lock: Option<&Path>,
@@ -271,7 +295,9 @@ pub fn status_with_harnesses(
 /// the backoffs in force are read against `now`. A store not yet migrated for
 /// this Cycle holds none of its records (R-36). With `harnesses`, the ones
 /// this machine can run, an agent whose harness is not among them shows as
-/// paused with `harness_unavailable`; with `None`, none does.
+/// paused with `harness_unavailable`; with `None`, none does. While a
+/// dispatcher is running, the set it recorded at its start stands in for
+/// `harnesses`, the caller's: the caller's `PATH` is not the dispatcher's.
 pub fn status_of(
     directory: &Path,
     lock: Option<&Path>,
@@ -285,6 +311,7 @@ pub fn status_of(
         set_up: false,
         modes_ok: true,
         running: false,
+        harnesses_judged_by: None,
         stopped_cleanly: None,
         started_at: None,
         lock_held_elsewhere: false,
@@ -347,6 +374,21 @@ pub fn status_of(
             Err(LockError::Held | LockError::Unsupported) => {}
         }
     }
+
+    let recorded = status
+        .running
+        .then(|| {
+            store
+                .as_ref()
+                .and_then(|store| store.recorded_runnable().ok().flatten())
+        })
+        .flatten();
+    status.harnesses_judged_by = match (&recorded, harnesses) {
+        (Some(_), _) => Some(HarnessJudge::Dispatcher),
+        (None, Some(_)) => Some(HarnessJudge::Caller),
+        (None, None) => None,
+    };
+    let harnesses = recorded.as_ref().or(harnesses);
 
     let config = match config {
         Ok(config) => config,

@@ -8,18 +8,19 @@
 //! Times are parameters: nothing here reads the system clock. A store whose
 //! `dispatcher` migration is not recorded reads as empty.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use git2::Oid;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 use super::RepositoryUrl;
 use super::approval::FactoryRecords;
 use super::guard::GuardPass;
 use super::store::{
-    DISPATCHER_MIGRATION, FactoryStore, FactoryStoreError, RAILS_MIGRATION, RUNS_MIGRATION,
-    migrated,
+    DISPATCHER_MIGRATION, FactoryStore, FactoryStoreError, HARNESSES_MIGRATION, RAILS_MIGRATION,
+    RUNS_MIGRATION, migrated,
 };
 use super::workflow::Action;
 use crate::canonical::ItemId;
@@ -2850,6 +2851,48 @@ impl FactoryStore {
         )?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Records the harnesses the dispatcher judged runnable when it started,
+    /// replacing the last one's; `None` (nothing was judged) clears the record.
+    pub fn record_runnable(
+        &self,
+        harnesses: Option<&BTreeSet<String>>,
+    ) -> Result<(), FactoryStoreError> {
+        let transaction = self.write_transaction()?;
+        transaction.execute("DELETE FROM dispatcher_harnesses", [])?;
+        if let Some(harnesses) = harnesses {
+            let names = harnesses.iter().map(String::as_str).collect::<Vec<_>>();
+            transaction.execute(
+                "INSERT INTO dispatcher_harnesses (id, names) VALUES (1, ?1)",
+                params![names.join("\n")],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The harnesses the dispatcher recorded as runnable; `None` when it
+    /// recorded none (an older store or dispatcher, or nothing was judged).
+    pub fn recorded_runnable(&self) -> Result<Option<BTreeSet<String>>, FactoryStoreError> {
+        if !migrated(&self.connection, HARNESSES_MIGRATION)? {
+            return Ok(None);
+        }
+        let names: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT names FROM dispatcher_harnesses WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(names.map(|names| {
+            names
+                .lines()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect()
+        }))
     }
 
     /// Writes the dispatcher's heartbeat; its row must exist.
