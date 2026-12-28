@@ -184,6 +184,18 @@ const CLEAR_TICKET: OptionSpec = option(
     true,
     "The ticket whose flag, park, stuck mark and waiting runs in the factory's store are to be cleared: its canonical ULID.",
 );
+const ABANDON_TICKET: OptionSpec = option(
+    "--id",
+    Some("ticket"),
+    true,
+    "The ticket whose stopped close in the factory is to be ended: its canonical ULID.",
+);
+const ABANDON_CONFIRM: OptionSpec = option(
+    "--confirm",
+    None,
+    false,
+    "End the close and put the clone back. Without it, show what would change and write nothing.",
+);
 const HARNESS: OptionSpec = option(
     "--harness",
     Some("name"),
@@ -1630,6 +1642,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         availability: Availability::Available("C5"),
         repo: Some(Refused),
         options: &[CLEAR_TICKET],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "abandon-close",
+        summary: "End a close the dispatcher stopped after its checkpoint, without merging what moved, and put the factory's clone back to the tips it was prepared against; shows what it would do and changes nothing without --confirm.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[ABANDON_TICKET, ABANDON_CONFIRM],
         kind: Kind::Read,
     },
     CommandSpec {

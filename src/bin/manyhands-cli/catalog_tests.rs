@@ -201,6 +201,7 @@ fn catalog_repository_rules_and_planned_metadata_match_the_design() {
                                 | "status"
                                 | "check"
                                 | "clear"
+                                | "abandon-close"
                                 | "login"
                                 | "follow"
                         )

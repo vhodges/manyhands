@@ -397,6 +397,8 @@ const DATA: &[(&str, &[&str])] = &[
     ("factory check", &["factory_check", "factory_run"]),
     // Wave 07 Cycle 06c: the request to clear what a ticket's runs left.
     ("factory clear", &["factory_clear"]),
+    // The end of a close the dispatcher stopped after its checkpoint.
+    ("factory abandon-close", &["factory_abandon_close"]),
     // Wave 07 Cycle 07b: the sign-in of a harness; a refusal before it starts
     // carries factory run's data, as factory check's do.
     ("factory login", &["factory_login", "factory_run"]),

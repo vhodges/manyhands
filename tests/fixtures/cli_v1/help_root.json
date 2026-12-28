@@ -3155,6 +3155,27 @@
       },
       {
         "available": true,
+        "command": "factory abandon-close",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "The ticket whose stopped close in the factory is to be ended: its canonical ULID.",
+            "value": "ticket"
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "End the close and put the clone back. Without it, show what would change and write nothing.",
+            "value": null
+          }
+        ],
+        "repository": "refused",
+        "summary": "End a close the dispatcher stopped after its checkpoint, without merging what moved, and put the factory's clone back to the tips it was prepared against; shows what it would do and changes nothing without --confirm."
+      },
+      {
+        "available": true,
         "command": "factory follow",
         "delivered_by": "C5",
         "options": [

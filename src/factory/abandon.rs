@@ -131,6 +131,24 @@ pub fn abandon_close(
     if sources.is_empty() {
         return Err(AbandonRefusal::ItemNotFound);
     }
+    // What the store says first, so that a ticket with no stopped close is
+    // answered without the lock; read again under it, since a dispatcher that
+    // ran between may have sent another close.
+    let find = || -> Result<Option<(RepositoryUrl, i64, ClosureTips)>, AbandonRefusal> {
+        for source in &sources {
+            let runs = store.ticket_runs(source, ticket, RUNS_LOOKED_AT)?;
+            if let Some((run, tips)) = runs
+                .iter()
+                .find_map(|run| stopped_tips(run).map(|tips| (run.run, tips)))
+            {
+                return Ok(Some((source.clone(), run, tips)));
+            }
+        }
+        Ok(None)
+    };
+    if find()?.is_none() {
+        return Err(AbandonRefusal::NothingToAbandon);
+    }
     let Some(lock) = lock else {
         return Err(AbandonRefusal::PlatformUnsupported);
     };
@@ -150,18 +168,7 @@ pub fn abandon_close(
         Err(LockError::Unsupported) => return Err(AbandonRefusal::PlatformUnsupported),
         Err(_) => return Err(AbandonRefusal::InvalidPath),
     };
-    let mut found = None;
-    for source in sources {
-        let runs = store.ticket_runs(&source, ticket, RUNS_LOOKED_AT)?;
-        if let Some((run, tips)) = runs
-            .iter()
-            .find_map(|run| stopped_tips(run).map(|tips| (run.run, tips)))
-        {
-            found = Some((source, run, tips));
-            break;
-        }
-    }
-    let Some((source, run, tips)) = found else {
+    let Some((source, run, tips)) = find()? else {
         return Err(AbandonRefusal::NothingToAbandon);
     };
     let Some((name, root)) = clone_of(directory, &source) else {
