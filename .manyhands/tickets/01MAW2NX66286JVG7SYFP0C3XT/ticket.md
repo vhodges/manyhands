@@ -7,6 +7,8 @@ title: factory status judges the runnable harnesses by its caller's PATH, so it 
 type: defect
 status: done
 project: manyhands
+closed_at: 2026-12-28T20:49:27Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
