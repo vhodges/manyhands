@@ -2,8 +2,6 @@
 slug: vh-2twr9
 queue: implementation
 priority: 10
-worker: Dijkstra <noreply@manyhands.invalid>
-worker_since: 2026-12-28T15:49:43Z
 id: 01M9GN6FHPJM8SAGQN6RN7WCYN
 title: A factory close stopped after its checkpoint cannot be abandoned
 type: bug
