@@ -42,10 +42,7 @@ pub(super) struct Basis {
     /// For an item's worktree, the local authoring branches the repository
     /// root holds for the item, by name. An invalid worktree's observation
     /// depends on them (they say what kind of item it is for), so one made
-    /// or deleted moves the basis. For the primary, every local authoring
-    /// branch the repository root holds: a branch made or deleted moves it,
-    /// which is how a refresh sees an item's branch with no worktree come or
-    /// go.
+    /// or deleted moves the basis. Empty for the primary.
     pub(super) item_branches: Vec<String>,
     /// For an item's worktree path, the type of the entry there, a link not
     /// followed; `None` when there is no entry, and for the primary. A link

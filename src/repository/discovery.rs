@@ -1006,12 +1006,7 @@ fn context_checkout(repository: &Repository, root: &Path, listed: &ListedContext
         }
     };
     match &listed.key {
-        ContextKey::Primary => checkout(
-            repository,
-            root.to_owned(),
-            local_authoring_branch_names(repository),
-            None,
-        ),
+        ContextKey::Primary => checkout(repository, root.to_owned(), Vec::new(), None),
         ContextKey::Item(item_id) => {
             let worktree = repository
                 .find_worktree(&item_id.to_string())
@@ -6762,28 +6757,21 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
     }
 
     #[test]
-    fn an_authoring_branch_made_or_deleted_moves_the_primary_basis() {
+    fn an_authoring_branch_made_or_deleted_changes_the_listing() {
         const ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
         let (directory, repository) = repository_on_main();
         let root = directory.path();
         write_config(root, "format_version = 1\nprimary_branch = \"main\"\n");
-        let primary = ListedContext::primary(root);
-        let basis = || stat_basis(&repository, root, &primary, None, now_ns());
-        let before = basis();
-        // A branch of another kind of name is no authoring branch.
         let head = repository.head().unwrap().peel_to_commit().unwrap();
+        // A branch of another kind of name is no authoring branch.
         repository
             .branch("manyhands/other/01ARZ3NDEKTSV4RRFFQ69G5FAV", &head, false)
             .unwrap();
-        assert!(!before.differs(&basis()));
+        assert_eq!(list_contexts(&repository, root).unwrap().len(), 1);
 
         let mut branch = repository
             .branch(&format!("manyhands/ticket/{ID}"), &head, false)
             .unwrap();
-        let made = basis();
-        assert!(before.differs(&made));
-        assert_eq!(made.item_branches, [format!("manyhands/ticket/{ID}")]);
-        // The listing finds it as a branch with no worktree, once.
         let listed = list_contexts(&repository, root).unwrap();
         assert_eq!(
             listed[1..],
@@ -6792,8 +6780,12 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                 worktree: root.join(".manyhands/worktrees").join(ID),
             }]
         );
+        // The primary's basis does not depend on the branches: a context
+        // made would otherwise have the primary observed again.
+        let primary = ListedContext::primary(root);
+        let before = stat_basis(&repository, root, &primary, None, now_ns());
         branch.delete().unwrap();
-        assert!(!before.differs(&basis()));
+        assert!(!before.differs(&stat_basis(&repository, root, &primary, None, now_ns())));
         assert_eq!(list_contexts(&repository, root).unwrap().len(), 1);
     }
 
