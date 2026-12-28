@@ -166,6 +166,7 @@ fn built_by_hand() -> FactoryStatus {
         set_up: true,
         modes_ok: false,
         running: true,
+        harnesses_judged_by: None,
         stopped_cleanly: None,
         started_at: Some("2026-12-08T10:00:00.000000000Z".to_owned()),
         lock_held_elsewhere: false,
@@ -316,7 +317,7 @@ fn a_status_built_by_hand_is_rendered_as_escaped_lines() {
         human.stdout,
         concat!(
             "factory directory=\"/srv/factory\" set_up=true modes_ok=false\n",
-            "dispatcher running=true stopped_cleanly=null started_at=\"2026-12-08T10:00:00.000000000Z\" lock_held_elsewhere=false lock_invalid=true\n",
+            "dispatcher running=true harnesses_judged_by=null stopped_cleanly=null started_at=\"2026-12-08T10:00:00.000000000Z\" lock_held_elsewhere=false lock_invalid=true\n",
             "problem key=\"repository[1].url\" code=invalid_url\n",
             "repository name=\"main\" url=\"ssh://git@example.com/org/main.git\" state=ready skip=null clone_change=null last_poll_code=\"ok\" last_poll_at=\"2026-12-08T10:00:05.000000000Z\"\n",
             "repository name=\"odd \\\"one\\\"\" url=\"ssh://git@example.com/org/odd.git\" state=clone_missing skip=clone_missing clone_change=null last_poll=null\n",
@@ -339,6 +340,7 @@ fn a_status_of_nothing_set_up_is_one_note_and_two_lines() {
         set_up: false,
         modes_ok: true,
         running: false,
+        harnesses_judged_by: None,
         stopped_cleanly: None,
         started_at: None,
         lock_held_elsewhere: false,
@@ -360,7 +362,7 @@ fn a_status_of_nothing_set_up_is_one_note_and_two_lines() {
     assert_eq!(
         human.stdout,
         "factory directory=\"/srv/none\" set_up=false modes_ok=true\n\
-         dispatcher running=false stopped_cleanly=null started_at=null lock_held_elsewhere=false lock_invalid=false\n"
+         dispatcher running=false harnesses_judged_by=null stopped_cleanly=null started_at=null lock_held_elsewhere=false lock_invalid=false\n"
     );
     assert_eq!(
         human.notes,

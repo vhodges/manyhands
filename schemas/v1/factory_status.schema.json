@@ -9,6 +9,7 @@
     "set_up",
     "modes_ok",
     "running",
+    "harnesses_judged_by",
     "stopped_cleanly",
     "started_at",
     "lock_held_elsewhere",
@@ -41,6 +42,14 @@
     "running": {
       "description": "A dispatcher is running: the store records a start and no stop, and its process exists.",
       "type": "boolean"
+    },
+    "harnesses_judged_by": {
+      "description": "Whose PATH decided which harnesses the machine can run, so which agents show as paused with harness_unavailable: dispatcher when a dispatcher is running and recorded the set it judged at its start, caller when none is running (or the running one recorded none) and the status judged by its own PATH; null when no set was judged (off Linux).",
+      "enum": [
+        "dispatcher",
+        "caller",
+        null
+      ]
     },
     "stopped_cleanly": {
       "description": "Whether the last dispatcher recorded its stop; null when none ran or one is running.",
