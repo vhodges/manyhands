@@ -104,6 +104,7 @@ pub(super) fn needs_fixing(root: &Path) -> RepositoryInspectionDto {
         code: ProblemCode::MalformedConfiguration,
         path: None,
         target_id: None,
+        reason: None,
     }];
     check
 }

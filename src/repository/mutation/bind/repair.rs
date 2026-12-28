@@ -378,7 +378,7 @@ impl RepairBinding {
         // or what the operation itself asks: a file that holds the ID on
         // primary, in the commit the item's context is cut from, or in
         // that context. The index lists two files of one ID as no item.
-        let held = match service.show_item(repository, id) {
+        let held = match service.show_item_for_write(repository, id) {
             Ok(item) => item.path != path || item.kind != kind,
             Err(error) if error.code() == ResultCode::ItemNotFound => false,
             Err(error) => return Err(read(error)),

@@ -9046,7 +9046,7 @@ fn persist_context(
     // Errors are named for the context; the caller names its own root.
     let root = observed.context.worktree.as_path();
     transaction.execute(
-        "INSERT INTO contexts (repository_id, kind, branch, worktree_path, item_id, head_oid, basis, indexed_at, dirty, activity_base) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)",
+        "INSERT INTO contexts (repository_id, kind, branch, worktree_path, item_id, head_oid, basis, indexed_at, dirty, activity_base, item_kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10)",
         params![
             repository_id,
             context_kind_name(observed.context.kind),
@@ -9060,7 +9060,11 @@ fn persist_context(
                 .activity
                 .as_ref()
                 .and_then(|activity| activity.base)
-                .map(|oid| oid.to_string())
+                .map(|oid| oid.to_string()),
+            observed
+                .invalid
+                .and_then(|invalid| invalid.item_kind)
+                .map(authoring_kind_name),
         ],
     ).map_err(|error| RepositoryError::sqlite(error).for_operation(operation, root))?;
     let context_id = transaction.last_insert_rowid();
@@ -9121,7 +9125,11 @@ fn persist_context(
             // path must not suppress the problem or readable contexts.
             canonical.to_str().map(str::to_owned)
         });
-        transaction.execute("INSERT INTO problems (repository_id, context_id, path, code, guidance, observed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![repository_id, context_id, stored_path, code, guidance, observed_at])
+        // An invalid context's own problem is stored with why it is invalid.
+        let reason = matches!(problem, RootObservationProblem::Context { .. })
+            .then(|| observed.invalid.map(|invalid| invalid.reason.stored()))
+            .flatten();
+        transaction.execute("INSERT INTO problems (repository_id, context_id, path, code, guidance, observed_at, reason) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![repository_id, context_id, stored_path, code, guidance, observed_at, reason])
             .map_err(|error| RepositoryError::sqlite(error).for_operation(operation, root))?;
     }
     for problem in &observed.validation.problems {
