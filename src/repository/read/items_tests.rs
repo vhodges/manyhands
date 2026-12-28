@@ -118,15 +118,15 @@ fn index() -> IndexStateDto {
 }
 
 // A context the index stores as invalid is never an item context a read may
-// use: it reads as the kind no read acts on, the one a context that could not
-// be verified has, and no stored kind is refused for being new.
+// use: it reads as its own kind, which no read acts on, and no stored kind is
+// refused for being new.
 #[test]
 fn an_invalid_stored_context_kind_reads_as_a_context_no_read_acts_on() {
     for (stored, kind) in [
         ("primary", ItemContextKind::Primary),
         ("unverified", ItemContextKind::Unverified),
         ("active", ItemContextKind::Active),
-        ("invalid", ItemContextKind::Unverified),
+        ("invalid", ItemContextKind::Invalid),
     ] {
         assert_eq!(stored_context_kind(stored).unwrap(), kind, "{stored}");
     }

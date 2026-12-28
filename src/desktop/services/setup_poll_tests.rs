@@ -116,6 +116,7 @@ fn an_inspection_keeps_the_checkout_problem() {
         code,
         path: None,
         target_id: None,
+        reason: None,
     };
     let cases = [
         ("no problems", Vec::new(), None),

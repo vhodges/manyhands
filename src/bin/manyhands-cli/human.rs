@@ -4,13 +4,14 @@ use manyhands::forge;
 use manyhands::repository::{
     AgentCheckDto, AgentListDto, AgentShowDto, CommentListDto, CycleListDto,
     DefinitionGovernanceDto, DefinitionProblemDto, DependencyTreeDto, DependencyTreeNodeDto,
-    DocumentFolderListDto, HostPinDto, HostPinListDto, IdentityDto, IndexStatusDto, ItemDto,
-    ItemDtoKind, ItemListDto, KeyDto, KeyListDto, NewIdDto, OperationDto, OperationListDto,
-    PlanDto, PollingStatusDto, ProblemDto, PublicKeyDto, Publication, QueueListDto,
-    QueueRepositoryDto, QueueShowDto, RemoteDto, RemoteListDto, RepositoryInspectionDto,
-    RepositoryListDto, RepositorySetupDto, TakeAlternativeDto, UnreadableRegistrationDto,
+    DocumentFolderListDto, HostPinDto, HostPinListDto, IdentityDto, IndexStatusDto,
+    ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, KeyDto, KeyListDto, NewIdDto, OperationDto,
+    OperationListDto, PlanDto, PollingStatusDto, ProblemDto, PublicKeyDto, Publication,
+    QueueListDto, QueueRepositoryDto, QueueShowDto, RemoteDto, RemoteListDto,
+    RepositoryInspectionDto, RepositoryListDto, RepositorySetupDto, TakeAlternativeDto,
+    UnreadableRegistrationDto,
 };
-use manyhands::results::ResultCode;
+use manyhands::results::{ProblemCode, ResultCode};
 
 fn text(stdout: String) -> Human {
     Human {
@@ -288,6 +289,11 @@ pub fn index_status(data: &IndexStatusDto) -> Human {
             optional(problem.worktree.as_deref()),
             optional(problem.path.as_deref())
         ));
+        if problem.code == ProblemCode::ContextProblem {
+            output
+                .stdout
+                .push_str(&format!("Guidance: {}\n", field(problem.guidance())));
+        }
     }
     for operation in &data.pending_operations {
         output.stdout.push_str(&operation_line(operation));
@@ -372,6 +378,17 @@ fn nonconforming(path: &str, problems: &[ProblemDto]) -> String {
 }
 
 fn item_line(item: &ItemDto) -> String {
+    if let Some(id) = &item.id
+        && item.context.kind == ItemContextKind::Invalid
+    {
+        // Only its branch holds it, and its worktree needs repair.
+        return format!(
+            "{}  needs repair  {}  {}\n",
+            field(id),
+            field(&item.path),
+            problem_codes(&item.problems)
+        );
+    }
     if let Some(id) = &item.id {
         let closure = if item.kind == ItemDtoKind::Ticket {
             format!(
@@ -392,6 +409,31 @@ fn item_line(item: &ItemDto) -> String {
     } else {
         nonconforming(&item.path, &item.problems)
     }
+}
+
+fn problem_codes(problems: &[ProblemDto]) -> String {
+    problems
+        .iter()
+        .map(|problem| problem.code.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// One `Problem:` line for each problem, and under a `context_problem` the
+/// guidance of its reason, which is what a person needs to repair it.
+fn problem_lines(problems: &[ProblemDto]) -> String {
+    let mut lines = String::new();
+    for problem in problems {
+        lines.push_str(&format!(
+            "Problem: {} {}\n",
+            problem.code.as_str(),
+            optional(problem.path.as_deref())
+        ));
+        if problem.code == ProblemCode::ContextProblem {
+            lines.push_str(&format!("Guidance: {}\n", field(problem.guidance())));
+        }
+    }
+    lines
 }
 
 pub fn item_list(data: &ItemListDto) -> Human {
@@ -488,13 +530,7 @@ pub fn item_show(data: &ItemDto) -> Human {
     if data.id.is_none() {
         output.stdout.push_str("State: nonconforming\n");
     }
-    for problem in &data.problems {
-        output.stdout.push_str(&format!(
-            "Problem: {} {}\n",
-            problem.code.as_str(),
-            optional(problem.path.as_deref())
-        ));
-    }
+    output.stdout.push_str(&problem_lines(&data.problems));
     output.stdout.push('\n');
     // This is the explicitly requested content: preserve it byte-for-byte,
     // including control characters and the presence/absence of a final newline.
@@ -556,13 +592,7 @@ pub fn comment_list(data: &CommentListDto) -> Human {
                 .push_str(&nonconforming(&comment.path, &comment.problems));
         }
     }
-    for problem in &data.problems {
-        output.stdout.push_str(&format!(
-            "Problem: {} {}\n",
-            problem.code.as_str(),
-            optional(problem.path.as_deref())
-        ));
-    }
+    output.stdout.push_str(&problem_lines(&data.problems));
     index_note(&mut output, data.index.state.as_str());
     incomplete(&mut output, data.complete);
     output

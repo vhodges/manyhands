@@ -95,7 +95,7 @@ pub(crate) fn visible_selection(
                     });
                 }
             }
-            TreeNode::Document(item) => {
+            TreeNode::Document(item) | TreeNode::NeedsRepair(item) => {
                 let id = document_id(item);
                 if id == selected {
                     return Some(id);
@@ -135,6 +135,8 @@ pub(crate) enum DocKind {
     },
     /// A file the library could not read; it does not open (R-38).
     Unreadable,
+    /// A document only its branch holds, whose worktree needs repair.
+    NeedsRepair,
 }
 
 /// What one row says, apart from where it is drawn (Part E).
@@ -151,6 +153,8 @@ pub(crate) struct DocRow {
 
 pub(crate) const EMPTY_FOLDER_TOOLTIP: &str = "Empty folder. Shared once it contains a document.";
 pub(crate) const ADOPT_TOOLTIP: &str = "Not a managed document yet. Open to adopt it.";
+/// A document that needs repair: its row says so, and its tooltip.
+pub(crate) const NEEDS_REPAIR_TOOLTIP: &str = "Needs repair. Open it for what to do.";
 
 /// The row `node` is drawn as, a folder being `expanded` or not.
 pub(crate) fn doc_row(node: &TreeNode, expanded: bool) -> DocRow {
@@ -186,6 +190,14 @@ pub(crate) fn doc_row(node: &TreeNode, expanded: bool) -> DocRow {
             expanded: None,
             trailing: Trailing::None,
             tooltip: unreadable_tooltip(file),
+        },
+        // Named by its ID: no title was read from the broken worktree.
+        TreeNode::NeedsRepair(item) => DocRow {
+            label: item.id.clone().unwrap_or_else(|| item.path.clone()),
+            kind: DocKind::NeedsRepair,
+            expanded: None,
+            trailing: Trailing::None,
+            tooltip: vec![NEEDS_REPAIR_TOOLTIP.to_owned(), item.path.clone()],
         },
         TreeNode::Document(item) if item.id.is_some() => DocRow {
             label: item

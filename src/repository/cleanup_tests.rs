@@ -1547,6 +1547,85 @@ fn retire_context_deletes_the_link() {
     }
 }
 
+/// What retiring an item's context does to the poll's materialization record:
+/// the item's own row goes in the retirement's transaction, as context
+/// retirement's does, so that a later poll that finds the item's branch again
+/// starts a new intent; no other item's row, nor the other kind's, does.
+#[test]
+fn retire_context_settles_the_poll_materialization() {
+    for kind in [AuthoringKind::Document, AuthoringKind::Ticket] {
+        let f = Fixture::new(kind);
+        let plan = f.setup_remote();
+        let db = f.db();
+        let own = authoring_kind_segment(&kind);
+        let other_kind = match kind {
+            AuthoringKind::Document => "ticket",
+            AuthoringKind::Ticket => "document",
+        };
+        let operation = OperationId::new().to_string();
+        db.execute(
+            "INSERT INTO remote_operation_records
+                 (repository_id, operation_ulid, configuration_generation, remote_name,
+                  primary_branch, primary_ref, primary_tracking_ref, action, priority,
+                  phase, created_at, updated_at, poll_kind)
+             SELECT id, ?1, 0, 'origin', 'main', 'refs/heads/main',
+                    'refs/remotes/origin/main', 'poll', 'poll', 'completed', 0, 0, 'update'
+               FROM repositories",
+            [&operation],
+        )
+        .unwrap();
+        for (row_kind, item) in [(own, ID), (other_kind, ID), (own, OTHER)] {
+            db.execute(
+                "INSERT INTO remote_poll_materializations
+                     (repository_id, kind, item_id, operation_ulid, target_oid, step)
+                 SELECT id, ?1, ?2, ?3, ?4, 'complete' FROM repositories",
+                rusqlite::params![row_kind, item, operation, f.oid.to_string()],
+            )
+            .unwrap();
+        }
+        let rows = || -> Vec<(String, String)> {
+            db.prepare("SELECT kind,item_id FROM remote_poll_materializations ORDER BY 1,2")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let all = rows();
+        assert_eq!(all.len(), 3);
+        let cleanup = f.cleanup();
+        let evidence = cleanup
+            .delete_tracking_ref(
+                Some(&plan),
+                kind,
+                &ID.parse().unwrap(),
+                Some(f.oid),
+                OperationId::new(),
+                f.oid,
+            )
+            .unwrap();
+        // A retirement that does not commit keeps the row.
+        db.execute_batch("CREATE TRIGGER fail_retirement BEFORE INSERT ON retired_contexts BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
+        assert!(
+            remote::state::with_transaction(&f.service, f.root.path(), |tx, id| {
+                retire_context(tx, id, &evidence)
+            })
+            .is_err()
+        );
+        assert_eq!(rows(), all, "{kind:?}: rolled back");
+        db.execute_batch("DROP TRIGGER fail_retirement").unwrap();
+        remote::state::with_transaction(&f.service, f.root.path(), |tx, id| {
+            retire_context(tx, id, &evidence)
+        })
+        .unwrap();
+        let kept: Vec<_> = all
+            .into_iter()
+            .filter(|row| *row != (own.to_owned(), ID.to_owned()))
+            .collect();
+        assert_eq!(rows(), kept, "{kind:?}");
+    }
+}
+
 fn foreign_link(f: &Fixture) -> (tempfile::TempDir, Repository) {
     let foreign = tempfile::tempdir().unwrap();
     let repo = Repository::clone(f.root.path().to_str().unwrap(), foreign.path()).unwrap();

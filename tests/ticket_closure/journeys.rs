@@ -387,6 +387,7 @@ fn contained_closed(cache_loss: bool) -> Result<(), FixtureError> {
             ItemContextKind::Primary => 0,
             ItemContextKind::Unverified => 1,
             ItemContextKind::Active => 2,
+            ItemContextKind::Invalid => 3,
         },
         match copies[0].closure.as_ref().map(|c| c.state) {
             None => 0,

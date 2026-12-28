@@ -7,7 +7,7 @@ use manyhands::{
         DocumentFolderDto, DocumentFolderListDto, IndexState, IndexStateDto, ItemContextDto,
         ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, ProblemDto, TicketFieldsDto,
     },
-    results::{ProblemCode, ResultCode},
+    results::{ContextProblemReason, ProblemCode, ResultCode},
 };
 
 use super::{Documents, TreeNode, build_tree, document_count, node_count, unreadable_id};
@@ -78,6 +78,7 @@ fn document(path: &str, id: Option<&str>) -> ItemDto {
                 code: ProblemCode::MissingField,
                 path: Some(path.to_owned()),
                 target_id: None,
+                reason: None,
             }],
         },
         index: index(),
@@ -103,6 +104,7 @@ enum Shape {
     Folder(String, bool, Vec<Shape>),
     Document(String),
     Unreadable(String),
+    NeedsRepair(String),
 }
 
 fn shape(nodes: &[TreeNode]) -> Vec<Shape> {
@@ -116,6 +118,7 @@ fn shape(nodes: &[TreeNode]) -> Vec<Shape> {
             } => Shape::Folder(path.clone(), *empty, shape(children)),
             TreeNode::Document(item) => Shape::Document(item.path.clone()),
             TreeNode::Unreadable(file) => Shape::Unreadable(file.path.clone()),
+            TreeNode::NeedsRepair(item) => Shape::NeedsRepair(item.id.clone().unwrap()),
         })
         .collect()
 }
@@ -126,6 +129,55 @@ fn folder(path: &str, empty: bool, children: Vec<Shape>) -> Shape {
 
 fn doc(path: &str) -> Shape {
     Shape::Document(path.to_owned())
+}
+
+/// A document only its branch holds, whose worktree needs repair, as the
+/// library lists it: its ID, the broken folder as its path, and no title.
+fn needs_repair(id: &str) -> ItemDto {
+    let folder = format!(".manyhands/worktrees/{id}");
+    ItemDto {
+        context: ItemContextDto {
+            kind: ItemContextKind::Invalid,
+            branch: Some(format!("manyhands/document/{id}")),
+            worktree: "/repo".to_owned(),
+            head_oid: None,
+        },
+        problems: vec![ProblemDto {
+            code: ProblemCode::ContextProblem,
+            path: Some(folder.clone()),
+            target_id: None,
+            reason: Some(ContextProblemReason::ItemMissing),
+        }],
+        title: None,
+        ..document(&folder, Some(id))
+    }
+}
+
+#[test]
+fn entries_that_need_repair_are_their_own_group_after_the_tree_by_id() {
+    let list = documents(vec![
+        needs_repair(ID_C),
+        document("docs/a.md", Some(ID_A)),
+        needs_repair(ID_B),
+        document("docs/notes/b.md", None),
+    ]);
+    let tree = build_tree(&folders(&[("docs/notes", false)]), &list);
+
+    assert_eq!(
+        shape(&tree),
+        [
+            folder("docs/notes", false, vec![doc("docs/notes/b.md")]),
+            doc("docs/a.md"),
+            Shape::NeedsRepair(ID_B.to_owned()),
+            Shape::NeedsRepair(ID_C.to_owned()),
+        ]
+    );
+    // They count, they open by ID and they say so; the library's problem is
+    // what opening one shows.
+    assert_eq!(document_count(&tree), 4);
+    let row = doc_row(tree.last().unwrap(), false);
+    assert_eq!(row.kind, DocKind::NeedsRepair);
+    assert_eq!(row.label, ID_C);
 }
 
 #[test]
@@ -769,6 +821,7 @@ fn broken(path: &str, codes: &[ProblemCode]) -> TreeNode {
             code: *code,
             path: Some(path.to_owned()),
             target_id: None,
+            reason: None,
         })
         .collect();
     TreeNode::Document(item)
