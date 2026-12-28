@@ -2,6 +2,8 @@
 slug: vh-wfhnd
 queue: implementation
 priority: 10
+worker: Lovelace <noreply@manyhands.invalid>
+worker_since: 2026-12-28T13:20:44Z
 id: 01M73V3W43DSZSKXBV1Z0WKTWZ
 title: Put the error kind in a Check now's result envelope
 type: gap
