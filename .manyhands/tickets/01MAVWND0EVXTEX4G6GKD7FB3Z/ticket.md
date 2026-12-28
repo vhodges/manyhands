@@ -9,7 +9,7 @@ worker_since: 2026-12-28T01:53:50Z
 id: 01MAVWND0EVXTEX4G6GKD7FB3Z
 title: A first poll of an empty remote reports main as history_unknown instead of unpublished
 type: task
-status: review_ready
+status: changes_requested
 project: manyhands
 team: core
 manyhands_managed: true
