@@ -20,7 +20,7 @@ use gpui_kit::{
 use manyhands::repository::ItemDtoKind;
 
 use super::{
-    BodyEditors, CANCEL, DESCRIPTION_REMOTE, KEEP_MINE, LOST, NOT_READ, READ_AGAIN, READING,
+    BodyEditors, CANCEL, DESCRIPTION_REMOTE, GIVE_UP_CONFLICT, KEEP_MINE, LOST, NOT_READ, READ_AGAIN, READING,
     RESULT_NOTE, RESUME, RESUME_LEAD, RETRY, ResolveSheet, SAVE_RESOLUTION, SETTLED, SheetSource,
     description_local, external::REPAIRED,
 };
@@ -519,6 +519,19 @@ impl ResolveSheet {
             .map(IntoElement::into_any_element)
             .into_iter()
             .collect();
+        // Give up is the way out of a conflict that cannot or will not be
+        // resolved, for any synchronization's but a local one's. It only
+        // opens the confirmation; Manyhands puts the worktree back there.
+        if self.source != SheetSource::Local {
+            buttons.push(
+                Button::new("conflict-give-up")
+                    .label(GIVE_UP_CONFLICT)
+                    .small()
+                    .disabled(self.waiting())
+                    .on_click(self.on_footer(cx, |sheet, window, cx| sheet.give_up(window, cx)))
+                    .into_any_element(),
+            );
+        }
         buttons.push(cancel.into_any_element());
         buttons.extend(self.primary_action(cx));
         v_flex()

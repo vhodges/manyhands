@@ -306,6 +306,11 @@ pub(crate) enum ActivityAction {
         root: RepoKey,
         operation: String,
     },
+    /// `conflict abandon` of a pending synchronization conflict.
+    GiveUp {
+        root: RepoKey,
+        operation: String,
+    },
     RetryPendingList(RepoKey),
     RetryFlush(DraftId),
     ReviewDrafts,

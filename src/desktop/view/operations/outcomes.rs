@@ -200,6 +200,7 @@ pub(crate) fn share_route(
             request: busy_holder(services, id, cx),
         },
         SyncOffer::Share
+        | SyncOffer::ShowConflict
         | SyncOffer::Retry
         | SyncOffer::GiveUp
         | SyncOffer::Unlock
@@ -277,6 +278,23 @@ impl Workspace {
                     self.republish(target, origin, window, cx);
                 } else {
                     self.stop_and_republish(id, target, origin, None, cx);
+                }
+            }
+            // The conflict that holds the repository, as Review changes opens
+            // a pending row's.
+            SyncOffer::ShowConflict => {
+                let SyncOutcome::HeldByConflict { operation } = &result.outcome else {
+                    return;
+                };
+                let root = self
+                    .services()
+                    .operations()
+                    .read(cx)
+                    .request(id)
+                    .and_then(|request| request.intent.root().and_then(|root| root.to_str()))
+                    .map(str::to_owned);
+                if let Some(root) = root {
+                    self.review_pending(&root, operation, origin, window, cx);
                 }
             }
             _ => {

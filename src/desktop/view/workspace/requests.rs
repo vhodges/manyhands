@@ -576,6 +576,34 @@ impl Workspace {
         );
     }
 
+    /// Opens the confirmation of `conflict abandon` for the conflict
+    /// `operation_id` names, which shows the paths the merge wrote and what
+    /// Manyhands will do to the worktree.
+    pub(in crate::desktop::view) fn give_up(
+        &mut self,
+        root: RepoKey,
+        operation_id: &str,
+        origin: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(operation_id) = OperationId::parse(operation_id) else {
+            return;
+        };
+        window.focus(&origin, cx);
+        self.last_region = Some(Region::Operations);
+        confirm(
+            Intent::ConflictAbandon {
+                root: PathBuf::from(root),
+                operation_id,
+            },
+            origin,
+            &self.services,
+            window,
+            cx,
+        );
+    }
+
     fn protected_generation(&self, id: DesktopRequestId, cx: &App) -> bool {
         self.services
             .operations()

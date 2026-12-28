@@ -8,7 +8,7 @@ use manyhands::repository::{
     IndexRebuildInput, IndexRefreshInput, ItemRepublishInput, ItemSyncInput, KeyClearInput,
     KeyDeleteInput, KeyGenerateInput, KeyImportInput, KeyRemoveInput, KeySelectInput,
     LocalConflictResolutionInput, LocalContextResolveInput, LocalContextSyncInput, Mutation,
-    OperationAbandonInput, OperationResumeInput, PollConfigureInput, PollOnceInput, PollPauseInput,
+    ConflictAbandonInput, OperationAbandonInput, OperationResumeInput, PollConfigureInput, PollOnceInput, PollPauseInput,
     PollResumeInput, RemoteAddInput, RemoteRemoveInput, RemoteSelectInput, RepoCreateInput,
     RepoEnableInput, RepoIdentitySetInput, RepoRemoveInput, RepoSetupCancelInput, RepoSyncInput,
     TicketCloseInput, TicketCreateInput, TicketDraft, TicketRepairInput, TicketSaveInput,
@@ -192,6 +192,12 @@ impl Intent {
             }
             Self::OperationAbandon { root, operation_id } => {
                 Mutation::OperationAbandon(OperationAbandonInput {
+                    root: root.clone(),
+                    operation_id: *operation_id,
+                })
+            }
+            Self::ConflictAbandon { root, operation_id } => {
+                Mutation::ConflictAbandon(ConflictAbandonInput {
                     root: root.clone(),
                     operation_id: *operation_id,
                 })
