@@ -4551,7 +4551,7 @@ impl RepositoryService {
     /// says a fetch once saw the primary there (it is deleted since), and
     /// neither says it was never published. Fetches never prune a tracking
     /// ref, so the ref is the record that a poll or sync saw the primary.
-    fn primary_publication_evidence(
+    pub(super) fn primary_publication_evidence(
         &self,
         root: &Path,
         plan: &RemoteRefPlan,

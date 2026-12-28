@@ -46,6 +46,17 @@ pub enum PollDisposition {
     Unheld,
 }
 impl PollDisposition {
+    /// The guidance for a target that is the primary (`primary`) or a
+    /// context. Only `Unpublished` differs: the primary is published by
+    /// `repo sync`, a context by item sync.
+    pub fn guidance_for(self, primary: bool) -> &'static str {
+        match self {
+            Self::Unpublished if primary => {
+                "The primary branch is not published yet; repo sync publishes it."
+            }
+            _ => self.guidance(),
+        }
+    }
     pub fn guidance(self) -> &'static str {
         match self {
             Self::Current => "Local state is current.",
@@ -248,17 +259,37 @@ pub fn root_checkout(root: &Path, primary: &str) -> RootCheckout {
     }
 }
 
-/// What an unadvertised target means, from its previous fetch evidence. The
-/// primary (no evidence) stays unknown.
+/// What an unadvertised target means, from the evidence of its publication:
+/// a context's previous fetch evidence, or for the primary what
+/// `primary_publication_evidence` finds.
 pub(super) fn absent_tracking_state(
-    evidence: Option<super::RemotePublicationEvidence>,
+    evidence: super::RemotePublicationEvidence,
 ) -> PollTrackingState {
     match evidence {
-        Some(super::RemotePublicationEvidence::ObservedPublished) => {
-            PollTrackingState::RemotelyDeleted
-        }
-        Some(super::RemotePublicationEvidence::NeverPublished) => PollTrackingState::Unpublished,
-        _ => PollTrackingState::HistoryUnknown,
+        super::RemotePublicationEvidence::ObservedPublished => PollTrackingState::RemotelyDeleted,
+        super::RemotePublicationEvidence::NeverPublished => PollTrackingState::Unpublished,
+        super::RemotePublicationEvidence::HistoryUnknown => PollTrackingState::HistoryUnknown,
+    }
+}
+
+impl RepositoryService {
+    /// What a target the remote does not advertise is: a context's from its
+    /// previous fetch evidence, the primary's from what this clone has seen
+    /// of it (`primary_publication_evidence`, as `repo sync` reads it).
+    pub(super) fn absent_target_state(
+        &self,
+        root: &Path,
+        plan: &RemoteRefPlan,
+        previous: &state::RemoteSnapshot,
+        context: Option<(AuthoringKind, &canonical::ItemId)>,
+    ) -> PollTrackingState {
+        absent_tracking_state(match context {
+            Some((kind, item)) => previous.fetch_publication_evidence_for(kind, item),
+            // Evidence that cannot be read stays as unknown as it was.
+            None => self
+                .primary_publication_evidence(root, plan)
+                .unwrap_or(super::RemotePublicationEvidence::HistoryUnknown),
+        })
     }
 }
 
@@ -2379,9 +2410,7 @@ impl RepositoryService {
                         Some(_) => return Err(RemotePollError::Interrupted),
                         None => {
                             let context = row.kind.zip(row.item_id.as_ref());
-                            let state = absent_tracking_state(context.map(|(kind, item)| {
-                                previous.fetch_publication_evidence_for(kind, item)
-                            }));
+                            let state = self.absent_target_state(root, plan, &previous, context);
                             let last_shared = match (state, context) {
                                 (PollTrackingState::RemotelyDeleted, Some((kind, item))) => {
                                     state::with_transaction(self, root, |tx, id| {
