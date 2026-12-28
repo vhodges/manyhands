@@ -8,7 +8,7 @@ worker_since: 2026-12-28T15:45:44Z
 id: 01M9T48B248X8H0DD63QNN104Q
 title: The factory clone keeps a worktree for every open item
 type: gap
-status: implementing
+status: waiting
 manyhands_managed: true
 manyhands_kind: ticket
 ---
