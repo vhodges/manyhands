@@ -5980,6 +5980,7 @@ fn claude_host(
     let spec = settings.harnesses.get_mut(HARNESS).expect("the harness");
     let claude = super::harness::built_in("claude").expect("the built-in");
     spec.rate_limit_patterns = claude.rate_limit_patterns;
+    spec.login_refused_patterns = claude.login_refused_patterns;
     spec.error_event = claude.error_event;
     adjust(spec);
     SandboxHost::new(settings)
