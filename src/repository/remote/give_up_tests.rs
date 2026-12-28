@@ -1,0 +1,220 @@
+//! The give-up of a pending conflict: the states table of the design, each
+//! checked against the worktree, the index, the merge state, the step, the row
+//! and the repository's hold.
+
+use super::*;
+use crate::repository::remote::give_up::{
+    ConflictGiveUpOutcome, ConflictGiveUpPreview, ConflictGiveUpRefusal, GiveUpWorktree,
+};
+
+const BASE: &str = "---\nmanyhands_managed: true\nmanyhands_kind: document\nid: \"01ARZ3NDEKTSV4RRFFQ69G5FAV\"\ntitle: \"Document\"\n---\n\nbase\n";
+
+fn files() -> Vec<(&'static str, String, String, String)> {
+    vec![
+        (
+            "docs/document.md",
+            BASE.to_owned(),
+            BASE.replace("base", "local"),
+            BASE.replace("base", "incoming"),
+        ),
+        // The merge takes this one cleanly, and stages it.
+        (
+            "notes/merged.txt",
+            "one\n".to_owned(),
+            "one\n".to_owned(),
+            "two\n".to_owned(),
+        ),
+    ]
+}
+
+fn borrowed<'a>(
+    files: &'a [(&'static str, String, String, String)],
+) -> Vec<(&'static str, &'a str, &'a str, &'a str)> {
+    files
+        .iter()
+        .map(|(path, base, local, incoming)| (*path, base.as_str(), local.as_str(), incoming.as_str()))
+        .collect()
+}
+
+fn pending(db: &rusqlite::Connection) -> bool {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE step.phase='conflict_pending' AND NOT EXISTS(SELECT 1 FROM remote_conflict_give_ups g WHERE g.operation_ulid=operation.operation_ulid))",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+/// What each case does to the conflict before it is given up.
+#[derive(Clone, Copy, Debug)]
+enum Before {
+    Nothing,
+    EditConflictedPath,
+    UntrackedFile,
+    AbortWithGit,
+    ResolutionPrepared,
+    NotRecorded,
+}
+
+#[test]
+fn giving_up_a_pending_conflict_by_state() {
+    use Before::*;
+    // (before, whether the install recorded its worktree, expectation)
+    let cases: [(Before, Option<ConflictGiveUpRefusal>, Option<GiveUpWorktree>); 6] = [
+        (Nothing, None, Some(GiveUpWorktree::Restore)),
+        (AbortWithGit, None, Some(GiveUpWorktree::AlreadyClean)),
+        (
+            EditConflictedPath,
+            Some(ConflictGiveUpRefusal::WorktreeChanged(vec![
+                "docs/document.md".into(),
+            ])),
+            None,
+        ),
+        (
+            UntrackedFile,
+            Some(ConflictGiveUpRefusal::WorktreeChanged(vec!["scratch.txt".into()])),
+            None,
+        ),
+        (
+            ResolutionPrepared,
+            Some(ConflictGiveUpRefusal::ResolutionInProgress),
+            None,
+        ),
+        (NotRecorded, Some(ConflictGiveUpRefusal::Unproven), None),
+    ];
+    for (before, refusal, worktree) in cases {
+        let files = files();
+        let (root, data, service, operation, local, _incoming) = match before {
+            NotRecorded => resolution_fixture(&borrowed(&files)),
+            _ => recorded_resolution_fixture(&borrowed(&files)),
+        };
+        let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+        let repository = git2::Repository::open(root.path()).unwrap();
+        match before {
+            Nothing | NotRecorded => {}
+            EditConflictedPath => {
+                fs::write(root.path().join("docs/document.md"), "mine\n").unwrap();
+            }
+            UntrackedFile => fs::write(root.path().join("scratch.txt"), "x\n").unwrap(),
+            AbortWithGit => {
+                repository
+                    .reset(
+                        repository.find_commit(local).unwrap().as_object(),
+                        git2::ResetType::Hard,
+                        None,
+                    )
+                    .unwrap();
+                repository.cleanup_state().unwrap();
+            }
+            ResolutionPrepared => {
+                db.execute(
+                    "UPDATE remote_integration_steps SET phase='resolution_prepared'",
+                    [],
+                )
+                .unwrap();
+            }
+        }
+        assert!(pending(&db) || matches!(before, ResolutionPrepared), "{before:?}");
+        let resolved = service.resolve_repository(root.path()).unwrap();
+        let plan = match service.preview_conflict_give_up(&resolved, operation).unwrap() {
+            ConflictGiveUpPreview::Ready(plan) => {
+                assert_eq!(refusal, None, "{before:?}");
+                plan
+            }
+            ConflictGiveUpPreview::Refused(found) => {
+                assert_eq!(Some(found), refusal, "{before:?}");
+                // A refusal changes nothing.
+                assert!(pending(&db) || matches!(before, ResolutionPrepared), "{before:?}");
+                let confirmed = service
+                    .give_up_conflict(&resolved, operation, None, &OperationId::new().to_string())
+                    .unwrap();
+                assert!(matches!(confirmed, ConflictGiveUpOutcome::Refused(_)), "{before:?}");
+                continue;
+            }
+        };
+        assert_eq!(Some(plan.standing.worktree), worktree, "{before:?}");
+        if plan.standing.worktree == GiveUpWorktree::Restore {
+            let named = plan
+                .paths
+                .iter()
+                .map(|path| (path.display_path.as_str(), path.conflicted))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                named,
+                vec![("docs/document.md", true), ("notes/merged.txt", false)]
+            );
+        }
+        // Another synchronization is held while the conflict is pending.
+        let plan_remote = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+        let target = RemoteOperationTarget::for_primary_synchronization(&plan_remote);
+        assert!(matches!(
+            service
+                .reserve_remote_operation(root.path(), OperationId::new(), &target)
+                .unwrap(),
+            RemoteReservationOutcome::Busy
+        ));
+        let request = OperationId::new().to_string();
+        let outcome = service
+            .give_up_conflict(&resolved, operation, Some(&plan.standing), &request)
+            .unwrap();
+        assert!(matches!(outcome, ConflictGiveUpOutcome::GivenUp(_)), "{before:?}");
+        // The worktree is the item's last commit, the merge state is gone.
+        let repository = git2::Repository::open(root.path()).unwrap();
+        assert!(!repository.index().unwrap().has_conflicts(), "{before:?}");
+        assert!(!sync::merge_metadata_present(&repository), "{before:?}");
+        assert_eq!(repository.head().unwrap().target(), Some(local), "{before:?}");
+        assert!(repository.statuses(None).unwrap().is_empty(), "{before:?}");
+        assert_eq!(
+            fs::read_to_string(root.path().join("docs/document.md")).unwrap(),
+            BASE.replace("base", "local"),
+            "{before:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(root.path().join("notes/merged.txt")).unwrap(),
+            "one\n",
+            "{before:?}"
+        );
+        // The step keeps its phase, and its record says it was given up.
+        assert_eq!(
+            db.query_row("SELECT phase FROM remote_integration_steps", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap(),
+            "conflict_pending"
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT request_ulid FROM remote_conflict_give_ups",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            request
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT phase FROM remote_operation_records WHERE operation_ulid=?1",
+                [operation.to_string()],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            "cancelled"
+        );
+        assert!(!pending(&db));
+        assert!(!state::has_pending_conflict(&db, 1).unwrap());
+        // The repository is no longer held.
+        assert!(matches!(
+            service
+                .reserve_remote_operation(root.path(), OperationId::new(), &target)
+                .unwrap(),
+            RemoteReservationOutcome::Reserved(_)
+        ));
+        // Sending it again finds nothing pending.
+        assert!(matches!(
+            service
+                .give_up_conflict(&resolved, operation, None, &request)
+                .unwrap(),
+            ConflictGiveUpOutcome::Refused(ConflictGiveUpRefusal::NotAConflict)
+        ));
+    }
+}

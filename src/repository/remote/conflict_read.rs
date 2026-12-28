@@ -309,7 +309,7 @@ fn path_token_text(observation: &[u8; 32], position: usize, token: &ConflictPath
 }
 
 /// What the registry says of the ID a read was asked for.
-enum Lookup {
+pub(super) enum Lookup {
     /// One of the gate's local-context syncs (decision 19).
     LocalSync,
     /// No remote operation of the repository.
@@ -322,27 +322,27 @@ enum Lookup {
 }
 
 /// A synchronization that met a conflict, as the registry records it.
-struct Recorded {
-    operation_id: OperationId,
-    comment_operation_id: Option<OperationId>,
-    phase: RemoteOperationPhase,
-    target: SynchronizationTarget,
+pub(super) struct Recorded {
+    pub(super) operation_id: OperationId,
+    pub(super) comment_operation_id: Option<OperationId>,
+    pub(super) phase: RemoteOperationPhase,
+    pub(super) target: SynchronizationTarget,
     /// The step of the newest pass whose conflict is not settled, if any.
-    pending: Option<IntegrationStepPhase>,
+    pub(super) pending: Option<IntegrationStepPhase>,
     /// The step whose conflict this is: the pending one, or else the
     /// newest that met a conflict.
-    step: IntegrationStepEvidence,
+    pub(super) step: IntegrationStepEvidence,
     /// Whether a resolution attempt of the library's is recorded for it.
-    resolution_attempted: bool,
+    pub(super) resolution_attempted: bool,
     /// The request whose resolution attempt of it is unfinished, when
     /// `conflict resolve` recorded one (R-35).
-    request_id: Option<String>,
+    pub(super) request_id: Option<String>,
     /// The merge metadata its merge left, as it recorded it.
-    merge_metadata: Option<MergeMetadataEvidence>,
+    pub(super) merge_metadata: Option<MergeMetadataEvidence>,
     /// The primary side of the step's window, for the validators' closure
     /// rule (R-12): a ticket context's pinned window's `primary_oid`, none
     /// for a primary target or window zero.
-    primary_side: Option<git2::Oid>,
+    pub(super) primary_side: Option<git2::Oid>,
 }
 
 fn conflict(
@@ -433,7 +433,7 @@ fn conflict(
 /// is never `operation_not_found` (R-37); then as a comment's operation,
 /// for its synchronization (R-5); then among the repository's remote
 /// operations.
-fn lookup(
+pub(super) fn lookup(
     db: &Connection,
     repo: &ResolvedRepository,
     operation_id: OperationId,

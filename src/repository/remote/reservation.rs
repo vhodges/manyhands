@@ -3825,6 +3825,22 @@ impl RepositoryService {
         })
     }
 
+    /// Record the digest of each conflicted path's worktree file as the merge
+    /// just installed it, in the step that installed it.
+    pub(super) fn record_synchronization_written_paths(
+        &self,
+        root: &Path,
+        owner: &RemoteReservation,
+        window_number: u32,
+        ordinal: u8,
+        paths: &[(Vec<u8>, [u8; 32])],
+    ) -> Result<(), RepositoryError> {
+        state::with_transaction(self, root, |tx, id| {
+            let record = owned(self, tx, id, owner)?;
+            state::record_conflict_written_paths(tx, &record, window_number, ordinal, paths)
+        })
+    }
+
     pub(super) fn synchronization_merge_metadata(
         &self,
         root: &Path,

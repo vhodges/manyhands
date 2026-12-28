@@ -351,6 +351,14 @@ const CONFLICT_GIVE_UPS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS remote_confli
             request_ulid TEXT NOT NULL,
             given_up_at INTEGER NOT NULL,
             PRIMARY KEY(operation_ulid, window_number, ordinal)
+        );
+        CREATE TABLE IF NOT EXISTS remote_conflict_written_paths (
+            operation_ulid TEXT NOT NULL,
+            window_number INTEGER NOT NULL CHECK(window_number BETWEEN 0 AND 4294967295),
+            ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 1),
+            path BLOB NOT NULL,
+            worktree_digest BLOB NOT NULL CHECK(typeof(worktree_digest)='blob' AND length(worktree_digest)=32),
+            PRIMARY KEY(operation_ulid, window_number, ordinal, path)
         )";
 
 /// The give-up table's own migration step: a registry made before it gains
@@ -375,6 +383,72 @@ pub(in super::super) fn step_given_up(
             |row| row.get(0),
         )
         .map_err(|_| recovery_required())
+}
+
+/// Records the digest of each conflicted path's worktree file as the install
+/// of the merge wrote it, so that a give-up can prove the file is untouched.
+/// One record per step: a step that has one keeps it.
+pub(super) fn record_conflict_written_paths(
+    tx: &Transaction<'_>,
+    record: &StoredRemoteOperation,
+    window_number: u32,
+    ordinal: u8,
+    paths: &[(Vec<u8>, [u8; 32])],
+) -> Result<(), RepositoryError> {
+    let step = integration_step_in_window(tx, record.id, window_number, ordinal)?
+        .ok_or_else(recovery_required)?;
+    if step.phase != IntegrationStepPhase::Applying {
+        return Err(recovery_required());
+    }
+    let operation = record.operation_id.to_string();
+    for (path, digest) in paths {
+        tx.execute(
+            "INSERT OR IGNORE INTO remote_conflict_written_paths(operation_ulid,window_number,ordinal,path,worktree_digest) VALUES(?1,?2,?3,?4,?5)",
+            params![operation, i64::from(window_number), i64::from(ordinal), path, digest.as_slice()],
+        )
+        .map_err(|_| recovery_required())?;
+    }
+    Ok(())
+}
+
+/// The worktree digests the install recorded of a step's conflicted paths,
+/// ordered by path; empty for a conflict installed before they were recorded.
+pub(super) fn conflict_written_paths(
+    connection: &Connection,
+    operation_ulid: &str,
+    window_number: u32,
+    ordinal: u8,
+) -> Result<Vec<(Vec<u8>, [u8; 32])>, RepositoryError> {
+    connection
+        .prepare("SELECT path,worktree_digest FROM remote_conflict_written_paths WHERE operation_ulid=?1 AND window_number=?2 AND ordinal=?3 ORDER BY path")
+        .and_then(|mut statement| {
+            statement
+                .query_map(
+                    params![operation_ulid, i64::from(window_number), i64::from(ordinal)],
+                    |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
+                )?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|_| recovery_required())?
+        .into_iter()
+        .map(|(path, digest)| Ok((path, digest.try_into().map_err(|_| recovery_required())?)))
+        .collect()
+}
+
+/// The step's recorded merge metadata is retired: its members were removed
+/// by the give-up, each with the digest the operation recorded of it.
+pub(super) fn retire_integration_merge_metadata(
+    tx: &Transaction<'_>,
+    operation_ulid: &str,
+    window_number: u32,
+    ordinal: u8,
+) -> Result<(), RepositoryError> {
+    tx.execute(
+        "UPDATE remote_integration_merge_metadata SET phase='retired' WHERE phase!='retired' AND integration_step_id=(SELECT step.id FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.operation_ulid=?1 AND step.window_number=?2 AND step.ordinal=?3)",
+        params![operation_ulid, i64::from(window_number), i64::from(ordinal)],
+    )
+    .map_err(|_| recovery_required())?;
+    Ok(())
 }
 
 /// Records that the conflict step was given up by `request_ulid` at `at`.

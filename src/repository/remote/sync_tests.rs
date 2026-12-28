@@ -2860,6 +2860,38 @@ fn resolution_fixture_with_baseline_bytes(
     git2::Oid,
     git2::Oid,
 ) {
+    resolution_fixture_recording(files, new_incoming, baseline_bytes, false)
+}
+
+/// `resolution_fixture` with what the production install records of its own
+/// merge: its metadata digests and the worktree digests of its conflicted
+/// paths.
+fn recorded_resolution_fixture(
+    files: &[(&str, &str, &str, &str)],
+) -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    RepositoryService,
+    OperationId,
+    git2::Oid,
+    git2::Oid,
+) {
+    resolution_fixture_recording(files, &[], &[], true)
+}
+
+fn resolution_fixture_recording(
+    files: &[(&str, &str, &str, &str)],
+    new_incoming: &[(&str, &str)],
+    baseline_bytes: &[(&str, &[u8])],
+    record: bool,
+) -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    RepositoryService,
+    OperationId,
+    git2::Oid,
+    git2::Oid,
+) {
     let (root, data, service) = fixture();
     let repo = git2::Repository::open(root.path()).unwrap();
     fs::write(
@@ -2957,6 +2989,22 @@ fn resolution_fixture_with_baseline_bytes(
         None,
     )
     .unwrap();
+    if record {
+        let mut installed = git2::Repository::open(root.path()).unwrap();
+        let digests = own_merge_metadata_digests(&mut installed, incoming).unwrap();
+        service
+            .record_synchronization_merge_metadata(root.path(), &owner, 0, 0, digests)
+            .unwrap();
+        service
+            .record_synchronization_written_paths(
+                root.path(),
+                &owner,
+                0,
+                0,
+                &conflicted_worktree_digests(&installed).unwrap(),
+            )
+            .unwrap();
+    }
     let fingerprint = conflict_digest(&mut git2::Repository::open(root.path()).unwrap()).unwrap();
     service
         .release_synchronization_conflict(root.path(), &owner, 0, fingerprint)
@@ -21509,3 +21557,6 @@ mod a_stop_after_a_local_merge_by_a_repeating_check {
         );
     }
 }
+
+#[path = "give_up_tests.rs"]
+mod give_up_cases;
