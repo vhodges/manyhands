@@ -1229,9 +1229,30 @@ fn c4_conflict_abandon_frees_the_repository_and_the_divergence_remains()
         vec![(PLAIN, true)]
     );
     assert!(details.worktree_restored);
+    let root = w.root.canonicalize().unwrap();
+    let confirmation_id = preview.confirmation_id.clone();
+    let expires = preview.expires_at.clone();
+    mutation_golden::assert_contract_at(
+        "conflict_abandon_preview",
+        root.to_str().unwrap(),
+        Some("conflict_abandon_preview.schema.json"),
+        &[
+            (confirmation_id.as_str(), "<confirmation>"),
+            (operation.to_string().as_str(), "<synchronization>"),
+            (expires.as_str(), "<expires>"),
+        ],
+        &prepared,
+    );
     let confirmation = ConfirmationId::parse(&preview.confirmation_id).unwrap();
     let done = run("01ARZ3NDEKTSV4RRFFQ69G5FZ2", Some(confirmation), input());
     assert_eq!(done.code, ResultCode::Ok, "{done:?}");
+    mutation_golden::assert_contract_at(
+        "conflict_abandon",
+        root.to_str().unwrap(),
+        Some("operation_mutation.schema.json"),
+        &[(operation.to_string().as_str(), "<synchronization>")],
+        &done,
+    );
     let repo = w.repo().unwrap();
     assert_eq!(repo.refname_to_id(MAIN).unwrap(), local);
     assert!(!repo.path().join("MERGE_HEAD").exists());

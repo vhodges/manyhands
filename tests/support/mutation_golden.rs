@@ -43,6 +43,8 @@ pub const CASES: &[&str] = &[
     "comment_add_item_not_found",
     "comment_add_push_rejected",
     "comment_add_ticket_closed",
+    "conflict_abandon",
+    "conflict_abandon_preview",
     "conflict_resolve",
     "conflict_resolve_external_change",
     "conflict_resolve_invalid_input",

@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::repository::mutation::confirm::{self, Row, Seen};
-use crate::results::{ResultCode, Scope};
+use crate::results::{Effects, ResultCode, Scope, WriteEffect};
 
 use super::{
     super::{
@@ -220,7 +220,18 @@ impl ConflictAbandonBinding {
             &accepted.request_id.to_string(),
         ) {
             Ok(ConflictGiveUpOutcome::GivenUp(plan)) => Ran {
-                answer: Answer::stopped(ResultCode::Ok).with_data(self.data(&plan, &root)),
+                answer: Answer {
+                    // The worktree was put back, or was clean already.
+                    effects: Effects {
+                        write: if plan.standing.worktree == GiveUpWorktree::Restore {
+                            WriteEffect::Written
+                        } else {
+                            WriteEffect::Unchanged
+                        },
+                        ..Effects::not_requested()
+                    },
+                    ..Answer::stopped(ResultCode::Ok).with_data(self.data(&plan, &root))
+                },
                 standing: Standing::Final,
             },
             // What is there is not what was shown, or no longer a conflict.
