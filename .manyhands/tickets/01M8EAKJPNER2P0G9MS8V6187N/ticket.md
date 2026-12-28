@@ -1,5 +1,9 @@
 ---
 slug: vh-zn1fd
+deps:
+- 01M4H33R34Z7C7EEKTY1ZCT950
+queue: implementation
+priority: 10
 id: 01M8EAKJPNER2P0G9MS8V6187N
 title: A pending synchronization conflict is stranded for good once a changed configuration is registered
 type: defect
@@ -38,3 +42,9 @@ Related: the open task 01M4H33R34Z7C7EEKTY1ZCT950, "Let the user abandon a pendi
 - Whether the registration should refuse, or warn, while a conflict is pending.
 
 - Its tests belong mostly at the library layer (remote/reservation_tests.rs); the change touches src/repository/remote/, so AGENTS.md's remote SSH targets run at review-ready.
+
+## Design
+
+Planned together with vh-kx76k (`01M4H33R34Z7C7EEKTY1ZCT950`) in `docs/plans/2026-12-28-giving-up-a-pending-conflict-design.md`, approved by the owner on 2026-12-28 and on main at 1585a5e96. Where it differs from the open points above, the design governs. This ticket delivers the carry of a conflict into a new generation and its refusal (the design's "Carrying a conflict into a new generation"). It depends on vh-kx76k, which delivers `conflict abandon`, since the refusal points at it.
+
+The owner's decisions (2026-12-27 and 2026-12-28): a conflict whose own target is unchanged under a new configuration can still be resolved and resumed; any conflict can be given up with `conflict abandon`, whatever the configuration did; registration neither refuses nor warns while a conflict is pending; and new state goes in new tables, never a change to a table an older build validates. The carry accepts the older-generation row as it stands when no fence since its generation forgot anything (a key change forgets nothing; a change of the remote's name, the primary branch or a URL does), and a conflict pending when this ships can only be given up.
