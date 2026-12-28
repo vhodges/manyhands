@@ -280,10 +280,14 @@ pub(in super::super) trait LifecycleRecord: Clone {
     /// The OID the guarded remote context delete expects, given the context
     /// child's verified publication (`None`: no context child ran, its child
     /// state is absent; any other unpublished state is refused by the runner).
-    /// Promotion always runs a child before a delete, so the default is that
-    /// publication (T7-1); a lifecycle that may skip the child overrides it.
+    /// A promotion that ran a child guards it with that publication (T7-1);
+    /// one that ran none (a contained context) with the tip its context step
+    /// recorded: the tracking ref's, else its newest proven push's.
     fn remote_delete_guard(&self, published: Option<Oid>) -> Option<Oid> {
-        published
+        published.or_else(|| {
+            self.remote_context_oid()
+                .filter(|_| self.context_sync_id().is_none())
+        })
     }
     /// Cleanup deletes the remote context branch under the parent's own
     /// reservation. Promotion's Cycle 09 rule: with a remote, unless the
