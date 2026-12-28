@@ -443,6 +443,12 @@ recovery_actions! {
     RequestCancel => "request.cancel", ["request_id"];
     /// Abandon the operation the action names, in the repository at `root`.
     OperationAbandon => "operation.abandon", ["root"];
+    /// Show the conflict the action names, in the repository at `root`: the
+    /// pending synchronization conflict that holds the repository.
+    ConflictShow => "conflict.show", ["root"];
+    /// Give up the conflict the action names, in the repository at `root`:
+    /// `conflict abandon`, which is shown and confirmed.
+    ConflictAbandon => "conflict.abandon", ["root"];
     /// Set the identity of the repository at `root`.
     RepoIdentitySet => "repo.identity_set", ["root"];
     /// Approve the host `authority` for the repository at `root`.
@@ -1038,6 +1044,7 @@ operation_failure_codes! {
     ProtocolRejected => "protocol_rejected", None;
     Cancelled => "cancelled", None;
     RepositoryUnavailable => "repository_unavailable", None;
+    ConflictPending => "conflict_pending", None;
     UnknownFailure => "unknown_failure", None;
 }
 

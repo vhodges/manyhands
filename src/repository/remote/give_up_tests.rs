@@ -218,3 +218,57 @@ fn giving_up_a_pending_conflict_by_state() {
         ));
     }
 }
+
+/// A resume after `git merge --abort` finds nothing it can finish. It no longer
+/// leaves the row `reconciling` and holding the repository with no next
+/// action: the row is `interrupted`, with the way out in its detail, and the
+/// conflict can be given up.
+#[test]
+fn a_resume_after_an_aborted_merge_leaves_the_conflict_to_give_up() {
+    let files = files();
+    let (root, data, service, operation, local, _incoming) =
+        recorded_resolution_fixture(&borrowed(&files));
+    let repository = git2::Repository::open(root.path()).unwrap();
+    repository
+        .reset(
+            repository.find_commit(local).unwrap().as_object(),
+            git2::ResetType::Hard,
+            None,
+        )
+        .unwrap();
+    repository.cleanup_state().unwrap();
+    let mut retry = request(root.path());
+    retry.operation_id = operation;
+    retry.restart = true;
+    let stopped = RepositoryService::open_at(data.path())
+        .unwrap()
+        .synchronize_remote(retry, &mut SessionCredentials::new(NoPrompt));
+    assert!(
+        matches!(stopped, Err(SynchronizationError::RecoveryRequired)),
+        "{stopped:?}"
+    );
+    let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT phase FROM remote_operation_records WHERE operation_ulid=?1",
+            [operation.to_string()],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        "interrupted"
+    );
+    let detail: String = db
+        .query_row(
+            "SELECT detail FROM remote_operation_failure_details WHERE operation_ulid=?1",
+            [operation.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(detail.contains("conflict abandon"), "{detail}");
+    let resolved = service.resolve_repository(root.path()).unwrap();
+    let outcome = service
+        .give_up_conflict(&resolved, operation, None, &OperationId::new().to_string())
+        .unwrap();
+    assert!(matches!(outcome, ConflictGiveUpOutcome::GivenUp(_)), "{outcome:?}");
+    assert!(!pending(&db));
+}

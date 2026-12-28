@@ -269,7 +269,9 @@ pub(crate) fn recovery_control(kind: RecoveryActionKind) -> RecoveryControl {
         // The operation in a result's way is among those details.
         RecoveryActionKind::RepoInspect
         | RecoveryActionKind::RemoteHistory
-        | RecoveryActionKind::OperationShow => RecoveryControl::Inspect,
+        | RecoveryActionKind::OperationShow
+        | RecoveryActionKind::ConflictShow
+        | RecoveryActionKind::ConflictAbandon => RecoveryControl::Inspect,
         RecoveryActionKind::RepoIdentitySet => RecoveryControl::IdentitySet,
         // The action names the host but not the key to pin: the Hosts
         // page checks the host, and offers Approve or Replace for the key
@@ -298,5 +300,7 @@ pub(crate) fn recovery_label(kind: RecoveryActionKind) -> &'static str {
         RecoveryActionKind::HostReplace => "Replace host key",
         RecoveryActionKind::RepoInspect | RecoveryActionKind::RemoteHistory => "Inspect repository",
         RecoveryActionKind::OperationShow => "Show operation",
+        RecoveryActionKind::ConflictShow => "Show conflict",
+        RecoveryActionKind::ConflictAbandon => "Give up conflict",
     }
 }

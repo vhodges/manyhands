@@ -6712,6 +6712,7 @@ impl RepositoryService {
     ) -> Result<SynchronizationResult, SynchronizationError> {
         let root = request.root.clone();
         let operation_id = request.operation_id;
+        let target = request.target.clone();
         let whose = match &request.target {
             SynchronizationTarget::Primary => "the primary checkout".to_owned(),
             SynchronizationTarget::Context { item_id, .. } => {
@@ -6737,6 +6738,18 @@ impl RepositoryService {
             let detail = format!(
                 "{}: bring {whose} back within the bound (remove the extra folders or entries under its .manyhands directory), then resume this operation",
                 error.message()
+            );
+            self.interrupt_stopped_synchronization(&root, operation_id, &detail)?;
+        }
+        // A resume of a conflict whose merge was aborted with Git finds nothing
+        // it can finish, and would leave the row holding the repository with
+        // no next action: it is interrupted, with the way out said.
+        if execution.is_none()
+            && matches!(&result, Err(SynchronizationError::RecoveryRequired))
+            && self.conflict_merge_was_aborted(&root, operation_id, &target)
+        {
+            let detail = format!(
+                "the merge of this conflict is no longer in {whose}: give the conflict up with conflict abandon, or merge the same two parents again"
             );
             self.interrupt_stopped_synchronization(&root, operation_id, &detail)?;
         }

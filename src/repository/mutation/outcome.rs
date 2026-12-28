@@ -1354,7 +1354,50 @@ impl RepositoryService {
             }
             CallKind::Prepare => envelope,
         };
-        self.offering_abandon(envelope)
+        self.offering_conflict(self.offering_abandon(envelope))
+    }
+
+    /// Names the pending synchronization conflict that holds the repository
+    /// in a `busy` result, and in the `recovery_required` of an updating
+    /// poll that it refused: `conflict.show` of it, then `conflict.abandon`.
+    /// Nothing is added when another operation's reservation is what the
+    /// result is for (it names that), or when the result names no repository.
+    fn offering_conflict<T>(&self, mut envelope: Envelope<T>) -> Envelope<T> {
+        let held = envelope.code == ResultCode::Busy
+            || envelope.code == ResultCode::RecoveryRequired && envelope.command == "poll once";
+        if !held {
+            return envelope;
+        }
+        let Some(root) = envelope.scope.repository.clone() else {
+            return envelope;
+        };
+        if self.active_holder(&root).is_some() {
+            return envelope;
+        }
+        let Some(conflict) = self.pending_conflict_operation(&root) else {
+            return envelope;
+        };
+        let operation_id = conflict.to_string();
+        // The conflict's own synchronization is not refused by itself.
+        if envelope.operation_id.as_deref() == Some(operation_id.as_str()) {
+            return envelope;
+        }
+        for kind in [
+            RecoveryActionKind::ConflictShow,
+            RecoveryActionKind::ConflictAbandon,
+        ] {
+            if envelope.recovery.iter().any(|action| {
+                action.action == kind && action.operation_id.as_deref() == Some(operation_id.as_str())
+            }) {
+                continue;
+            }
+            envelope.recovery.push(RecoveryAction::for_operation(
+                kind,
+                operation_id.clone(),
+                [(ROOT_ARGUMENT, root.clone().into())],
+            ));
+        }
+        envelope
     }
 
     /// Names what holds the repository's reservation in a `busy` result

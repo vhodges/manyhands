@@ -5607,6 +5607,19 @@ fn audit_merge_evidence(
     Ok(())
 }
 
+/// Whether the operation `operation_ulid` stands at a conflict that is
+/// pending and not given up: the row `operation list` shows as a conflict.
+pub(in super::super) fn operation_has_pending_conflict(
+    connection: &Connection,
+    operation_ulid: &str,
+) -> Result<bool, RepositoryError> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.operation_ulid=?1 AND step.phase='conflict_pending' AND NOT EXISTS(SELECT 1 FROM remote_conflict_give_ups given_up WHERE given_up.operation_ulid=operation.operation_ulid AND given_up.window_number=step.window_number AND given_up.ordinal=step.ordinal))",
+        [operation_ulid],
+        |row| row.get(0),
+    ).map_err(|_| recovery_required())
+}
+
 pub(in super::super) fn has_pending_conflict(
     connection: &Connection,
     repository_id: i64,

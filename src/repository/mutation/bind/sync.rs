@@ -1468,11 +1468,31 @@ impl SyncBinding {
         // The operation the synchronization was refused for: the local
         // row the reservation found in its way, or, for a reservation
         // another remote operation holds, that operation.
-        let blocker = error.blocker().cloned().or_else(|| {
-            matches!(error, SynchronizationError::Busy)
-                .then(|| service.reservation_holder(&accepted.root(), accepted.operation_id))
-                .flatten()
-        });
+        let blocker = error
+            .blocker()
+            .cloned()
+            .or_else(|| {
+                matches!(error, SynchronizationError::Busy)
+                    .then(|| service.reservation_holder(&accepted.root(), accepted.operation_id))
+                    .flatten()
+            })
+            // No operation holds the reservation, so the repository is held
+            // by a pending conflict: named as a stale holder, with `live`
+            // false.
+            .or_else(|| {
+                (matches!(error, SynchronizationError::Busy) && !cancelled)
+                    .then(|| {
+                        crate::results::absolute_path_string(&accepted.root())
+                            .and_then(|root| service.pending_conflict_operation(&root))
+                    })
+                    .flatten()
+                    .map(|operation_id| crate::repository::Blocker {
+                        family: OperationFamily::Remote,
+                        operation_id,
+                        live: Some(false),
+                        seen: None,
+                    })
+            });
         let recovery = if unresolved {
             crate::results::absolute_path_string(&accepted.root())
                 .map(|root| {

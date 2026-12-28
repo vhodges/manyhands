@@ -262,7 +262,6 @@ fn written_paths(
 /// What a give-up found of the conflict, before it judges the worktree.
 struct Found {
     recorded: Box<conflict_read::Recorded>,
-    row_id: i64,
     owner_epoch: i64,
     holder: liveness::StoredHolder,
     owner: Option<String>,
@@ -293,8 +292,7 @@ impl RepositoryService {
                 let Lookup::Found(recorded) = looked else {
                     return Ok(Ok(None));
                 };
-                let (row_id, owner_epoch, holder, index_pending): (
-                    i64,
+                let (owner_epoch, holder, index_pending): (
                     i64,
                     liveness::StoredHolder,
                     bool,
@@ -303,7 +301,6 @@ impl RepositoryService {
                     [recorded.operation_id.to_string()],
                     |row| {
                         Ok((
-                            row.get(0)?,
                             row.get(1)?,
                             liveness::StoredHolder::from_row(row, 2)?,
                             row.get(6)?,
@@ -322,7 +319,6 @@ impl RepositoryService {
                 Ok(Ok(Some(Found {
                     parent,
                     recorded,
-                    row_id,
                     owner_epoch,
                     holder,
                     owner,
@@ -332,6 +328,50 @@ impl RepositoryService {
             .map_err(invalid)?
             .map_err(invalid)?;
         Ok(found.ok_or(ConflictGiveUpRefusal::NotAConflict))
+    }
+
+    /// The synchronization whose pending conflict holds the repository at
+    /// `root`, when one does: the one a `busy` caused by it names, and
+    /// `conflict.show` and `conflict.abandon` are offered for. `None` when
+    /// none holds it, or it cannot be read.
+    pub(crate) fn pending_conflict_operation(&self, root: &str) -> Option<OperationId> {
+        let repository = self.resolve_repository(std::path::Path::new(root)).ok()?;
+        self.read_session(RepositoryOperation::Read, |db| {
+            Ok(db
+                .query_row(
+                    "SELECT operation.operation_ulid FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.repository_id=?1 AND step.phase='conflict_pending' AND NOT EXISTS(SELECT 1 FROM remote_conflict_give_ups given_up WHERE given_up.operation_ulid=operation.operation_ulid AND given_up.window_number=step.window_number AND given_up.ordinal=step.ordinal) ORDER BY operation.id LIMIT 1",
+                    [repository.registration_id()],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok())
+        })
+        .ok()
+        .flatten()
+        .and_then(|id| OperationId::parse(&id).ok())
+    }
+
+    /// Whether the operation stands at a pending conflict whose merge is no
+    /// longer in its target: no merge state and no conflicted index entry, as
+    /// after `git merge --abort`. A resume of it stops there.
+    pub(super) fn conflict_merge_was_aborted(
+        &self,
+        root: &std::path::Path,
+        operation_id: OperationId,
+        target: &SynchronizationTarget,
+    ) -> bool {
+        let pending = state::with_transaction(self, root, |tx, _| {
+            state::operation_has_pending_conflict(tx, &operation_id.to_string())
+        })
+        .unwrap_or(false);
+        pending
+            && Self::inspect_conflict_target(root, target)
+                .ok()
+                .is_some_and(|repository| {
+                    !merge_metadata_present(&repository)
+                        && repository
+                            .index()
+                            .is_ok_and(|index| !index.has_conflicts())
+                })
     }
 
     /// Whether a process of this host works under the row.
