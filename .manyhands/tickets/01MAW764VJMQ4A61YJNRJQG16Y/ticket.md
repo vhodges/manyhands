@@ -9,6 +9,8 @@ title: Report a worktree entry that is not a folder, and an authoring branch wit
 type: gap
 status: done
 project: manyhands
+closed_at: 2026-12-28T19:28:01Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
