@@ -1,7 +1,10 @@
 {
   "code": "publication_remote_required",
   "command": "poll once",
-  "data": null,
+  "data": {
+    "error_kind": "publication_remote_missing",
+    "type": "poll_failure"
+  },
   "effects": {
     "checkpoint": "not_requested",
     "cleanup": "not_requested",

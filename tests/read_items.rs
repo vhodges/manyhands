@@ -29,6 +29,8 @@ use support::items::{
     refresh_completely, ticket_path, ticket_source, ticket_source_with, write,
 };
 
+#[path = "read_items/invalid_context.rs"]
+mod invalid_context;
 #[path = "read_items/local_sync.rs"]
 mod local_sync;
 mod support;
@@ -1170,13 +1172,20 @@ fn an_items_own_worktree_is_its_context_with_or_without_the_file() {
     assert!(has_context(DOCUMENT_A).unwrap());
     refresh_completely(&enabled.service, root);
     assert!(has_context(DOCUMENT_A).unwrap());
+    // The item is not gone: its branch holds it, and the entry says its
+    // worktree needs repair, where it once answered `item_not_found`.
+    let entry = enabled
+        .service
+        .show_item(&repo, &item_id(DOCUMENT_A))
+        .unwrap();
+    assert_eq!(entry.context.kind, ItemContextKind::Invalid);
     assert_eq!(
-        enabled
-            .service
-            .show_item(&repo, &item_id(DOCUMENT_A))
-            .unwrap_err()
-            .code(),
-        ResultCode::ItemNotFound
+        entry
+            .problems
+            .iter()
+            .map(|problem| problem.code)
+            .collect::<Vec<_>>(),
+        [ProblemCode::ContextProblem]
     );
     assert!(!has_context(DOCUMENT_B).unwrap());
     assert_git_transport_uninitialized();

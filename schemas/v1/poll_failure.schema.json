@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 poll failure",
+  "description": "The data of a poll once that stopped on a transport error that has no host to approve: the kind of the error, which tells apart causes that share a result code (host_verification_unavailable from other causes of recovery_required, protocol_failure and runtime_uninitialized from other causes of internal_error). A stop for a host that is not trusted carries synchronization_mutation data instead. The stop is final and a new request polls again. It holds no message, path, host or remote location.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "error_kind"],
+  "properties": {
+    "type": {
+      "description": "Always poll_failure: the tag that tells this data from every other command's.",
+      "type": "string",
+      "enum": ["poll_failure"]
+    },
+    "error_kind": {
+      "description": "The kind of the transport error, one of the library's SshTransportErrorKind values in snake case.",
+      "type": "string",
+      "enum": [
+        "configuration_invalid",
+        "publication_remote_missing",
+        "username_required",
+        "no_selected_key",
+        "key_missing",
+        "key_unreadable",
+        "key_source_changed",
+        "selection_changed",
+        "endpoint_changed",
+        "key_invalid_or_unsupported",
+        "key_rejected",
+        "unlock_cancelled",
+        "provider_unavailable",
+        "unlock_failed",
+        "host_approval_required",
+        "host_replacement_required",
+        "host_trust_changed",
+        "host_verification_unavailable",
+        "registry_unavailable",
+        "runtime_uninitialized",
+        "transport_unavailable",
+        "remote_unavailable",
+        "push_rejected",
+        "protocol_failure"
+      ]
+    }
+  }
+}

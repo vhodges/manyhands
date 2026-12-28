@@ -2644,7 +2644,7 @@ fn names_no_item(
             .is_ok_and(|snapshot| !snapshot.refresh_required)
         && resolve_root(service, root).is_ok_and(|repository| {
             service
-                .show_item(&repository, id)
+                .show_item_for_write(&repository, id)
                 .is_err_and(|error| error.code() == ResultCode::ItemNotFound)
         });
     unknown

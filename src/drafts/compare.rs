@@ -81,7 +81,8 @@ impl DraftBase {
 fn context_kind(kind: ItemContextKind) -> ContextKind {
     match kind {
         ItemContextKind::Primary => ContextKind::Primary,
-        ItemContextKind::Unverified => ContextKind::Unverified,
+        // An invalid context has nothing to compare: it reads no content.
+        ItemContextKind::Unverified | ItemContextKind::Invalid => ContextKind::Unverified,
         ItemContextKind::Active => ContextKind::Active,
     }
 }
