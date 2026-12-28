@@ -5,7 +5,7 @@ priority: 10
 id: 01M6K06B7H8V7347SRM3XGV7CB
 title: Delete a contained context's stale remote branch, guarded by push evidence
 type: gap
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
