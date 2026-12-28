@@ -142,7 +142,12 @@ fn opencode() -> HarnessSpec {
             "\\b429\\b",
             "you['’]ve hit your",
         ]),
-        login_refused_patterns: own(&["\\b401\\b", "unauthorized", "invalid api key"]),
+        login_refused_patterns: own(&[
+            "\\b401\\b",
+            "unauthorized",
+            "invalid api key",
+            "^provider\\.auth$",
+        ]),
         error_event: Some(ErrorEvent::OpenCode),
         home_sources: Vec::new(),
         rewrite: paths(&[
@@ -526,6 +531,18 @@ fn the_built_ins_tell_a_refused_login() {
         ("opencode's 401", opencode(), opencode_event, true),
         ("claude's invalid key", claude(), claude_event, true),
         ("codex's 401", codex(), codex_event, true),
+        (
+            "opencode's provider.auth type, whatever its message says",
+            opencode(),
+            r#"{"type":"error","error":{"type":"provider.auth","message":"Credentials expired"}}"#,
+            true,
+        ),
+        (
+            "another opencode error type with such a message is not one",
+            opencode(),
+            r#"{"type":"error","error":{"type":"provider.overloaded","message":"Credentials expired"}}"#,
+            false,
+        ),
         (
             "a rate limit is not a refused login",
             opencode(),

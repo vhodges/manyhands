@@ -216,23 +216,6 @@ impl Ended {
     }
 }
 
-/// The harness `run`'s agent runs on, by the definition that serves the
-/// repository of its ticket at this tick, else any that serves the agent. A
-/// run whose agent is no longer served has none.
-fn harness_of<'e>(env: &'e RunEnv<'_>, run: &RunProgress) -> Option<&'e str> {
-    let served = env.serving.serves.get(&run.agent)?;
-    let name = env
-        .repos
-        .iter()
-        .find(|repo| repo.source == run.source)
-        .map(|repo| repo.name.as_str());
-    served
-        .iter()
-        .find(|(repository, _)| Some(repository.as_str()) == name)
-        .or_else(|| served.first())
-        .map(|(_, definition)| definition.harness.as_str())
-}
-
 /// What the end `end` of `run` writes (K-8, R-20). `start_failed`: the host
 /// failed to start the run, whatever code it gave, so the run did not reach
 /// it. A worker's `rate_limited` run, or its second run of kind `run` in a row
@@ -245,6 +228,7 @@ pub(super) fn ends(
     run: &RunProgress,
     end: RunEnded,
     start_failed: bool,
+    refused: Option<&str>,
     now: OffsetDateTime,
 ) -> Result<Ended, FactoryStoreError> {
     let mut change = ended_as(end.clone());
@@ -257,8 +241,10 @@ pub(super) fn ends(
         if change.reached_host == Some(true) {
             forgets = Some(format!("worker:{}", run.worker));
         }
+        // `refused` is the harness the host started the run with, not one
+        // read from today's definitions, which may have changed since.
         if end == RunEnded::LoginRefused
-            && let Some(harness) = harness_of(env, run)
+            && let Some(harness) = refused
         {
             // The pause is the harness's, not the worker's: no backoff, and
             // one notice, owed again as one only after a lift.

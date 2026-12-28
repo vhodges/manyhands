@@ -1586,6 +1586,11 @@ impl WorkerRun for SandboxRun {
         self.state.borrow_mut().finished(&self.shared.config)
     }
 
+    fn refused_harness(&self) -> Option<String> {
+        let state = self.state.borrow();
+        (state.end == Some(RunEnd::LoginRefused)).then(|| state.request.harness.clone())
+    }
+
     /// [`SandboxRun::end`], whose doc says what each stage's end is.
     fn end(&mut self, grace: Duration) {
         SandboxRun::end(self, grace);
