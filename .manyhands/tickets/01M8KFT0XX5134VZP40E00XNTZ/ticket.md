@@ -7,7 +7,7 @@ worker_since: 2026-12-28T00:56:18Z
 id: 01M8KFT0XX5134VZP40E00XNTZ
 title: Retiring a closed ticket drops commits on its deleted branch's stale remote tip without listing them
 type: defect
-status: review_ready
+status: review_passed
 project: manyhands
 manyhands_managed: true
 manyhands_kind: ticket
