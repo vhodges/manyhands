@@ -6,7 +6,7 @@ manyhands_kind: document
 ---
 # Giving up a pending synchronization conflict: design
 
-Status: draft for the owner's review, 2026-12-28. Tickets: `01M4H33R34Z7C7EEKTY1ZCT950`, "Let the user abandon a pending synchronization conflict", and `01M8EAKJPNER2P0G9MS8V6187N` (vh-zn1fd), "A pending synchronization conflict is stranded for good once a changed configuration is registered", planned together (owner, 2026-12-27). Read against main at 2262560d5.
+Status: approved by the owner, 2026-12-28. Tickets: `01M4H33R34Z7C7EEKTY1ZCT950`, "Let the user abandon a pending synchronization conflict", and `01M8EAKJPNER2P0G9MS8V6187N` (vh-zn1fd), "A pending synchronization conflict is stranded for good once a changed configuration is registered", planned together (owner, 2026-12-27). Read against main at 2262560d5.
 
 ## Intent
 
