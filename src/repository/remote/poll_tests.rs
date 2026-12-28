@@ -6964,7 +6964,7 @@ fn absent_target_is_classified_from_its_publication_evidence() {
 }
 
 /// An absent main reads `Unpublished` when this clone never saw it published
-/// (the evidence `repo sync` publishes it on), and keeps `RemotelyDeleted`
+/// (the evidence `repo sync` publishes it on), and keeps `HistoryUnknown`
 /// once a fetch saw it or a push marked it; a context is unchanged.
 #[test]
 fn absent_primary_is_unpublished_only_when_never_published() {
@@ -6991,7 +6991,7 @@ fn absent_primary_is_unpublished_only_when_never_published() {
     f.repository
         .reference(f.plan.primary().tracking_ref(), f.old, false, "fetched")
         .unwrap();
-    assert_eq!(state_of(None), PollTrackingState::RemotelyDeleted);
+    assert_eq!(state_of(None), PollTrackingState::HistoryUnknown);
     f.repository
         .find_reference(f.plan.primary().tracking_ref())
         .unwrap()
@@ -7013,7 +7013,7 @@ fn absent_primary_is_unpublished_only_when_never_published() {
             "published",
         )
         .unwrap();
-    assert_eq!(state_of(None), PollTrackingState::RemotelyDeleted);
+    assert_eq!(state_of(None), PollTrackingState::HistoryUnknown);
     // The words: only the primary's `unpublished` names `repo sync`.
     assert!(
         PollDisposition::Unpublished

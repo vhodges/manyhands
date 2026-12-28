@@ -260,8 +260,8 @@ pub fn root_checkout(root: &Path, primary: &str) -> RootCheckout {
 }
 
 /// What an unadvertised target means, from the evidence of its publication:
-/// a context's previous fetch evidence, or for the primary what
-/// `primary_publication_evidence` finds.
+/// a context's previous fetch evidence. The primary is
+/// classified by `absent_target_state`.
 pub(super) fn absent_tracking_state(
     evidence: super::RemotePublicationEvidence,
 ) -> PollTrackingState {
@@ -283,13 +283,20 @@ impl RepositoryService {
         previous: &state::RemoteSnapshot,
         context: Option<(AuthoringKind, &canonical::ItemId)>,
     ) -> PollTrackingState {
-        absent_tracking_state(match context {
-            Some((kind, item)) => previous.fetch_publication_evidence_for(kind, item),
-            // Evidence that cannot be read stays as unknown as it was.
-            None => self
-                .primary_publication_evidence(root, plan)
-                .unwrap_or(super::RemotePublicationEvidence::HistoryUnknown),
-        })
+        match context {
+            Some((kind, item)) => {
+                absent_tracking_state(previous.fetch_publication_evidence_for(kind, item))
+            }
+            // Only a main this clone never saw published changes its answer:
+            // one published and since absent, and evidence that cannot be
+            // read, stay unknown as they were.
+            None => match self.primary_publication_evidence(root, plan) {
+                Ok(super::RemotePublicationEvidence::NeverPublished) => {
+                    PollTrackingState::Unpublished
+                }
+                _ => PollTrackingState::HistoryUnknown,
+            },
+        }
     }
 }
 
