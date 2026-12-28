@@ -49,6 +49,14 @@ fn claude() -> HarnessSpec {
             "request rejected \\(429\\)",
             "server is temporarily limiting requests",
         ]),
+        login_refused_patterns: own(&[
+            "invalid api key",
+            "oauth token has expired",
+            "authentication_error",
+            "invalid authentication credentials",
+            "please run /login",
+            "\\b401\\b",
+        ]),
         error_event: Some(ErrorEvent::Claude),
         home_sources: Vec::new(),
         rewrite: paths(&[
@@ -93,6 +101,12 @@ fn codex() -> HarnessSpec {
             links: paths(&[".codex/auth.json", ".codex/auth.lock"]),
         }),
         rate_limit_patterns: own(&["you['’]ve hit your usage limit"]),
+        login_refused_patterns: own(&[
+            "\\b401\\b",
+            "unauthorized",
+            "(log|sign)[ -]?in again",
+            "refresh token",
+        ]),
         error_event: Some(ErrorEvent::Codex),
         home_sources: Vec::new(),
         rewrite: paths(&[".codex/config.toml"]),
@@ -128,6 +142,7 @@ fn opencode() -> HarnessSpec {
             "\\b429\\b",
             "you['’]ve hit your",
         ]),
+        login_refused_patterns: own(&["\\b401\\b", "unauthorized", "invalid api key"]),
         error_event: Some(ErrorEvent::OpenCode),
         home_sources: Vec::new(),
         rewrite: paths(&[

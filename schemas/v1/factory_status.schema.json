@@ -337,7 +337,8 @@
               "agent_invalid",
               "agent_waiting",
               "agent_hidden",
-              "harness_unavailable"
+              "harness_unavailable",
+              "login_refused"
             ]
           }
         }

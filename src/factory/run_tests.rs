@@ -1014,6 +1014,9 @@ pub(super) enum HostKind {
     /// The run is prepared, run and packed out as `Instant`'s is, and ends
     /// `RateLimited`.
     RateLimited,
+    /// The run is prepared, run and packed out as `Instant`'s is, and ends
+    /// `LoginRefused`.
+    LoginRefused,
     /// The run is still being prepared, as under Cycle 07's host: it reports
     /// no end until it is asked to end, and then `Failed(PrepareFailed)`,
     /// holding nothing of the run (`pack_out` answers `NotThisRun`).
@@ -1450,6 +1453,9 @@ pub(super) fn drive<R>(
             ))),
             HostKind::RateLimited => {
                 Box::new(TestHost::new(harness_of(opts.script)).rate_limited())
+            }
+            HostKind::LoginRefused => {
+                Box::new(TestHost::new(harness_of(opts.script)).login_refused())
             }
             HostKind::PatientPrepare => Box::new(UnpreparedHost),
             HostKind::FirstFails => Box::new(FirstFails {

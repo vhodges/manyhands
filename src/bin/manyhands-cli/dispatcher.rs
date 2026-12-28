@@ -2021,6 +2021,81 @@ pub fn factory_clear(
     }
 }
 
+/// The data of `factory resume`: the harness and whether a pause was lifted.
+#[derive(Debug, Serialize)]
+pub struct FactoryResumeDto {
+    pub harness: String,
+    pub lifted: bool,
+}
+
+/// The answer of `factory resume` for the factory at `directory`: `ok` when it
+/// lifted the pause of the harness's refused login, `already_applied` when the
+/// harness was not paused for one, which includes a directory with no store.
+fn resume_answer(
+    directory: Option<&Path>,
+    harness: &str,
+) -> Result<Envelope<FactoryResumeDto>, ReadError> {
+    let directory = directory.ok_or_else(|| ReadError::new(ResultCode::InvalidPath))?;
+    let lifted = match FactoryStore::open_existing(directory)
+        .map_err(|_| ReadError::new(ResultCode::InternalError))?
+    {
+        Some(store) => store
+            .lift_login_refusal(harness)
+            .map_err(|_| ReadError::new(ResultCode::InternalError))?,
+        None => false,
+    };
+    let data = FactoryResumeDto {
+        harness: harness.to_owned(),
+        lifted,
+    };
+    Ok(if lifted {
+        Envelope::read_success("factory resume", Scope::default(), data)
+    } else {
+        Envelope::read_answer(
+            "factory resume",
+            Scope::default(),
+            ResultCode::AlreadyApplied,
+            data,
+        )
+    })
+}
+
+/// `factory resume` in words: one line, as `factory status` writes its facts.
+fn resume_text(data: &FactoryResumeDto) -> Human {
+    let notes = if data.lifted {
+        vec!["The agents of this harness are served again at the next tick.".to_owned()]
+    } else {
+        vec!["This harness is not paused for a refused login.".to_owned()]
+    };
+    Human {
+        stdout: format!(
+            "resume harness={} lifted={}\n",
+            quote_text(&data.harness),
+            data.lifted
+        ),
+        notes,
+    }
+}
+
+/// `factory resume --harness <name>`: lifts the pause that a refusal of the
+/// harness's login by its provider put on its agents, without a new sign-in:
+/// for a refusal that was false, or that an outage of the provider caused. It
+/// takes no lock and reads no key; the store is the only thing it writes. A
+/// pause is also lifted by the next `factory login` of the harness.
+pub fn factory_resume(service: &RepositoryService, session: &Session, args: &ArgMatches) -> Output {
+    let Some(harness) = args.get_one::<String>("harness") else {
+        return failure_output(
+            session.json,
+            &internal().to_envelope("factory resume"),
+            None,
+        );
+    };
+    match resume_answer(service.factory_directory(), harness) {
+        Ok(envelope) => envelope_output(session.json, &envelope, resume_text),
+        Err(error) => failure_output(session.json, &error.to_envelope("factory resume"), None),
+    }
+}
+
 /// What `factory follow` takes of the machine, so that its unit tests give it
 /// their own: where it prints, how it waits, whether Ctrl-C was pressed and
 /// whether a dispatcher runs by the store's record.
@@ -2901,6 +2976,13 @@ fn answer_login(
     let token_bytes = token.as_ref().map(|answer| pasted_token(answer).as_bytes());
     match keep(&input, harness, &signed_in, token_bytes) {
         Ok(()) => {
+            // A new login ends the pause its provider's refusal of the old
+            // one began; a store that is absent or unreadable has none to end.
+            let _ = FactoryStore::open_existing(directory).and_then(|store| {
+                store
+                    .map(|store| store.lift_login_refusal(&harness.name))
+                    .transpose()
+            });
             let envelope = Envelope::read_success(command, Scope::default(), data(true));
             envelope_output(json, &envelope, login_text)
         }

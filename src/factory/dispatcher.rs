@@ -399,6 +399,11 @@ fn assemble(
         governance: &governed,
         waiting: &waits,
         harnesses,
+        refused: &store
+            .login_refusals()?
+            .into_iter()
+            .map(|refusal| refusal.harness)
+            .collect(),
     });
     let mut found: BTreeMap<(String, String), Vec<Candidate>> = BTreeMap::new();
     for agent in &config.agents {
@@ -2490,6 +2495,11 @@ impl Dispatcher<'_> {
                 current.insert(subject);
             }
             for ((agent, repository), reason) in &survey.serving.paused {
+                // One notice tells a refused login, owed by the run that met
+                // it, not one for each agent and repository it pauses.
+                if *reason == PauseReason::LoginRefused {
+                    continue;
+                }
                 let subject = format!("pause:{agent}:{repository}");
                 tellings.push(Telling {
                     subject: subject.clone(),

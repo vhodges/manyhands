@@ -3655,6 +3655,7 @@ fn the_production_sandbox_check_names_only_the_check_that_failed() {
                 environment: Vec::new(),
                 login: None,
                 rate_limit_patterns: Vec::new(),
+                login_refused_patterns: Vec::new(),
                 error_event: None,
                 home_sources: Vec::new(),
                 rewrite: Vec::new(),

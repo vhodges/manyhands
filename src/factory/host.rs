@@ -131,6 +131,9 @@ struct Config {
     /// such a file, so only a hand-made setting reaches that), and is never
     /// judged rate-limited.
     rate_limits: BTreeMap<String, RateLimit>,
+    /// Each harness's rule for a refused login, built and kept as
+    /// `rate_limits` is.
+    login_refusals: BTreeMap<String, RateLimit>,
     operator_home: PathBuf,
     home_sources: BTreeMap<String, Vec<HomeSource>>,
     read_only: Vec<PathBuf>,
@@ -190,6 +193,10 @@ impl SandboxHost {
             .iter()
             .filter_map(|(name, spec)| Some((name.clone(), RateLimit::new(spec).ok()?)))
             .collect();
+        let login_refusals = harnesses
+            .iter()
+            .filter_map(|(name, spec)| Some((name.clone(), RateLimit::login_refused(spec).ok()?)))
+            .collect();
         Self {
             shared: Rc::new(Shared {
                 config: Config {
@@ -198,6 +205,7 @@ impl SandboxHost {
                     program,
                     harnesses,
                     rate_limits,
+                    login_refusals,
                     operator_home,
                     home_sources,
                     read_only,
@@ -1293,6 +1301,9 @@ struct RunState {
     /// The harness failed on its own with a rate limit's error (K-6); the run
     /// then ends `RateLimited` if `pack` packs.
     rate_limited: bool,
+    /// The harness failed on its own with a refused login's error; the run
+    /// then ends `LoginRefused` if `pack` packs, unless it was rate limited.
+    login_refused: bool,
     /// What `prepare` mounts for the home, as read when the run started.
     home: HomeMounts,
     /// The run's login as read when the run started.
@@ -1362,6 +1373,14 @@ impl RunState {
                             .get(&self.request.harness)
                             .zip(stage.tails.as_ref())
                             .is_some_and(|(rule, tails)| tails.limited(rule));
+                    self.login_refused = code != 0
+                        && !self.rate_limited
+                        && !stage.host_ended
+                        && config
+                            .login_refusals
+                            .get(&self.request.harness)
+                            .zip(stage.tails.as_ref())
+                            .is_some_and(|(rule, tails)| tails.limited(rule));
                     self.begin(config, Shape::Pack, HostFailure::PackFailed);
                 }
                 None => self.end = Some(RunEnd::Failed(HostFailure::HarnessFailed)),
@@ -1372,6 +1391,7 @@ impl RunState {
                 let code = self.harness.unwrap_or(0);
                 self.end = Some(match packed(stage, status) {
                     Packed::Done if self.rate_limited => RunEnd::RateLimited,
+                    Packed::Done if self.login_refused => RunEnd::LoginRefused,
                     Packed::Done => RunEnd::Exited(code),
                     Packed::NotThisRun => RunEnd::Failed(HostFailure::NotThisRun),
                     Packed::Failed => RunEnd::Failed(HostFailure::PackFailed),
@@ -1528,6 +1548,7 @@ impl SandboxRun {
                 addresses: None,
                 harness: None,
                 rate_limited: false,
+                login_refused: false,
                 home: HomeMounts::default(),
                 login: RunLogin::default(),
                 ending: false,
@@ -1660,6 +1681,7 @@ impl SandboxHost {
             addresses: host_addresses(&self.shared.config.tools.ip),
             harness: None,
             rate_limited: false,
+            login_refused: false,
             home: mounts,
             login,
             ending: false,

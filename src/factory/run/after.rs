@@ -98,6 +98,7 @@ pub(super) fn running(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repo
     let (reported, packed) = match end {
         RunEnd::Exited(status) => (RunEnded::Exited(status), Ok(())),
         RunEnd::RateLimited => (RunEnded::RateLimited, Ok(())),
+        RunEnd::LoginRefused => (RunEnded::LoginRefused, Ok(())),
         RunEnd::Failed(failure) => {
             let request = request_of(env, run, repo);
             (

@@ -190,6 +190,8 @@ pub enum RunEnd {
     Failed(HostFailure),
     /// The harness's rate limit ended the run; the host packed out.
     RateLimited,
+    /// The harness's provider refused its login; the host packed out.
+    LoginRefused,
 }
 
 /// A run in progress.
@@ -676,6 +678,7 @@ pub struct TestHost {
     fail_at: Option<FailAt>,
     after: u32,
     rate_limited: bool,
+    login_refused: bool,
 }
 
 #[cfg(test)]
@@ -686,6 +689,7 @@ impl TestHost {
             fail_at: None,
             after: 1,
             rate_limited: false,
+            login_refused: false,
         }
     }
 
@@ -698,6 +702,12 @@ impl TestHost {
     /// Ends its runs `RateLimited`, after the harness and the pack out.
     pub fn rate_limited(mut self) -> Self {
         self.rate_limited = true;
+        self
+    }
+
+    /// Ends its runs `LoginRefused`, after the harness and the pack out.
+    pub fn login_refused(mut self) -> Self {
+        self.login_refused = true;
         self
     }
 
@@ -719,6 +729,7 @@ impl TestHost {
         };
         match self.pack_out(request) {
             Ok(()) if self.rate_limited => RunEnd::RateLimited,
+            Ok(()) if self.login_refused => RunEnd::LoginRefused,
             Ok(()) => RunEnd::Exited(status),
             Err(failure) => failed(failure),
         }

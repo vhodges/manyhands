@@ -57,6 +57,14 @@ pub(super) fn built_in_harnesses() -> [HarnessSpec; 3] {
                 "request rejected \\(429\\)",
                 "server is temporarily limiting requests",
             ]),
+            login_refused_patterns: own(&[
+                "invalid api key",
+                "oauth token has expired",
+                "authentication_error",
+                "invalid authentication credentials",
+                "please run /login",
+                "\\b401\\b",
+            ]),
             error_event: Some(ErrorEvent::Claude),
             home_sources: Vec::new(),
             rewrite: paths(&[
@@ -98,6 +106,12 @@ pub(super) fn built_in_harnesses() -> [HarnessSpec; 3] {
                 links: paths(&[".codex/auth.json", ".codex/auth.lock"]),
             }),
             rate_limit_patterns: own(&["you['’]ve hit your usage limit"]),
+            login_refused_patterns: own(&[
+                "\\b401\\b",
+                "unauthorized",
+                "(log|sign)[ -]?in again",
+                "refresh token",
+            ]),
             error_event: Some(ErrorEvent::Codex),
             home_sources: Vec::new(),
             rewrite: paths(&[".codex/config.toml"]),
@@ -130,6 +144,7 @@ pub(super) fn built_in_harnesses() -> [HarnessSpec; 3] {
                 "\\b429\\b",
                 "you['’]ve hit your",
             ]),
+            login_refused_patterns: own(&["\\b401\\b", "unauthorized", "invalid api key"]),
             error_event: Some(ErrorEvent::OpenCode),
             home_sources: Vec::new(),
             rewrite: paths(&[
@@ -212,6 +227,18 @@ impl RateLimit {
     pub(super) fn new(harness: &HarnessSpec) -> Result<RateLimit, regex::Error> {
         Ok(RateLimit {
             patterns: compile_patterns(&harness.rate_limit_patterns)?,
+            event: harness.error_event,
+        })
+    }
+
+    /// The rule that tells a refused login (`login_refused_patterns`): the
+    /// same matching as a rate limit's, over other patterns. What it reads is
+    /// a worker's output, which the worker can forge: a forged refusal pauses
+    /// the agents of the worker's own harness and tells the operator, which
+    /// is all it can do.
+    pub(super) fn login_refused(harness: &HarnessSpec) -> Result<RateLimit, regex::Error> {
+        Ok(RateLimit {
+            patterns: compile_patterns(&harness.login_refused_patterns)?,
             event: harness.error_event,
         })
     }

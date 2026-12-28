@@ -779,6 +779,7 @@ fn spec(name: &str, command: &[&str], model_args: &[&str]) -> HarnessSpec {
         environment: Vec::new(),
         login: None,
         rate_limit_patterns: Vec::new(),
+        login_refused_patterns: Vec::new(),
         error_event: None,
         home_sources: Vec::new(),
         rewrite: Vec::new(),
@@ -1133,6 +1134,7 @@ fn harnesses_and_sandbox_paths() {
                         ("_X9".to_owned(), "a{home}b{home}".to_owned()),
                     ],
                     rate_limit_patterns: own(&["too many\\s+calls", "quota"]),
+                    login_refused_patterns: Vec::new(),
                     home_sources: own(&["~/.tool/skills", "/opt/tool"]),
                     rewrite: vec![PathBuf::from(".tool/a.json"), PathBuf::from(".tool/b.json")],
                     login: Some(Login::Shared {
