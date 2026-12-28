@@ -4,6 +4,8 @@ deps:
 - 01M5B163PQTE9C1T6NMHATR3KX
 queue: implementation
 priority: 10
+worker: Dijkstra <noreply@manyhands.invalid>
+worker_since: 2026-12-28T19:04:58Z
 id: 01MAW764VJMQ4A61YJNRJQG16Y
 title: Report a worktree entry that is not a folder, and an authoring branch with no worktree, instead of dropping the item
 type: gap
