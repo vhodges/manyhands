@@ -141,7 +141,9 @@ fn report(data: &PollMutationDto, root: Option<&str>) -> String {
             target.disposition.as_str(),
             shown(target.before_oid.as_deref()),
             shown(target.after_oid.as_deref()),
-            target.disposition.guidance(),
+            target.disposition.guidance_for(
+                target.target.is_some() && target.kind.is_none() && target.item_id.is_none(),
+            ),
         ));
         // The primary is the one target of no kind and no item, named by a
         // branch ref; a malformed target names nothing.
@@ -338,6 +340,10 @@ fn once_output_in_mode(
         Some(MutationDataDto::SetupPoll(data)) => {
             plain.data = None;
             setup_poll_lines(data)
+        }
+        Some(MutationDataDto::PollFailure(data)) => {
+            plain.data = None;
+            format!("Error kind: {}\n", data.error_kind.as_str())
         }
         _ => String::new(),
     };
