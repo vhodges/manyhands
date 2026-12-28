@@ -267,6 +267,8 @@ struct Found {
     holder: liveness::StoredHolder,
     owner: Option<String>,
     index_pending: bool,
+    /// The promotion or closure the synchronization is the child of.
+    parent: Option<OperationId>,
 }
 
 impl RepositoryService {
@@ -315,7 +317,10 @@ impl RepositoryService {
                     recorded.operation_id,
                     None,
                 )?;
+                let parent =
+                    state::lifecycle_parent_of(db, repo.registration_id(), recorded.operation_id)?;
                 Ok(Ok(Some(Found {
+                    parent,
                     recorded,
                     row_id,
                     owner_epoch,
@@ -383,7 +388,7 @@ impl RepositoryService {
                 IntegrationStage::Context => "context",
                 IntegrationStage::Primary => "primary",
             },
-            parent: None,
+            parent: found.parent,
             worktree: workdir.clone(),
             paths,
             standing: standing(worktree),
