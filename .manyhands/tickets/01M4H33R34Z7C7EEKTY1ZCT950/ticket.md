@@ -1,5 +1,7 @@
 ---
 slug: vh-kx76k
+queue: implementation
+priority: 10
 id: 01M4H33R34Z7C7EEKTY1ZCT950
 title: Let the user abandon a pending synchronization conflict
 type: task
@@ -55,3 +57,9 @@ or deletes on the user's behalf.
 - The read/status surface: a pending conflict is listed as `interrupted` with
   `Resume` and is not distinguishable from other interrupted operations.
 - CLI and desktop entry points for abandon.
+
+## Design
+
+Planned together with vh-zn1fd (`01M8EAKJPNER2P0G9MS8V6187N`) in `docs/plans/2026-12-28-giving-up-a-pending-conflict-design.md`, approved by the owner on 2026-12-28 and on main at 1585a5e96. Where it differs from the proposed direction and open points above, the design governs. This ticket delivers `conflict abandon`, what happens to a conflict's parent, the proof that a path is untouched, the naming of a conflict where it holds things, and the desktop. vh-zn1fd delivers the carry into a new generation and depends on this ticket.
+
+The owner's decisions (2026-12-27 and 2026-12-28): a new verb, `conflict abandon`, prepared and confirmed, rather than widening `operation abandon` (the design's approach A); unlike the proposed direction above, Manyhands puts the worktree back itself, only when every path the merge wrote is untouched, and otherwise refuses and names the paths that differ; a promote or close whose conflict is given up is not ended but waits, as one whose child was cancelled waits today, and nothing already merged into local main is undone; and the give-up is recorded in a new table beside the step, never as a new step phase or any other change to a table an older build validates, so an older build sharing the data directory holds only that repository. Narrowing the hold to the conflict's own item stays with vh-cegpm.
