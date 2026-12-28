@@ -5,7 +5,7 @@ priority: 10
 id: 01M8KFT0XX5134VZP40E00XNTZ
 title: Retiring a closed ticket drops commits on its deleted branch's stale remote tip without listing them
 type: defect
-status: review_passed
+status: merge_approved
 project: manyhands
 manyhands_managed: true
 manyhands_kind: ticket
