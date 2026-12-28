@@ -1,7 +1,10 @@
 {
   "code": "unlock_required",
   "command": "poll once",
-  "data": null,
+  "data": {
+    "error_kind": "provider_unavailable",
+    "type": "poll_failure"
+  },
   "effects": {
     "checkpoint": "not_requested",
     "cleanup": "not_requested",

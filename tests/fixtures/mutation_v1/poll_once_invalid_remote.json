@@ -1,7 +1,10 @@
 {
   "code": "invalid_remote",
   "command": "poll once",
-  "data": null,
+  "data": {
+    "error_kind": "configuration_invalid",
+    "type": "poll_failure"
+  },
   "effects": {
     "checkpoint": "not_requested",
     "cleanup": "not_requested",
