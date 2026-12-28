@@ -69,6 +69,10 @@ pub(crate) const CASES: &[ssh_harness::Case] = &[
     ),
     ("c4_conflict_read_cancelled", c4_conflict_read_cancelled),
     (
+        "c4_conflict_abandon_a_comment_stays_saved_and_nothing_stale_is_listed",
+        c4_conflict_abandon_a_comment_stays_saved_and_nothing_stale_is_listed,
+    ),
+    (
         "c4_conflict_abandon_conformance",
         c4_conflict_abandon_conformance,
     ),
@@ -1359,6 +1363,108 @@ pub(super) fn conforming_abandon(
 /// target are driven by their own cases.
 fn c4_conflict_abandon_conformance() -> Result<(), FixtureError> {
     conformance_row("conflict abandon")
+}
+
+/// A comment whose publication met a conflict: giving the conflict up, by the
+/// comment's operation, leaves the comment saved on the item's branch and the
+/// worktree at its commit, and `operation list` shows no row that waits on the
+/// conflict. The item's next `item sync` meets the divergence again.
+fn c4_conflict_abandon_a_comment_stays_saved_and_nothing_stale_is_listed()
+-> Result<(), FixtureError> {
+    let mut w = world()?;
+    let context = w.context()?;
+    assert_eq!(execute(&w, SETUP, item_sync(&w)).code, ResultCode::Ok);
+    let path = merging::ticket_path(ITEM);
+    commit_in(
+        &context.worktree,
+        CONTEXT,
+        &path,
+        merging::ticket_source(ITEM, "Local").as_bytes(),
+    )?;
+    merging::fetch_into_peer(&w, CONTEXT)?;
+    let parent = w.peer.refname_to_id(CONTEXT).unwrap();
+    let incoming = commit_path(
+        &w.peer,
+        parent,
+        &path,
+        merging::ticket_source(ITEM, "Incoming").as_bytes(),
+    )?;
+    w.peer
+        .reference(CONTEXT, incoming, true, "fixture")
+        .unwrap();
+    push_peer(&w.peer, &w.server, CONTEXT)?;
+    let stopped = execute(
+        &w,
+        REQUEST_1,
+        Mutation::CommentAdd(CommentAddInput {
+            root: w.root.clone(),
+            kind: AuthoringKind::Ticket,
+            id: ITEM.parse().unwrap(),
+            comment_id: COMMENT.parse().unwrap(),
+            parent_id: None,
+            body: "A comment on a conflicted item.\n".into(),
+            created_by: None,
+            metadata: Default::default(),
+        }),
+    );
+    assert_eq!(stopped.code, ResultCode::RecoveryRequired);
+    let comment = OperationId::parse(stopped.operation_id.as_deref().unwrap()).unwrap();
+    let before = git2::Repository::open(&context.worktree)
+        .unwrap()
+        .head()
+        .unwrap()
+        .target()
+        .unwrap();
+    let abandon = Mutation::ConflictAbandon(ConflictAbandonInput {
+        root: w.root.clone(),
+        operation_id: comment,
+    });
+    let prepared = w.service.prepare(&abandon);
+    assert_eq!(prepared.code, ResultCode::Ok, "{prepared:?}");
+    let preview = prepared
+        .data
+        .as_ref()
+        .and_then(PrepareDataDto::preview)
+        .unwrap();
+    let PreviewDetailsDto::ConflictAbandon(details) = &preview.details else {
+        panic!("{:?}", preview.details)
+    };
+    assert_eq!(details.comment_operation_id, Some(comment.to_string()));
+    assert_eq!(details.item_id.as_deref(), Some(ITEM));
+    assert_eq!(details.stage, "context");
+    let confirmation = preview.confirmation_id.clone();
+    let done = presenting(
+        &w,
+        "01ARZ3NDEKTSV4RRFFQ69G5FZ3",
+        Some(&confirmation),
+        abandon,
+    );
+    assert_eq!(done.code, ResultCode::Ok, "{done:?}");
+    let repository = git2::Repository::open(&context.worktree).unwrap();
+    assert_eq!(repository.head().unwrap().target(), Some(before));
+    assert!(!repository.index().unwrap().has_conflicts());
+    assert!(repository.statuses(None).unwrap().is_empty());
+    // The comment is still saved on the item's branch.
+    let listed = w
+        .service
+        .list_operations(&w.service.resolve_repository(&w.root).unwrap())
+        .unwrap();
+    assert!(
+        listed.items.iter().all(|row| row.failure_code
+            != Some(crate::results::OperationFailureCode::ConflictPending)),
+        "{listed:?}"
+    );
+    let stale: Vec<_> = listed
+        .items
+        .iter()
+        .filter(|row| row.item_id.as_deref() == Some(ITEM))
+        .map(|row| (row.operation_id.clone(), row.state.clone(), row.next_action))
+        .collect();
+    assert!(stale.is_empty(), "stale rows: {stale:?}");
+    // The item's next sync meets the divergence again.
+    let again = execute(&w, REQUEST_2, item_sync(&w));
+    assert_eq!(again.code, ResultCode::RecoveryRequired, "{again:?}");
+    Ok(())
 }
 
 fn c4_conflict_read_complete() -> Result<(), FixtureError> {
