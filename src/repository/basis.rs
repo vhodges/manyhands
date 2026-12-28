@@ -42,8 +42,16 @@ pub(super) struct Basis {
     /// For an item's worktree, the local authoring branches the repository
     /// root holds for the item, by name. An invalid worktree's observation
     /// depends on them (they say what kind of item it is for), so one made
-    /// or deleted moves the basis. Empty for the primary.
+    /// or deleted moves the basis. For the primary, every local authoring
+    /// branch the repository root holds: a branch made or deleted moves it,
+    /// which is how a refresh sees an item's branch with no worktree come or
+    /// go.
     pub(super) item_branches: Vec<String>,
+    /// For an item's worktree path, the type of the entry there, a link not
+    /// followed; `None` when there is no entry, and for the primary. A link
+    /// or a file there is no folder, and one made or replaced moves the
+    /// basis.
+    pub(super) entry: Option<EntryKind>,
     /// The commit an item context's own walk found for its item, which an
     /// observation at the same head and owned paths need not look for again.
     /// It is not compared: it follows from the head and the files.
@@ -119,6 +127,10 @@ impl EntryKind {
 
     pub(super) fn is_symlink(self) -> bool {
         self == Self::Symlink
+    }
+
+    pub(super) fn of_type(file_type: fs::FileType) -> Self {
+        Self::of(file_type)
     }
 
     fn of(file_type: fs::FileType) -> Self {
@@ -205,6 +217,7 @@ pub(super) struct Checkout {
     pub(super) worktree: PathBuf,
     pub(super) config_blob: Option<Oid>,
     pub(super) item_branches: Vec<String>,
+    pub(super) entry: Option<EntryKind>,
 }
 
 /// What comparing a stored basis with the current one found.
@@ -229,6 +242,7 @@ impl Basis {
             || self.worktree != other.worktree
             || self.config_blob != other.config_blob
             || self.item_branches != other.item_branches
+            || self.entry != other.entry
             || !self
                 .files
                 .iter()
@@ -270,6 +284,9 @@ impl Basis {
             worktree: text(self.worktree.as_os_str()),
             config_blob: self.config_blob.map(|oid| oid.to_string()),
             item_branches: self.item_branches.clone(),
+            entry: self
+                .entry
+                .map(|kind| EntryKind::code(Some(kind)).to_owned()),
             item_commit: self.item_commit.map(|commit| {
                 (
                     commit.oid.to_string(),
@@ -386,6 +403,10 @@ impl Basis {
             worktree: PathBuf::from(stored.worktree),
             config_blob: stored_optional_oid(stored.config_blob)?,
             item_branches: stored.item_branches,
+            entry: match stored.entry {
+                Some(code) => Some(EntryKind::from_code(&code)??),
+                None => None,
+            },
             item_commit,
             files,
             dirs,
@@ -623,6 +644,7 @@ impl<'stored> Recording<'stored> {
             worktree: checkout.worktree,
             config_blob: checkout.config_blob,
             item_branches: checkout.item_branches,
+            entry: checkout.entry,
             item_commit,
             files: self.files.into_values().collect(),
             dirs: self.dirs.into_values().collect(),
@@ -818,6 +840,9 @@ struct StoredBasis {
     /// Absent from a basis stored before it was recorded: no branches.
     #[serde(rename = "branches", default)]
     item_branches: Vec<String>,
+    /// Absent from a basis stored before it was recorded: no entry.
+    #[serde(rename = "entry", default, skip_serializing_if = "Option::is_none")]
+    entry: Option<String>,
     /// Its object ID, commit time in seconds and ordinal.
     #[serde(rename = "commit")]
     item_commit: Option<(String, i64, i64)>,
@@ -1426,6 +1451,7 @@ mod tests {
             worktree: PathBuf::from("/repository/.manyhands/worktrees/01ARZ3NDEKTSV4RRFFQ69G5FAW"),
             config_blob: Some(oid(2)),
             item_branches: vec!["manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FAW".to_owned()],
+            entry: Some(EntryKind::Symlink),
             item_commit: Some(CommitActivity {
                 oid: oid(3),
                 at: OffsetDateTime::from_unix_timestamp(30).unwrap(),

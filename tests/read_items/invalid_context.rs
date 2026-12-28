@@ -20,7 +20,7 @@ fn worktree(root: &Path, id: &str) -> std::path::PathBuf {
 }
 
 /// Each way an item worktree is invalid, with the reason that names it.
-const REASONS: [(&str, Break, ContextProblemReason); 6] = [
+const REASONS: [(&str, Break, ContextProblemReason); 8] = [
     (
         "the registered repository cannot be opened",
         |root, id| fs::remove_file(worktree(root, id).join(".git")).unwrap(),
@@ -101,6 +101,20 @@ const REASONS: [(&str, Break, ContextProblemReason); 6] = [
                 .unwrap();
         },
         ContextProblemReason::ItemMissing,
+    ),
+    (
+        "the worktree path is a file",
+        |root, id| {
+            let path = worktree(root, id);
+            fs::remove_dir_all(&path).unwrap();
+            fs::write(&path, "").unwrap();
+        },
+        ContextProblemReason::NotAFolder,
+    ),
+    (
+        "the branch has no worktree",
+        |root, id| fs::remove_dir_all(worktree(root, id)).unwrap(),
+        ContextProblemReason::NoWorktree,
     ),
 ];
 
@@ -458,4 +472,97 @@ fn a_write_looks_up_an_item_with_an_invalid_context_as_a_missing_one() {
     let error = enabled.service.show_item_for_write(&repo, &id).unwrap_err();
     assert_eq!(error.code(), ResultCode::ItemNotFound);
     assert_eq!(error.scope.item_id.as_deref(), Some(items::TICKET_A));
+}
+
+#[test]
+fn an_item_on_the_primary_with_no_folder_or_no_worktree_carries_the_problem() {
+    for kind in [ItemDtoKind::Ticket, ItemDtoKind::Document] {
+        for (name, reason) in [
+            ("a file", ContextProblemReason::NotAFolder),
+            ("no worktree", ContextProblemReason::NoWorktree),
+        ] {
+            let row = format!("{kind:?}: {name}");
+            let fixture = support::born_repository();
+            let enabled = support::enabled_repository(&fixture);
+            let root = &fixture.root;
+            let (id, path, source, branch) = match kind {
+                ItemDtoKind::Ticket => {
+                    let id = items::TICKET_A;
+                    (
+                        id,
+                        items::ticket_path(id),
+                        items::ticket_source(id, "On main", ""),
+                        format!("manyhands/ticket/{id}"),
+                    )
+                }
+                ItemDtoKind::Document => {
+                    let id = items::DOCUMENT_A;
+                    (
+                        id,
+                        "docs/a.md".to_owned(),
+                        items::document_source(id, "On main", ""),
+                        format!("manyhands/document/{id}"),
+                    )
+                }
+            };
+            items::write(root, &path, &source);
+            items::commit(&fixture, &[&path], 0);
+            let repository = Repository::open(root).unwrap();
+            let head = repository.head().unwrap().peel_to_commit().unwrap();
+            repository.branch(&branch, &head, false).unwrap();
+            if reason == ContextProblemReason::NotAFolder {
+                fs::create_dir_all(worktree(root, id).parent().unwrap()).unwrap();
+                fs::write(worktree(root, id), "").unwrap();
+            }
+            items::rebuild(&enabled.service, root);
+            let repo = enabled.service.resolve_repository(root).unwrap();
+
+            let shown = enabled
+                .service
+                .show_item(&repo, &items::item_id(id))
+                .unwrap();
+            assert_eq!(shown.context.kind, ItemContextKind::Primary, "{row}");
+            assert_eq!(shown.title.as_deref(), Some("On main"), "{row}");
+            let own = shown
+                .problems
+                .iter()
+                .find(|problem| problem.code == ProblemCode::ContextProblem)
+                .unwrap_or_else(|| panic!("{row}: {:?}", shown.problems));
+            assert_eq!(
+                own.path.as_deref(),
+                Some(format!(".manyhands/worktrees/{id}").as_str()),
+                "{row}"
+            );
+            assert_eq!(own.reason, Some(reason), "{row}");
+            assert_eq!(own.guidance(), reason.guidance(), "{row}");
+        }
+    }
+}
+
+#[test]
+fn an_unfinished_release_leaves_a_branch_with_no_worktree_pending_not_missing() {
+    let (_fixture, enabled, repo) = branch_only_ticket(REASONS[7].1);
+    let id = items::TICKET_A;
+    let reason_of = || {
+        enabled
+            .service
+            .show_item(&repo, &items::item_id(id))
+            .unwrap()
+            .problems[0]
+            .reason
+    };
+    assert_eq!(reason_of(), Some(ContextProblemReason::NoWorktree));
+
+    // A release removed the worktree, and has not deleted the branch yet.
+    let registry = items::index(enabled.data_directory.path());
+    registry
+        .execute(
+            "INSERT INTO operation_records
+                 (repository_id, root_path, action, target, state, completed_step, observed_at)
+             SELECT id, root_path, 'release_context', ?1, 'created', 'context_worktree_released', 0
+               FROM repositories",
+            [format!("authoring-context-v1/ticket/{id}/Release")],
+        )
+        .unwrap();
+    assert_eq!(reason_of(), Some(ContextProblemReason::OperationPending));
 }
