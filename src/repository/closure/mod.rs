@@ -25,6 +25,7 @@ use std::{
 use time::OffsetDateTime;
 
 pub(super) mod checkpoint;
+pub(super) mod factory_abandon;
 pub(super) mod lifecycle;
 pub(super) mod new_branch;
 pub(super) mod observe;
