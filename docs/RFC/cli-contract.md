@@ -1962,6 +1962,22 @@ history answers `recovery_required` with the recovery action `remote.history`
 whose way out is `resolve_history`. The registry of recovery actions gains
 `remote.history`.
 
+Amended 2026-12-28 by `01M4H33R34Z7C7EEKTY1ZCT950` (`conflict abandon`): the
+registry of recovery actions gains `conflict.show` and `conflict.abandon`, each
+taking `root` and setting `operation_id` to the synchronization whose pending
+conflict holds the repository. They are offered with the `busy` such a conflict
+causes (whose `data.blocker` names the synchronization, with `live` false, as a
+stale holder is named) and with the `recovery_required` of an updating `poll
+once` it refuses; human output prints them as `manyhands-cli conflict show
+--repo <root> --operation-id <id>` and `conflict abandon ... --prepare`. The
+failure codes of an operation (`operation list`, `operation show`) gain
+`conflict_pending`, which a row that stands at a pending conflict carries
+whatever its own outcome says; its human line adds `conflict: conflict show,
+then conflict resolve or conflict abandon`, and its `next_action` stays `resume`.
+The preview effects gain `worktree_restored`, `conflict_closed` and
+`parent_waiting`. The goldens are `mutation_v1/conflict_abandon_preview.json`
+and `mutation_v1/conflict_abandon.json`.
+
 ### Codes with no golden
 
 | Scope | Code | Reason |
