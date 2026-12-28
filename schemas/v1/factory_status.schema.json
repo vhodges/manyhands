@@ -45,10 +45,9 @@
     },
     "harnesses_judged_by": {
       "description": "Whose PATH decided which harnesses the machine can run, so which agents show as paused with harness_unavailable: dispatcher when a dispatcher is running and recorded the set it judged at its start, caller when none is running (or the running one recorded none) and the status judged by its own PATH; null when no set was judged (off Linux).",
-      "enum": [
-        "dispatcher",
-        "caller",
-        null
+      "type": [
+        "string",
+        "null"
       ]
     },
     "stopped_cleanly": {
