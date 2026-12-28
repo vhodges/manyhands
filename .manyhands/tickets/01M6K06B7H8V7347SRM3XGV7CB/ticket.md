@@ -7,7 +7,7 @@ worker_since: 2026-12-28T13:11:59Z
 id: 01M6K06B7H8V7347SRM3XGV7CB
 title: Delete a contained context's stale remote branch, guarded by push evidence
 type: gap
-status: merge_approved
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
