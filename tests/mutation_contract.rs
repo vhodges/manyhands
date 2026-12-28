@@ -1819,6 +1819,7 @@ const DATA_ROOTS: [&str; 99] = [
     "lifecycle_preview.schema.json",
     "new_id.schema.json",
     "operation.schema.json",
+    "conflict_abandon_preview.schema.json",
     "operation_abandon_preview.schema.json",
     "operation_list.schema.json",
     "operation_mutation.schema.json",
