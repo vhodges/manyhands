@@ -7,6 +7,8 @@ title: Close, promote and context cleanup leave the poll's materialization recor
 type: gap
 status: done
 project: manyhands
+closed_at: 2026-12-28T15:17:40Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
