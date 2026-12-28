@@ -1135,6 +1135,8 @@ fn published(
     if answer.effects.integration == IntegrationEffect::Pending {
         effects.integration = IntegrationEffect::Pending;
     }
+    // The host a stop is about: the resolution's data does not name it.
+    let host = answer.host_named();
     let conflict = match answer.data {
         Some(MutationDataDto::SynchronizationConflict(data)) => Some(data.conflict),
         _ => None,
@@ -1181,6 +1183,7 @@ fn published(
             // What the continuation said of a change of its own to the
             // local branch; the data's commit is still the resolution's.
             local_change: answer.local_change,
+            host,
             ..Answer::stopped(code)
         }
         .with_data(data(synchronization, Some(commit), publication, conflict)),

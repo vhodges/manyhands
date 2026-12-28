@@ -1836,6 +1836,17 @@ fn refresh_removes_rows_for_a_stably_disappeared_active_worktree() {
         .unwrap()
         .prune(None)
         .unwrap();
+    // Its branch goes with it: a branch left behind is a context with no
+    // worktree, which a refresh lists.
+    fixture
+        .repository
+        .find_branch(
+            "manyhands/document/01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            git2::BranchType::Local,
+        )
+        .unwrap()
+        .delete()
+        .unwrap();
 
     let RefreshOutcome::Refreshed { snapshot } = enabled
         .service
