@@ -32,6 +32,7 @@ pub const CASES: &[&str] = &[
     "context_release",
     "context_retirement",
     "poll_retirement",
+    "poll_failure",
     "local_sync_noop",
     "local_sync_partial",
     "local_sync_refused",

@@ -341,6 +341,10 @@ fn once_output_in_mode(
             plain.data = None;
             setup_poll_lines(data)
         }
+        Some(MutationDataDto::PollFailure(data)) => {
+            plain.data = None;
+            format!("Error kind: {}\n", data.error_kind.as_str())
+        }
         _ => String::new(),
     };
     // C2's hint says to run the command again, which a request ID only replays.
