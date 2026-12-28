@@ -7,7 +7,7 @@ worker_since: 2026-12-28T15:52:47Z
 id: 01MAQ890A7ZFTC6DTD80T9N9CJ
 title: 'Factory: a login its provider refuses marks each of its agent''s tickets stuck in turn'
 type: gap
-status: implementing
+status: review_ready
 project: manyhands
 manyhands_managed: true
 manyhands_kind: ticket
