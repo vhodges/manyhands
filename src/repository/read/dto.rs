@@ -7,7 +7,9 @@
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
 use crate::repository::Publication;
-use crate::results::{OperationFailureCode, ProblemCode, ResultCode, contract_enum};
+use crate::results::{
+    ContextProblemReason, OperationFailureCode, ProblemCode, ResultCode, contract_enum,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NewIdDto {
@@ -45,11 +47,24 @@ pub struct ProblemDto {
     /// every other problem. It is always a well-formed item ID and never
     /// text from the file.
     pub target_id: Option<String>,
+    /// Why the item's worktree is not a valid context, for a
+    /// `context_problem`; it chooses the guidance. `None` for every other
+    /// problem, and for a `context_problem` stored without a reason.
+    pub reason: Option<ContextProblemReason>,
 }
 
 impl ProblemDto {
     pub fn guidance(&self) -> &'static str {
-        self.code.guidance()
+        guidance_of(self.code, self.reason)
+    }
+}
+
+/// The fixed guidance of a problem: its code's, or for a `context_problem`
+/// its reason's.
+fn guidance_of(code: ProblemCode, reason: Option<ContextProblemReason>) -> &'static str {
+    match (code, reason) {
+        (ProblemCode::ContextProblem, Some(reason)) => reason.guidance(),
+        _ => code.guidance(),
     }
 }
 
@@ -483,11 +498,13 @@ contract_enum!(
 contract_enum!(
     /// The working tree an item was read from: the repository root on its
     /// primary branch, the root when that could not be verified, or the
-    /// worktree created to edit the item.
+    /// worktree created to edit the item. `invalid` is the entry of an item
+    /// whose own worktree is not a valid context: nothing was read from it.
     ItemContextKind {
         Primary => "primary",
         Unverified => "unverified",
         Active => "active",
+        Invalid => "invalid",
     }
 );
 
@@ -874,11 +891,14 @@ pub struct IndexProblemDto {
     pub path: Option<String>,
     /// Null for a problem about the registration as a whole.
     pub worktree: Option<String>,
+    /// Why the item's worktree is not a valid context, for a
+    /// `context_problem` (see `ProblemDto::reason`).
+    pub reason: Option<ContextProblemReason>,
 }
 
 impl IndexProblemDto {
     pub fn guidance(&self) -> &'static str {
-        self.code.guidance()
+        guidance_of(self.code, self.reason)
     }
 }
 

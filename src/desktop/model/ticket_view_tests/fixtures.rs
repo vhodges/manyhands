@@ -133,8 +133,39 @@ pub(super) fn nonconforming() -> TicketRow {
         code: ProblemCode::MalformedFrontMatter,
         path: None,
         target_id: None,
+        reason: None,
     }];
     TicketRow::from_item(&broken)
+}
+
+/// A ticket only its branch holds, whose worktree needs repair, as the
+/// library lists it: its ID, the broken folder as its path, and nothing read.
+pub(super) fn needs_repair(id: &str) -> TicketRow {
+    let mut entry = item(&Spec {
+        id: ID_A,
+        slug: None,
+        ticket_type: "",
+        title: "",
+        status: "",
+        closed: false,
+        blocked_by: None,
+        minutes_old: None,
+    });
+    entry.id = Some(id.to_owned());
+    entry.path = format!(".manyhands/worktrees/{id}");
+    entry.title = None;
+    entry.ticket_type = None;
+    entry.status = None;
+    entry.slug = None;
+    entry.closure = None;
+    entry.readiness = None;
+    entry.context = ItemContextDto {
+        kind: ItemContextKind::Invalid,
+        branch: Some(format!("manyhands/ticket/{id}")),
+        worktree: "/repo".to_owned(),
+        head_oid: None,
+    };
+    TicketRow::from_item(&entry)
 }
 
 /// A file the library could not read, in an item worktree.

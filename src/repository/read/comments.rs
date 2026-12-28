@@ -16,6 +16,7 @@ use rusqlite::Connection;
 
 use super::{
     CommentDto, CommentListDto, ReadError, ResolvedRepository,
+    invalid_contexts::stored_invalid_contexts,
     items::{
         ContextFreshness, EffectiveCopy, ItemFileRead, Presentation, behind, effective_copy,
         invalid_stored_data, is_plain_relative, item_not_found, metadata_problems, problem,
@@ -280,6 +281,25 @@ impl RepositoryService {
             let (index, refreshed_at) = stored_index_state_with(connection, repo, &owed)?;
             let presentation = Presentation::read(connection, repo.registration_id())?;
             let stored = stored_items_with(connection, repo, &presentation)?;
+            let invalid = stored_invalid_contexts(connection, repo, &presentation)?
+                .into_iter()
+                .find(|invalid| invalid.id == id);
+            // An item that only its authoring branch holds, whose worktree is
+            // not a valid context, is here with comments nobody can read from
+            // it: an empty, incomplete list that says why.
+            if !stored.iter().any(|item| item.id == id)
+                && let Some(entry) = invalid
+                    .as_ref()
+                    .and_then(|invalid| invalid.entry(repo, &index))
+            {
+                return Ok(CommentListDto {
+                    items: Vec::new(),
+                    complete: false,
+                    context: entry.context,
+                    problems: entry.problems,
+                    index,
+                });
+            }
             let EffectiveCopy {
                 row,
                 file: item_file,
@@ -300,7 +320,9 @@ impl RepositoryService {
             // What the index stored about the files there that are not
             // comments, and whether it could look at all of them.
             let mut stored_codes: BTreeMap<String, Vec<ProblemCode>> = BTreeMap::new();
-            let mut complete = true;
+            // The comments on the item's own branch cannot be read while
+            // its worktree is not a valid context.
+            let mut complete = invalid.is_none();
             for stored in stored_problems_with(connection, repo, &presentation)? {
                 if &stored.context.worktree != worktree {
                     continue;
@@ -412,10 +434,15 @@ impl RepositoryService {
                 items,
                 complete,
                 context: row.context.dto(),
-                problems: if retire_pending(row, &stored) {
-                    vec![problem(ProblemCode::RetirePending, &row.path)]
-                } else {
-                    Vec::new()
+                problems: {
+                    let mut problems = Vec::new();
+                    if retire_pending(row, &stored) {
+                        problems.push(problem(ProblemCode::RetirePending, &row.path));
+                    }
+                    if let Some(invalid) = &invalid {
+                        problems.extend(invalid.problems.iter().cloned());
+                    }
+                    problems
                 },
                 index: if is_behind { behind(&index) } else { index },
             })

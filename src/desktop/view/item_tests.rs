@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::{TestAppContext, component::WindowExt, px};
 use manyhands::{
-    repository::{ItemDto, ItemDtoKind, TicketFilter},
-    results::{ProblemCode, ResultCode},
+    repository::{ItemContextKind, ItemDto, ItemDtoKind, TicketFilter},
+    results::{ContextProblemReason, ProblemCode, ResultCode},
 };
 use time::OffsetDateTime;
 
@@ -472,11 +472,11 @@ fn a_nonconforming_entry_opens_by_path_with_its_problem_and_repair_offered(
 
 /// The duplicate-context recipe of the library's discovery tests: the
 /// document's own worktree gets a second source with its ID, and a
-/// refresh rejects the context. The library reports the context problem
-/// in the index status only; the item read answers `item_not_found`. The
-/// view shows that answer with Refresh, and offers no choice of context.
+/// refresh rejects the context. The library answers the item read with the
+/// item, which only its branch holds, and the problem; the view shows the
+/// recovery guidance and offers no choice of context.
 #[gpui_kit::test]
-fn an_item_whose_context_is_rejected_shows_the_librarys_answer_and_no_context_choice(
+fn an_item_whose_context_is_rejected_shows_the_recovery_view_and_no_context_choice(
     cx: &mut TestAppContext,
 ) {
     let (shell, root) = shell(cx, |fixture, root| {
@@ -498,35 +498,61 @@ fn an_item_whose_context_is_rejected_shows_the_librarys_answer_and_no_context_ch
     shell.fixture.refresh(&root);
     let service = shell.fixture.service();
     let repo = service.resolve_repository(&root).unwrap();
-    let status = service.index_status(&repo).unwrap();
     let context_path = format!(".manyhands/worktrees/{DOCUMENT}");
-    assert!(status.problems.iter().any(|problem| {
+    let shown = service.show_item(&repo, &item_id(DOCUMENT)).unwrap();
+    assert_eq!(shown.context.kind, ItemContextKind::Invalid);
+    assert!(shown.problems.iter().any(|problem| {
         problem.code == ProblemCode::ContextProblem
             && problem.path.as_deref() == Some(context_path.as_str())
     }));
-    assert_eq!(
-        service
-            .show_item(&repo, &item_id(DOCUMENT))
-            .unwrap_err()
-            .code(),
-        ResultCode::ItemNotFound
-    );
 
     reopen(&shell, target, cx);
+    // The item is there: not a failure, and no Refresh to offer.
+    assert!(!present(&shell, "item-failure-code", cx));
+    assert!(present(&shell, "item-recovery", cx));
     assert_eq!(
-        shell.label("item-failure-code", cx).as_deref(),
-        Some(ResultCode::ItemNotFound.as_str())
+        shell.rows("recovery-problem", cx),
+        [ProblemCode::ContextProblem.as_str()]
     );
-    assert!(present(&shell, "item-refresh", cx));
-    // Nothing offers a context: no provenance and no copy is claimed.
-    for id in [
-        "provenance",
-        "provenance-kind",
-        "item-source",
-        "item-recovery",
-    ] {
-        assert!(!present(&shell, id, cx), "{id}");
-    }
+    assert_eq!(
+        shell.rows("recovery-guidance", cx),
+        [ContextProblemReason::ItemMissing.guidance()]
+    );
+    assert_eq!(shell.rows("recovery-path", cx), [context_path.as_str()]);
+    // Nothing was read from the broken worktree, and none is offered: no
+    // source, no editor and no other copy.
+    assert!(!present(&shell, "item-source", cx));
+    assert!(!present(&shell, "item-edit", cx));
+}
+
+/// An item the primary also holds keeps its primary copy, with the same
+/// banner over it: the copy is the primary's, and no context is chosen.
+#[gpui_kit::test]
+fn an_item_on_the_primary_with_a_broken_worktree_shows_its_copy_under_the_banner(
+    cx: &mut TestAppContext,
+) {
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(root, BROKEN, "On the primary", "");
+    });
+    // A folder where its worktree would be, which Git does not register.
+    std::fs::create_dir_all(root.join(".manyhands/worktrees").join(BROKEN)).unwrap();
+    shell.fixture.refresh(&root);
+    let target = OpenTarget::Item {
+        repo: key(&root),
+        kind: ItemDtoKind::Ticket,
+        id: item_id(BROKEN),
+    };
+    open(&shell, target, cx);
+
+    assert!(present(&shell, "item-recovery", cx));
+    assert_eq!(
+        shell.rows("recovery-guidance", cx),
+        [ContextProblemReason::NotRegistered.guidance()]
+    );
+    assert_eq!(
+        shell.label("item-title", cx).as_deref(),
+        Some("On the primary")
+    );
 }
 
 /// An item whose file is deleted, once the index is refreshed, shows
