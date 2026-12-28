@@ -3848,6 +3848,90 @@ fn the_document_pre_filter_reads_only_the_changed_files() {
     assert_eq!(held(&primary, &none), (None, 0), "no docs on the branch");
 }
 
+// R-43: a branch the forge deleted at a stale remote tip `R` other than the
+// local tip `L` reads `closed` or `promoted` only when `R` holds nothing the
+// primary lacks; else `unheld`, which sends it to `context cleanup`'s
+// confirmed preview, and an `R` whose proof cannot be decided reads neither.
+#[test]
+fn detection_deleted_at_a_stale_remote_tip() {
+    use AuthoringKind::{Document, Ticket};
+    use PollDisposition as D;
+    #[derive(Clone, Copy)]
+    enum Stale {
+        Equal,
+        HeldByPrimary,
+        NotHeld,
+        Unreadable,
+    }
+    for (name, kind, stale, expected) in [
+        ("ticket, R equal to L", Ticket, Stale::Equal, D::Closed),
+        (
+            "ticket, R held by the primary",
+            Ticket,
+            Stale::HeldByPrimary,
+            D::Closed,
+        ),
+        ("ticket, R not held", Ticket, Stale::NotHeld, D::Unheld),
+        (
+            "ticket, R undecidable",
+            Ticket,
+            Stale::Unreadable,
+            D::RemotelyDeleted,
+        ),
+        (
+            "document, R equal to L",
+            Document,
+            Stale::Equal,
+            D::Promoted,
+        ),
+        (
+            "document, R held by the primary",
+            Document,
+            Stale::HeldByPrimary,
+            D::Promoted,
+        ),
+        ("document, R not held", Document, Stale::NotHeld, D::Unheld),
+        (
+            "document, R undecidable",
+            Document,
+            Stale::Unreadable,
+            D::RemotelyDeleted,
+        ),
+    ] {
+        let f = LocalFixture::new();
+        let (context, local) = f.detected(Branch {
+            kind,
+            primary: Primary::Descends,
+            code: false,
+            shallow: false,
+            no_local_ref: false,
+        });
+        let primary = f.repository.refname_to_id("refs/heads/main").unwrap();
+        let tip = match stale {
+            Stale::Equal => local,
+            Stale::HeldByPrimary => primary,
+            Stale::NotHeld => f.incoming(local, Some("pushed")),
+            Stale::Unreadable => {
+                git2::Oid::from_str("1111111111111111111111111111111111111111").unwrap()
+            }
+        };
+        let result = classify_local_target(
+            &f.root,
+            "main",
+            &context.target,
+            PollTrackingState::RemotelyDeletedStale {
+                last_shared: None,
+                stale: tip,
+            },
+        )
+        .unwrap();
+        let LocalPollClassification::Unchanged { disposition, .. } = result else {
+            panic!("{name}: detection must not fast-forward")
+        };
+        assert_eq!(disposition, expected, "{name}");
+    }
+}
+
 // Part D's table: each poll classifies a context against the local primary,
 // after the primary moved. A ticket's closure needs the content proof as
 // well (decision 8), and only a content mismatch gives `unheld`; a document
@@ -7058,14 +7142,13 @@ fn a_merged_document_edited_since_reads_unpublished_not_deleted() {
 }
 
 #[test]
-fn absent_target_is_classified_from_its_previous_evidence() {
+fn absent_target_is_classified_from_its_publication_evidence() {
     use super::super::RemotePublicationEvidence as E;
     let f = LocalFixture::new();
     for (evidence, disposition) in [
-        (Some(E::NeverPublished), PollDisposition::Unpublished),
-        (Some(E::HistoryUnknown), PollDisposition::HistoryUnknown),
-        (Some(E::ObservedPublished), PollDisposition::RemotelyDeleted),
-        (None, PollDisposition::HistoryUnknown),
+        (E::NeverPublished, PollDisposition::Unpublished),
+        (E::HistoryUnknown, PollDisposition::HistoryUnknown),
+        (E::ObservedPublished, PollDisposition::RemotelyDeleted),
     ] {
         assert_eq!(
             classify_local_target(
@@ -7082,6 +7165,73 @@ fn absent_target_is_classified_from_its_previous_evidence() {
             "{evidence:?}"
         );
     }
+}
+
+/// An absent main reads `Unpublished` when this clone never saw it published
+/// (the evidence `repo sync` publishes it on), and keeps `HistoryUnknown`
+/// once a fetch saw it or a push marked it; a context is unchanged.
+#[test]
+fn absent_primary_is_unpublished_only_when_never_published() {
+    let f = LocalFixture::new();
+    let db = Connection::open(f._data.path().join(REGISTRY_FILE)).unwrap();
+    db.execute("INSERT INTO repositories(root_path,enabled_at,accessibility,refresh_required) VALUES(?1,123,'accessible',0)", [f.root.to_str().unwrap()]).unwrap();
+    state::with_transaction(&f.service, &f.root, |tx, id| {
+        state::configure(tx, id, Some(&f.plan), state::ConfigurationChange::Plan)
+    })
+    .unwrap();
+    let previous = f.service.remote_snapshot(&f.root).unwrap();
+    let state_of = |context| {
+        f.service
+            .absent_target_state(&f.root, &f.plan, &previous, context)
+    };
+    assert_eq!(state_of(None), PollTrackingState::Unpublished);
+    // A context with no fetch evidence reads as it always did.
+    let item: canonical::ItemId = POLL_ID.parse().unwrap();
+    assert_eq!(
+        state_of(Some((AuthoringKind::Ticket, &item))),
+        PollTrackingState::Unpublished
+    );
+    // A fetch once saw main: it was published and is now absent.
+    f.repository
+        .reference(f.plan.primary().tracking_ref(), f.old, false, "fetched")
+        .unwrap();
+    assert_eq!(state_of(None), PollTrackingState::HistoryUnknown);
+    f.repository
+        .find_reference(f.plan.primary().tracking_ref())
+        .unwrap()
+        .delete()
+        .unwrap();
+    assert_eq!(state_of(None), PollTrackingState::Unpublished);
+    // A push left its marker where no tracking ref describes the fetch.
+    f.repository
+        .reference(
+            &format!(
+                "refs/manyhands/published/{}",
+                f.plan
+                    .primary()
+                    .tracking_ref()
+                    .trim_start_matches("refs/remotes/")
+            ),
+            f.old,
+            false,
+            "published",
+        )
+        .unwrap();
+    assert_eq!(state_of(None), PollTrackingState::HistoryUnknown);
+    // The words: only the primary's `unpublished` names `repo sync`.
+    assert!(
+        PollDisposition::Unpublished
+            .guidance_for(true)
+            .contains("repo sync")
+    );
+    assert_eq!(
+        PollDisposition::Unpublished.guidance_for(false),
+        PollDisposition::Unpublished.guidance()
+    );
+    assert_eq!(
+        PollDisposition::HistoryUnknown.guidance_for(true),
+        PollDisposition::HistoryUnknown.guidance()
+    );
 }
 
 /// The item the rows of the poll guard's table are of.
