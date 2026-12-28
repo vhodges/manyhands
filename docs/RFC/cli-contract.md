@@ -1268,7 +1268,8 @@ A problem's `guidance` is fixed text chosen by its code, and text stored with a
 problem is never serialized (Wave 03 F1). Amended 2026-12-27 by vh-s6y31: for
 `context_problem` alone it is fixed text chosen by its code and its reason, a
 closed set (`unreadable`, `not_registered`, `misplaced`, `wrong_branch`,
-`item_missing`, `operation_pending`); the code stays `context_problem` and no
+`item_missing`, `operation_pending`, and, amended 2026-12-28 by vh-6pae9, `not_a_folder`
+and `no_worktree`); the code stays `context_problem` and no
 field is added. A `context_problem` stored without a reason keeps the code's own
 guidance.
 Command-specific JSON Schemas and golden fixtures MUST be published alongside
