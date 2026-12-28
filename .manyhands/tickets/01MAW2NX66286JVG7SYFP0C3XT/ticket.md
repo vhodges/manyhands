@@ -5,7 +5,7 @@ priority: 10
 id: 01MAW2NX66286JVG7SYFP0C3XT
 title: factory status judges the runnable harnesses by its caller's PATH, so it shows running agents as paused
 type: defect
-status: review_passed
+status: merge_approved
 project: manyhands
 manyhands_managed: true
 manyhands_kind: ticket
