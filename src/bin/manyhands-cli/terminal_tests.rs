@@ -133,3 +133,16 @@ fn echoed_lines_draw_and_erase() {
     pending(&mut editor, b'z', b"z");
     line(editor, "z");
 }
+
+/// What `factory login` removes from a pasted token: the editor drops the
+/// escape character of a bracketed paste's two markers and keeps the rest of
+/// them (design Part E, F-24).
+#[test]
+fn a_bracketed_paste_leaves_its_markers_without_the_escape() {
+    let mut editor = LineEditor::new(false);
+    for byte in b"\x1b[200~made-up-token-0123456789\x1b[201~" {
+        pending(&mut editor, *byte, b"");
+    }
+    assert!(matches!(editor.feed(b'\r'), Step::Done));
+    line(editor, "[200~made-up-token-0123456789[201~");
+}

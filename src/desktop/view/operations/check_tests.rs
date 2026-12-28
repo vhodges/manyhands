@@ -13,7 +13,10 @@ use manyhands::{
 };
 
 use crate::desktop::{
-    model::operations::{Progressing, progress_words, stage_words},
+    model::{
+        activity::lifecycle_lines::LifecyclePath,
+        operations::{Progressing, progress_words, stage_words},
+    },
     services::{
         requests::{DesktopRequest, DesktopRequestId, Intent, Lane, RequestState},
         worker::WorkerEvent,
@@ -143,7 +146,7 @@ fn a_running_check_now_reads_its_stage_words(cx: &mut TestAppContext) {
         );
         assert!(Progressing::of(&request.intent).is_none());
         assert_eq!(
-            stage_words(ProgressStage::Writing, None),
+            stage_words(ProgressStage::Writing, None, LifecyclePath::Direct),
             "Saving…",
             "{}",
             request.intent.label()

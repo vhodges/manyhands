@@ -322,6 +322,8 @@ impl Fixture {
             deps: RelationshipWrite::Unchanged,
             parent: RelationshipWrite::Unchanged,
             observation: self.token(id),
+            metadata: Default::default(),
+            fields: Default::default(),
         }))
     }
 
@@ -419,6 +421,8 @@ fn ticket_create(f: &Fixture) -> Watched {
             deps: Vec::new(),
             parent: None,
             initials: None,
+            metadata: Default::default(),
+            fields: Default::default(),
         }));
         assert_eq!(created.code, ResultCode::Ok, "{created:?}");
     })
@@ -447,6 +451,7 @@ fn comment_add(f: &Fixture) -> Watched {
             parent_id: None,
             body: "A comment.\n".to_owned(),
             created_by: None,
+            metadata: Default::default(),
         }));
         assert_eq!(added.code, ResultCode::Ok, "{added:?}");
     })
@@ -594,7 +599,11 @@ fn context_retire(f: &Fixture) -> Watched {
     let repository = Repository::open(&f.root).unwrap();
     for name in repository.worktrees().unwrap().iter().flatten() {
         let worktree = repository.find_worktree(name).unwrap();
-        if worktree.path() == f.worktree(OTHER) {
+        // `Worktree::path()` is the text Git recorded (`C:/...` on Windows),
+        // not the canonical form `f.worktree` is spelled in.
+        if crate::repository::path_identity::is_at(worktree.path(), &f.worktree(OTHER))
+            .unwrap_or(false)
+        {
             fs::remove_dir_all(worktree.path()).unwrap();
             worktree
                 .prune(Some(git2::WorktreePruneOptions::new().valid(true)))
@@ -1083,6 +1092,7 @@ fn document_promote(f: &Fixture) -> Watched {
             body: "# Guide\n\nPromoted.\n".to_owned(),
         },
         observation: Some(f.token(DOCUMENT)),
+        metadata: Default::default(),
     }));
     assert_eq!(saved.code, ResultCode::Ok, "{saved:?}");
     edit_other_by_hand(f);

@@ -381,7 +381,7 @@ async fn h8(table: &mut Table, cx: &mut TestAppContext) {
         "Keep mine chosen and focused",
     );
     let held = shell.backend.hold_job(JobKind::ConflictResolve);
-    shell.keys("ctrl-enter", cx);
+    shell.keys("secondary-enter", cx);
     let kept = on_own(shell, &sheet, cx);
     table.row(
         shell,
@@ -399,7 +399,7 @@ async fn h8(table: &mut Table, cx: &mut TestAppContext) {
     let reached = shell.tab_reaches("conflict-save", 12, cx);
     table.fact("H8 setup: Tab reaches Save", reached, "Save focused");
     let held = shell.backend.hold_job(JobKind::ConflictResolve);
-    shell.keys("ctrl-enter", cx);
+    shell.keys("secondary-enter", cx);
     let kept = on(shell, "conflict-footer", cx);
     table.row(
         shell,

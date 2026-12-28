@@ -5,7 +5,8 @@
   "properties": {
     "observation": { "type": "string" },
     "title": { "type": "string" },
-    "body": { "type": "string" }
+    "body": { "type": "string" },
+    "metadata": { "type": "object" }
   },
   "required": ["observation"],
   "additionalProperties": false

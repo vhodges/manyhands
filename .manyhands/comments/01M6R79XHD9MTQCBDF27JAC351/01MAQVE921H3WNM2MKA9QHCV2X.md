@@ -1,0 +1,17 @@
+---
+id: 01MAQVE921H3WNM2MKA9QHCV2X
+item_id: 01M6R79XHD9MTQCBDF27JAC351
+created_at: 2026-12-26T00:19:27.095313172Z
+created_by: Dijkstra <noreply@manyhands.invalid>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Review: changes requested. Read AGENTS.md, the complete main...HEAD diff, the previous review and implementer evidence, and the shared runner, integration reconciliation and outcome construction. The previously reported ordinary divergence and partial-checkout retry paths now refuse an unapplied candidate, and the local-only public-result regression is present. No implementation files changed.
+
+Important — two remaining Integrating exits still report an unverified candidate (src/repository/promotion/run.rs:918-920 and 1213-1215). The first explicitly detects that reconciliation found a different merge OID, but returns recovery with the original integration_oid. For example, stop before applying candidate A, then put a merge B with the same subject and parents [base, context] but a different timestamp on main: reconcile_integration_for finds B, the mismatch exit returns A, and make_outcome still labels A Merged even though main does not contain it. The second returns recovery immediately when L::apply returns Integrated::RecoveryRequired. That result expressly includes a checkout effect without a successful ref move (integrate.rs:524-535); the existing integrate::tests::checkout_effect_without_ref_success_returns_pending_recovery_not_error proves main remains at base in that situation. Both exits return Ok, so run_observed's new error-path guard is bypassed; recovery -> make_outcome still reports the recorded candidate as an integration. Apply the same verified-reachability rule to these exits (or enforce it at the common post-integration outcome boundary), retaining the row and returning a pre-integration recovery stop when the candidate is not held. Add focused regression coverage for the mismatched reconciled merge and the runner's apply-RecoveryRequired outcome; assert that no unapplied OID is reported. This is the ticket's existing requirement that an Integrating record never return a post-integration outcome unless main contains integration_oid, not a new behavior choice.
+
+Checks: git diff --check main...HEAD passed. Through Devenv with MANYHANDS_REQUIRE_SANDBOX=0, these exact tests each passed (1 passed, 0 failed, 0 ignored): repository::promotion::run_tests::integrating_retry_with_main_diverged_from_the_base_stops_without_reporting_integration; lifecycle::a_retry_after_main_moved_past_an_unapplied_merge_reports_no_integration in --test cli; repository::promotion::integrate::tests::checkout_effect_without_ref_success_returns_pending_recovery_not_error. The last confirms the apply result's pre-ref-effect semantics; the runner reporting hole above is established by code inspection, not a new end-to-end reproduction. An initial selection using integrate_tests instead of integrate::tests selected zero tests; the corrected exact selection ran the test. No sandbox tests were selected or skipped in reviewer runs. The latest implementer comment records the previously missing SSH filters as passed; CI remains for the person setting merge_approved.
+
+Next: guard the remaining unverified-outcome exits, add their targeted regressions, rerun affected checks under AGENTS.md, and return to review_ready.
+
+— reviewer, Dijkstra

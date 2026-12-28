@@ -50,6 +50,7 @@ pub(super) fn problem(code: ProblemCode) -> ProblemDto {
         code,
         path: None,
         target_id: None,
+        reason: None,
     }
 }
 
@@ -152,6 +153,7 @@ impl Scene {
                         refreshed_at: None,
                     },
                     problem_count: 0,
+                    publication: manyhands::repository::Publication::On,
                 },
                 resolution: Resolution::Unknown,
             },

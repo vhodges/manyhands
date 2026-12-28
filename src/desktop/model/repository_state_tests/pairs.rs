@@ -1,6 +1,7 @@
 //! Part B's order: two facts at once, the first row that holds wins.
 
 use super::*;
+use crate::desktop::services::setup_poll::CheckoutProblem;
 
 pub(super) fn pairs() -> Vec<Case> {
     use StateKind::*;
@@ -92,6 +93,26 @@ pub(super) fn pairs() -> Vec<Case> {
             |s| s.checked(vec![main_ahead()], vec![dirty()]),
             NeedsAttention,
             Some(NEEDS_ATTENTION),
+            Act::None,
+        ),
+        case(
+            "off the primary over to share",
+            |s| {
+                s.checked(vec![main_ahead()], Vec::new());
+                checkout::read(s, CheckoutProblem::NotOnPrimary);
+            },
+            OffPrimary,
+            Some("Not on main"),
+            Act::None,
+        ),
+        case(
+            "off the primary over up to date",
+            |s| {
+                s.checked(Vec::new(), Vec::new());
+                checkout::read(s, CheckoutProblem::Dirty);
+            },
+            OffPrimary,
+            Some("main has changes"),
             Act::None,
         ),
         case(

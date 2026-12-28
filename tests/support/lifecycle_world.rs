@@ -190,7 +190,7 @@ pub struct Local {
 impl Local {
     /// Enabled, with an identity in its own configuration, holding nothing.
     pub fn empty() -> Result<Self, FixtureError> {
-        let directory = fixed(tempfile::tempdir())?;
+        let directory = crate::remote_world::canonical_tempdir();
         let root = directory.path().join("local");
         let repo = initialized(&root)?;
         let service = fixed(RepositoryService::open_at(&directory.path().join("data")))?;

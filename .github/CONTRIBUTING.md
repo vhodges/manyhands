@@ -20,14 +20,20 @@ Read and follow [`AGENTS.md`](../AGENTS.md). In particular:
 - Use `gpui-kit` rather than a direct `gpui` dependency for desktop code.
 - Run Rust commands through Devenv.
 
-Before submitting Rust changes, run:
+Before submitting Rust changes, run the static gates and the end-to-end
+journeys, as CI does on every push:
 
 ```sh
 devenv shell -- cargo check --all-features --locked
 devenv shell -- cargo fmt --check
 devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warnings
-devenv shell -- cargo test --all-features --locked
+devenv shell -- sh scripts/check-toolchain.sh
+devenv shell -- sh scripts/check-cli-no-gpui.sh
+devenv shell -- cargo test --locked --test e2e
 ```
+
+Then run the tests of the area you changed: AGENTS.md's "The area's own
+tests" maps each path to them. The whole suite runs nightly in CI.
 
 Smoke-test the affected front end when practical:
 

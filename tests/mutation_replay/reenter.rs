@@ -3,7 +3,10 @@
 //! not recorded.
 
 use manyhands::{
-    canonical::short_code,
+    canonical::{
+        metadata::{MetadataChange, MetadataPatch},
+        short_code,
+    },
     repository::{
         FailurePoint, Mutation, MutationDataDto, RelationshipWrite, RequestState,
         TicketCreateInput, TicketSaveInput, request_store::JournalRow,
@@ -113,6 +116,49 @@ fn a_retry_finishes_a_request_that_stopped_after_its_write() {
     // And the finished request is then answered from its record.
     let replay = world.execute(REQUEST_1, world.save(TICKET_A, &token));
     assert_eq!(replay.effects, retry.effects);
+    assert_eq!(world.branch_commits(TICKET_A), 1);
+}
+
+#[test]
+fn a_retry_completes_a_metadata_save_that_stopped_after_its_write() {
+    let mut world = failing_at(FailurePoint::AfterOwnedWriteBeforeLifecyclePersistence);
+    let token = world.token(TICKET_A);
+    let metadata = || MetadataPatch {
+        entries: vec![
+            ("wave".to_owned(), MetadataChange::Set(serde_json::json!(3))),
+            (
+                "component".to_owned(),
+                MetadataChange::Set(serde_json::json!("parser")),
+            ),
+        ],
+    };
+    let save = |world: &World| {
+        Mutation::TicketSave(TicketSaveInput {
+            metadata: metadata(),
+            ..world.save_input(TICKET_A, &token)
+        })
+    };
+    let first = world.execute(REQUEST_1, save(&world));
+    assert_eq!(first.outcome, Outcome::Partial);
+    assert_eq!(first.effects.checkpoint, CheckpointEffect::Pending);
+    assert_eq!(world.branch_commits(TICKET_A), 0);
+    assert!(
+        world
+            .worktree_source(TICKET_A)
+            .contains("wave: 3\ncomponent: parser\n")
+    );
+
+    // Re-entry runs neither `prepare` nor `validate`: the patch the binding
+    // holds reaches the domain call all the same.
+    world.reopen();
+    let retry = world.execute(REQUEST_1, save(&world));
+    assert_finished_with_its_commit(&world, REQUEST_1, &retry, 1, "the retry");
+    assert_eq!(retry.operation_id, first.operation_id);
+    let committed = world.worktree_source(TICKET_A);
+    assert!(
+        committed.contains("wave: 3\ncomponent: parser\n"),
+        "{committed}"
+    );
     assert_eq!(world.branch_commits(TICKET_A), 1);
 }
 
@@ -972,6 +1018,8 @@ fn save_at(root: &std::path::Path, token: &str) -> Mutation {
         deps: manyhands::repository::RelationshipWrite::Unchanged,
         parent: manyhands::repository::RelationshipWrite::Unchanged,
         observation: token.to_owned(),
+        metadata: Default::default(),
+        fields: Default::default(),
     })
 }
 
@@ -1061,6 +1109,7 @@ fn a_concurrent_duplicate_is_busy_and_a_third_call_finishes_the_record() {
 /// what that writer is answered depend on the load. The row stays live by
 /// the clock of a `waiting_service`, which reads its claim's heartbeat as
 /// fresh. Once let go, the heartbeat beats as ever.
+#[cfg(unix)]
 fn first_writer_held_in_its_hand_off(
     world: &World,
     token: &str,
@@ -1077,6 +1126,7 @@ fn first_writer_held_in_its_hand_off(
 /// observation and its store, its row `indexing` with the heartbeat of its
 /// claim. A running whole-repository refresh is in every call's way (Table
 /// B), so every writer waits for it. Returns what that function returns.
+#[cfg(unix)]
 fn refresh_held_in_its_observation(
     world: &World,
 ) -> (
@@ -1093,6 +1143,7 @@ fn refresh_held_in_its_observation(
 }
 
 /// `first_writer_held_in_its_hand_off`, for the request `mutation`.
+#[cfg(unix)]
 fn writer_held_in_its_hand_off(
     world: &World,
     mutation: Mutation,
@@ -1187,6 +1238,7 @@ fn a_second_writer_held_off_by_the_lease_waits_for_the_live_peer_and_names_it() 
 }
 
 /// How many rows the local journal holds, whatever their state.
+#[cfg(unix)]
 fn journal_rows(world: &World) -> i64 {
     crate::support::items::index(world.data.path())
         .query_row("SELECT COUNT(*) FROM operation_records", [], |row| {

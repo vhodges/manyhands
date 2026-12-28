@@ -55,6 +55,8 @@ pub(crate) fn bind_all_keys(cx: &mut App) {
 /// Runs the desktop application. The Git transport is initialized before
 /// this is called.
 pub(crate) fn run() {
+    // Before any thread of ours: the zone the local times are shown in.
+    view::confirm::init_local_time();
     gpui_kit::application()
         .with_assets(assets::DesktopAssets)
         .run(|cx| {
@@ -368,3 +370,6 @@ mod test_support;
 
 #[cfg(test)]
 mod mod_tests;
+
+#[cfg(all(test, feature = "desktop-test-support"))]
+mod lifecycle_places_tests;

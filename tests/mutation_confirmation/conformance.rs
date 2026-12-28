@@ -6,14 +6,14 @@
 //! the one with the wrong consent presents none.
 
 use manyhands::repository::{
-    AuthoringKind, ItemResolveHistoryInput, RemoteResolveHistoryInput, RemoteSelectInput,
-    ResolveHistoryChoice, TicketWithdrawClosureInput,
+    AuthoringKind, ContextCleanupInput, DocumentPromoteInput, ItemResolveHistoryInput,
+    RemoteResolveHistoryInput, RemoteSelectInput, ResolveHistoryChoice, TicketWithdrawClosureInput,
 };
 
 use super::{
     support::{
         conformance::{Ask, Expect, Home as Target, Row, run},
-        mutation::drive_confirmed,
+        mutation::{DOCUMENT_NEW, DOCUMENT_NEW_PATH, drive_confirmed},
     },
     *,
 };
@@ -26,7 +26,7 @@ const OTHER_TICKET: &str = "01ARZ3NDEKTSV4RRFFQ69G5FCM";
 
 const REFUSED: &str = "confirmation_not_found";
 
-const ROWS: [Row; 10] = [
+const ROWS: [Row; 11] = [
     Row::new("repo create", true, REFUSED, |rule| {
         let desk = Desk::new();
         let site = Site::new();
@@ -226,6 +226,24 @@ const ROWS: [Row; 10] = [
         );
         Ok(())
     }),
+    // A cleanup of a merged document in a repository with no publication
+    // remote runs to its end with no server, so every rule holds. The other
+    // item is another document's, whose own context is no part of this one.
+    Row::new("context cleanup", true, REFUSED, |rule| {
+        let ready = Cleanable::new();
+        drive_confirmed(
+            &ready.world.service,
+            ready.world.data.path(),
+            &|ask| match ask {
+                Ask::Same | Ask::Refused | Ask::Unconsented => ready.cleanup(DOCUMENT_NEW),
+                Ask::Changed => ready.cleanup(items::TICKET_B),
+            },
+            // The context holds a commit the preview did not show.
+            &|| ready.commit_to_the_context(),
+            rule,
+        );
+        Ok(())
+    }),
     // A finished withdraw publishes its commit, which needs a server: its
     // same-request replay is pinned by the one SSH case of
     // `tests/mutation_remote` (design P14), so rules 1 and 2 are exempt here.
@@ -256,6 +274,130 @@ const ROWS: [Row; 10] = [
         })
     },
 ];
+
+/// A repository with a document whose context the primary holds as done, as
+/// a merge outside Manyhands leaves it: a cleanup of it is offered.
+struct Cleanable {
+    world: World,
+}
+
+impl Cleanable {
+    fn new() -> Self {
+        let world = World::new();
+        let saved = world.execute(
+            REQUEST_1,
+            world.document_create(DOCUMENT_NEW, DOCUMENT_NEW_PATH),
+        );
+        assert_eq!(saved.outcome, Outcome::Success, "{}", saved.message);
+        let repository = git2::Repository::open(&world.root).unwrap();
+        let tip = repository
+            .refname_to_id(&format!(
+                "refs/heads/{}",
+                World::document_branch(DOCUMENT_NEW)
+            ))
+            .unwrap();
+        repository
+            .reset(
+                &repository.find_object(tip, None).unwrap(),
+                git2::ResetType::Hard,
+                None,
+            )
+            .unwrap();
+        items::refresh_completely(&world.service, &world.root);
+        Self { world }
+    }
+
+    fn cleanup(&self, id: &str) -> Mutation {
+        Mutation::ContextCleanup(ContextCleanupInput {
+            root: self.world.root.clone(),
+            id: items::item_id(id),
+        })
+    }
+
+    /// A commit of the document's own on its editing branch.
+    fn commit_to_the_context(&self) {
+        let worktree = self.world.worktree(DOCUMENT_NEW);
+        fs::write(worktree.join("later.txt"), "after the preview\n").unwrap();
+        let repository = git2::Repository::open(&worktree).unwrap();
+        let mut index = repository.index().unwrap();
+        index.add_path(Path::new("later.txt")).unwrap();
+        index.write().unwrap();
+        let tree = repository.find_tree(index.write_tree().unwrap()).unwrap();
+        let parent = repository.head().unwrap().peel_to_commit().unwrap();
+        let signature =
+            git2::Signature::now("Manyhands Test", "manyhands-test@example.invalid").unwrap();
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "after the preview",
+                &tree,
+                &[&parent],
+            )
+            .unwrap();
+        items::refresh_completely(&self.world.service, &self.world.root);
+    }
+}
+
+/// A cleanup with no publication remote has a preview and a finished answer of
+/// its own schemas, and its preview is the contract's golden. A document the
+/// primary does not hold is blocked with the lifecycle's blocked data.
+#[test]
+fn a_cleanup_with_no_remote_matches_its_schemas_and_goldens() {
+    let ready = Cleanable::new();
+    let mutation = ready.cleanup(DOCUMENT_NEW);
+    let preview = prepare_whole_with(&ready.world.service, &mutation);
+    assert_eq!(preview.code, ResultCode::Ok, "{}", preview.message);
+    let value = serde_json::to_value(&preview).unwrap();
+    let data = &value["data"];
+    mutation::assert_contract_at(
+        "context_cleanup_preview",
+        ready.world.root.to_str().unwrap(),
+        Some(CONTEXT_CLEANUP_PREVIEW_SCHEMA),
+        &[
+            (data["confirmation_id"].as_str().unwrap(), "<confirmation>"),
+            (data["expires_at"].as_str().unwrap(), "<expires>"),
+            (
+                data["details"]["context_oid"].as_str().unwrap(),
+                "<context>",
+            ),
+        ],
+        &preview,
+    );
+    let done = execute_confirmed(
+        &ready.world.service,
+        REQUEST_2,
+        data["confirmation_id"].as_str().unwrap(),
+        ready.cleanup(DOCUMENT_NEW),
+    );
+    assert_eq!(done.code, ResultCode::Ok, "{}", done.message);
+    let finished = serde_json::to_value(&done).unwrap();
+    schema::check_published("context_cleanup_mutation.schema.json", &finished["data"]).unwrap();
+    assert_eq!(finished["data"]["remote_branch"], "none");
+    assert!(!ready.world.worktree(DOCUMENT_NEW).exists());
+
+    // What the primary does not hold is blocked, with nothing recorded.
+    let unmerged = World::new();
+    let saved = unmerged.execute(
+        REQUEST_1,
+        unmerged.document_create(DOCUMENT_NEW, DOCUMENT_NEW_PATH),
+    );
+    assert_eq!(saved.outcome, Outcome::Success, "{}", saved.message);
+    let blocked = prepare_whole_with(
+        &unmerged.service,
+        &Mutation::ContextCleanup(ContextCleanupInput {
+            root: unmerged.root.clone(),
+            id: items::item_id(DOCUMENT_NEW),
+        }),
+    );
+    assert_eq!(blocked.code, ResultCode::RecoveryRequired);
+    let blocked = serde_json::to_value(&blocked).unwrap();
+    assert_eq!(
+        blocked["data"]["blockers"],
+        serde_json::json!(["not_done_on_primary"])
+    );
+}
 
 /// A repository with a publication remote and a ticket whose context holds a
 /// closure of its own, or none: a withdraw of it is offered, or has nothing
@@ -367,6 +509,155 @@ fn withdraw_with_no_closure_is_already_applied() {
         &none.world.root,
         &noop,
     );
+}
+
+/// A pull-request repository (Wave 06 Cycle 04) with a publication remote
+/// nothing listens at, the tracking primary where the primary is, and a
+/// document with an editing context: a promote is offered, and no request
+/// reaches the remote.
+struct Promotable {
+    world: World,
+}
+
+impl Promotable {
+    fn new() -> Self {
+        let world = World::new();
+        let created = world.execute(
+            REQUEST_1,
+            world.document_create(mutation::DOCUMENT_NEW, mutation::DOCUMENT_NEW_PATH),
+        );
+        assert_eq!(created.outcome, Outcome::Success, "{}", created.message);
+        let repository = git2::Repository::open(&world.root).unwrap();
+        repository
+            .remote("origin", "git@example.invalid:team/project.git")
+            .unwrap();
+        let configuration = canonical::parse_repository_config(
+            "format_version = 2\nintegration = \"pull_request\"\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n",
+        )
+        .unwrap();
+        super::support::commit_tracked_configuration(
+            &world.fixture,
+            &canonical::serialize_repository_config(&configuration).unwrap(),
+        );
+        let head = repository.head().unwrap().target().unwrap();
+        repository
+            .reference("refs/remotes/origin/main", head, true, "fixture")
+            .unwrap();
+        items::refresh_completely(&world.service, &world.root);
+        Self { world }
+    }
+
+    fn promote(&self) -> Mutation {
+        Mutation::DocumentPromote(DocumentPromoteInput {
+            root: self.world.root.clone(),
+            id: items::item_id(mutation::DOCUMENT_NEW),
+        })
+    }
+
+    /// The forge squashed the document into the primary and this clone
+    /// fetched it: the primary holds the document's file as the branch has
+    /// it, and so does the tracking primary.
+    fn merged_by_the_forge(&self) {
+        let source = fs::read_to_string(
+            self.world
+                .worktree(mutation::DOCUMENT_NEW)
+                .join(mutation::DOCUMENT_NEW_PATH),
+        )
+        .unwrap();
+        items::write(&self.world.root, mutation::DOCUMENT_NEW_PATH, &source);
+        items::commit(
+            &self.world.fixture,
+            &[mutation::DOCUMENT_NEW_PATH],
+            items::COMMITTED_AT + 60,
+        );
+        let repository = git2::Repository::open(&self.world.root).unwrap();
+        let head = repository.head().unwrap().target().unwrap();
+        repository
+            .reference("refs/remotes/origin/main", head, true, "fixture")
+            .unwrap();
+        items::refresh_completely(&self.world.service, &self.world.root);
+    }
+
+    fn confirmations(&self) -> i64 {
+        items::index(self.world.data.path())
+            .query_row("SELECT count(*) FROM confirmation_records", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    }
+
+    fn promotions(&self) -> i64 {
+        items::index(self.world.data.path())
+            .query_row("SELECT count(*) FROM document_promotions", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    }
+}
+
+/// Part B, R-4: a pull-request promote of a document the primary already
+/// holds has nothing to confirm. The prepare answers `already_applied` with no
+/// data and no confirmation, and writes nothing (the golden of the contract).
+#[test]
+fn pull_request_promote_with_the_primary_holding_it_is_already_applied() {
+    let held = Promotable::new();
+    held.merged_by_the_forge();
+    let before = held.confirmations();
+    let noop = held.world.service.prepare(&held.promote());
+    assert_eq!(noop.code, ResultCode::AlreadyApplied, "{}", noop.message);
+    assert_eq!(noop.outcome, Outcome::Noop);
+    assert_eq!(noop.data, None);
+    assert!(noop.recovery.is_empty());
+    assert_eq!(held.confirmations(), before, "nothing to confirm");
+    assert_eq!(held.promotions(), 0, "no record");
+    assert_golden(
+        "document_promote_pull_request_primary_holds",
+        &held.world.root,
+        &noop,
+    );
+}
+
+/// Part G item 15, C19: a merge fetched between a prepare and its confirm is a
+/// state the consent was not given for. The confirm answers `external_change`
+/// with nothing recorded, as a withdraw's answers `nothing_to_withdraw`'s, and
+/// a new prepare then answers `already_applied`.
+#[test]
+fn a_held_document_at_confirm_is_external_change() {
+    let offered = Promotable::new();
+    let preview = offered
+        .world
+        .service
+        .prepare(&offered.promote())
+        .previewed();
+    assert_eq!(preview.code, ResultCode::Ok, "{}", preview.message);
+    let preview = preview.data.expect("a preview of the promote");
+    assert!(
+        matches!(preview.details, PreviewDetailsDto::PullRequestPromotion(_)),
+        "{:?}",
+        preview.details
+    );
+    offered.merged_by_the_forge();
+    let requests = offered.world.request_rows();
+    let refused = execute_confirmed(
+        &offered.world.service,
+        REQUEST_2,
+        &preview.confirmation_id,
+        offered.promote(),
+    );
+    assert_eq!(
+        refused.code,
+        ResultCode::ExternalChange,
+        "{}",
+        refused.message
+    );
+    assert_eq!(offered.promotions(), 0, "no record");
+    assert_eq!(offered.world.request_rows(), requests, "no request kept");
+    assert_eq!(refused.effects.commit_oid, None);
+    assert!(!refused.effects.is_durable());
+    // A new prepare says why: the primary holds the document.
+    let noop = offered.world.service.prepare(&offered.promote());
+    assert_eq!(noop.code, ResultCode::AlreadyApplied, "{}", noop.message);
+    assert_eq!(noop.data, None);
 }
 
 /// A repository with a publication remote whose cache was lost, which

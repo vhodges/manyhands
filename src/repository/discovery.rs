@@ -11,12 +11,12 @@ use git2::Repository;
 use rusqlite::{Connection, OpenFlags};
 use time::OffsetDateTime;
 
-use crate::canonical;
+use crate::{canonical, results::ContextProblemReason};
 
 #[cfg(test)]
 use super::activity::MAX_ACTIVITY_HISTORY_COMMITS;
 use super::{
-    AuthoringKind, DiscoveryContextKind, MAX_DOCUMENT_DIRECTORY_DEPTH,
+    AuthoringKind, DiscoveryContextKind, GuardedFile, MAX_DOCUMENT_DIRECTORY_DEPTH,
     MAX_DOCUMENT_DIRECTORY_ENTRIES, MAX_MANAGED_DIRECTORY_ENTRIES, REGISTRY_BUSY_TIMEOUT,
     RegistryConnectionPhase, RepositoryError,
     activity::{PrimaryActivityMap, item_commit_activity},
@@ -180,10 +180,26 @@ pub(super) struct ContextObservation {
     pub(super) basis: Basis,
     pub(super) started_at_ns: i64,
     pub(super) valid: bool,
+    /// For an item worktree that is not a valid item context, why, and what
+    /// kind of item its authoring branch says it holds; `None` otherwise.
+    pub(super) invalid: Option<InvalidContext>,
     pub(super) left_dirty: bool,
     /// The primary's activity map as the observation left it; `None` for an
     /// item context.
     pub(super) activity: Option<ObservedActivity>,
+}
+
+/// What an observation found wrong with an item worktree.
+///
+/// `item_kind` is the kind of the item's authoring branch: the branch the
+/// worktree has checked out when it is this item's, otherwise the one local
+/// branch `manyhands/<kind>/<ID>` the root repository holds. It is `None`
+/// when no branch, or both, say what the item is, and reads then present no
+/// entry for the directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct InvalidContext {
+    pub(super) reason: ContextProblemReason,
+    pub(super) item_kind: Option<crate::repository::AuthoringKind>,
 }
 
 /// The primary's activity map after its observation brought it to the head.
@@ -243,6 +259,9 @@ pub(super) struct ObservedItem {
     /// A ticket's short code, parent and dependencies, and which of their
     /// values were ignored. Empty for a document.
     pub(super) relationships: canonical::TicketRelationships,
+    /// A ticket's queue, priority, assignee and worker record, and which of
+    /// their values were ignored. Empty for a document.
+    pub(super) fields: canonical::TicketFields,
     pub(super) comments: Vec<ObservedCommentThread>,
     pub(super) activity_at: OffsetDateTime,
     pub(super) activity_source: super::DiscoveryActivitySource,
@@ -279,11 +298,14 @@ impl UnknownMetadata {
         }
     }
 
-    /// A ticket's, without the relationship keys: those are read as fields
-    /// of their own and are not unknown to Manyhands.
+    /// A ticket's, without the relationship and field keys: those are read
+    /// as fields of their own and are not unknown to Manyhands.
     pub(super) fn from_ticket(ticket: &canonical::Ticket) -> Self {
         let mut unknown = ticket.unknown.clone();
-        for key in canonical::RELATIONSHIP_KEYS {
+        for key in canonical::RELATIONSHIP_KEYS
+            .into_iter()
+            .chain(canonical::FIELD_KEYS)
+        {
             unknown.shift_remove(key);
         }
         Self::from_yaml(&unknown)
@@ -325,7 +347,7 @@ impl UnknownMetadata {
 /// JSON text reads back only to its parser's own limit, which the two
 /// objects the column wraps the values in count against. This is well under
 /// both, so whatever is stored reads back.
-pub(super) const MAX_UNKNOWN_METADATA_DEPTH: usize = 64;
+pub(super) const MAX_UNKNOWN_METADATA_DEPTH: usize = canonical::metadata::MAX_METADATA_DEPTH;
 
 /// `value` as JSON, or `null` with `not_representable` set where it has no
 /// JSON form. `depth` is how deep `value` is nested if it is a sequence or
@@ -418,6 +440,17 @@ pub(super) struct ObservedCommentThread {
     pub(super) path: PathBuf,
     pub(super) created_at: OffsetDateTime,
     pub(super) replies: Vec<ObservedCommentThread>,
+}
+
+impl Drop for ObservedCommentThread {
+    /// Drops the replies without recursion, however long a chain of them
+    /// is: the drop glue would use a stack frame for each level.
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.replies);
+        while let Some(mut thread) = pending.pop() {
+            pending.append(&mut thread.replies);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -721,7 +754,7 @@ fn list_item_contexts(
         let Some(file_type) = entry.file_type() else {
             problems.push(context_problem(
                 path,
-                "the worktree entry type cannot be read",
+                format!("the worktree entry type {CANNOT_BE_READ}"),
             ));
             continue;
         };
@@ -907,29 +940,35 @@ fn recorded_root(listed: &ListedContext) -> PathBuf {
 
 /// The Git half of a context's basis.
 fn context_checkout(repository: &Repository, root: &Path, listed: &ListedContext) -> Checkout {
-    let checkout = |repository: &Repository, worktree: PathBuf| {
+    let checkout = |repository: &Repository, worktree: PathBuf, item_branches: Vec<String>| {
         let head = observe_head(repository, &mut Vec::new());
         Checkout {
             head: head.oid,
             branch: head.branch,
             worktree,
             config_blob: head_configuration_blob(repository),
+            item_branches,
         }
     };
     match &listed.key {
-        ContextKey::Primary => checkout(repository, root.to_owned()),
+        ContextKey::Primary => checkout(repository, root.to_owned(), Vec::new()),
         ContextKey::Item(item_id) => {
             let worktree = repository
                 .find_worktree(&item_id.to_string())
                 .map(|worktree| worktree.path().to_owned())
                 .unwrap_or_default();
+            let item_branches = local_authoring_branches(repository, item_id)
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect();
             match Repository::open(&listed.worktree) {
-                Ok(item) => checkout(&item, worktree),
+                Ok(item) => checkout(&item, worktree, item_branches),
                 Err(_) => Checkout {
                     head: None,
                     branch: None,
                     worktree,
                     config_blob: None,
+                    item_branches,
                 },
             }
         }
@@ -964,10 +1003,8 @@ fn read_primary(
     activity: Option<&mut PrimaryActivityMap>,
 ) -> ContextObservation {
     let mut problems = Vec::new();
-    let configuration = observe_configuration(root, &mut problems, recording);
-    let configuration_source = recording
-        .read(&root.join(canonical::CONFIG_PATH))
-        .and_then(Result::ok);
+    let (configuration, configuration_source) =
+        observe_configuration(root, &mut problems, recording);
     let head = observe_head(repository, &mut problems);
     let kind = match (&configuration, &head.branch) {
         (RootConfiguration::Valid(configuration), Some(branch))
@@ -1038,6 +1075,7 @@ fn read_primary(
         basis: Basis::default(),
         started_at_ns: 0,
         valid: true,
+        invalid: None,
         left_dirty: false,
         activity: None,
     }
@@ -1062,8 +1100,17 @@ fn configuration_blob_oid(
     live_source: Option<&[u8]>,
 ) -> Option<git2::Oid> {
     let id = head_configuration_blob(repository)?;
-    let blob = repository.find_blob(id).ok()?;
-    (live_source == Some(blob.content())).then_some(id)
+    // The file as Git leaves it: a checkout through `core.autocrlf` holds
+    // other bytes than the blob's.
+    let head = repository.head().ok()?.peel_to_commit().ok()?.id();
+    super::integration::filtered::disk_holds_blob(
+        repository,
+        head,
+        id,
+        canonical::CONFIG_PATH,
+        live_source?,
+    )
+    .then_some(id)
 }
 
 /// The item context whose worktree is `worktree`, the directory named for
@@ -1076,28 +1123,37 @@ fn read_item_context(
     worktree: &Path,
     recording: &mut Recording,
 ) -> ContextObservation {
-    let invalid = |head: RootHeadObservation, message: &str| ContextObservation {
-        configuration: None,
-        context: RootContextObservation {
-            kind: DiscoveryContextKind::Invalid,
-            branch: head.branch.clone(),
-            worktree: worktree.to_owned(),
-            item_id: Some(item_id.clone()),
-        },
-        head,
-        sources: Vec::new(),
-        validation: canonical::ValidatedContext {
+    let invalid = |head: RootHeadObservation,
+                   reason: ContextProblemReason,
+                   message: &str,
+                   problems: InvalidProblems| {
+        let item_kind = invalid_item_kind(root_repository, item_id, head.branch.as_deref());
+        let mut observed_problems = vec![context_problem(worktree, message)];
+        observed_problems.extend(problems.source);
+        ContextObservation {
+            configuration: None,
+            context: RootContextObservation {
+                kind: DiscoveryContextKind::Invalid,
+                branch: head.branch.clone(),
+                worktree: worktree.to_owned(),
+                item_id: Some(item_id.clone()),
+            },
+            head,
+            sources: Vec::new(),
+            validation: canonical::ValidatedContext {
+                items: Vec::new(),
+                problems: problems.validation,
+            },
             items: Vec::new(),
-            problems: Vec::new(),
-        },
-        items: Vec::new(),
-        folders: Vec::new(),
-        problems: vec![context_problem(worktree, message)],
-        basis: Basis::default(),
-        started_at_ns: 0,
-        valid: false,
-        left_dirty: false,
-        activity: None,
+            folders: Vec::new(),
+            problems: observed_problems,
+            basis: Basis::default(),
+            started_at_ns: 0,
+            valid: false,
+            invalid: Some(InvalidContext { reason, item_kind }),
+            left_dirty: false,
+            activity: None,
+        }
     };
     let unobserved = || RootHeadObservation {
         branch: None,
@@ -1106,42 +1162,53 @@ fn read_item_context(
     let Ok(expected_path) = worktree.canonicalize() else {
         return invalid(
             unobserved(),
+            ContextProblemReason::Unreadable,
             "the deterministic worktree path cannot be canonicalized",
+            InvalidProblems::default(),
         );
     };
     let Ok(registered_worktree) = root_repository.find_worktree(&item_id.to_string()) else {
         return invalid(
             unobserved(),
+            ContextProblemReason::NotRegistered,
             "the worktree is not registered by the repository root",
+            InvalidProblems::default(),
         );
     };
-    let Ok(registered_path) = registered_worktree.path().canonicalize() else {
+    let Ok(registered_at_expected) =
+        super::path_identity::same(registered_worktree.path(), &expected_path)
+    else {
         return invalid(
             unobserved(),
+            ContextProblemReason::Unreadable,
             "the registered worktree path cannot be canonicalized",
+            InvalidProblems::default(),
         );
     };
-    if registered_path != expected_path {
+    if !registered_at_expected {
         return invalid(
             unobserved(),
+            ContextProblemReason::Misplaced,
             "the registered worktree path does not match the deterministic path",
+            InvalidProblems::default(),
         );
     }
-    let Ok(repository) = Repository::open(&registered_path) else {
+    let Ok(repository) = Repository::open(&expected_path) else {
         return invalid(
             unobserved(),
+            ContextProblemReason::Unreadable,
             "the registered worktree repository cannot be opened",
+            InvalidProblems::default(),
         );
     };
-    if repository
-        .workdir()
-        .and_then(|workdir| workdir.canonicalize().ok())
-        .as_deref()
-        != Some(expected_path.as_path())
-    {
+    if !repository.workdir().is_some_and(|workdir| {
+        super::path_identity::is_at(workdir, &expected_path).unwrap_or(false)
+    }) {
         return invalid(
             unobserved(),
+            ContextProblemReason::Misplaced,
             "the registered worktree has an unexpected canonical workdir",
+            InvalidProblems::default(),
         );
     }
     let mut context_problems = Vec::new();
@@ -1149,36 +1216,69 @@ fn read_item_context(
     let Some((kind, branch_id)) = head.branch.as_deref().and_then(parse_authoring_branch) else {
         return invalid(
             head,
+            ContextProblemReason::WrongBranch,
             "the worktree does not have a conforming authoring branch",
+            InvalidProblems::default(),
         );
     };
     if branch_id != *item_id {
         return invalid(
             head,
+            ContextProblemReason::WrongBranch,
             "the worktree path does not match its checked-out authoring branch",
+            InvalidProblems::default(),
         );
     }
     let mut sources = Vec::new();
+    let mut kept = InvalidProblems::default();
     collect_authoring_item_sources(
         &expected_path,
         kind,
         item_id,
         &mut sources,
-        &mut context_problems,
+        &mut kept,
         &GitIgnores::of(&repository),
         recording,
     );
+    let source_problems = std::mem::take(&mut kept.source);
     let validation = canonical::validate_context(sources.clone());
     if !validation
         .items
         .iter()
         .any(|item| authoring_item_matches(item, kind, item_id))
     {
-        return invalid(
+        // The problems behind the rejection are kept: the validation's, and
+        // the conformity problem of each source left out before it.
+        kept.validation.extend(validation.problems.clone());
+        // A context that has never held its item, and has nothing wrong
+        // with it but that: one made for an item not saved yet. Nothing
+        // needs repair there, and no read presents an item for it.
+        let never_held = kept.validation.is_empty()
+            && source_problems.is_empty()
+            && !ever_held_item(root_repository, &repository, head.oid, kind, item_id);
+        kept.source
+            .extend(source_problems.into_iter().filter_map(|problem| {
+                match problem {
+                    RootObservationProblem::Source { path, message } => Some(source_problem(
+                        path.strip_prefix(&expected_path)
+                            .map_or(path.clone(), |relative| worktree.join(relative)),
+                        message,
+                    )),
+                    _ => None,
+                }
+            }));
+        let mut observation = invalid(
             head,
+            ContextProblemReason::ItemMissing,
             "the authoring branch's identified item is missing or invalid",
+            kept,
         );
+        if never_held && let Some(invalid) = &mut observation.invalid {
+            invalid.item_kind = None;
+        }
+        return observation;
     }
+    context_problems.extend(source_problems);
     let items = observe_items(
         &repository,
         &expected_path,
@@ -1213,6 +1313,7 @@ fn read_item_context(
         },
         started_at_ns: 0,
         valid: true,
+        invalid: None,
         left_dirty: false,
         activity: None,
     }
@@ -1262,6 +1363,7 @@ fn observe_items(
                     None,
                     UnknownMetadata::from_yaml(&document.unknown),
                     canonical::TicketRelationships::default(),
+                    canonical::TicketFields::default(),
                 )),
                 canonical::CanonicalItem::Ticket(ticket) if ticket.id == *id => Some((
                     AuthoringKind::Ticket,
@@ -1274,6 +1376,7 @@ fn observe_items(
                     ticket.closed_by.clone(),
                     UnknownMetadata::from_ticket(ticket),
                     canonical::ticket_relationships(ticket),
+                    canonical::ticket_fields(ticket),
                 )),
                 _ => None,
             })?;
@@ -1311,6 +1414,7 @@ fn observe_items(
                 closed_by: metadata.7,
                 unknown_metadata: metadata.8,
                 relationships: metadata.9,
+                fields: metadata.10,
                 comments,
                 activity_at,
                 activity_source,
@@ -1327,27 +1431,74 @@ fn canonical_item_id(item: &canonical::CanonicalItem) -> &canonical::ItemId {
     }
 }
 
+/// A comment with a file whose replies are being observed: those done, and
+/// those still to observe.
+struct ObservedInProgress {
+    id: canonical::ItemId,
+    path: PathBuf,
+    created_at: OffsetDateTime,
+    replies: Vec<ObservedCommentThread>,
+    pending: std::vec::IntoIter<canonical::CommentThread>,
+}
+
+/// Opens `thread` for observation: `None`, and so the whole thread left out,
+/// when its comment has no file among `paths`.
+fn open_comment_thread(
+    mut thread: canonical::CommentThread,
+    paths: &BTreeMap<canonical::ItemId, PathBuf>,
+) -> Option<ObservedInProgress> {
+    let path = paths.get(&thread.comment.id)?.clone();
+    Some(ObservedInProgress {
+        id: thread.comment.id.clone(),
+        path,
+        created_at: thread.comment.created_at,
+        replies: Vec::new(),
+        pending: std::mem::take(&mut thread.replies).into_iter(),
+    })
+}
+
+/// The thread's comments that have a file, each with its replies that have
+/// one, depth first. The threads still to observe are kept on a stack of
+/// their own, so that no depth of replies uses the call stack.
 fn observe_comment_thread(
     thread: canonical::CommentThread,
     paths: &BTreeMap<canonical::ItemId, PathBuf>,
 ) -> Option<ObservedCommentThread> {
-    let path = paths.get(&thread.comment.id)?.clone();
-    Some(ObservedCommentThread {
-        id: thread.comment.id,
-        path,
-        created_at: thread.comment.created_at,
-        replies: thread
-            .replies
-            .into_iter()
-            .filter_map(|reply| observe_comment_thread(reply, paths))
-            .collect(),
-    })
+    let mut open = vec![open_comment_thread(thread, paths)?];
+    loop {
+        let top = open.last_mut()?;
+        match top.pending.next() {
+            Some(reply) => open.extend(open_comment_thread(reply, paths)),
+            None => {
+                let done = open.pop()?;
+                let observed = ObservedCommentThread {
+                    id: done.id,
+                    path: done.path,
+                    created_at: done.created_at,
+                    replies: done.replies,
+                };
+                match open.last_mut() {
+                    Some(parent) => parent.replies.push(observed),
+                    None => return Some(observed),
+                }
+            }
+        }
+    }
 }
 
 fn collect_comment_paths(comments: &[ObservedCommentThread], paths: &mut Vec<PathBuf>) {
-    for comment in comments {
-        paths.push(comment.path.clone());
-        collect_comment_paths(&comment.replies, paths);
+    // The comments still to collect at each depth, the deepest last.
+    let mut pending = vec![comments.iter()];
+    while let Some(level) = pending.last_mut() {
+        match level.next() {
+            Some(comment) => {
+                paths.push(comment.path.clone());
+                pending.push(comment.replies.iter());
+            }
+            None => {
+                pending.pop();
+            }
+        }
     }
 }
 
@@ -1468,6 +1619,149 @@ pub(super) fn commit_touches_paths(
         })
 }
 
+/// The problems an invalid item context keeps besides its own
+/// `context_problem`: what its authoring branch's validation found, and the
+/// sources it could not read.
+#[derive(Default)]
+struct InvalidProblems {
+    validation: Vec<canonical::ValidationProblem>,
+    source: Vec<RootObservationProblem>,
+}
+
+/// The names of the authoring branches of `item_id`, one for each kind, that
+/// the repository holds as local branches.
+fn local_authoring_branches(
+    repository: &Repository,
+    item_id: &canonical::ItemId,
+) -> Vec<(AuthoringKind, String)> {
+    [AuthoringKind::Ticket, AuthoringKind::Document]
+        .into_iter()
+        .map(|kind| {
+            (
+                kind,
+                format!("manyhands/{}/{item_id}", super::authoring_kind_name(kind)),
+            )
+        })
+        .filter(|(_, name)| {
+            repository
+                .find_branch(name, git2::BranchType::Local)
+                .is_ok()
+        })
+        .collect()
+}
+
+/// The kind of item an invalid item context is for, as `InvalidContext`
+/// says.
+fn invalid_item_kind(
+    repository: &Repository,
+    item_id: &canonical::ItemId,
+    checked_out: Option<&str>,
+) -> Option<AuthoringKind> {
+    if let Some((kind, branch_id)) = checked_out.and_then(parse_authoring_branch)
+        && branch_id == *item_id
+    {
+        return Some(kind);
+    }
+    match local_authoring_branches(repository, item_id).as_slice() {
+        [(kind, _)] => Some(*kind),
+        _ => None,
+    }
+}
+
+/// Whether the item `item_id` was ever held by the branch of its worktree:
+/// by its commit `head` or by a commit the branch added since it left the
+/// repository root's checked-out history. A saved item that a commit then
+/// deleted was held. What cannot be read, and a history longer than an item
+/// walk looks back, count as holding it, since saying the item was never
+/// there is the answer that hides a problem.
+fn ever_held_item(
+    root_repository: &Repository,
+    repository: &Repository,
+    head: Option<git2::Oid>,
+    kind: AuthoringKind,
+    item_id: &canonical::ItemId,
+) -> bool {
+    let Some(head) = head else {
+        return true;
+    };
+    let primary = root_repository.head().ok().and_then(|head| head.target());
+    let mut next = repository.find_commit(head).ok();
+    let mut examined = 0;
+    while let Some(commit) = next {
+        if examined == super::activity::MAX_ACTIVITY_HISTORY_COMMITS {
+            return true;
+        }
+        examined += 1;
+        match commit_holds_item(repository, &commit, kind, item_id) {
+            Some(false) => {}
+            _ => return true,
+        }
+        if primary.is_some_and(|primary| {
+            primary == commit.id()
+                || repository
+                    .graph_descendant_of(primary, commit.id())
+                    .unwrap_or(false)
+        }) {
+            // From here the history is the repository root's own.
+            return false;
+        }
+        next = match commit.parent_count() {
+            0 => None,
+            _ => match commit.parent(0) {
+                Ok(parent) => Some(parent),
+                Err(_) => return true,
+            },
+        };
+    }
+    false
+}
+
+/// Whether `commit` holds a file of the item `item_id`: its ticket file, or
+/// a document under `docs/` that names its ID. `None` when that cannot be
+/// read.
+fn commit_holds_item(
+    repository: &Repository,
+    commit: &git2::Commit<'_>,
+    kind: AuthoringKind,
+    item_id: &canonical::ItemId,
+) -> Option<bool> {
+    let tree = commit.tree().ok()?;
+    match kind {
+        AuthoringKind::Ticket => Some(
+            tree.get_path(&item_ticket_directory(item_id).join("ticket.md"))
+                .is_ok(),
+        ),
+        AuthoringKind::Document => {
+            let id = item_id.to_string();
+            let Ok(docs) = tree
+                .get_path(Path::new("docs"))
+                .and_then(|entry| entry.to_object(repository))
+            else {
+                return Some(false);
+            };
+            let docs = docs.as_tree()?;
+            let mut held = false;
+            let walked = docs.walk(git2::TreeWalkMode::PreOrder, |_, entry| {
+                let is_document = entry.kind() == Some(git2::ObjectType::Blob)
+                    && entry.name().is_some_and(|name| name.ends_with(".md"));
+                if is_document
+                    && let Ok(blob) = repository.find_blob(entry.id())
+                    && blob
+                        .content()
+                        .windows(id.len())
+                        .any(|window| window == id.as_bytes())
+                {
+                    held = true;
+                    return git2::TreeWalkResult::Abort;
+                }
+                git2::TreeWalkResult::Ok
+            });
+            // An aborted walk is an error to git2.
+            (held || walked.is_ok()).then_some(held)
+        }
+    }
+}
+
 fn parse_authoring_branch(
     branch: &str,
 ) -> Option<(crate::repository::AuthoringKind, canonical::ItemId)> {
@@ -1553,50 +1847,81 @@ fn observe_configuration(
     root: &Path,
     problems: &mut Vec<RootObservationProblem>,
     recording: &mut Recording,
-) -> RootConfiguration {
+) -> (RootConfiguration, Option<Vec<u8>>) {
     let path = root.join(canonical::CONFIG_PATH);
     let parent = root.join(".manyhands");
     match recording.stat(&parent) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
-        Ok(_) => return invalid_configuration(problems, "the configuration directory is unsafe"),
+        Ok(_) => {
+            return (
+                invalid_configuration(problems, "the configuration directory is unsafe"),
+                None,
+            );
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return missing_configuration(problems);
+            return (missing_configuration(problems), None);
         }
         Err(error) => {
-            return invalid_configuration(
-                problems,
-                format!("the configuration directory cannot be inspected: {error}"),
+            return (
+                invalid_configuration(
+                    problems,
+                    format!("the configuration directory cannot be inspected: {error}"),
+                ),
+                None,
             );
         }
     }
     match recording.stat(&path) {
         Ok(metadata) if metadata.file_type().is_file() && !metadata.file_type().is_symlink() => {}
-        Ok(_) => return invalid_configuration(problems, "the configuration file is unsafe"),
+        Ok(_) => {
+            return (
+                invalid_configuration(problems, "the configuration file is unsafe"),
+                None,
+            );
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return missing_configuration(problems);
+            return (missing_configuration(problems), None);
         }
         Err(error) => {
-            return invalid_configuration(
-                problems,
-                format!("the repository configuration cannot be inspected: {error}"),
+            return (
+                invalid_configuration(
+                    problems,
+                    format!("the repository configuration cannot be inspected: {error}"),
+                ),
+                None,
             );
         }
     }
-    // A walk that reads nothing has no configuration to tell.
-    let Some(read) = recording.read_to_string(&path) else {
-        return RootConfiguration::Missing;
+    // Read through the guarded reader, not by the path the stat above saw:
+    // a pipe put there since would hold the read, and the lock with it.
+    let Some(read) = recording.read_configuration(root) else {
+        return (RootConfiguration::Missing, None);
+    };
+    let unreadable = |problems: &mut Vec<RootObservationProblem>| {
+        invalid_configuration(
+            problems,
+            "the repository configuration is not a readable regular file of at most 64 KiB",
+        )
     };
     match read {
-        Ok(source) => match canonical::parse_repository_config(&source) {
-            Ok(configuration) => RootConfiguration::Valid(configuration),
-            Err(problem) => invalid_configuration_problem(problems, problem),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            missing_configuration(problems)
+        Ok(Some(GuardedFile::Found { bytes, .. })) => {
+            let configuration = match std::str::from_utf8(&bytes) {
+                Ok(source) => match canonical::parse_repository_config(source) {
+                    Ok(configuration) => RootConfiguration::Valid(configuration),
+                    Err(problem) => invalid_configuration_problem(problems, problem),
+                },
+                Err(_) => unreadable(problems),
+            };
+            (configuration, Some(bytes))
         }
-        Err(error) => invalid_configuration(
-            problems,
-            format!("the repository configuration cannot be read: {error}"),
+        Ok(Some(GuardedFile::Missing)) => (missing_configuration(problems), None),
+        Ok(Some(GuardedFile::NotAFile) | None) => (unreadable(problems), None),
+        Err(error) => (
+            invalid_configuration(
+                problems,
+                format!("the repository configuration cannot be read: {error}"),
+            ),
+            None,
         ),
     }
 }
@@ -1670,10 +1995,14 @@ fn collect_authoring_item_sources(
     kind: crate::repository::AuthoringKind,
     item_id: &canonical::ItemId,
     sources: &mut Vec<(PathBuf, String)>,
-    problems: &mut Vec<RootObservationProblem>,
+    kept: &mut InvalidProblems,
     ignores: &GitIgnores<'_>,
     recording: &mut Recording,
 ) {
+    // The source problems found are `kept.source`; the unparsed documents'
+    // are `kept.validation`.
+    let unparsed = &mut kept.validation;
+    let problems = &mut kept.source;
     match kind {
         crate::repository::AuthoringKind::Ticket => {
             let tickets = root.join(".manyhands/tickets");
@@ -1706,9 +2035,15 @@ fn collect_authoring_item_sources(
                 ignores,
                 recording,
             );
-            documents.retain(|(path, source)| {
-                canonical::parse_item(path, source)
-                    .is_ok_and(|item| canonical_item_id(&item) == item_id)
+            // A document that does not parse is left out here, since its ID
+            // cannot be told; its problem is kept for the context to show
+            // should it be rejected for lacking its item.
+            documents.retain(|(path, source)| match canonical::parse_item(path, source) {
+                Ok(item) => canonical_item_id(&item) == item_id,
+                Err(problem) => {
+                    unparsed.push(problem);
+                    false
+                }
             });
             sources.append(&mut documents);
         }
@@ -1792,7 +2127,7 @@ fn collect_managed_out_of_path_sources(
                 recording.keep(&entry);
                 problems.push(source_problem(
                     path,
-                    "the directory entry type cannot be read",
+                    format!("the directory entry type {CANNOT_BE_READ}"),
                 ));
                 continue;
             };
@@ -1939,7 +2274,7 @@ fn collect_documents(
                 recording.keep(&entry);
                 problems.push(source_problem(
                     path,
-                    "the directory entry type cannot be read",
+                    format!("the directory entry type {CANNOT_BE_READ}"),
                 ));
                 continue;
             };
@@ -2061,7 +2396,7 @@ fn collect_tickets(
             recording.keep(&entry);
             problems.push(source_problem(
                 path,
-                "the directory entry type cannot be read",
+                format!("the directory entry type {CANNOT_BE_READ}"),
             ));
             continue;
         };
@@ -2110,7 +2445,7 @@ fn collect_comments(
             recording.keep(&entry);
             problems.push(source_problem(
                 path,
-                "the directory entry type cannot be read",
+                format!("the directory entry type {CANNOT_BE_READ}"),
             ));
             continue;
         };
@@ -2159,7 +2494,7 @@ fn collect_comment_directory(
             recording.keep(&entry);
             problems.push(source_problem(
                 path,
-                "the directory entry type cannot be read",
+                format!("the directory entry type {CANNOT_BE_READ}"),
             ));
             continue;
         };
@@ -2266,7 +2601,7 @@ fn read_managed_directory(
     recording: &mut Recording,
 ) -> Vec<Entry> {
     let budget = MAX_MANAGED_DIRECTORY_ENTRIES.saturating_sub(*entries);
-    let mut directory = match recording.list(path, budget) {
+    let directory = match recording.list(path, budget) {
         Ok(Listing::Read(directory)) => directory,
         Ok(Listing::Carried {
             entries: carried,
@@ -2278,7 +2613,7 @@ fn read_managed_directory(
         Err(error) => {
             problems.push(source_problem(
                 path,
-                format!("the directory cannot be read: {error}"),
+                format!("the directory {CANNOT_BE_READ}: {error}"),
             ));
             return Vec::new();
         }
@@ -2287,10 +2622,7 @@ fn read_managed_directory(
     let mut counted = 0;
     let mut ended = true;
     let mut empty = true;
-    loop {
-        let Some(entry) = directory.next() else {
-            break;
-        };
+    for entry in directory {
         empty = false;
         if *entries >= MAX_MANAGED_DIRECTORY_ENTRIES {
             problems.push(source_problem(
@@ -2310,7 +2642,7 @@ fn read_managed_directory(
                 ended = false;
                 problems.push(source_problem(
                     path,
-                    format!("a directory entry cannot be read: {error}"),
+                    format!("a directory entry {CANNOT_BE_READ}: {error}"),
                 ));
             }
         }
@@ -2345,7 +2677,7 @@ fn directory_exists(
         Err(error) => {
             problems.push(source_problem(
                 path,
-                format!("the directory cannot be read: {error}"),
+                format!("the directory {CANNOT_BE_READ}: {error}"),
             ));
             false
         }
@@ -2372,7 +2704,7 @@ fn read_document_directory(
     recording: &mut Recording,
 ) -> DirectoryListing {
     let budget = MAX_DOCUMENT_DIRECTORY_ENTRIES.saturating_sub(*entries);
-    let mut directory = match recording.list(path, budget) {
+    let directory = match recording.list(path, budget) {
         Ok(Listing::Read(directory)) => directory,
         Ok(Listing::Carried {
             entries: carried,
@@ -2390,7 +2722,7 @@ fn read_document_directory(
         Err(error) => {
             problems.push(source_problem(
                 path,
-                format!("the directory cannot be read: {error}"),
+                format!("the directory {CANNOT_BE_READ}: {error}"),
             ));
             return DirectoryListing {
                 entries: Vec::new(),
@@ -2406,10 +2738,7 @@ fn read_document_directory(
     // An entry that could not be read, or that met the limit, is an
     // entry all the same.
     let mut empty = true;
-    loop {
-        let Some(entry) = directory.next() else {
-            break;
-        };
+    for entry in directory {
         empty = false;
         if *entries >= MAX_DOCUMENT_DIRECTORY_ENTRIES {
             problems.push(source_problem(
@@ -2428,7 +2757,7 @@ fn read_document_directory(
                 ended = false;
                 problems.push(source_problem(
                     path,
-                    format!("a directory entry cannot be read: {error}"),
+                    format!("a directory entry {CANNOT_BE_READ}: {error}"),
                 ));
             }
         }
@@ -2471,7 +2800,7 @@ fn collect_source(
         Err(error) => {
             problems.push(source_problem(
                 path,
-                format!("the source cannot be inspected: {error}"),
+                format!("the source {CANNOT_BE_INSPECTED}: {error}"),
             ));
             return;
         }
@@ -2494,11 +2823,19 @@ fn collect_source(
         Some(Ok(source)) => sources.push((relative, source)),
         Some(Err(error)) => problems.push(source_problem(
             path,
-            format!("the canonical source cannot be read as UTF-8: {error}"),
+            format!("the canonical source {CANNOT_BE_READ} as UTF-8: {error}"),
         )),
         None => {}
     }
 }
+
+/// The wording of a problem that a read may meet again and not stand: the
+/// text `TRANSIENT_PROBLEM_SQL` matches in the guidance of a `source` or
+/// `context` problem. Every site below that records an I/O failure of
+/// reading builds its message from these, so rewording one cannot drift
+/// from the match.
+pub(super) const CANNOT_BE_READ: &str = "cannot be read";
+pub(super) const CANNOT_BE_INSPECTED: &str = "cannot be inspected";
 
 fn source_problem(path: impl Into<PathBuf>, message: impl Into<String>) -> RootObservationProblem {
     RootObservationProblem::Source {
@@ -2541,6 +2878,29 @@ pub(super) fn open_registry_read_only(registry_path: &Path) -> Result<Connection
         .busy_timeout(REGISTRY_BUSY_TIMEOUT)
         .map_err(RepositoryError::sqlite)?;
     Ok(connection)
+}
+
+/// Reads the whole index file through SQLite's `PRAGMA quick_check`, for a
+/// rebuild: damage in pages that opening and migrating never read is found
+/// here. Only what the check reports as damage, or an error that is
+/// structural corruption, is corruption; a busy or locked database answers
+/// with its own error, which is returned as it is, so a healthy database
+/// cannot fail the test.
+pub(super) fn check_registry_integrity(connection: &Connection) -> Result<(), RepositoryError> {
+    let mut statement = connection
+        .prepare("PRAGMA quick_check")
+        .map_err(RepositoryError::sqlite)?;
+    let mut rows = statement.query([]).map_err(RepositoryError::sqlite)?;
+    while let Some(row) = rows.next().map_err(RepositoryError::sqlite)? {
+        let message: String = row.get(0).map_err(RepositoryError::sqlite)?;
+        if message != "ok" {
+            return Err(RepositoryError::sqlite(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                Some(message),
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2757,7 +3117,46 @@ pub(super) fn migrate_registry(connection: &mut Connection) -> Result<(), Reposi
     super::context_retirement::record::migrate(connection)?;
     migrate_pull_request_mode(connection)?;
     migrate_repository_setup(connection)?;
-    migrate_pull_request_links(connection)
+    migrate_pull_request_links(connection)?;
+    migrate_item_merges(connection)?;
+    migrate_repository_publication(connection)
+}
+
+/// Adds `repositories.publication`, the registration's publication setting,
+/// when the table lacks it. Every row that exists reads `on`.
+///
+/// There is no marker: nothing here is done once, so the column itself is
+/// what is checked, and a registry that lost it (a table made again by a
+/// build that did not know it) gets it back. A registry that has the column
+/// is only read. One that lacks it is migrated in a transaction that takes
+/// the write lock before it looks again, as `migrate_pull_request_mode` does.
+fn migrate_repository_publication(connection: &mut Connection) -> Result<(), RepositoryError> {
+    if has_repository_publication(connection)? {
+        return Ok(());
+    }
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(RepositoryError::sqlite)?;
+    if !has_repository_publication(&transaction)? {
+        transaction
+            .execute_batch(
+                "ALTER TABLE repositories ADD COLUMN publication TEXT NOT NULL DEFAULT 'on'
+                 CHECK (publication IN ('on', 'off'))",
+            )
+            .map_err(RepositoryError::sqlite)?;
+    }
+    transaction.commit().map_err(RepositoryError::sqlite)
+}
+
+fn has_repository_publication(connection: &Connection) -> Result<bool, RepositoryError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('repositories')
+                            WHERE name = 'publication')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(RepositoryError::sqlite)
 }
 
 /// The marker of the pull-request mode migration's one-time marks.
@@ -3019,14 +3418,98 @@ fn pull_request_links_state(
     Ok(PullRequestLinksState { has_table, marked })
 }
 
+/// The marker of the item merges migration.
+const ITEM_MERGES_MARKER: &str = "wave_06_item_merges_v1";
+
+/// The table of the arrivals this clone recorded: one row per item of a
+/// registration, the commit that brought the item's done state to the primary
+/// and when that commit was made. It is keyed on the registration, so an
+/// index rebuild leaves it and a repository's removal takes it.
+const ITEM_MERGES_TABLE: &str = "CREATE TABLE item_merges (
+    repository_id INTEGER NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('ticket','document')),
+    item_ulid TEXT NOT NULL,
+    commit_oid TEXT NOT NULL CHECK(length(commit_oid)=40 AND commit_oid NOT GLOB '*[^0-9a-f]*'),
+    merged_at INTEGER NOT NULL CHECK(typeof(merged_at)='integer' AND merged_at BETWEEN 0 AND 253402300799),
+    operation_ulid TEXT NOT NULL,
+    PRIMARY KEY(repository_id, kind, item_ulid)
+)";
+
+/// Adds the item merges table to a registry that lacks it, and marks that it
+/// did, as `migrate_pull_request_links` does for its table: the schema
+/// decides the table, the marker records only that the migration ran, a
+/// registry that has both is only read, and one that lacks either is migrated
+/// in a transaction that takes the write lock before it looks again.
+fn migrate_item_merges(connection: &mut Connection) -> Result<(), RepositoryError> {
+    if item_merges_state(connection)?.is_complete() {
+        return Ok(());
+    }
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(RepositoryError::sqlite)?;
+    let state = item_merges_state(&transaction)?;
+    if !state.has_table {
+        transaction
+            .execute_batch(ITEM_MERGES_TABLE)
+            .map_err(RepositoryError::sqlite)?;
+    }
+    if !state.marked {
+        transaction
+            .execute(
+                "INSERT INTO registry_migrations (name) VALUES (?1)",
+                [ITEM_MERGES_MARKER],
+            )
+            .map_err(RepositoryError::sqlite)?;
+    }
+    transaction.commit().map_err(RepositoryError::sqlite)
+}
+
+/// What the registry holds of the item merges migration.
+struct ItemMergesState {
+    has_table: bool,
+    marked: bool,
+}
+
+impl ItemMergesState {
+    fn is_complete(&self) -> bool {
+        self.has_table && self.marked
+    }
+}
+
+fn item_merges_state(connection: &Connection) -> Result<ItemMergesState, RepositoryError> {
+    let has_table = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'item_merges')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(RepositoryError::sqlite)?;
+    let marked = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM registry_migrations WHERE name = ?1)",
+            [ITEM_MERGES_MARKER],
+            |row| row.get(0),
+        )
+        .map_err(RepositoryError::sqlite)?;
+    Ok(ItemMergesState { has_table, marked })
+}
+
 /// The columns the item reads need: who closed a ticket, an item's unknown
-/// front matter, when a registration was last refreshed, and a ticket's
-/// short code.
-const ITEM_READ_COLUMNS: [(&str, &str, &str); 4] = [
+/// front matter, when a registration was last refreshed, a ticket's short
+/// code, and its queue, priority, assignee and worker record; why an item
+/// worktree is not a valid context, and what kind of item it is for.
+const ITEM_READ_COLUMNS: [(&str, &str, &str); 11] = [
     ("discovered_items", "closed_by", "TEXT"),
     ("discovered_items", "unknown_metadata", "TEXT"),
     ("repositories", "refreshed_at", "INTEGER"),
     ("discovered_items", "slug", "TEXT"),
+    ("discovered_items", "queue", "TEXT"),
+    ("discovered_items", "priority", "INTEGER"),
+    ("discovered_items", "assignee", "TEXT"),
+    ("discovered_items", "worker", "TEXT"),
+    ("discovered_items", "worker_since", "INTEGER"),
+    ("problems", "reason", "TEXT"),
+    ("contexts", "item_kind", "TEXT"),
 ];
 
 /// The tables and indexes the relationship reads need, each by its kind and
@@ -3910,6 +4393,71 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
         );
     }
 
+    // A registry from the build before the publication setting has no such
+    // column on `repositories`. The migration adds it, every row reads `on`, a
+    // second migration leaves the columns as they are, and the CHECK refuses
+    // any other value. No marker: the column itself is what is checked.
+    #[test]
+    fn repository_publication_migration_adds_the_column_once() {
+        let (_service, _root, _directory, data) = refreshed_pull_request_repository();
+        let path = data.path().join(crate::repository::REGISTRY_FILE);
+        let mut connection = open_registry(&path, &mut |_| {}).unwrap();
+        if column_names(&connection, "repositories")
+            .iter()
+            .any(|name| name == "publication")
+        {
+            connection
+                .execute_batch("ALTER TABLE repositories DROP COLUMN publication")
+                .unwrap();
+        }
+        assert!(
+            !column_names(&connection, "repositories")
+                .iter()
+                .any(|name| name == "publication")
+        );
+        let rows: i64 = connection
+            .query_row("SELECT COUNT(*) FROM repositories", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        let markers = |connection: &Connection| -> i64 {
+            connection
+                .query_row("SELECT COUNT(*) FROM registry_migrations", [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        let marked = markers(&connection);
+
+        migrate_registry(&mut connection).unwrap();
+        let columns = column_names(&connection, "repositories");
+        assert_eq!(
+            columns.iter().filter(|name| *name == "publication").count(),
+            1
+        );
+        let values: Vec<String> = connection
+            .prepare("SELECT publication FROM repositories")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(values, ["on"]);
+        assert_eq!(markers(&connection), marked);
+
+        migrate_registry(&mut connection).unwrap();
+        assert_eq!(column_names(&connection, "repositories"), columns);
+        assert_eq!(markers(&connection), marked);
+
+        connection
+            .execute("UPDATE repositories SET publication = 'off'", [])
+            .unwrap();
+        assert!(
+            connection
+                .execute("UPDATE repositories SET publication = 'maybe'", [])
+                .is_err()
+        );
+    }
+
     // A registry from the build before the pull-request mode gains the mode
     // and forge columns, null until the next refresh fills them, and the
     // operation's mode, direct for every row it already holds and fixed once
@@ -4208,6 +4756,119 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
         assert_eq!(link_rows(&connection), 0);
     }
 
+    fn item_merges_markers(connection: &Connection) -> i64 {
+        connection
+            .query_row(
+                "SELECT COUNT(*) FROM registry_migrations
+                  WHERE name = 'wave_06_item_merges_v1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn merge_rows(connection: &Connection) -> i64 {
+        connection
+            .query_row("SELECT COUNT(*) FROM item_merges", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    const MERGE_COLUMNS: [&str; 6] = [
+        "repository_id",
+        "kind",
+        "item_ulid",
+        "commit_oid",
+        "merged_at",
+        "operation_ulid",
+    ];
+
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    // The arrival record is one table, made by checking the schema as the
+    // link record is: a registry from the build before it gains the table and
+    // the marker, one that holds both is only read, and one that is marked but
+    // lost the table gets it back. A row is one item of one registration, at a
+    // commit named in full lowercase hex and at a time a ticket can be saved
+    // at, and it goes with the registration.
+    #[test]
+    fn item_merges_migration_creates_its_table_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("index.sqlite3");
+        let mut connection = open_registry(&path, &mut |_| {}).unwrap();
+        migrate_registry(&mut connection).unwrap();
+        assert_eq!(column_names(&connection, "item_merges"), MERGE_COLUMNS);
+        assert_eq!(object_count(&connection, "table", "item_merges"), 1);
+        assert_eq!(item_merges_markers(&connection), 1);
+
+        connection
+            .execute_batch(&format!(
+                "INSERT INTO repositories (id, root_path, enabled_at, accessibility, refresh_required)
+                 VALUES (1, '/repository', 1, 'accessible', 0);
+                 INSERT INTO item_merges VALUES (1, 'ticket', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '{COMMIT}', 1, 'op');"
+            ))
+            .unwrap();
+        // A second opening reads the schema and changes nothing.
+        migrate_registry(&mut connection).unwrap();
+        assert_eq!(object_count(&connection, "table", "item_merges"), 1);
+        assert_eq!(item_merges_markers(&connection), 1);
+        assert_eq!(merge_rows(&connection), 1);
+
+        // One row per item of a registration; a kind that is an item's; a
+        // commit that is 40 lowercase hex digits; a time that is an integer
+        // from 0 to the year 9999; a registration that exists.
+        for refused in [
+            format!("INSERT INTO item_merges VALUES (1, 'ticket', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '{COMMIT}', 2, 'op')"),
+            format!("INSERT INTO item_merges VALUES (1, 'comment', '01ARZ3NDEKTSV4RRFFQ69G5FAW', '{COMMIT}', 2, 'op')"),
+            format!("INSERT INTO item_merges VALUES (2, 'ticket', '01ARZ3NDEKTSV4RRFFQ69G5FAW', '{COMMIT}', 2, 'op')"),
+            "INSERT INTO item_merges VALUES (1, 'ticket', '01ARZ3NDEKTSV4RRFFQ69G5FAW', 'abc', 2, 'op')".into(),
+            format!("INSERT INTO item_merges VALUES (1, 'ticket', '01ARZ3NDEKTSV4RRFFQ69G5FAW', '{}', 2, 'op')", COMMIT.to_uppercase()),
+            format!("INSERT INTO item_merges VALUES (1, 'ticket', '01ARZ3NDEKTSV4RRFFQ69G5FAW', '{COMMIT}', -1, 'op')"),
+            format!("INSERT INTO item_merges VALUES (1, 'ticket', '01ARZ3NDEKTSV4RRFFQ69G5FAW', '{COMMIT}', 253402300800, 'op')"),
+            format!("INSERT INTO item_merges VALUES (1, 'ticket', '01ARZ3NDEKTSV4RRFFQ69G5FAW', '{COMMIT}', 'soon', 'op')"),
+            format!("INSERT INTO item_merges VALUES (1, 'ticket', '01ARZ3NDEKTSV4RRFFQ69G5FAW', '{COMMIT}', 2.5, 'op')"),
+        ] {
+            assert!(connection.execute(&refused, []).is_err(), "{refused}");
+        }
+        connection
+            .execute(
+                &format!("INSERT INTO item_merges VALUES (1, 'document', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '{COMMIT}', 253402300799, 'op')"),
+                [],
+            )
+            .unwrap();
+        assert_eq!(merge_rows(&connection), 2);
+
+        // The build before the table: neither it nor the marker.
+        connection
+            .execute_batch(
+                "DROP TABLE item_merges;
+                 DELETE FROM registry_migrations WHERE name = 'wave_06_item_merges_v1';",
+            )
+            .unwrap();
+        migrate_registry(&mut connection).unwrap();
+        assert_eq!(column_names(&connection, "item_merges"), MERGE_COLUMNS);
+        assert_eq!(item_merges_markers(&connection), 1);
+        assert_eq!(merge_rows(&connection), 0);
+
+        // A marked registry that lost the table gets it back, still marked
+        // once.
+        connection.execute_batch("DROP TABLE item_merges").unwrap();
+        migrate_registry(&mut connection).unwrap();
+        assert_eq!(object_count(&connection, "table", "item_merges"), 1);
+        assert_eq!(item_merges_markers(&connection), 1);
+
+        // Its rows go with the registration.
+        connection
+            .execute(
+                &format!("INSERT INTO item_merges VALUES (1, 'ticket', '01ARZ3NDEKTSV4RRFFQ69G5FAV', '{COMMIT}', 2, 'op')"),
+                [],
+            )
+            .unwrap();
+        connection
+            .execute("DELETE FROM repositories WHERE id = 1", [])
+            .unwrap();
+        assert_eq!(merge_rows(&connection), 0);
+    }
+
     #[test]
     fn a_context_key_encodes_as_primary_or_the_item_id_and_decodes_only_those() {
         let id: canonical::ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
@@ -4236,9 +4897,25 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
 
     #[test]
     fn the_invalid_context_kind_round_trips_through_every_kind_reader() {
-        let root = Path::new("/repository");
+        // An absolute path of the platform: `/repository` has no drive on Windows.
+        let root_text = if cfg!(windows) {
+            r"C:\repository"
+        } else {
+            "/repository"
+        };
+        let root = Path::new(root_text);
         let item_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-        let worktree = format!("/repository/.manyhands/worktrees/{item_id}");
+        let worktree = root
+            .join(".manyhands/worktrees")
+            .join(item_id)
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let other_worktree = root
+            .join(".manyhands/worktrees/other")
+            .to_str()
+            .unwrap()
+            .to_owned();
         assert_eq!(
             crate::repository::context_kind_name(DiscoveryContextKind::Invalid),
             "invalid"
@@ -4265,13 +4942,14 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
         let mut connection = Connection::open_in_memory().unwrap();
         migrate_registry(&mut connection).unwrap();
         connection
-            .execute_batch(
+            .execute(
                 "INSERT INTO repositories (id, root_path, enabled_at, accessibility, refresh_required)
-                 VALUES (1, '/repository', 1, 'accessible', 0);",
+                 VALUES (1, ?1, 1, 'accessible', 0)",
+                [root_text],
             )
             .unwrap();
         let snapshot = |connection: &Connection| {
-            crate::repository::read_repository_snapshot(connection, root, "/repository")
+            crate::repository::read_repository_snapshot(connection, root, root_text)
         };
         for branch in [
             None,
@@ -4300,8 +4978,8 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
         }
         for (item, path) in [
             (None, worktree.as_str()),
-            (Some(item_id), "/repository"),
-            (Some(item_id), "/repository/.manyhands/worktrees/other"),
+            (Some(item_id), root_text),
+            (Some(item_id), other_worktree.as_str()),
         ] {
             connection.execute("DELETE FROM contexts", []).unwrap();
             connection
@@ -4316,7 +4994,8 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
     }
 
     // An index written when the item read columns existed and the
-    // relationship column, tables and indexes did not.
+    // relationship column, the ticket field columns, and the tables and
+    // indexes did not.
     #[test]
     fn an_index_from_before_relationships_gains_only_what_it_lacks_and_is_marked() {
         let directory = tempfile::tempdir().unwrap();
@@ -4332,7 +5011,7 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
             .unwrap();
         assert_eq!(
             missing_item_read_schema(&connection).unwrap().len(),
-            1 + ITEM_READ_OBJECTS.len()
+            ITEM_READ_ADDITIONS - 3
         );
 
         migrate_item_read_schema(&mut connection).unwrap();
@@ -4525,6 +5204,80 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
             .iter()
             .find(|item| item.id.to_string() == "01ARZ3NDEKTSV4RRFFQ69G5FAV")
             .unwrap()
+    }
+
+    /// The readers of a comment thread that discovery and the index use
+    /// recursed once per level of replies. On a stack this small that
+    /// aborts the process, so a red run is a crash, not a failed assertion.
+    #[test]
+    fn a_reply_chain_twenty_thousand_deep_is_observed_stored_and_read_on_a_small_stack() {
+        let (stored, paths, unique, count) = canonical::on_a_small_stack(|| {
+            let context = canonical::reply_chain_context(canonical::DEEP_CHAIN);
+            let comment_paths = (0..canonical::DEEP_CHAIN)
+                .map(|index| {
+                    let id = canonical::reply_chain_id(index);
+                    let path = PathBuf::from(format!(".manyhands/comments/item/{id}.md"));
+                    (id, path)
+                })
+                .collect::<BTreeMap<_, _>>();
+            let observed = canonical::ordered_comment_threads(&context)
+                .into_iter()
+                .filter_map(|thread| observe_comment_thread(thread, &comment_paths))
+                .collect::<Vec<_>>();
+            let mut collected = Vec::new();
+            collect_comment_paths(&observed, &mut collected);
+
+            let connection = rusqlite::Connection::open_in_memory().unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE discovered_comments (
+                        id INTEGER PRIMARY KEY,
+                        item_id INTEGER NOT NULL,
+                        comment_id TEXT NOT NULL,
+                        parent_comment_id TEXT,
+                        canonical_path TEXT NOT NULL,
+                        created_at INTEGER NOT NULL
+                    );",
+                )
+                .unwrap();
+            let transaction = connection.unchecked_transaction().unwrap();
+            let root = Path::new("/repository");
+            crate::repository::persist_comments(&transaction, 1, &observed, None, root).unwrap();
+            transaction.commit().unwrap();
+            let stored = crate::repository::read_stored_comments(&connection, root, 1).unwrap();
+
+            let mut ids = BTreeSet::new();
+            let unique = crate::repository::insert_comment_ids(&stored, &mut ids);
+            let count = ids.len();
+            (stored_ids(&stored), collected, unique, count)
+        });
+
+        let ids = (0..canonical::DEEP_CHAIN)
+            .map(canonical::reply_chain_id)
+            .collect::<Vec<_>>();
+        assert_eq!(stored, ids);
+        assert_eq!(
+            paths,
+            ids.iter()
+                .map(|id| PathBuf::from(format!(".manyhands/comments/item/{id}.md")))
+                .collect::<Vec<_>>()
+        );
+        assert!(unique);
+        assert_eq!(count, canonical::DEEP_CHAIN);
+    }
+
+    /// The IDs of a single chain of stored threads, the root first.
+    fn stored_ids(
+        threads: &[crate::repository::DiscoveredCommentThread],
+    ) -> Vec<canonical::ItemId> {
+        let mut ids = Vec::new();
+        let mut level = threads;
+        while let Some(thread) = level.first() {
+            assert_eq!(level.len(), 1);
+            ids.push(thread.id.clone());
+            level = &thread.replies;
+        }
+        ids
     }
 
     #[test]
@@ -5753,8 +6506,15 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
     #[test]
     fn an_invalid_worktree_is_observed_as_its_own_invalid_context() {
         const DOCUMENT_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-        /// A row's name, how it makes the worktree invalid, and the problem.
-        type Row = (&'static str, fn(&Repository, &Path), &'static str);
+        /// A row's name, how it makes the worktree invalid, the problem and
+        /// its reason, and the kind of item the root's branches say it is for.
+        type Row = (
+            &'static str,
+            fn(&Repository, &Path),
+            &'static str,
+            ContextProblemReason,
+            Option<AuthoringKind>,
+        );
         let rows: [Row; 4] = [
             (
                 "a nonconforming branch",
@@ -5768,6 +6528,8 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                     linked.set_head("refs/heads/other").unwrap();
                 },
                 "the worktree does not have a conforming authoring branch",
+                ContextProblemReason::WrongBranch,
+                Some(AuthoringKind::Document),
             ),
             (
                 "a branch naming another item",
@@ -5781,6 +6543,8 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                     );
                 },
                 "the worktree path does not match its checked-out authoring branch",
+                ContextProblemReason::WrongBranch,
+                None,
             ),
             (
                 "a directory the repository does not register",
@@ -5789,6 +6553,8 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                         .unwrap();
                 },
                 "the worktree is not registered by the repository root",
+                ContextProblemReason::NotRegistered,
+                None,
             ),
             (
                 "an authoring branch without its item",
@@ -5796,10 +6562,14 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                     active_worktree(repository, root, "document", DOCUMENT_ID);
                 },
                 "the authoring branch's identified item is missing or invalid",
+                ContextProblemReason::ItemMissing,
+                // Its branch never held the item: it has no kind, as a
+                // context made for an item not saved yet has none.
+                None,
             ),
         ];
 
-        for (row, invalidate, message) in rows {
+        for (row, invalidate, message, reason, item_kind) in rows {
             let (directory, repository) = repository_on_main();
             let root = directory.path();
             write_config(root, "format_version = 1\nprimary_branch = \"main\"\n");
@@ -5849,6 +6619,12 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
             assert!(observation.sources.is_empty(), "{row}");
             assert!(observation.validation.items.is_empty(), "{row}");
             assert!(observation.items.is_empty(), "{row}");
+            // Why, and what its authoring branch says the item is.
+            assert_eq!(
+                observation.invalid,
+                Some(InvalidContext { reason, item_kind }),
+                "{row}"
+            );
             assert!(
                 matches!(observation.problems.as_slice(), [problem] if is_its_problem(problem)),
                 "{row}: {:?}",
@@ -5863,6 +6639,91 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                 "{row}"
             );
         }
+    }
+
+    #[test]
+    fn an_item_missing_from_its_branch_keeps_the_problems_behind_it() {
+        const ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let listed = |root: &Path| ListedContext {
+            key: ContextKey::Item(ID.parse().unwrap()),
+            worktree: root.join(".manyhands/worktrees").join(ID),
+        };
+        let observe = |repository: &Repository, root: &Path| {
+            observe_context(
+                repository,
+                root,
+                &listed(root),
+                &mut PrimaryActivityMap::default(),
+            )
+        };
+        // Two files with the document's ID: `duplicate_id`, at both paths.
+        let (directory, repository) = repository_on_main();
+        let root = directory.path();
+        write_config(root, "format_version = 1\nprimary_branch = \"main\"\n");
+        let worktree = active_worktree(&repository, root, "document", ID);
+        fs::create_dir_all(worktree.join("docs")).unwrap();
+        fs::write(worktree.join("docs/document.md"), document_source()).unwrap();
+        fs::write(worktree.join("docs/copy.md"), document_source()).unwrap();
+        let observation = observe(&repository, root);
+        assert_eq!(
+            observation.invalid.map(|invalid| invalid.reason),
+            Some(ContextProblemReason::ItemMissing)
+        );
+        let mut duplicates: Vec<_> = observation
+            .validation
+            .problems
+            .iter()
+            .filter(|problem| problem.code == canonical::ValidationCode::DuplicateId)
+            .map(|problem| problem.path.clone())
+            .collect();
+        duplicates.sort();
+        assert_eq!(
+            duplicates,
+            [
+                PathBuf::from("docs/copy.md"),
+                PathBuf::from("docs/document.md")
+            ]
+        );
+
+        // A document whose front matter no longer parses is left out before
+        // validation; its own problem is kept.
+        let (directory, repository) = repository_on_main();
+        let root = directory.path();
+        write_config(root, "format_version = 1\nprimary_branch = \"main\"\n");
+        let worktree = active_worktree(&repository, root, "document", ID);
+        fs::create_dir_all(worktree.join("docs")).unwrap();
+        fs::write(worktree.join("docs/document.md"), "---\n: [\n---\n").unwrap();
+        let observation = observe(&repository, root);
+        assert!(!observation.valid);
+        assert!(
+            observation
+                .validation
+                .problems
+                .iter()
+                .any(|problem| problem.path == Path::new("docs/document.md")
+                    && problem.code == canonical::ValidationCode::MalformedFrontMatter),
+            "{:?}",
+            observation.validation.problems
+        );
+
+        // A ticket's own file with no front matter.
+        let (directory, repository) = repository_on_main();
+        let root = directory.path();
+        write_config(root, "format_version = 1\nprimary_branch = \"main\"\n");
+        let worktree = active_worktree(&repository, root, "ticket", ID);
+        let ticket = worktree.join(format!(".manyhands/tickets/{ID}/ticket.md"));
+        fs::create_dir_all(ticket.parent().unwrap()).unwrap();
+        fs::write(&ticket, "no front matter\n").unwrap();
+        let observation = observe(&repository, root);
+        assert!(
+            observation
+                .validation
+                .problems
+                .iter()
+                .any(|problem| problem.code == canonical::ValidationCode::MissingFrontMatter),
+            "{:?}",
+            observation.validation.problems
+        );
     }
 
     #[test]
@@ -6066,6 +6927,53 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                 .iter()
                 .any(|problem| matches!(problem, RootObservationProblem::Configuration(_)))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_configurations_are_problems_and_the_observation_returns() {
+        use std::os::unix::ffi::OsStrExt;
+
+        for (name, make) in [
+            (
+                "a pipe",
+                (|path: &Path| {
+                    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+                    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+                }) as fn(&Path),
+            ),
+            ("one over the bound", |path: &Path| {
+                let mut source = "format_version = 1\nprimary_branch = \"main\"\n".to_owned();
+                source.push_str(&"# padding\n".repeat(7000));
+                assert!(source.len() > 64 * 1024);
+                fs::write(path, source).unwrap();
+            }),
+        ] {
+            let (directory, repository) = repository_on_main();
+            let config = directory.path().join(canonical::CONFIG_PATH);
+            fs::create_dir_all(config.parent().unwrap()).unwrap();
+            make(&config);
+
+            // A read that waits on the pipe never returns: observe on a
+            // thread and give it a bounded time.
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let root = directory.path().to_owned();
+            std::thread::spawn(move || {
+                let observation = observe_root(&repository, &root);
+                let _ = sender.send((
+                    matches!(observation.configuration, RootConfiguration::Invalid(_)),
+                    observation.context.kind,
+                    observation.configuration_source,
+                ));
+            });
+            let (invalid, kind, source) = receiver
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap_or_else(|_| panic!("the observation of {name} did not return"));
+
+            assert!(invalid, "{name}");
+            assert_eq!(kind, DiscoveryContextKind::Unverified, "{name}");
+            assert!(source.is_none(), "{name}");
+        }
     }
 
     #[cfg(unix)]

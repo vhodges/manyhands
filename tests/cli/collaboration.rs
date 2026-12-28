@@ -17,9 +17,11 @@ use super::{
     c4_support::{environment, golden},
     mutation::{checked, run},
 };
+#[cfg(unix)]
+use crate::support::cli::CliRun;
 use crate::support::{
     self, FailOnce,
-    cli::{self, CliEnv, CliRun},
+    cli::{self, CliEnv},
     items,
     mutation::{REQUEST_1, REQUEST_2, REQUEST_3, TITLE, World},
 };

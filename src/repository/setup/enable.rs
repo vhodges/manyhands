@@ -17,7 +17,7 @@ use crate::{
     canonical::ItemId,
     repository::{
         CallEffects, CommitIdentity, ConfigurationInspection, EnableRepositoryRequest,
-        IdentityConfigProvider, RecoveryRecord, RepositoryError, RepositoryErrorKind,
+        IdentityConfigProvider, Publication, RecoveryRecord, RepositoryError, RepositoryErrorKind,
         RepositoryIdentityConfig, RepositoryOperation, RepositoryService, WorktreeState,
         cache_write_guard, canonical_configuration_for, canonical_repository_root,
         checked_out_branch, ensure_worktree_exclusion,
@@ -230,6 +230,10 @@ impl RepositoryService {
                 .is_some_and(|(_, record)| record.request_id == setup.request_id);
             return Ok(Stage::Found(if own { Found::Own } else { Found::Gone }));
         }
+        // A pull-request setup is never made for a registration that has
+        // publication off (R-23): the binding refuses it first, and this is
+        // its second line, under the lease.
+        self.require_publication_setting(root, operation, Publication::On)?;
         self.check_before_recording(request, setup, repository, root)?;
         // An identity that the request does not supply must be there.
         if request.identity.is_none() && !self.has_identity(repository, root)? {

@@ -7,7 +7,7 @@ use serde::{Serialize, Serializer};
 
 use super::command::Command;
 use crate::{
-    repository::{IdentityDto, ItemDtoKind, OperationAction, OperationFamily},
+    repository::{IdentityDto, ItemDtoKind, OperationAction, OperationFamily, Publication},
     results::{Effects, Outcome, PublicationEffect, ResultCode, Scope, contract_enum},
 };
 
@@ -267,10 +267,17 @@ pub struct RepositoryPreviewDto {
     /// The repository's root, as the request's records name it.
     pub root: String,
     pub primary_branch: String,
-    pub identity: PreviewIdentityDto,
+    /// Null when the request only registers a repository that is already
+    /// enabled: it writes no configuration and makes no commit, so no
+    /// identity is involved.
+    pub identity: Option<PreviewIdentityDto>,
     /// The short code prefix the configuration will hold. Null when the
     /// request supplies none: the configuration then holds no prefix.
     pub slug_prefix: Option<String>,
+    /// The publication setting the registration will have: `off` for
+    /// `repo enable --local-only`, null for every other request, which
+    /// leaves the registration's setting as it is or makes it `on`.
+    pub publication: Option<Publication>,
 }
 
 /// The forge a setup's configuration names: the `[forge]` table. Every key
@@ -329,6 +336,8 @@ pub enum PreviewDetailsDto {
     ResolveCacheLoss(RemoteResolveHistoryPreviewDto),
     Lifecycle(Box<LifecyclePreviewDto>),
     PullRequestClosure(Box<PullRequestClosurePreviewDto>),
+    PullRequestPromotion(Box<PullRequestPromotionPreviewDto>),
+    ContextCleanup(Box<ContextCleanupPreviewDto>),
 }
 
 contract_enum!(
@@ -446,6 +455,7 @@ contract_enum!(
         TicketInvalidAfterClosure => "ticket_invalid_after_closure",
         IdentityRequired => "identity_required",
         RemoteContextUnmaterialized => "remote_context_unmaterialized",
+        NotDoneOnPrimary => "not_done_on_primary",
     }
 );
 
@@ -454,6 +464,177 @@ contract_enum!(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LifecycleBlockedDto {
     pub blockers: Vec<LifecycleBlocker>,
+}
+
+contract_enum!(
+    /// The tag of `ContextCleanupPreviewDto`: one value, so that the details
+    /// of a cleanup's preview are told apart by it alone.
+    ContextCleanupPreviewType {
+        ContextCleanupPreview => "context_cleanup_preview",
+    }
+);
+
+/// What a preview of `context cleanup` shows (CC7): the item, its context and
+/// the remote's copy of it, and the entries the primary does not hold. It
+/// holds names, commits and paths, and no title, body or content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ContextCleanupPreviewDto {
+    pub r#type: ContextCleanupPreviewType,
+    pub item_id: String,
+    pub kind: ItemDtoKind,
+    /// The ticket's short code, when the index holds one.
+    pub slug: Option<String>,
+    /// The item's editing branch, as its short name.
+    pub branch: String,
+    pub primary_branch: String,
+    /// The publication remote, by its name. Null for a repository with none.
+    pub remote: Option<String>,
+    /// `L`: the editing branch's head.
+    pub context_oid: String,
+    /// `R`: the remote-tracking ref's value whenever the ref exists, a stale
+    /// one of a deleted branch included. Null with no remote or no ref.
+    pub remote_context_oid: Option<String>,
+    /// The local primary's head.
+    pub primary_oid: String,
+    /// What the branch holds that the primary does not: empty when the
+    /// primary holds it all, else each path and its change against the
+    /// primary.
+    pub unheld: Vec<LifecyclePathChangeDto>,
+}
+
+contract_enum!(
+    /// The tag of `ContextCleanupMutationDto`: one value, so that the data of
+    /// a cleanup is told apart by it alone.
+    ContextCleanupMutationType {
+        ContextCleanup => "context_cleanup",
+    }
+);
+
+contract_enum!(
+    /// What the cleanup found of the remote's copy of the branch when it went
+    /// past it: it deleted the branch, it was not there, or there was none to
+    /// delete (no remote, or no remote-tracking tip).
+    ContextCleanupRemoteBranch {
+        Deleted => "deleted",
+        Absent => "absent",
+        Unneeded => "none",
+    }
+);
+
+contract_enum!(
+    /// Why a cleanup that stopped is unfinished: it was cancelled, the removal
+    /// of its worktree and branch needs recovery, the publication remote or
+    /// primary branch is no longer the one it began with, or the repository was
+    /// busy or asked a poll to yield when it was to reserve it.
+    ContextCleanupPending {
+        Cancelled => "cancelled",
+        RecoveryRequired => "recovery_required",
+        ConfigurationChanged => "configuration_changed",
+        Busy => "busy",
+        PollYielding => "poll_yielding",
+    }
+);
+
+/// The publication remote and primary branch a cleanup began with, which a
+/// configuration that changed under it must be restored to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ContextCleanupConfigurationDto {
+    /// Null for a cleanup that began with no publication remote.
+    pub remote: Option<String>,
+    pub primary_branch: Option<String>,
+}
+
+/// What `context cleanup` reports: the item, the operation, and the outcome of
+/// the remote's branch (CC17), null while the cleanup has not gone past it. A
+/// cleanup that stopped says why. It holds IDs and fixed categories, no title
+/// or body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ContextCleanupMutationDto {
+    pub r#type: ContextCleanupMutationType,
+    pub item_id: String,
+    pub kind: ItemDtoKind,
+    pub operation_id: String,
+    pub remote_branch: Option<ContextCleanupRemoteBranch>,
+    /// Set exactly when the cleanup is unfinished.
+    pub pending: Option<ContextCleanupPending>,
+    /// Set exactly when the configuration changed (`configuration_changed`).
+    pub configuration: Option<ContextCleanupConfigurationDto>,
+}
+
+impl ContextCleanupMutationDto {
+    /// `from_stored`, for the tests of a front end that builds an answer.
+    #[doc(hidden)]
+    pub fn from_stored_for_testing(stored: &serde_json::Value) -> Option<Self> {
+        Self::from_stored(stored)
+    }
+
+    /// The data as a finished record stored it: a closed object of its seven
+    /// keys, each of its shape.
+    pub(crate) fn from_stored(stored: &serde_json::Value) -> Option<Self> {
+        fn known<T: Copy>(all: &[T], name: fn(T) -> &'static str, text: &str) -> Option<T> {
+            all.iter().copied().find(|known| name(*known) == text)
+        }
+        let text = |value: &serde_json::Value| -> Option<Option<String>> {
+            match value {
+                serde_json::Value::Null => Some(None),
+                value => Some(Some(value.as_str()?.to_owned())),
+            }
+        };
+        if stored.as_object()?.len() != 7 {
+            return None;
+        }
+        let remote_branch = match text(stored.get("remote_branch")?)? {
+            Some(state) => Some(known(
+                &ContextCleanupRemoteBranch::ALL,
+                ContextCleanupRemoteBranch::as_str,
+                &state,
+            )?),
+            None => None,
+        };
+        let pending = match text(stored.get("pending")?)? {
+            Some(reason) => Some(known(
+                &ContextCleanupPending::ALL,
+                ContextCleanupPending::as_str,
+                &reason,
+            )?),
+            None => None,
+        };
+        let configuration = match stored.get("configuration")? {
+            serde_json::Value::Null => None,
+            configuration => {
+                if configuration.as_object()?.len() != 2 {
+                    return None;
+                }
+                Some(ContextCleanupConfigurationDto {
+                    remote: text(configuration.get("remote")?)?,
+                    primary_branch: text(configuration.get("primary_branch")?)?,
+                })
+            }
+        };
+        // The two are set together: a configuration is what a configuration
+        // that changed under the cleanup is restored to, and only then.
+        if configuration.is_some() != (pending == Some(ContextCleanupPending::ConfigurationChanged))
+        {
+            return None;
+        }
+        Some(Self {
+            r#type: known(
+                &ContextCleanupMutationType::ALL,
+                ContextCleanupMutationType::as_str,
+                stored.get("type")?.as_str()?,
+            )?,
+            item_id: stored.get("item_id")?.as_str()?.to_owned(),
+            kind: known(
+                &ItemDtoKind::ALL,
+                ItemDtoKind::as_str,
+                stored.get("kind")?.as_str()?,
+            )?,
+            operation_id: stored.get("operation_id")?.as_str()?.to_owned(),
+            remote_branch,
+            pending,
+            configuration,
+        })
+    }
 }
 
 /// What a preview of `item republish` shows: the item's editing branch,
@@ -1091,9 +1272,16 @@ pub enum MutationDataDto {
     /// Of a branch record that finished: a pull-request close, or a
     /// withdraw (design Part H).
     PullRequestClosure(Box<PullRequestClosureMutationDto>),
+    /// Of a pull-request promote that finished, whatever way (design Part D).
+    PullRequestPromotion(Box<PullRequestPromotionMutationDto>),
+    /// Of a `context cleanup`, finished or stopped (design Part E).
+    ContextCleanup(Box<ContextCleanupMutationDto>),
     /// Of an `item sync` that published, or found current, a branch whose
     /// ticket holds a provisional closure: where to open the pull request.
     PullRequestLink(Box<PullRequestLinkDataDto>),
+    /// Of an `item sync` or an `operation resume` that published a branch
+    /// without merging the primary into it, because that merge conflicts.
+    PrimaryMergeConflict(Box<PrimaryMergeConflictDto>),
     PollPolicy(PollPolicyMutationDto),
     Poll(PollMutationDto),
     PollRetirement(PollRetirementMutationDto),
@@ -1104,12 +1292,104 @@ pub enum MutationDataDto {
     /// Of a `poll once` of a repository whose first-time setup is pending:
     /// what the setup poll saw, and what it did (design Part G).
     SetupPoll(Box<SetupPollDto>),
+    /// Of a `poll once` that stopped on a transport error that has no host
+    /// data: the error's kind.
+    PollFailure(PollFailureDto),
     /// Of a `repo setup-cancel`: what became of the setup's branches and
     /// registration (design Part H).
     SetupCancel(Box<SetupCancelDto>),
+    /// Of an `agent add`, `agent save`, `queue add` or `queue save` that
+    /// wrote, or found written, its definition file.
+    DefinitionWrite(DefinitionWriteMutationDto),
     /// Of a `busy` or `recovery_required` answer that names the operation
     /// in its way. It is never stored: a record keeps the command's own.
     Blocked(BlockedDto),
+}
+
+contract_enum!(
+    /// The tag of `DefinitionWriteMutationDto`: one value, so that the data
+    /// of a definition write is told apart by it alone.
+    DefinitionWriteType {
+        DefinitionWrite => "definition_write",
+    }
+);
+
+/// What `agent add`, `agent save`, `queue add` and `queue save` report: the
+/// definition file written, and what became of its approval (Cycle 04
+/// K-8, K-10). A write that changed nothing (`already_applied`) has a null
+/// `change` and a null `approval`; the commit is in the envelope's effects.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DefinitionWriteMutationDto {
+    pub r#type: DefinitionWriteType,
+    /// The definition file's path in the repository.
+    pub path: String,
+    /// The agent's or the queue's name.
+    pub name: String,
+    /// The normalised URL the approval is keyed by. Null when the
+    /// repository has none.
+    pub source: Option<String>,
+    /// `added` or `changed`.
+    pub change: Option<String>,
+    /// The digest of the file as it stands after the write, as 64
+    /// lowercase hexadecimal digits.
+    pub digest: String,
+    /// `recorded`, `waiting`, `unrecorded` or `not_applicable`.
+    pub approval: Option<String>,
+}
+
+impl DefinitionWriteMutationDto {
+    /// The data of a write the domain made, or found made.
+    pub(crate) fn of(outcome: &crate::repository::DefinitionWriteOutcome) -> Self {
+        Self {
+            r#type: DefinitionWriteType::DefinitionWrite,
+            path: outcome.path.clone(),
+            name: outcome.name.clone(),
+            source: outcome.source.as_ref().map(|url| url.as_str().to_owned()),
+            change: outcome.change.map(|change| change.as_str().to_owned()),
+            digest: outcome.digest.to_hex(),
+            approval: outcome
+                .approval
+                .map(|approval| approval.as_str().to_owned()),
+        }
+    }
+
+    /// The data as a finished record stored it: a closed object of seven
+    /// keys, each of its shape.
+    pub(crate) fn from_stored(stored: &serde_json::Value) -> Option<Self> {
+        let object = stored.as_object()?;
+        if object.len() != 7 || stored.get("type")?.as_str()? != "definition_write" {
+            return None;
+        }
+        let text = |key: &str| Some(stored.get(key)?.as_str()?.to_owned());
+        let nullable = |key: &str| -> Option<Option<String>> {
+            match stored.get(key)? {
+                serde_json::Value::Null => Some(None),
+                value => Some(Some(value.as_str()?.to_owned())),
+            }
+        };
+        let change = nullable("change")?;
+        let approval = nullable("approval")?;
+        if change.as_deref().is_some_and(|change| {
+            !crate::repository::DefinitionChange::ALL
+                .iter()
+                .any(|known| known.as_str() == change)
+        }) || approval.as_deref().is_some_and(|approval| {
+            !crate::repository::ApprovalByWrite::ALL
+                .iter()
+                .any(|known| known.as_str() == approval)
+        }) {
+            return None;
+        }
+        Some(Self {
+            r#type: DefinitionWriteType::DefinitionWrite,
+            path: text("path")?,
+            name: text("name")?,
+            source: nullable("source")?,
+            change,
+            digest: text("digest")?,
+            approval,
+        })
+    }
 }
 
 contract_enum!(
@@ -1280,6 +1560,114 @@ impl SetupPollDto {
             integration,
             differs: stored.get("differs")?.as_bool()?,
             pull_request,
+        })
+    }
+}
+
+contract_enum!(
+    /// The tag of `PollFailureDto`: one value, so that the data of a poll's
+    /// transport failure is told apart by it alone.
+    PollFailureType {
+        PollFailure => "poll_failure",
+    }
+);
+
+contract_enum!(
+    /// The kind of the transport error a poll stopped on, one for each
+    /// `SshTransportErrorKind`: what a client reads to tell causes apart that
+    /// share a result code.
+    PollFailureKind {
+        ConfigurationInvalid => "configuration_invalid",
+        PublicationRemoteMissing => "publication_remote_missing",
+        UsernameRequired => "username_required",
+        NoSelectedKey => "no_selected_key",
+        KeyMissing => "key_missing",
+        KeyUnreadable => "key_unreadable",
+        KeySourceChanged => "key_source_changed",
+        SelectionChanged => "selection_changed",
+        EndpointChanged => "endpoint_changed",
+        KeyInvalidOrUnsupported => "key_invalid_or_unsupported",
+        KeyRejected => "key_rejected",
+        UnlockCancelled => "unlock_cancelled",
+        ProviderUnavailable => "provider_unavailable",
+        UnlockFailed => "unlock_failed",
+        HostApprovalRequired => "host_approval_required",
+        HostReplacementRequired => "host_replacement_required",
+        HostTrustChanged => "host_trust_changed",
+        HostVerificationUnavailable => "host_verification_unavailable",
+        RegistryUnavailable => "registry_unavailable",
+        RuntimeUninitialized => "runtime_uninitialized",
+        TransportUnavailable => "transport_unavailable",
+        RemoteUnavailable => "remote_unavailable",
+        PushRejected => "push_rejected",
+        ProtocolFailure => "protocol_failure",
+    }
+);
+
+impl PollFailureKind {
+    /// The kind of a transport error.
+    pub(crate) fn of(kind: &crate::repository::transport::SshTransportErrorKind) -> Self {
+        use crate::repository::transport::SshTransportErrorKind;
+        match kind {
+            SshTransportErrorKind::ConfigurationInvalid => Self::ConfigurationInvalid,
+            SshTransportErrorKind::PublicationRemoteMissing => Self::PublicationRemoteMissing,
+            SshTransportErrorKind::UsernameRequired => Self::UsernameRequired,
+            SshTransportErrorKind::NoSelectedKey => Self::NoSelectedKey,
+            SshTransportErrorKind::KeyMissing => Self::KeyMissing,
+            SshTransportErrorKind::KeyUnreadable => Self::KeyUnreadable,
+            SshTransportErrorKind::KeySourceChanged => Self::KeySourceChanged,
+            SshTransportErrorKind::SelectionChanged => Self::SelectionChanged,
+            SshTransportErrorKind::EndpointChanged => Self::EndpointChanged,
+            SshTransportErrorKind::KeyInvalidOrUnsupported => Self::KeyInvalidOrUnsupported,
+            SshTransportErrorKind::KeyRejected => Self::KeyRejected,
+            SshTransportErrorKind::UnlockCancelled => Self::UnlockCancelled,
+            SshTransportErrorKind::ProviderUnavailable => Self::ProviderUnavailable,
+            SshTransportErrorKind::UnlockFailed => Self::UnlockFailed,
+            SshTransportErrorKind::HostApprovalRequired { .. } => Self::HostApprovalRequired,
+            SshTransportErrorKind::HostReplacementRequired { .. } => Self::HostReplacementRequired,
+            SshTransportErrorKind::HostTrustChanged => Self::HostTrustChanged,
+            SshTransportErrorKind::HostVerificationUnavailable => Self::HostVerificationUnavailable,
+            SshTransportErrorKind::RegistryUnavailable => Self::RegistryUnavailable,
+            SshTransportErrorKind::RuntimeUninitialized => Self::RuntimeUninitialized,
+            SshTransportErrorKind::TransportUnavailable => Self::TransportUnavailable,
+            SshTransportErrorKind::RemoteUnavailable => Self::RemoteUnavailable,
+            SshTransportErrorKind::PushRejected => Self::PushRejected,
+            SshTransportErrorKind::ProtocolFailure => Self::ProtocolFailure,
+        }
+    }
+}
+
+/// What a `poll once` that stopped on a transport error answers when it has
+/// no host data to give: the error's kind, and nothing else. It holds no
+/// message, path, host or remote location.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PollFailureDto {
+    pub r#type: PollFailureType,
+    pub error_kind: PollFailureKind,
+}
+
+impl PollFailureDto {
+    /// The data of a poll that stopped on `kind`.
+    pub(crate) fn of(kind: &crate::repository::transport::SshTransportErrorKind) -> Self {
+        Self {
+            r#type: PollFailureType::PollFailure,
+            error_kind: PollFailureKind::of(kind),
+        }
+    }
+
+    /// The data as a finished record stored it: a closed object of the two
+    /// keys.
+    pub(crate) fn from_stored(stored: &serde_json::Value) -> Option<Self> {
+        let object = stored.as_object()?;
+        if object.len() != 2 || stored.get("type")?.as_str()? != "poll_failure" {
+            return None;
+        }
+        let error_kind = stored.get("error_kind")?.as_str()?;
+        Some(Self {
+            r#type: PollFailureType::PollFailure,
+            error_kind: PollFailureKind::ALL
+                .into_iter()
+                .find(|known| known.as_str() == error_kind)?,
         })
     }
 }
@@ -1807,6 +2195,73 @@ impl PullRequestClosureMutationDto {
 }
 
 contract_enum!(
+    /// The tag of `PrimaryMergeConflictDto`: one value, so that the data of a
+    /// synchronization that published past a conflict is told apart by it
+    /// alone.
+    PrimaryMergeConflictType {
+        PrimaryMergeConflict => "primary_merge_conflict",
+    }
+);
+
+/// A warning of a synchronization that published a branch as it stood
+/// because merging the primary into it conflicts: the branch is published
+/// without the merge, which is left to whoever works the branch next. It is
+/// the data of an `item sync` or `operation resume`, and the
+/// `primary_merge_conflict` of a `comment add`. It names the conflicted
+/// paths, sorted, and holds no content. Nothing remembers it: the next
+/// synchronization tries the merge again and warns again. It carries the
+/// pull request link the same `item sync` would have given as its data, or
+/// null, so that the warning never takes the link's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PrimaryMergeConflictDto {
+    pub r#type: PrimaryMergeConflictType,
+    pub paths: Vec<String>,
+    pub pull_request: Option<Box<crate::repository::PullRequestDto>>,
+}
+
+impl PrimaryMergeConflictDto {
+    pub(crate) fn of(paths: Vec<String>) -> Self {
+        Self {
+            r#type: PrimaryMergeConflictType::PrimaryMergeConflict,
+            paths,
+            pull_request: None,
+        }
+    }
+
+    /// The warning, with the link of the answer it takes the data of.
+    pub(crate) fn with_link(mut self, link: Option<&PullRequestLinkDataDto>) -> Self {
+        self.pull_request = link.map(|link| Box::new(link.pull_request.clone()));
+        self
+    }
+
+    /// The data as a finished record stored it: a closed object of its
+    /// three keys.
+    pub(crate) fn from_stored(stored: &serde_json::Value) -> Option<Self> {
+        if stored.as_object()?.len() != 3
+            || stored.get("type")?.as_str()?
+                != PrimaryMergeConflictType::PrimaryMergeConflict.as_str()
+        {
+            return None;
+        }
+        Some(Self {
+            r#type: PrimaryMergeConflictType::PrimaryMergeConflict,
+            paths: stored
+                .get("paths")?
+                .as_array()?
+                .iter()
+                .map(|path| path.as_str().map(str::to_owned))
+                .collect::<Option<_>>()?,
+            pull_request: match stored.get("pull_request")? {
+                serde_json::Value::Null => None,
+                link => Some(Box::new(crate::repository::PullRequestDto::from_stored(
+                    link,
+                )?)),
+            },
+        })
+    }
+}
+
+contract_enum!(
     /// The tag of `PullRequestLinkDataDto`: one value, so that the data of an
     /// `item sync` that gives a link is told apart by it alone.
     PullRequestLinkDataType {
@@ -1814,8 +2269,11 @@ contract_enum!(
     }
 );
 
-/// What an `item sync` of a ticket whose branch holds a provisional closure
-/// adds to its answer: where to open the pull request.
+/// What an `item sync` of a ticket or a document adds to its answer: where to
+/// open the pull request. A ticket's link is given when its branch holds a
+/// provisional closure, and `item sync` records it. A document's is given
+/// while the primary does not hold the document, and `item sync` only reads
+/// it: `document promote` records it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PullRequestLinkDataDto {
     pub r#type: PullRequestLinkDataType,
@@ -1899,6 +2357,142 @@ pub struct PullRequestClosurePreviewDto {
 }
 
 contract_enum!(
+    /// The tag of `PullRequestPromotionMutationDto`: one value, so that the
+    /// data of a pull-request promote's record is told apart by it alone.
+    PullRequestPromotionMutationType {
+        PullRequestPromotion => "pull_request_promotion",
+    }
+);
+
+contract_enum!(
+    /// How the document's branch reached the remote: this record's context
+    /// child pushed it, or found the remote holding it already. Null when
+    /// no child completed.
+    PullRequestPromotionPublication {
+        Published => "published",
+        Current => "current",
+    }
+);
+
+/// What a pull-request promote reports: a record that finished, whatever
+/// way. Nothing reached the primary, so it has no integration, cleanup or
+/// made-ready report. It holds IDs and fixed categories: no title or body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PullRequestPromotionMutationDto {
+    pub r#type: PullRequestPromotionMutationType,
+    pub item_id: String,
+    /// How the document's branch reached the remote. Null when the record's
+    /// context child did not complete.
+    pub publication: Option<PullRequestPromotionPublication>,
+    /// Whether the primary already holds the document, so that there is
+    /// nothing to open a pull request for.
+    pub primary_holds: bool,
+    /// Where to open the pull request, from the link record. Null when the
+    /// document has none.
+    pub pull_request: Option<crate::repository::PullRequestDto>,
+    /// What stands in the way, as a blocked prepare names it. Empty
+    /// otherwise; `history_unresolved` for a record whose child ended on it.
+    pub blockers: Vec<LifecycleBlocker>,
+}
+
+impl PullRequestPromotionMutationDto {
+    /// `from_stored`, for the tests of a front end that builds an answer.
+    #[doc(hidden)]
+    pub fn from_stored_for_testing(stored: &serde_json::Value) -> Option<Self> {
+        Self::from_stored(stored)
+    }
+
+    /// The data as a finished record stored it: a closed object of the six
+    /// keys, each of its shape.
+    pub(crate) fn from_stored(stored: &serde_json::Value) -> Option<Self> {
+        fn known<T: Copy>(all: &[T], name: fn(T) -> &'static str, text: &str) -> Option<T> {
+            all.iter().copied().find(|known| name(*known) == text)
+        }
+        if stored.as_object()?.len() != 6 {
+            return None;
+        }
+        Some(Self {
+            r#type: known(
+                &PullRequestPromotionMutationType::ALL,
+                PullRequestPromotionMutationType::as_str,
+                stored.get("type")?.as_str()?,
+            )?,
+            item_id: stored.get("item_id")?.as_str()?.to_owned(),
+            publication: match stored.get("publication")? {
+                serde_json::Value::Null => None,
+                publication => Some(known(
+                    &PullRequestPromotionPublication::ALL,
+                    PullRequestPromotionPublication::as_str,
+                    publication.as_str()?,
+                )?),
+            },
+            primary_holds: stored.get("primary_holds")?.as_bool()?,
+            pull_request: match stored.get("pull_request")? {
+                serde_json::Value::Null => None,
+                link => Some(crate::repository::PullRequestDto::from_stored(link)?),
+            },
+            blockers: stored
+                .get("blockers")?
+                .as_array()?
+                .iter()
+                .map(|value| {
+                    known(
+                        &LifecycleBlocker::ALL,
+                        LifecycleBlocker::as_str,
+                        value.as_str()?,
+                    )
+                })
+                .collect::<Option<_>>()?,
+        })
+    }
+}
+
+contract_enum!(
+    /// The tag of `PullRequestPromotionPreviewDto`: one value, so that the
+    /// details of a pull-request promote's preview are told apart by it
+    /// alone.
+    PullRequestPromotionPreviewType {
+        PullRequestPromotionPreview => "pull_request_promotion_preview",
+    }
+);
+
+contract_enum!(
+    /// Whether the document already has a link: `first` promotes it and
+    /// builds the link now, `again` publishes what it holds since and gives
+    /// the link it has.
+    PullRequestPromotionSituation {
+        First => "first",
+        Again => "again",
+    }
+);
+
+/// What a preview of a pull-request promote shows (design Part B). It holds
+/// names, commits and a path, and no title, body or content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PullRequestPromotionPreviewDto {
+    pub r#type: PullRequestPromotionPreviewType,
+    pub item_id: String,
+    /// The document's path on its editing branch, relative to the
+    /// repository with forward slashes.
+    pub path: String,
+    /// The document's editing branch, as its short name.
+    pub branch: String,
+    pub primary_branch: String,
+    /// The publication remote, by its name.
+    pub remote: Option<String>,
+    /// The editing branch's head: what the promote publishes.
+    pub context_oid: String,
+    /// The remote's copy of the branch, when it holds work this clone has
+    /// not merged (ahead of the editing branch or beside it). Null when the
+    /// remote has none, or what the branch holds or less: a push moves it.
+    pub remote_context_oid: Option<String>,
+    pub situation: PullRequestPromotionSituation,
+    /// Where to open the pull request: the link the document holds for
+    /// `again`, the one that would be built now for `first`.
+    pub pull_request: crate::repository::PullRequestDto,
+}
+
+contract_enum!(
     /// Why a comment's publication is pending: the repository has no
     /// publication remote; the comment's own index hand-off, or the
     /// proof of its checkpoint, is to be done first; or its
@@ -1936,13 +2530,18 @@ pub struct CommentMutationDto {
     /// The synchronization that publishes the comment: the ID it is
     /// inspected, resolved and resumed by.
     pub synchronization_id: String,
-    /// As the result's effects say, and never `not_requested`.
+    /// As the result's effects say: `not_requested` when the registration's
+    /// publication is off.
     pub publication: PublicationEffect,
     /// Set exactly when the publication is pending.
     pub pending_reason: Option<CommentPendingReason>,
     /// The next step of the conflict the synchronization stopped on, when
     /// it stopped on one.
     pub conflict: Option<ConflictNextDto>,
+    /// Set when the synchronization published the comment's branch without
+    /// merging the primary into it, because that merge conflicts. Null
+    /// otherwise, and in a record stored before it existed.
+    pub primary_merge_conflict: Option<PrimaryMergeConflictDto>,
 }
 
 impl CommentMutationDto {
@@ -1979,6 +2578,10 @@ impl CommentMutationDto {
             conflict: match stored.get("conflict")? {
                 serde_json::Value::Null => None,
                 conflict => Some(ConflictNextDto::from_stored(conflict)?),
+            },
+            primary_merge_conflict: match stored.get("primary_merge_conflict") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(warning) => Some(PrimaryMergeConflictDto::from_stored(warning)?),
             },
         })
     }
@@ -2618,6 +3221,8 @@ contract_enum!(
         HistoryUnknown => "history_unknown",
         Unpublished => "unpublished",
         NotReached => "not_reached",
+        Merged => "merged",
+        Unheld => "unheld",
     }
 );
 
@@ -2625,6 +3230,11 @@ impl PollTargetDisposition {
     /// What a person is told of the target, in the domain's words. A front end
     /// prints this; it is no part of the data.
     pub fn guidance(self) -> &'static str {
+        self.guidance_for(false)
+    }
+
+    /// `guidance` for a target that is the primary (`primary`) or a context.
+    pub fn guidance_for(self, primary: bool) -> &'static str {
         use super::super::PollDisposition as Domain;
         match self {
             Self::Current => Domain::Current,
@@ -2645,8 +3255,10 @@ impl PollTargetDisposition {
             Self::HistoryUnknown => Domain::HistoryUnknown,
             Self::Unpublished => Domain::Unpublished,
             Self::NotReached => Domain::NotReached,
+            Self::Merged => Domain::Merged,
+            Self::Unheld => Domain::Unheld,
         }
-        .guidance()
+        .guidance_for(primary)
     }
 }
 
@@ -2663,6 +3275,90 @@ pub struct PollTargetDto {
     pub after_oid: Option<String>,
 }
 
+contract_enum!(
+    /// What a merged ticket's `made_ready` is in a poll's answer: `current`,
+    /// the set read after the poll's refresh; `index_pending`, none, since the
+    /// refresh had not completed or the read was not complete. A poll gives
+    /// no other value (a lifecycle's own vocabulary is longer).
+    PollMadeReadyState {
+        Current => "current",
+        IndexPending => "index_pending",
+    }
+);
+
+/// An item whose done state arrived in a poll's own move of the primary. A
+/// ticket's `made_ready` and its state say which dependents became ready; a
+/// document's are null.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PollMergedDto {
+    pub kind: ItemDtoKind,
+    pub item_id: String,
+    pub merged_at: String,
+    pub made_ready: Option<Vec<LifecycleMadeReadyDto>>,
+    pub made_ready_state: Option<PollMadeReadyState>,
+}
+
+impl PollMergedDto {
+    /// The entries of a stored `merged` list. Every entry has its five fields,
+    /// and a document's `made_ready` and state are both null.
+    fn all_from_stored(stored: &serde_json::Value) -> Option<Vec<Self>> {
+        stored
+            .as_array()?
+            .iter()
+            .map(|entry| {
+                if entry.as_object()?.len() != 5 {
+                    return None;
+                }
+                let kind = entry.get("kind")?.as_str()?;
+                let made_ready = match entry.get("made_ready")? {
+                    serde_json::Value::Null => None,
+                    list => Some(
+                        list.as_array()?
+                            .iter()
+                            .map(|ready| {
+                                if ready.as_object()?.len() != 2 {
+                                    return None;
+                                }
+                                Some(LifecycleMadeReadyDto {
+                                    id: ready.get("id")?.as_str()?.to_owned(),
+                                    slug: match ready.get("slug")? {
+                                        serde_json::Value::Null => None,
+                                        slug => Some(slug.as_str()?.to_owned()),
+                                    },
+                                })
+                            })
+                            .collect::<Option<Vec<_>>>()?,
+                    ),
+                };
+                let made_ready_state = match entry.get("made_ready_state")? {
+                    serde_json::Value::Null => None,
+                    state => {
+                        let state = state.as_str()?;
+                        Some(
+                            PollMadeReadyState::ALL
+                                .into_iter()
+                                .find(|known| known.as_str() == state)?,
+                        )
+                    }
+                };
+                // One story: a ticket has both, a document neither.
+                if made_ready.is_some() != made_ready_state.is_some() {
+                    return None;
+                }
+                Some(Self {
+                    kind: ItemDtoKind::ALL
+                        .into_iter()
+                        .find(|known| known.as_str() == kind)?,
+                    item_id: entry.get("item_id")?.as_str()?.to_owned(),
+                    merged_at: entry.get("merged_at")?.as_str()?.to_owned(),
+                    made_ready,
+                    made_ready_state,
+                })
+            })
+            .collect()
+    }
+}
+
 /// What `poll once` reports. A restart reports what its own pass saw.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PollMutationDto {
@@ -2671,14 +3367,22 @@ pub struct PollMutationDto {
     pub completed_at: String,
     pub next_eligible_at: Option<String>,
     pub targets: Vec<PollTargetDto>,
+    /// The items the poll's own move of the primary brought, ordered by kind
+    /// and item ID. Empty for a poll that moved nothing, and for an answer
+    /// stored before this field existed.
+    pub merged: Vec<PollMergedDto>,
 }
 
 impl PollMutationDto {
     /// The data as a finished record stored it.
     pub(crate) fn from_stored(stored: &serde_json::Value) -> Option<Self> {
-        if stored.as_object()?.len() != 5 {
-            return None;
-        }
+        // An answer stored before the `merged` field has five fields, and
+        // decodes with it empty; one stored since has six.
+        let has_merged = match stored.as_object()?.len() {
+            5 => false,
+            6 => true,
+            _ => return None,
+        };
         fn known<T: Copy>(all: &[T], name: fn(T) -> &'static str, text: &str) -> Option<T> {
             all.iter().copied().find(|known| name(*known) == text)
         }
@@ -2723,6 +3427,11 @@ impl PollMutationDto {
             completed_at: stored.get("completed_at")?.as_str()?.to_owned(),
             next_eligible_at: optional(stored, "next_eligible_at")?,
             targets,
+            merged: if has_merged {
+                PollMergedDto::all_from_stored(stored.get("merged")?)?
+            } else {
+                Vec::new()
+            },
         })
     }
 }
@@ -3029,6 +3738,8 @@ impl MutationDataDto {
             | Self::Key(_)
             | Self::Operation(_)
             | Self::Identity(_)
+            // A definition is written to a local file: no host is named.
+            | Self::DefinitionWrite(_)
             // A host command is itself the approval: its results offer
             // none.
             | Self::Host(_)
@@ -3038,7 +3749,11 @@ impl MutationDataDto {
             | Self::Lifecycle(_)
             // Nor does a branch record's, or the link an `item sync` gives.
             | Self::PullRequestClosure(_)
+            | Self::PullRequestPromotion(_)
             | Self::PullRequestLink(_)
+            | Self::PrimaryMergeConflict(_)
+            // A cleanup's category carries no authority either.
+            | Self::ContextCleanup(_)
             | Self::PollPolicy(_)
             // A poll's report names no host; a host it stopped for is reported
             // as a synchronization's is.
@@ -3051,6 +3766,8 @@ impl MutationDataDto {
             | Self::Setup(_)
             // Nor does a setup poll's.
             | Self::SetupPoll(_)
+            // A poll failure names its kind only.
+            | Self::PollFailure(_)
             // Nor does a cancellation's.
             | Self::SetupCancel(_)
             // Nor is a request refused for another operation's row
@@ -3099,6 +3816,22 @@ impl MutationDataDto {
                 PullRequestClosureMutationDto::from_stored(stored)
                     .map(|data| Self::PullRequestClosure(Box::new(data)))
             }
+            // So does one that continued a pull-request promote to its end.
+            Command::OperationResume
+                if stored.get("type").and_then(|t| t.as_str())
+                    == Some(PullRequestPromotionMutationType::PullRequestPromotion.as_str()) =>
+            {
+                PullRequestPromotionMutationDto::from_stored(stored)
+                    .map(|data| Self::PullRequestPromotion(Box::new(data)))
+            }
+            // So does one that finished a context cleanup, by its own tag.
+            Command::OperationResume
+                if stored.get("type").and_then(|t| t.as_str())
+                    == Some(ContextCleanupMutationType::ContextCleanup.as_str()) =>
+            {
+                ContextCleanupMutationDto::from_stored(stored)
+                    .map(|data| Self::ContextCleanup(Box::new(data)))
+            }
             Command::DocumentCreate | Command::DocumentSave | Command::DocumentMove => {
                 DocumentMutationDto::from_stored(stored).map(Self::Document)
             }
@@ -3119,6 +3852,9 @@ impl MutationDataDto {
             }
             Command::RemoteAdd | Command::RemoteSelect | Command::RemoteRemove => {
                 RemoteMutationDto::from_stored(stored).map(Self::Remote)
+            }
+            Command::AgentAdd | Command::AgentSave | Command::QueueAdd | Command::QueueSave => {
+                DefinitionWriteMutationDto::from_stored(stored).map(Self::DefinitionWrite)
             }
             Command::KeyGenerate
             | Command::KeyImport
@@ -3152,6 +3888,7 @@ impl MutationDataDto {
             | Command::OperationResume
             | Command::TicketClose
             | Command::TicketWithdrawClosure
+            | Command::DocumentPromote
                 if stored.get("type").and_then(|t| t.as_str())
                     == Some(SynchronizationConflictType::SynchronizationConflict.as_str()) =>
             {
@@ -3169,9 +3906,29 @@ impl MutationDataDto {
             Command::ContextRetire => {
                 ContextRetirementMutationDto::from_stored(stored).map(Self::ContextRetirement)
             }
-            Command::ContextPrepare => ContextMutationDto::from_stored(stored).map(Self::Context),
-            Command::DocumentPromote => LifecycleMutationDto::from_stored(stored)
-                .map(|data| Self::Lifecycle(Box::new(data))),
+            Command::ContextPrepare | Command::ContextMaterialize => {
+                ContextMutationDto::from_stored(stored).map(Self::Context)
+            }
+            // A cleanup's data, finished or stopped.
+            Command::ContextCleanup => ContextCleanupMutationDto::from_stored(stored)
+                .map(|data| Self::ContextCleanup(Box::new(data))),
+            // A direct promote's data, and a blocked or a refused one's of
+            // either mode, is the lifecycle's, told apart by its tag.
+            Command::DocumentPromote
+                if stored.get("type").and_then(|t| t.as_str())
+                    == Some(LifecycleMutationType::Lifecycle.as_str()) =>
+            {
+                LifecycleMutationDto::from_stored(stored)
+                    .map(|data| Self::Lifecycle(Box::new(data)))
+            }
+            // A pull-request promote's, which finished.
+            Command::DocumentPromote
+                if stored.get("type").and_then(|t| t.as_str())
+                    == Some(PullRequestPromotionMutationType::PullRequestPromotion.as_str()) =>
+            {
+                PullRequestPromotionMutationDto::from_stored(stored)
+                    .map(|data| Self::PullRequestPromotion(Box::new(data)))
+            }
             // A direct close's data, and a blocked or a refused one's of
             // either mode, is the lifecycle's, told apart by its tag.
             Command::TicketClose | Command::TicketWithdrawClosure
@@ -3196,6 +3953,8 @@ impl MutationDataDto {
             Command::PollOnce => {
                 if stored.get("type").and_then(|t| t.as_str()) == Some("setup_poll") {
                     SetupPollDto::from_stored(stored).map(|data| Self::SetupPoll(Box::new(data)))
+                } else if stored.get("type").and_then(|t| t.as_str()) == Some("poll_failure") {
+                    PollFailureDto::from_stored(stored).map(Self::PollFailure)
                 } else if stored.get("type").and_then(|t| t.as_str()) == Some("poll_retirement") {
                     PollRetirementMutationDto::from_stored(stored).map(Self::PollRetirement)
                 } else if stored.get("completion").is_some() {
@@ -3216,6 +3975,15 @@ impl MutationDataDto {
                 PullRequestLinkDataDto::from_stored(stored)
                     .map(|data| Self::PullRequestLink(Box::new(data)))
             }
+            // An `item sync` or a resume that published past a conflict with
+            // the primary reports it, told apart by its tag.
+            Command::ItemSync | Command::OperationResume
+                if stored.get("type").and_then(|t| t.as_str())
+                    == Some(PrimaryMergeConflictType::PrimaryMergeConflict.as_str()) =>
+            {
+                PrimaryMergeConflictDto::from_stored(stored)
+                    .map(|data| Self::PrimaryMergeConflict(Box::new(data)))
+            }
             // A resume reports data only of a synchronization it took
             // up: the host that synchronization stopped for, or the
             // conflict above. A republish reports only the host it
@@ -3226,7 +3994,8 @@ impl MutationDataDto {
             | Command::OperationResume
             | Command::ItemRepublish
             | Command::TicketClose
-            | Command::TicketWithdrawClosure => {
+            | Command::TicketWithdrawClosure
+            | Command::DocumentPromote => {
                 SynchronizationMutationDto::from_stored(stored).map(Self::Synchronization)
             }
             // A cancellation of a setup stores what became of it.
@@ -3313,9 +4082,91 @@ mod poll_retirement_recognition_tests {
         ];
         for disposition in legacy.into_iter().chain(["closed", "promoted"]) {
             let stored = serde_json::json!({"operation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","completion":"completed","completed_at":"2026-11-04T00:00:00Z","next_eligible_at":null,"targets":[{"target":null,"kind":null,"item_id":null,"disposition":disposition,"before_oid":null,"after_oid":null}]});
+            // An answer stored before the `merged` field has five fields and
+            // decodes with it empty; the same answer with `merged` written
+            // has six and round-trips.
             let decoded = PollMutationDto::from_stored(&stored).expect("old and new values decode");
-            assert_eq!(serde_json::to_value(decoded).unwrap(), stored);
             assert_eq!(stored.as_object().unwrap().len(), 5);
+            assert!(decoded.merged.is_empty());
+            let mut current = stored.clone();
+            current["merged"] = serde_json::json!([]);
+            assert_eq!(serde_json::to_value(&decoded).unwrap(), current);
+            let reread = PollMutationDto::from_stored(&current).expect("six fields decode");
+            assert_eq!(reread, decoded);
+        }
+    }
+
+    #[test]
+    fn a_poll_with_merged_entries_round_trips_and_its_entries_are_closed() {
+        let ticket = serde_json::json!({"kind":"ticket","item_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","merged_at":"2026-11-27T10:00:00Z","made_ready":[{"id":"01ARZ3NDEKTSV4RRFFQ69G5FAW","slug":"vh-abcde"},{"id":"01ARZ3NDEKTSV4RRFFQ69G5FAX","slug":null}],"made_ready_state":"current"});
+        let pending = serde_json::json!({"kind":"ticket","item_id":"01ARZ3NDEKTSV4RRFFQ69G5FAY","merged_at":"2026-11-27T10:00:01Z","made_ready":[],"made_ready_state":"index_pending"});
+        let document = serde_json::json!({"kind":"document","item_id":"01ARZ3NDEKTSV4RRFFQ69G5FAZ","merged_at":"2026-11-27T10:00:02Z","made_ready":null,"made_ready_state":null});
+        let stored = serde_json::json!({"operation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","completion":"completed","completed_at":"2026-11-27T10:01:00Z","next_eligible_at":null,"targets":[],"merged":[ticket,pending,document]});
+        let decoded = PollMutationDto::from_stored(&stored).expect("six fields decode");
+        assert_eq!(decoded.merged.len(), 3);
+        assert_eq!(
+            decoded.merged[0].made_ready_state,
+            Some(PollMadeReadyState::Current)
+        );
+        assert_eq!(
+            decoded.merged[1].made_ready_state,
+            Some(PollMadeReadyState::IndexPending)
+        );
+        assert_eq!(decoded.merged[2].made_ready, None);
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), stored);
+        for (change, case) in [
+            (("merged", serde_json::json!("none")), "merged is a list"),
+            (
+                ("merged", serde_json::json!([{"kind":"ticket"}])),
+                "an entry has every field",
+            ),
+            (("extra", serde_json::json!(1)), "no seventh field"),
+        ] {
+            let mut bad = stored.clone();
+            bad[change.0] = change.1;
+            assert!(PollMutationDto::from_stored(&bad).is_none(), "{case}");
+        }
+        for (field, value) in [
+            ("kind", serde_json::json!("comment")),
+            ("made_ready_state", serde_json::json!("not_computed")),
+            (
+                "made_ready_state",
+                serde_json::json!("index_unavailable_final"),
+            ),
+            ("merged_at", serde_json::json!(5)),
+            ("extra", serde_json::json!(1)),
+        ] {
+            let mut bad = stored.clone();
+            bad["merged"][0][field] = value;
+            assert!(
+                PollMutationDto::from_stored(&bad).is_none(),
+                "entry {field}"
+            );
+        }
+        let mut missing = stored.clone();
+        missing["merged"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("made_ready");
+        assert!(
+            PollMutationDto::from_stored(&missing).is_none(),
+            "made_ready is required"
+        );
+    }
+
+    #[test]
+    fn an_old_poll_retirement_with_a_five_field_poll_still_decodes() {
+        let old = serde_json::json!({"operation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","completion":"completed","completed_at":"2026-11-06T00:00:00Z","next_eligible_at":null,"targets":[]});
+        let mut current = old.clone();
+        current["merged"] = serde_json::json!([{"kind":"document","item_id":"01ARZ3NDEKTSV4RRFFQ69G5FAZ","merged_at":"2026-11-27T10:00:02Z","made_ready":null,"made_ready_state":null}]);
+        for (poll, merged) in [(old, 0), (current, 1)] {
+            let stored = serde_json::json!({"type":"poll_retirement","poll":poll,"completion":"completed","stop_code":null,"retirements":[]});
+            let decoded = PollRetirementMutationDto::from_stored(&stored).expect("decodes");
+            assert_eq!(decoded.poll.merged.len(), merged);
+            assert!(matches!(
+                MutationDataDto::from_stored(Command::PollOnce, &stored),
+                Some(MutationDataDto::PollRetirement(_))
+            ));
         }
     }
 }
@@ -3579,6 +4430,167 @@ mod pull_request_closure_tests {
         }
     }
 
+    /// R-25: what a finished pull-request promote stored is read back as the
+    /// same data for `document promote` and for the `operation resume` that
+    /// continued it, by its tag; a promote's own conflict and host data are
+    /// read back as a synchronization's, and its direct data as the
+    /// lifecycle's, each by its tag. A closure's data is no promote's.
+    #[test]
+    fn pull_request_promotion_data_reads_back() {
+        let promotion =
+            |publication, primary_holds, link: bool, blockers| PullRequestPromotionMutationDto {
+                r#type: PullRequestPromotionMutationType::PullRequestPromotion,
+                item_id: ITEM.to_owned(),
+                publication,
+                primary_holds,
+                pull_request: link.then(|| crate::repository::PullRequestDto {
+                    source: format!("manyhands/document/{ITEM}"),
+                    ..pull_request()
+                }),
+                blockers,
+            };
+        use PullRequestPromotionPublication as Publication;
+        let answers = [
+            promotion(Some(Publication::Published), false, true, Vec::new()),
+            promotion(Some(Publication::Current), false, true, Vec::new()),
+            promotion(None, true, false, Vec::new()),
+            promotion(
+                None,
+                false,
+                false,
+                vec![LifecycleBlocker::HistoryUnresolved],
+            ),
+        ];
+        for answer in answers {
+            let stored = serde_json::to_value(&answer).unwrap();
+            assert_eq!(stored["type"], "pull_request_promotion");
+            for command in [Command::DocumentPromote, Command::OperationResume] {
+                assert_eq!(
+                    MutationDataDto::from_stored(command, &stored),
+                    Some(MutationDataDto::PullRequestPromotion(Box::new(
+                        answer.clone()
+                    ))),
+                    "{command:?}: {stored}"
+                );
+            }
+            assert_eq!(
+                PullRequestPromotionMutationDto::from_stored(&stored),
+                Some(answer.clone())
+            );
+            // No other command reports it.
+            for other in [
+                Command::TicketClose,
+                Command::TicketWithdrawClosure,
+                Command::ItemSync,
+                Command::RepoSync,
+            ] {
+                assert_eq!(MutationDataDto::from_stored(other, &stored), None);
+            }
+        }
+        // A closure's data is not a promote's.
+        let closure = serde_json::to_value(data(
+            PullRequestClosureAction::Close,
+            PullRequestClosureRecording::Recorded,
+        ))
+        .unwrap();
+        assert_eq!(
+            MutationDataDto::from_stored(Command::DocumentPromote, &closure),
+            None
+        );
+
+        // A stopped promote's child answers as `item sync` does, and a direct
+        // promote's data is still the lifecycle's.
+        let conflict = SynchronizationConflictMutationDto {
+            r#type: SynchronizationConflictType::SynchronizationConflict,
+            conflict: ConflictNextDto {
+                operation_id: ITEM.to_owned(),
+                next_action: ConflictNextAction::Resolve,
+            },
+        };
+        let stored = serde_json::to_value(&conflict).unwrap();
+        assert_eq!(
+            MutationDataDto::from_stored(Command::DocumentPromote, &stored),
+            Some(MutationDataDto::SynchronizationConflict(conflict))
+        );
+        let host = SynchronizationMutationDto {
+            host: "git.example".to_owned(),
+            port: 22,
+            presented_algorithm: "ssh-ed25519".to_owned(),
+            presented_fingerprint: "SHA256:abc".to_owned(),
+            pinned_algorithm: None,
+            pinned_fingerprint: None,
+        };
+        let stored = serde_json::to_value(&host).unwrap();
+        assert_eq!(
+            MutationDataDto::from_stored(Command::DocumentPromote, &stored),
+            Some(MutationDataDto::Synchronization(host))
+        );
+        let lifecycle = LifecycleMutationDto {
+            r#type: LifecycleMutationType::Lifecycle,
+            kind: ItemDtoKind::Document,
+            item_id: ITEM.to_owned(),
+            recording: None,
+            checkpoint_oid: None,
+            integration: None,
+            integration_oid: None,
+            publication: None,
+            publication_oid: None,
+            publication_pending: None,
+            cleanup: None,
+            cleanup_pending: None,
+            blockers: vec![LifecycleBlocker::ContextDirty],
+            made_ready: None,
+            made_ready_state: None,
+        };
+        let stored = serde_json::to_value(&lifecycle).unwrap();
+        assert_eq!(
+            MutationDataDto::from_stored(Command::DocumentPromote, &stored),
+            Some(MutationDataDto::Lifecycle(Box::new(lifecycle)))
+        );
+
+        // A tag with a malformed body is not read as another shape.
+        let valid = serde_json::to_value(promotion(
+            Some(Publication::Published),
+            false,
+            true,
+            Vec::new(),
+        ))
+        .unwrap();
+        for key in valid.as_object().unwrap().keys() {
+            let mut missing = valid.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert_eq!(
+                MutationDataDto::from_stored(Command::DocumentPromote, &missing),
+                None,
+                "without {key}"
+            );
+        }
+        let mut extra = valid.clone();
+        extra["url"] = "private".into();
+        assert_eq!(
+            MutationDataDto::from_stored(Command::DocumentPromote, &extra),
+            None
+        );
+        for (key, bad) in [
+            ("publication", serde_json::json!("pending")),
+            ("primary_holds", serde_json::json!("yes")),
+            ("blockers", serde_json::json!(["not_a_blocker"])),
+            ("item_id", serde_json::json!(7)),
+            (
+                "pull_request",
+                serde_json::json!({"source": "a", "target": "b", "forge": "svn", "url": null}),
+            ),
+        ] {
+            let mut changed = valid.clone();
+            changed[key] = bad;
+            assert_eq!(
+                MutationDataDto::from_stored(Command::DocumentPromote, &changed),
+                None,
+                "{key}"
+            );
+        }
+    }
+
     /// The link `item sync` gives is read back by `item sync`, by its tag,
     /// before the host data a synchronization otherwise stores.
     #[test]
@@ -3614,5 +4626,77 @@ mod pull_request_closure_tests {
             MutationDataDto::from_stored(Command::ItemSync, &extra),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod context_cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn a_cleanup_s_stored_data_is_closed_typed_and_read_by_its_command() {
+        let valid = serde_json::json!({
+            "type": "context_cleanup", "kind": "document",
+            "item_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "operation_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+            "remote_branch": "none", "pending": null, "configuration": null,
+        });
+        let stored =
+            MutationDataDto::from_stored(Command::ContextCleanup, &valid).expect("a cleanup");
+        let again = serde_json::to_value(&stored).unwrap();
+        assert_eq!(again, valid);
+        // An `operation resume` that finished the cleanup stores it as it is.
+        let resumed = MutationDataDto::from_stored(Command::OperationResume, &valid)
+            .expect("a resumed cleanup");
+        assert_eq!(serde_json::to_value(&resumed).unwrap(), valid);
+        // A stop names why, and what the configuration began with.
+        let stopped = serde_json::json!({
+            "type": "context_cleanup", "kind": "ticket",
+            "item_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "operation_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+            "remote_branch": null, "pending": "configuration_changed",
+            "configuration": {"remote": null, "primary_branch": "main"},
+        });
+        assert!(ContextCleanupMutationDto::from_stored(&stopped).is_some());
+        for (key, bad) in [
+            ("type", "poll"),
+            ("kind", "folder"),
+            ("remote_branch", "kept"),
+            ("pending", "context_changed"),
+        ] {
+            let mut changed = valid.clone();
+            changed[key] = bad.into();
+            assert!(
+                ContextCleanupMutationDto::from_stored(&changed).is_none(),
+                "{key}"
+            );
+        }
+        let mut extra = valid.clone();
+        extra["source"] = "private".into();
+        assert!(ContextCleanupMutationDto::from_stored(&extra).is_none());
+        let mut open = valid.clone();
+        open["configuration"] = serde_json::json!({"remote": "origin"});
+        assert!(ContextCleanupMutationDto::from_stored(&open).is_none());
+        // The configuration and the pending reason are set together, both
+        // ways: a configuration with another reason or none, and the reason
+        // `configuration_changed` without one.
+        let began = serde_json::json!({"remote": null, "primary_branch": "main"});
+        for (pending, configuration) in [
+            (serde_json::json!(null), began.clone()),
+            (serde_json::json!("cancelled"), began.clone()),
+            (serde_json::json!("recovery_required"), began),
+            (
+                serde_json::json!("configuration_changed"),
+                serde_json::json!(null),
+            ),
+        ] {
+            let mut unpaired = valid.clone();
+            unpaired["pending"] = pending.clone();
+            unpaired["configuration"] = configuration.clone();
+            assert!(
+                ContextCleanupMutationDto::from_stored(&unpaired).is_none(),
+                "{pending} with {configuration}"
+            );
+        }
     }
 }

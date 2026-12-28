@@ -7,7 +7,7 @@ use super::cases::{TICKET, label_of, settings};
 use crate::desktop::{
     model::{
         activity::{
-            copy::{DISMISS, OPEN, REVIEW, SHARE_MAIN},
+            copy::{DISMISS, OPEN, REVIEW},
             rows::{ActivityAction, RowKey, Target},
             states::hold_key,
         },
@@ -100,7 +100,7 @@ pub(super) async fn states(cx: &mut TestAppContext) {
             root: root.clone(),
             target: Target::Main,
         },
-        SHARE_MAIN,
+        &share_main(),
         cx,
     );
     assert_eq!(
@@ -283,4 +283,11 @@ pub(super) async fn drafts(cx: &mut TestAppContext) {
         shell.backend.reads_seen(ReadKind::DraftWrite) > writes,
         "Retry wrote the newest text now"
     );
+}
+
+/// The repository action's words for a direct repository whose primary
+/// branch is `main`, as the fixture's repository has it.
+fn share_main() -> String {
+    use crate::desktop::model::repository_state::{PrimaryName, repo_sync_words};
+    repo_sync_words(PrimaryName::named("main"), false)
 }

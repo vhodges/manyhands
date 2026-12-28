@@ -377,6 +377,11 @@ struct PendingWork {
     /// A pull-request close with a publication remote only: what the remote
     /// history says of the ticket's branch, for a new branch (Part F).
     history: Option<NewBranchHistory>,
+    /// A direct close with a publication remote only: the commit the newest
+    /// proven push put on the context's remote branch, when no deletion of
+    /// it is recorded. It guards the delete of a contained context's branch
+    /// that has no tracking ref.
+    pushed_tip: Option<Oid>,
 }
 
 /// What a pull-request close reads of the remote history of the ticket's
@@ -495,6 +500,7 @@ fn observe_for_at(
     let (repository, root, config) = shared::open_observation(KIND, service, &request.root)?;
     let mode = mode.unwrap_or_else(|| config.integration());
     let plan = history_plan(&config, mode, verb, &root)?;
+    let pushed_plan = pushed_plan(&config, mode, verb, &root)?;
     // One read-only registry transaction: history, conflicts and pending work.
     let (repository_id, snapshot, pending_conflict, pending) =
         shared::read_view_with(service, &root, |tx, id| {
@@ -504,6 +510,7 @@ fn observe_for_at(
                 item,
                 branch_observed(mode, verb),
                 plan.as_ref().map(|plan| (root.as_path(), plan)),
+                pushed_plan.as_ref().map(|plan| (root.as_path(), plan)),
             )
         })?;
     let (facts, seal) = ObservationSeal::discover(KIND, &repository, &root, &config, item, || {
@@ -567,6 +574,7 @@ pub(in super::super) fn revalidate_observation_under_lease(
     let item = prepared.seal.item();
     let root = prepared.seal.root();
     let plan = history_plan(&prepared.configuration, prepared.mode, prepared.verb, root)?;
+    let pushed_plan = pushed_plan(&prepared.configuration, prepared.mode, prepared.verb, root)?;
     let (id, snapshot, pending_conflict, pending) =
         shared::read_view_with(service, root, |tx, id| {
             pending_work(
@@ -575,6 +583,7 @@ pub(in super::super) fn revalidate_observation_under_lease(
                 item,
                 branch_observed(prepared.mode, prepared.verb),
                 plan.as_ref().map(|plan| (root, plan)),
+                pushed_plan.as_ref().map(|plan| (root, plan)),
             )
         })?;
     if id != prepared.repository_id {
@@ -594,6 +603,59 @@ pub(in super::super) fn revalidate_observation_under_lease(
         prepared.verb,
         now(),
     )
+}
+
+/// The local work of C12 that names an item, for either kind: a local
+/// operation (the targets of its unfinished journal rows, and an unfinished
+/// local synchronization of its context) and a comment of the item whose
+/// publication is unfinished. A direct close's prepare and a cleanup's read
+/// it here, so that they block on the same checks.
+pub(in super::super) fn pending_local_work(
+    tx: &rusqlite::Transaction<'_>,
+    repository_id: i64,
+    kind: crate::repository::AuthoringKind,
+    item: &ItemId,
+) -> Result<(bool, bool), RepositoryError> {
+    let item_text = item.to_string();
+    let mut statement = tx
+        .prepare(
+            "SELECT target FROM operation_records
+              WHERE root_path=(SELECT root_path FROM repositories WHERE id=?1)
+                AND (state!='completed' OR completed_step='comment_registration_pending')",
+        )
+        .map_err(RepositoryError::sqlite)?;
+    let targets = statement
+        .query_map([repository_id], |row| row.get::<_, Option<String>>(0))
+        .map_err(RepositoryError::sqlite)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(RepositoryError::sqlite)?;
+    let local_operation = targets
+        .iter()
+        .any(|target| authoring_item(target.as_deref()).as_deref() == Some(item_text.as_str()))
+        || super::super::local_sync::record::unfinished_context(tx, repository_id, item)?;
+    let comment_publication = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM comment_publication_bindings b
+                JOIN operation_records o ON o.id=b.local_record_id
+               WHERE b.kind=?3 AND b.item_ulid=?2
+                 AND o.root_path=(SELECT root_path FROM repositories WHERE id=?1)
+                 AND ((o.state!='completed' OR o.completed_step='comment_registration_pending')
+                      OR EXISTS(SELECT 1 FROM remote_operation_records r
+                                 WHERE r.repository_id=?1 AND r.operation_ulid=b.synchronization_ulid
+                                   AND (r.phase NOT IN ('completed','interrupted','cancelled','failed')
+                                        OR (r.action IN ('synchronize_context','synchronize_primary')
+                                            AND r.phase IN ('interrupted','failed'))
+                                        OR r.index_pending=1
+                                        OR r.reconciliation_required=1))))",
+            rusqlite::params![
+                repository_id,
+                item_text,
+                crate::repository::authoring_kind_segment(&kind)
+            ],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(RepositoryError::sqlite)?;
+    Ok((local_operation, comment_publication))
 }
 
 /// C12. `operation_records.item_id` is null for most lifecycle rows, and for
@@ -616,42 +678,10 @@ fn pending_work(
     item: &ItemId,
     branch: bool,
     history: Option<(&Path, &RemoteRefPlan)>,
+    pushed: Option<(&Path, &RemoteRefPlan)>,
 ) -> Result<PendingWork, RepositoryError> {
-    let item_text = item.to_string();
-    let mut statement = tx
-        .prepare(
-            "SELECT target FROM operation_records
-              WHERE root_path=(SELECT root_path FROM repositories WHERE id=?1)
-                AND (state!='completed' OR completed_step='comment_registration_pending')",
-        )
-        .map_err(RepositoryError::sqlite)?;
-    let targets = statement
-        .query_map([repository_id], |row| row.get::<_, Option<String>>(0))
-        .map_err(RepositoryError::sqlite)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(RepositoryError::sqlite)?;
-    let local_operation = targets
-        .iter()
-        .any(|target| authoring_item(target.as_deref()).as_deref() == Some(item_text.as_str()))
-        || super::super::local_sync::record::unfinished_context(tx, repository_id, item)?;
-    let comment_publication = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM comment_publication_bindings b
-                JOIN operation_records o ON o.id=b.local_record_id
-               WHERE b.kind='ticket' AND b.item_ulid=?2
-                 AND o.root_path=(SELECT root_path FROM repositories WHERE id=?1)
-                 AND ((o.state!='completed' OR o.completed_step='comment_registration_pending')
-                      OR EXISTS(SELECT 1 FROM remote_operation_records r
-                                 WHERE r.repository_id=?1 AND r.operation_ulid=b.synchronization_ulid
-                                   AND (r.phase NOT IN ('completed','interrupted','cancelled','failed')
-                                        OR (r.action IN ('synchronize_context','synchronize_primary')
-                                            AND r.phase IN ('interrupted','failed'))
-                                        OR r.index_pending=1
-                                        OR r.reconciliation_required=1))))",
-            rusqlite::params![repository_id, item_text],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(RepositoryError::sqlite)?;
+    let (local_operation, comment_publication) =
+        pending_local_work(tx, repository_id, KIND.authoring(), item)?;
     let synchronization = if branch {
         foreign_synchronization(tx, repository_id, item)?
     } else {
@@ -669,12 +699,19 @@ fn pending_work(
             })
         })
         .transpose()?;
+    let pushed_tip = pushed
+        .map(|(root, plan)| {
+            sync::pushed_tip_in(tx, repository_id, root, plan, KIND.authoring(), item)
+        })
+        .transpose()?
+        .flatten();
     Ok(PendingWork {
         local_operation,
         comment_publication,
         synchronization,
         record_unfinished: branch && super::record::holds_new_requests(tx, repository_id, item)?,
         history,
+        pushed_tip,
     })
 }
 
@@ -727,6 +764,27 @@ fn history_plan(
     root: &Path,
 ) -> Result<Option<RemoteRefPlan>, RepositoryError> {
     if mode != Integration::PullRequest || verb != Verb::Close {
+        return Ok(None);
+    }
+    config
+        .publication_remote
+        .as_ref()
+        .map(|remote| {
+            RemoteRefPlan::from_configuration(remote, &config.primary_branch)
+                .map_err(|_| shared::unavailable(root))
+        })
+        .transpose()
+}
+
+/// The plan of a direct close with a publication remote, whose observation
+/// reads the newest proven push of the ticket's context in its transaction.
+fn pushed_plan(
+    config: &canonical::RepositoryConfig,
+    mode: Integration,
+    verb: Verb,
+    root: &Path,
+) -> Result<Option<RemoteRefPlan>, RepositoryError> {
+    if branch_observed(mode, verb) {
         return Ok(None);
     }
     config
@@ -1232,6 +1290,15 @@ fn observe_git(
     // seen gone, means another clone deleted it; published and not seen gone
     // is unknown (decision 35). Only a context child could recreate it, and
     // none runs for a contained context.
+    // A contained context's remote branch with no tracking ref is deleted at
+    // its proven push tip, so that tip's work must be in the base too.
+    if contained
+        && tracking_context.is_none()
+        && let (Some(tip), Some(base)) = (pending.pushed_tip, base)
+        && !shared::pushed_tip_held(repository, tip, base, root)?
+    {
+        blockers.insert(ContextBehindRemote);
+    }
     if config.publication_remote.is_some()
         && tracking_context.is_none()
         && !contained
@@ -1356,7 +1423,10 @@ fn observe_git(
     let cleanup = PlannedCleanup {
         worktree: true,
         local_branch: true,
-        remote_branch: remote.is_some() && !(contained && tracking_context.is_none()),
+        // A contained context runs no child: its remote branch is deleted
+        // at the tracking ref's tip, else at the tip its proven push left.
+        remote_branch: remote.is_some()
+            && (!contained || tracking_context.is_some() || pending.pushed_tip.is_some()),
     };
     let mut observation = ClosureObservation {
         item_id: item.clone(),
@@ -2178,6 +2248,9 @@ pub(super) fn branch_expectation_with_head(
         ClosureAction::Close => 0,
         ClosureAction::Withdraw => 1,
         ClosureAction::NewBranch => 2,
+        // Unreachable: only a cleanup record has the action, and none has an
+        // observation here.
+        ClosureAction::Cleanup => 3,
     }]);
     digest::field(&mut hash, o.item_id.to_string().as_bytes());
     digest::field(&mut hash, o.context_branch.as_bytes());

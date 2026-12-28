@@ -83,6 +83,8 @@ pub(super) fn canned(root: &Path) -> RepositoryInspectionDto {
         identity_state: IdentityAvailability::Available,
         remotes: Vec::new(),
         operations: Vec::new(),
+        pull_requests: vec![],
+        publication: Some(manyhands::repository::Publication::On),
     }
 }
 
@@ -102,6 +104,7 @@ pub(super) fn needs_fixing(root: &Path) -> RepositoryInspectionDto {
         code: ProblemCode::MalformedConfiguration,
         path: None,
         target_id: None,
+        reason: None,
     }];
     check
 }

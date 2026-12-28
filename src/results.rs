@@ -120,6 +120,26 @@ impl<T> Envelope<T> {
         )
     }
 
+    /// A completed read that answers with `code` and its data: `ok`, or
+    /// `already_applied` for a read that finds what it was asked to do done
+    /// (`factory approve --digest`). The outcome and message come from `code`.
+    pub fn read_answer(
+        command: impl Into<String>,
+        scope: Scope,
+        code: ResultCode,
+        data: T,
+    ) -> Self {
+        debug_assert!(
+            matches!(code, ResultCode::Ok | ResultCode::AlreadyApplied),
+            "a read answers ok or already_applied with data"
+        );
+        let mut answer = Self::read(command.into(), scope, code, Some(data), Vec::new());
+        // As a mutation's: a code with no failure class is `noop` for
+        // `already_applied` and `success` otherwise.
+        answer.outcome = Outcome::of_mutation(false, code, &answer.effects, false);
+        answer
+    }
+
     /// A read that returned no data. The outcome and message come from
     /// `code`, which must not be `ResultCode::Ok`.
     pub fn failure(
@@ -692,6 +712,16 @@ result_codes! {
         "The request was already applied; nothing changed.";
     AlreadyClosing => "already_closing", None,
         "The ticket's branch already holds a closure.";
+    PublicationOff => "publication_off", Some(FailureClass::Blocked),
+        "Publication is off for this registration.";
+    PullRequestMode => "pull_request_mode", Some(FailureClass::Blocked),
+        "This repository works by pull requests; the command needs a direct repository.";
+    PlatformUnsupported => "platform_unsupported", Some(FailureClass::Blocked),
+        "The factory runs only on Linux in this release.";
+    FactoryRunning => "factory_running", Some(FailureClass::Blocked),
+        "A factory dispatcher is already running on this machine.";
+    SandboxUnavailable => "sandbox_unavailable", Some(FailureClass::Blocked),
+        "The sandbox's tools are missing or cannot start.";
 }
 
 impl ResultCode {
@@ -838,6 +868,14 @@ problem_codes! {
         "List each dependency once.";
     InvalidSlug => "invalid_slug", Some("invalid-slug"),
         "Correct the short code, or remove it.";
+    InvalidQueue => "invalid_queue", Some("invalid-queue"),
+        "Write the queue as one name without control characters, or remove it.";
+    InvalidPriority => "invalid_priority", Some("invalid-priority"),
+        "Write the priority as a whole number from 0 to 2147483647, without quotes, or remove it.";
+    InvalidAssignee => "invalid_assignee", Some("invalid-assignee"),
+        "Write the assignee as Name <address>, or remove it.";
+    InvalidWorker => "invalid_worker", Some("invalid-worker"),
+        "Give the worker record both worker, as Name <address>, and worker_since, as a UTC time, or remove both.";
     MetadataNotRepresentable => "metadata_not_representable", None,
         "Rewrite the metadata so that it can be represented as JSON.";
     RelationshipNotATicket => "relationship_not_a_ticket", None,
@@ -848,10 +886,91 @@ problem_codes! {
         "Break the cycle between the tickets' parents.";
     OperationsUnreadable => "operations_unreadable", None,
         "The repository's unfinished operations could not be read; run operation list for the reason.";
+    PullRequestsUnreadable => "pull_requests_unreadable", None,
+        "The repository's outstanding pull request links could not be read; run ticket show or document show on a linked item for the reason.";
     SetupUnreadable => "setup_unreadable", None,
         "The repository's pending setup could not be read, and repo setup-cancel reads it too, so it cannot clear it; repo remove drops the record with the registration, and leaves the setup branches.";
+    PrimaryNotCheckedOut => "primary_not_checked_out", None,
+        "The root checkout is not on the primary branch, so polls do not bring merges in, and a setup does not activate, until it is: check out the primary branch.";
+    PrimaryDirty => "primary_dirty", None,
+        "The root checkout has changes or an operation in progress, so polls do not bring merges in, and a setup does not activate, until it is clean: commit, move or remove them.";
+    RetirePending => "retire_pending", None,
+        "The primary has closed this ticket, and this clone's copy is out of date until its context is retired: run poll once --retire-completed, or context retire --kind ticket.";
     UnknownProblem => "unknown_problem", None,
         "Refresh the index; if the problem remains, inspect the file.";
+}
+
+/// Why an item's own worktree is not a valid context, as a `context_problem`
+/// tells it. The problem's code stays `context_problem`; the reason chooses
+/// the fixed guidance, and no text stored with the problem is ever used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ContextProblemReason {
+    /// The worktree, or the repository registered for it, cannot be read.
+    Unreadable,
+    /// The folder is not a Git worktree of this repository.
+    NotRegistered,
+    /// Git records the worktree at another path.
+    Misplaced,
+    /// The worktree has another branch checked out.
+    WrongBranch,
+    /// The item's branch has no valid copy of the item.
+    ItemMissing,
+    /// An unfinished Manyhands operation holds the item's worktree.
+    OperationPending,
+}
+
+impl ContextProblemReason {
+    pub const ALL: [Self; 6] = [
+        Self::Unreadable,
+        Self::NotRegistered,
+        Self::Misplaced,
+        Self::WrongBranch,
+        Self::ItemMissing,
+        Self::OperationPending,
+    ];
+
+    /// The text the index stores for the reason, which is also its name.
+    pub const fn stored(self) -> &'static str {
+        match self {
+            Self::Unreadable => "unreadable",
+            Self::NotRegistered => "not_registered",
+            Self::Misplaced => "misplaced",
+            Self::WrongBranch => "wrong_branch",
+            Self::ItemMissing => "item_missing",
+            Self::OperationPending => "operation_pending",
+        }
+    }
+
+    /// The reason a stored text names; `None` for any other text.
+    pub fn from_stored(stored: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|reason| reason.stored() == stored)
+    }
+
+    /// The fixed English guidance of a `context_problem` with this reason.
+    pub const fn guidance(self) -> &'static str {
+        match self {
+            Self::Unreadable => {
+                "The item's worktree cannot be read. Check the folder and its permissions, then refresh the index."
+            }
+            Self::NotRegistered => {
+                "The item's worktree folder is not a Git worktree of this repository. Move the folder aside; for an open item, recreate its worktree with context materialize; then refresh the index."
+            }
+            Self::Misplaced => {
+                "Git records the item's worktree at another path. Move it back, or run git worktree repair, then refresh the index."
+            }
+            Self::WrongBranch => {
+                "The item's worktree has another branch checked out. Check out the item's own branch there, then refresh the index."
+            }
+            Self::ItemMissing => {
+                "The item's branch has no valid copy of the item, or has two files with its ID. Fix the item's file on its branch, then refresh the index."
+            }
+            Self::OperationPending => {
+                "An unfinished Manyhands operation holds this item's worktree. Find it with operation list and finish it, then refresh the index."
+            }
+        }
+    }
 }
 
 impl ProblemCode {

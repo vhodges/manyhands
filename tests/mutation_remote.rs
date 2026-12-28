@@ -420,6 +420,7 @@ impl SynchronizationObserver for Points {
 
 const REFUSING: SynchronizationSettings = SynchronizationSettings {
     refuse_divergence: true,
+    publish_past_primary_conflict: false,
 };
 
 fn observed(
@@ -808,6 +809,7 @@ fn call_before_the_stores_hold_anything(
             Some("primary_local_commits") => PRIMARY_LOCAL_COMMITS_SCHEMA,
             Some("pull_request_closure") => PULL_REQUEST_CLOSURE_SCHEMA,
             Some("pull_request_link") => PULL_REQUEST_LINK_SCHEMA,
+            Some("primary_merge_conflict") => PRIMARY_MERGE_CONFLICT_SCHEMA,
             _ => SYNCHRONIZATION_SCHEMA,
         };
         schema::check_published(data_schema, &value["data"])
@@ -838,6 +840,7 @@ const PRIMARY_LOCAL_COMMITS_SCHEMA: &str = "primary_local_commits.schema.json";
 const HOST_SCHEMA: &str = "host_mutation.schema.json";
 const PULL_REQUEST_CLOSURE_SCHEMA: &str = "pull_request_closure_mutation.schema.json";
 const PULL_REQUEST_LINK_SCHEMA: &str = "pull_request_link.schema.json";
+const PRIMARY_MERGE_CONFLICT_SCHEMA: &str = "primary_merge_conflict.schema.json";
 
 /// Checks an envelope against its golden fixture under
 /// `tests/fixtures/mutation_v1`, as every target of the boundary does.
@@ -1207,6 +1210,8 @@ fn create_other(w: &World) -> Mutation {
         deps: Vec::new(),
         parent: None,
         initials: Some("FX".into()),
+        metadata: Default::default(),
+        fields: Default::default(),
     })
 }
 
@@ -1974,7 +1979,7 @@ fn a_published_commit_whose_index_hand_off_failed_is_partial_and_its_retry_pushe
     let commit = advance(&repo, "refs/heads/main", "index-candidate")?;
     let pushes = accepted(&w.server);
     let db = w.db()?;
-    fixed(db.execute_batch("CREATE TRIGGER fail_handoff BEFORE UPDATE ON operation_records WHEN NEW.state='completed' AND NEW.action='refresh' BEGIN SELECT RAISE(ABORT,'fixed failure'); END"))?;
+    fixed(db.execute_batch(FAIL_HAND_OFF))?;
 
     let partial = execute(&w, REQUEST_1, repo_sync(&w));
     assert_eq!(partial.outcome, Outcome::Partial);
@@ -3787,7 +3792,7 @@ fn a_resume_runs_the_hand_off_a_published_synchronization_owes() -> Result<(), F
     let commit = advance(&w.repo()?, "refs/heads/main", "index-candidate")?;
     let pushes = accepted(&w.server);
     let db = w.db()?;
-    fixed(db.execute_batch("CREATE TRIGGER fail_handoff BEFORE UPDATE ON operation_records WHEN NEW.state='completed' AND NEW.action='refresh' BEGIN SELECT RAISE(ABORT,'fixed failure'); END"))?;
+    fixed(db.execute_batch(FAIL_HAND_OFF))?;
     let partial = execute(&w, REQUEST_1, repo_sync(&w));
     assert_eq!(partial.code, ResultCode::DiscoveryPending);
     let operation = partial.operation_id.clone().ok_or(FixtureError)?;
@@ -4854,6 +4859,7 @@ const CONFORMANCE: [conformance::Row; 8] = [
                     parent_id: None,
                     body: body.to_owned(),
                     created_by: created_by.map(str::to_owned),
+                    metadata: Default::default(),
                 })
             },
             rule,
@@ -5095,6 +5101,7 @@ fn setup_call(
         Some("setup") => Some("setup_mutation.schema.json"),
         Some("setup_poll") => Some("setup_poll.schema.json"),
         Some("setup_cancel") => Some("setup_cancel.schema.json"),
+        Some("poll_failure") => Some("poll_failure.schema.json"),
         _ => None,
     };
     if let Some(data_schema) = data_schema {
@@ -5188,6 +5195,7 @@ fn a_setup_branch_is_published_activated_changed_and_cancelled() -> Result<(), F
             publication_remote: Some("origin".into()),
             integration: Some(canonical::Integration::PullRequest),
             forge: None,
+            local_only: false,
         })
     };
     let ticket = |request_id: &str, id: &str| {
@@ -5209,6 +5217,8 @@ fn a_setup_branch_is_published_activated_changed_and_cancelled() -> Result<(), F
                 deps: Vec::new(),
                 parent: None,
                 initials: None,
+                metadata: Default::default(),
+                fields: Default::default(),
             }),
         )
     };

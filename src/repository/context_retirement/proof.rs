@@ -85,6 +85,25 @@ pub(in super::super) fn preservation(
     Ok(PreservationProof::Folded)
 }
 
+/// The content proof of every tip a retirement leaves unreferenced: the local
+/// branch's `local` and, for a branch observed deleted at a stale remote tip
+/// `stale` other than it, `stale`, whose commits the tracking ref's deletion
+/// drops (R-43). `Ok` when each tip passes; the first refusal otherwise.
+pub(in super::super) fn retained_preservation(
+    repository: &git2::Repository,
+    local: git2::Oid,
+    stale: Option<git2::Oid>,
+    primary: git2::Oid,
+    kind: AuthoringKind,
+    id: &ItemId,
+) -> Result<PreservationProof, ProofRefusal> {
+    let proof = preservation(repository, local, primary, kind, id)?;
+    if let Some(stale) = stale.filter(|stale| *stale != local) {
+        preservation(repository, stale, primary, kind, id)?;
+    }
+    Ok(proof)
+}
+
 /// One path the branch holds that the primary does not (Part F, R-19).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in super::super) struct UnheldEntry {
@@ -196,7 +215,10 @@ fn entries(
                     pending.push((path, entry.id()));
                 }
             } else {
-                if verify_objects {
+                // A gitlink names a commit of the submodule's own object
+                // database: compare its path, mode and OID, and do not look
+                // it up here.
+                if verify_objects && value.mode != 0o160000 {
                     entry
                         .to_object(repository)
                         .map_err(|_| ProofRefusal::MissingObject)?;
@@ -226,6 +248,56 @@ fn completed_item(
     kind: AuthoringKind,
     id: &ItemId,
 ) -> Result<(), ProofRefusal> {
+    use ProofRefusal::*;
+    match found_item(repository, entries, kind, id)?.ok_or(InvalidPrimaryItem)? {
+        CanonicalItem::Ticket(ticket)
+            if ticket.closed_at.is_none() || ticket.closed_by.is_none() =>
+        {
+            Err(TicketOpen)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What the primary holds of an item, by its ID: no copy, a ticket that is open,
+/// or the item done there (a closed ticket, or any copy of a document).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum PrimaryCopy {
+    Absent,
+    Open,
+    Done,
+}
+
+/// The item's copy in the commit `primary`, read as `completion` reads it, but
+/// telling a copy that is not there from one that cannot be read (a second copy,
+/// one that is no regular file, or one that does not parse): that is
+/// `InvalidPrimaryItem`.
+pub(in super::super) fn primary_copy(
+    repository: &git2::Repository,
+    primary: git2::Oid,
+    kind: AuthoringKind,
+    id: &ItemId,
+) -> Result<PrimaryCopy, ProofRefusal> {
+    Ok(
+        match found_item(repository, &entries(repository, primary, false)?, kind, id)? {
+            None => PrimaryCopy::Absent,
+            Some(CanonicalItem::Ticket(ticket))
+                if ticket.closed_at.is_none() || ticket.closed_by.is_none() =>
+            {
+                PrimaryCopy::Open
+            }
+            Some(_) => PrimaryCopy::Done,
+        },
+    )
+}
+
+/// The one item `id` names in `entries`, none when there is no such copy.
+fn found_item(
+    repository: &git2::Repository,
+    entries: &Entries,
+    kind: AuthoringKind,
+    id: &ItemId,
+) -> Result<Option<CanonicalItem>, ProofRefusal> {
     use ProofRefusal::*;
     let ticket_path = format!(".manyhands/tickets/{id}/ticket.md");
     let id_text = id.to_string();
@@ -266,14 +338,7 @@ fn completed_item(
         }
         found = Some(item);
     }
-    match found.ok_or(InvalidPrimaryItem)? {
-        CanonicalItem::Ticket(ticket)
-            if ticket.closed_at.is_none() || ticket.closed_by.is_none() =>
-        {
-            Err(TicketOpen)
-        }
-        _ => Ok(()),
-    }
+    Ok(found)
 }
 
 fn older_open_ticket(

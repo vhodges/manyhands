@@ -27,8 +27,10 @@ pub(crate) const MINE: &str = "Mine";
 pub(crate) const TAKE_THEIRS: &str = "Take theirs";
 pub(crate) use crate::desktop::model::activity::copy::KEEP_MINE;
 pub(crate) const CHOOSE_ONE: &str = "Choose one";
-pub(crate) const TAKING_THEIRS: &str = "Taking theirs";
-pub(crate) const KEEPING_MINE: &str = "Keeping mine";
+/// A field with a choice made, in the conflict sheet's word (`CHOSEN`) and
+/// with the side it took.
+pub(crate) const CHOSEN_THEIRS: &str = "Chosen: theirs";
+pub(crate) const CHOSEN_MINE: &str = "Chosen: mine";
 pub(crate) const RESULT: &str = "Result";
 pub(crate) const CHOOSE_A_BODY: &str = "Take theirs or keep mine to edit the result.";
 pub(crate) const USE_THESE_CHOICES: &str = "Use these choices";
@@ -258,6 +260,9 @@ pub(crate) fn base_as_read(
                 status,
                 project,
                 team,
+                queue,
+                priority,
+                assignee,
                 deps,
                 parent,
                 body,
@@ -268,6 +273,9 @@ pub(crate) fn base_as_read(
                 status: raw_status,
                 project: raw_project,
                 team: raw_team,
+                queue: raw_queue,
+                priority: raw_priority,
+                assignee: raw_assignee,
                 deps: raw_deps,
                 parent: raw_parent,
                 body: raw_body,
@@ -278,6 +286,9 @@ pub(crate) fn base_as_read(
                 status: their_status,
                 project: their_project,
                 team: their_team,
+                queue: their_queue,
+                priority: their_priority,
+                assignee: their_assignee,
                 deps: their_deps,
                 parent: their_parent,
                 body: their_body,
@@ -288,6 +299,9 @@ pub(crate) fn base_as_read(
             same(status, raw_status, their_status);
             same(project, raw_project, their_project);
             same(team, raw_team, their_team);
+            same(queue, raw_queue, their_queue);
+            same(priority, raw_priority, their_priority);
+            same(assignee, raw_assignee, their_assignee);
             same(deps, raw_deps, their_deps);
             same(parent, raw_parent, their_parent);
             same(body, raw_body, their_body);
@@ -351,6 +365,9 @@ fn take(field: Field, into: &mut DraftFields, from: &DraftFields) {
                 status,
                 project,
                 team,
+                queue,
+                priority,
+                assignee,
                 deps,
                 parent,
                 ..
@@ -361,6 +378,9 @@ fn take(field: Field, into: &mut DraftFields, from: &DraftFields) {
                 status: their_status,
                 project: their_project,
                 team: their_team,
+                queue: their_queue,
+                priority: their_priority,
+                assignee: their_assignee,
                 deps: their_deps,
                 parent: their_parent,
                 ..
@@ -371,6 +391,9 @@ fn take(field: Field, into: &mut DraftFields, from: &DraftFields) {
             Field::Status => status.clone_from(their_status),
             Field::Project => project.clone_from(their_project),
             Field::Team => team.clone_from(their_team),
+            Field::Queue => queue.clone_from(their_queue),
+            Field::Priority => priority.clone_from(their_priority),
+            Field::Assignee => assignee.clone_from(their_assignee),
             Field::Deps => deps.clone_from(their_deps),
             Field::Parent => parent.clone_from(their_parent),
             Field::Body => {}

@@ -354,7 +354,7 @@ impl ItemPane {
     /// The Title row, which All details opens the sheet on: its control
     /// while the tab is editing.
     fn title_row(&self, item: &ItemDto, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(control) = self.control_row(TITLE, Field::Title, window, cx) {
+        if let Some(control) = self.control_row(TITLE, Field::Title, item, window, cx) {
             return control;
         }
         let focus = &self.sheet_focus[ChipField::All.index()];

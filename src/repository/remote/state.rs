@@ -155,6 +155,9 @@ pub(in super::super) fn migrate(transaction: &Transaction<'_>) -> Result<(), Rep
     }
     migrate_synchronization(transaction)?;
     migrate_merge_evidence(transaction)?;
+    transaction
+        .execute_batch(FAILURE_DETAIL_SCHEMA)
+        .map_err(|_| recovery_required())?;
     // Legacy poll envelopes have no kind. Null remains readable as observe for
     // old writers; service-created polls always store an explicit kind.
     let has_poll_kind = transaction
@@ -465,9 +468,14 @@ const POLL_DISPOSITION_SCHEMA_16: &str = poll_disposition_catalog!(
 const POLL_DISPOSITION_SCHEMA_17: &str = poll_disposition_catalog!(
     "'current','fast_forwarded','local_ahead','diverged','dirty','conflicted','inaccessible','materialized','nonconforming','blocked_by_local_state','materialization_incomplete','malformed','remotely_deleted','closed','promoted','history_unknown','not_reached'"
 );
-const POLL_DISPOSITION_SCHEMA: &str = poll_disposition_catalog!(
+const POLL_DISPOSITION_SCHEMA_18: &str = poll_disposition_catalog!(
     "'current','fast_forwarded','local_ahead','diverged','dirty','conflicted','inaccessible','materialized','nonconforming','blocked_by_local_state','materialization_incomplete','malformed','remotely_deleted','closed','promoted','history_unknown','unpublished','not_reached'"
 );
+const POLL_DISPOSITION_SCHEMA: &str = poll_disposition_catalog!(
+    "'current','fast_forwarded','local_ahead','diverged','dirty','conflicted','inaccessible','materialized','nonconforming','blocked_by_local_state','materialization_incomplete','malformed','remotely_deleted','closed','promoted','history_unknown','unpublished','not_reached','merged','unheld'"
+);
+const POLL_DISPOSITION_UNPUBLISHED_MARKER: &str = "remote_poll_dispositions_unpublished_v1";
+const POLL_DISPOSITION_MERGED_MARKER: &str = "wave_06_poll_dispositions_merged_v1";
 const POLL_DISPOSITION_OBJECTS: &[(&str, &str)] = &[
     ("TABLE", "remote_poll_dispositions"),
     ("TRIGGER", "remote_poll_disposition_owner_immutable"),
@@ -587,15 +595,23 @@ fn migrate_poll_dispositions(tx: &Transaction<'_>) -> Result<(), RepositoryError
     if !((objects == 0 && columns == 0) || (objects == 2 && columns == 2)) {
         return Err(recovery_required());
     }
-    let marked = if super::super::recovery::has_table(tx, "registry_migrations")
-        .map_err(|_| recovery_required())?
-    {
-        tx.query_row("SELECT EXISTS(SELECT 1 FROM registry_migrations WHERE name='remote_poll_dispositions_unpublished_v1')", [], |r| r.get::<_,bool>(0)).map_err(|_| recovery_required())?
-    } else {
-        false
+    let has_markers = super::super::recovery::has_table(tx, "registry_migrations")
+        .map_err(|_| recovery_required())?;
+    let marker = |name: &str| -> Result<bool, RepositoryError> {
+        if !has_markers {
+            return Ok(false);
+        }
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM registry_migrations WHERE name=?1)",
+            [name],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(|_| recovery_required())
     };
+    let marked = marker(POLL_DISPOSITION_UNPUBLISHED_MARKER)?;
+    let merged_marked = marker(POLL_DISPOSITION_MERGED_MARKER)?;
     if objects == 0 {
-        if marked {
+        if marked || merged_marked {
             return Err(recovery_required());
         }
         validate_poll_disposition_dependencies(tx)?;
@@ -610,16 +626,20 @@ fn migrate_poll_dispositions(tx: &Transaction<'_>) -> Result<(), RepositoryError
         tx.execute("UPDATE remote_operation_records SET poll_completed_at=updated_at WHERE action='poll' AND poll_kind='update' AND phase IN ('completed','cancelled','failed','interrupted')",[]).map_err(|_|recovery_required())?;
     } else {
         validate_poll_time_columns(tx)?;
-        let (source, source_marked) = [
-            (POLL_DISPOSITION_SCHEMA, true),
-            (POLL_DISPOSITION_SCHEMA_15, false),
-            (POLL_DISPOSITION_SCHEMA_16, true),
-            (POLL_DISPOSITION_SCHEMA_17, false),
+        // Each frozen catalog with the pair of markers it carries: the
+        // `unpublished` marker came with 16 and 18, the `merged` marker only
+        // with the current catalog.
+        let (source, source_marked, source_merged) = [
+            (POLL_DISPOSITION_SCHEMA, true, true),
+            (POLL_DISPOSITION_SCHEMA_18, true, false),
+            (POLL_DISPOSITION_SCHEMA_15, false, false),
+            (POLL_DISPOSITION_SCHEMA_16, true, false),
+            (POLL_DISPOSITION_SCHEMA_17, false, false),
         ]
         .into_iter()
-        .find(|(schema, _)| validate_poll_disposition_envelope(tx, schema).is_ok())
+        .find(|(schema, _, _)| validate_poll_disposition_envelope(tx, schema).is_ok())
         .ok_or_else(recovery_required)?;
-        if marked != source_marked {
+        if marked != source_marked || merged_marked != source_merged {
             return Err(recovery_required());
         }
         // Only trusted frozen catalog text supplies this IN list. Match source
@@ -641,8 +661,14 @@ fn migrate_poll_dispositions(tx: &Transaction<'_>) -> Result<(), RepositoryError
     }
     tx.execute_batch("CREATE TABLE IF NOT EXISTS registry_migrations (name TEXT PRIMARY KEY);")
         .map_err(|_| recovery_required())?;
-    if !marked {
-        tx.execute("INSERT INTO registry_migrations(name) VALUES('remote_poll_dispositions_unpublished_v1')",[]).map_err(|_|recovery_required())?;
+    for (name, present) in [
+        (POLL_DISPOSITION_UNPUBLISHED_MARKER, marked),
+        (POLL_DISPOSITION_MERGED_MARKER, merged_marked),
+    ] {
+        if !present {
+            tx.execute("INSERT INTO registry_migrations(name) VALUES(?1)", [name])
+                .map_err(|_| recovery_required())?;
+        }
     }
     validate_poll_disposition_schema(tx)?;
     Ok(())
@@ -809,6 +835,8 @@ fn disposition_name(d: super::poll::PollDisposition) -> &'static str {
         HistoryUnknown => "history_unknown",
         Unpublished => "unpublished",
         NotReached => "not_reached",
+        Merged => "merged",
+        Unheld => "unheld",
     }
 }
 fn disposition(value: &str) -> Result<super::poll::PollDisposition, RepositoryError> {
@@ -832,6 +860,8 @@ fn disposition(value: &str) -> Result<super::poll::PollDisposition, RepositoryEr
         "history_unknown" => HistoryUnknown,
         "unpublished" => Unpublished,
         "not_reached" => NotReached,
+        "merged" => Merged,
+        "unheld" => Unheld,
         _ => return Err(recovery_required()),
     })
 }
@@ -963,7 +993,7 @@ fn migrate_poll_materializations(tx: &Transaction<'_>) -> Result<(), RepositoryE
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum MaterializationStep {
+pub(in super::super) enum MaterializationStep {
     Intended,
     BranchCreated,
     Complete,
@@ -979,7 +1009,7 @@ impl MaterializationStep {
     }
 }
 
-pub(super) struct MaterializationIntent {
+pub(in super::super) struct MaterializationIntent {
     pub kind: AuthoringKind,
     pub item_id: ItemId,
     pub operation_id: crate::repository::OperationId,
@@ -1018,8 +1048,7 @@ fn parse_materialization(
     })
 }
 
-#[allow(dead_code)] // Task 6 calls this through materialization's local stage.
-pub(super) fn materialization_intents(
+pub(in super::super) fn materialization_intents(
     connection: &Connection,
     repository_id: i64,
     item_id: &ItemId,
@@ -1144,6 +1173,18 @@ const REMOTE_OPERATION_SCHEMA: &str = r#"        CREATE TABLE IF NOT EXISTS remo
             CHECK((context_ref IS NULL)=(kind IS NULL)), CHECK((kind IS NULL)=(item_id IS NULL)),
             CHECK((action IN ('poll','synchronize_primary'))=(context_ref IS NULL)),
             CHECK((action='poll')=(local_branch IS NULL))
+        );
+"#;
+/// What a synchronization that stopped on an error that repeats says to
+/// fix, kept beside its row so that the row's own envelope is unchanged.
+/// It goes with the row, and is dropped when the operation is taken up
+/// again.
+const FAILURE_DETAIL_SCHEMA: &str = r#"        CREATE TABLE IF NOT EXISTS remote_operation_failure_details (
+            repository_id INTEGER NOT NULL,
+            operation_ulid TEXT NOT NULL,
+            detail TEXT NOT NULL CHECK(length(detail) BETWEEN 1 AND 1024),
+            PRIMARY KEY(repository_id,operation_ulid),
+            FOREIGN KEY(repository_id,operation_ulid) REFERENCES remote_operation_records(repository_id,operation_ulid) ON DELETE CASCADE
         );
 "#;
 const REMOTE_OPERATION_INDEXES: &str = r#"        CREATE INDEX IF NOT EXISTS remote_operations_repository ON remote_operation_records(repository_id,phase,created_at);
@@ -3587,6 +3628,18 @@ fn operation_from_row(row: &rusqlite::Row<'_>) -> Result<StoredRemoteOperation, 
         SynchronizationCheckpoint::PushVerified => RemoteOperationPhase::PushVerified,
         SynchronizationCheckpoint::DiscoveryPending => RemoteOperationPhase::Completed,
     });
+    // The first publication of a primary the remote does not have yet has
+    // no fetched primary: its push checkpoints hold none.
+    let first_primary_publication = target.action() == RemoteOperationAction::SynchronizePrimary
+        && matches!(
+            sync_checkpoint,
+            Some(
+                SynchronizationCheckpoint::PushPrepared
+                    | SynchronizationCheckpoint::PushReturned
+                    | SynchronizationCheckpoint::PushVerified
+                    | SynchronizationCheckpoint::DiscoveryPending
+            )
+        );
     let effect_prepared = matches!(
         sync_checkpoint,
         Some(
@@ -3612,7 +3665,7 @@ fn operation_from_row(row: &rusqlite::Row<'_>) -> Result<StoredRemoteOperation, 
         || (effect_prepared
             && (sync_evidence.expected_oid.is_none()
                 || sync_evidence.local_oid.is_none()
-                || sync_evidence.primary_tracking_oid.is_none()))
+                || (sync_evidence.primary_tracking_oid.is_none() && !first_primary_publication)))
         || (push_prepared
             && (sync_evidence.push_oid.is_none()
                 || sync_evidence.local_oid != sync_evidence.push_oid))
@@ -4547,6 +4600,67 @@ pub(super) fn prepare_integration_step_in_window(
     ).map_err(|_| recovery_required())?;
     integration_step_in_window(tx, record.id, window_number, intent.ordinal)?
         .ok_or_else(recovery_required)
+}
+
+/// The state a child that stopped mid-integration leaves, as its own
+/// reservation layer writes it: the first integration step of the child
+/// `operation` prepared and not applied, which the parent's child state reads
+/// as retained. For the parents' record tests.
+#[cfg(test)]
+pub(in super::super) fn prepare_step_for_test(
+    tx: &Transaction<'_>,
+    id: i64,
+    operation: crate::repository::OperationId,
+    oid: Oid,
+) -> Result<(), RepositoryError> {
+    let record = read_operation(tx, id, operation)?.ok_or_else(recovery_required)?;
+    prepare_integration_step(
+        tx,
+        &record,
+        &IntegrationStepIntent {
+            ordinal: 0,
+            stage: IntegrationStage::Context,
+            local_oid: oid,
+            incoming_oid: oid,
+            baseline_tree_oid: oid,
+            baseline_index_digest: [4; 32],
+        },
+    )?;
+    Ok(())
+}
+
+/// An integration step of the synchronization `operation`, applied: from the
+/// head `from` it began at to the head `to` it left, as the layer's own
+/// functions record it (the step is prepared, begun and observed). Ordinal 0 is
+/// the context stage, ordinal 1 the primary stage. For the parents' tests.
+#[cfg(test)]
+pub(in super::super) fn applied_step_for_test(
+    tx: &Transaction<'_>,
+    id: i64,
+    operation: crate::repository::OperationId,
+    ordinal: u8,
+    from: Oid,
+    to: Oid,
+) -> Result<(), RepositoryError> {
+    let record = read_operation(tx, id, operation)?.ok_or_else(recovery_required)?;
+    prepare_integration_step(
+        tx,
+        &record,
+        &IntegrationStepIntent {
+            ordinal,
+            stage: if ordinal == 0 {
+                IntegrationStage::Context
+            } else {
+                IntegrationStage::Primary
+            },
+            local_oid: from,
+            incoming_oid: to,
+            baseline_tree_oid: from,
+            baseline_index_digest: [4; 32],
+        },
+    )?;
+    begin_integration_effect(tx, &record, ordinal, Some(to))?;
+    observe_integration_effect(tx, &record, ordinal, to, to)
 }
 
 pub(super) fn begin_integration_effect(

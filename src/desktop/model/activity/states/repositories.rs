@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use manyhands::canonical::ItemId;
+use time::OffsetDateTime;
 
 use super::{StateInputs, menu_of};
 use crate::desktop::model::{
@@ -17,7 +18,10 @@ use crate::desktop::model::{
         },
         rows::{ActivityAction, Derived, Group, Kind, Offer, RowKey, Target},
     },
-    polling::{Unshared, entry::RetireOffer},
+    polling::{
+        Unshared,
+        entry::{CleanupOffer, RetireOffer},
+    },
     repository_state::{
         AttentionCause, RepoState, RowAction, StateKind, action_label, sentence_line,
     },
@@ -40,11 +44,19 @@ pub(crate) struct RepositoryInput {
     pub unshared: Unshared,
     /// Whether each unshared item's Share… can be pressed (S6).
     pub sharing: BTreeMap<Target, ShareState>,
-    /// The items Retire… is offered for that are retiring now (S7).
+    /// The items Retire… or Clean up… is offered for (S7, S7b) that are
+    /// retiring now: queued or running in the worker, or marked.
     pub retiring: BTreeSet<ItemId>,
     /// `Scheduler::retire_offers`, which leaves out the items a running
     /// retirement loop will still take up (S7).
     pub retire_offers: Vec<RetireOffer>,
+    /// `PollSchedule::cleanup_offers`: the items the latest completed attempt
+    /// reported `merged` or `unheld`, less the ones this process asked
+    /// something of since (S7b). LP6's other conditions are the rows' own.
+    pub cleanup_offers: Vec<CleanupOffer>,
+    /// The `changed_at` the lists last showed for the items of
+    /// `cleanup_offers`, which an offer does not outlive (LP6).
+    pub changed: BTreeMap<ItemId, OffsetDateTime>,
 }
 
 /// Whether an unshared item's share can be started now (S6): today's attempt

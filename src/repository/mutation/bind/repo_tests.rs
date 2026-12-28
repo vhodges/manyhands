@@ -375,6 +375,7 @@ impl World {
             publication_remote: Some("origin".into()),
             integration: Some(Integration::PullRequest),
             forge: None,
+            local_only: false,
         }
     }
 
@@ -1527,4 +1528,915 @@ fn stale_first_enable(own_row_gone: bool) {
         "the stale call's row is settled, not left a pending blocker"
     );
     w.assert_local_primary_untouched("a stale first call");
+}
+
+/// R-3: the digests of an enable without `--local-only` are the ones they
+/// were before the flag existed. The literals were printed by this test
+/// before `RepoEnableInput` had the field and `State::Enable` had the
+/// setting, and are recorded in the commit that added it. A request
+/// recorded or a confirmation stored by an earlier build must go on
+/// matching.
+#[test]
+fn the_enable_digests_are_unchanged_without_the_flag() {
+    use super::{Head, State};
+    use crate::{
+        canonical::{ForgeKind, ForgeSetting},
+        repository::{
+            ConfigurationInspection, WorktreeState,
+            mutation::identity::{DigestSalt, IntentDigest, ScopeKey},
+        },
+    };
+
+    let request = |input: RepoEnableInput| {
+        RepoBinding::from(input)
+            .fields(IntentDigest::builder(
+                DigestSalt::Request(RequestId::parse(R1).unwrap()),
+                "repo enable",
+                &ScopeKey::from_stored("/fixed"),
+                "",
+            ))
+            .finish()
+            .to_string()
+    };
+    let plain = RepoEnableInput {
+        root: PathBuf::from("/fixed"),
+        primary_branch: "main".into(),
+        identity: None,
+        slug_prefix: None,
+        publication_remote: None,
+        integration: None,
+        forge: None,
+        local_only: false,
+    };
+    let full = RepoEnableInput {
+        identity: Some(ada()),
+        slug_prefix: Some("mh".into()),
+        publication_remote: Some("origin".into()),
+        integration: Some(Integration::PullRequest),
+        forge: Some(ForgeSetting {
+            kind: Some(ForgeKind::Github),
+            web_url: Some("https://example.invalid/team/repo".into()),
+            pull_request_url: None,
+        }),
+        ..plain.clone()
+    };
+    let intent_digests = [request(plain.clone()), request(full)];
+
+    let commit = Oid::from_str(&"1".repeat(40)).unwrap();
+    let state = |registered: bool, remote_eligible: bool| State::Enable {
+        head: Head::Branch {
+            name: "main".into(),
+            commit,
+        },
+        worktree: WorktreeState::Clean,
+        configuration: ConfigurationInspection::Missing,
+        registered: registered.then_some(crate::repository::Publication::On),
+        remote_eligible,
+    };
+    let binding = RepoBinding::from(plain);
+    let state_digests = [
+        binding.state_digest(&state(false, true), None),
+        binding.state_digest(&state(true, true), None),
+        binding.state_digest(&state(true, false), None),
+    ];
+
+    assert_eq!(
+        intent_digests,
+        [
+            "d16d28da5cc490939020b0d06cb5e3037b74215d4ac8fa57313c20992f3193cb",
+            "1b727631600be925cffa8fc21f063cc9c803c9f1810d4610591d658143f03c6c",
+        ]
+    );
+    assert_eq!(
+        state_digests,
+        [
+            "efc27f20ce6c0a8edbfb59f58dc75c10",
+            "d7ac2b9087ec5f2f8c0dfb38b4bd57c5",
+            "c5b09d31633244c2f35176a5285b915a",
+        ]
+    );
+}
+
+// P4, `repo enable --local-only` (Wave 07 Cycle 03, design Part A items 4 to
+// 9, PG13): the library's rows, through the mutation boundary on local
+// repositories. Nothing here reaches a remote: the remote's address is
+// SSH-shaped and nothing contacts it.
+
+use crate::repository::{FailurePoint, Publication};
+
+/// The rows of a table test that came out wrong, reported together at its end,
+/// so that one run shows every row that is red.
+#[derive(Default)]
+struct Rows(Vec<String>);
+
+impl Rows {
+    fn is<T: PartialEq + std::fmt::Debug>(&mut self, row: &str, got: T, want: T) {
+        if got != want {
+            self.0.push(format!("{row}: got {got:?}, want {want:?}"));
+        }
+    }
+
+    fn finish(self) {
+        assert!(self.0.is_empty(), "\n{}", self.0.join("\n"));
+    }
+}
+
+const HTTPS_URL: &str = "https://example.invalid/team/repo.git";
+const CONFIGURED: &str = "format_version = 2\nprimary_branch = \"main\"\n";
+const NAMING_ORIGIN: &str =
+    "format_version = 2\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n";
+const PULL_REQUEST: &str = "format_version = 2\nprimary_branch = \"main\"\npublication_remote = \"origin\"\nintegration = \"pull_request\"\n";
+
+/// What an enable may write, counted: a refused one changes none of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Written {
+    head: Oid,
+    registrations: i64,
+    requests: i64,
+    operations: i64,
+    setups: i64,
+    configuration: bool,
+}
+
+impl World {
+    /// The clone's `origin` at `url`, or none.
+    fn set_remote(&self, url: Option<&str>) {
+        let repository = Repository::open(&self.root).unwrap();
+        // Absent already, when an earlier row removed it.
+        let _ = repository.remote_delete("origin");
+        if let Some(url) = url {
+            repository.remote("origin", url).unwrap();
+        }
+    }
+
+    /// Commits `text` as the configuration file, or removes the file, on
+    /// the primary.
+    fn commit_configuration(&self, text: Option<&str>) {
+        let repository = Repository::open(&self.root).unwrap();
+        let path = self.root.join(".manyhands/config.toml");
+        let mut index = repository.index().unwrap();
+        match text {
+            Some(text) => {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, text).unwrap();
+                index.add_path(Path::new(".manyhands/config.toml")).unwrap();
+            }
+            None => {
+                std::fs::remove_file(&path).unwrap();
+                index
+                    .remove_path(Path::new(".manyhands/config.toml"))
+                    .unwrap();
+            }
+        }
+        index.write().unwrap();
+        let tree = repository.find_tree(index.write_tree().unwrap()).unwrap();
+        let signature =
+            Signature::new("Fixture", "fixture@example.invalid", &Time::new(1, 0)).unwrap();
+        let parent = repository.head().unwrap().peel_to_commit().unwrap();
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "Configuration",
+                &tree,
+                &[&parent],
+            )
+            .unwrap();
+    }
+
+    /// An enable of the clone as `main`, supplying what the row names.
+    fn enable_input(
+        &self,
+        local_only: bool,
+        remote: Option<&str>,
+        integration: Option<Integration>,
+        forge: Option<crate::canonical::ForgeSetting>,
+    ) -> RepoEnableInput {
+        RepoEnableInput {
+            root: self.root.clone(),
+            primary_branch: "main".into(),
+            identity: None,
+            slug_prefix: None,
+            publication_remote: remote.map(str::to_owned),
+            integration,
+            forge,
+            local_only,
+        }
+    }
+
+    /// The flag and nothing else.
+    fn plain_input(&self, local_only: bool) -> RepoEnableInput {
+        self.enable_input(local_only, None, None, None)
+    }
+
+    /// The request as a caller sends it: its preview, and when that gives a
+    /// confirmation, the request under it. The code is the preview's when
+    /// the preview does not confirm.
+    fn enable(&self, input: &RepoEnableInput, request: &str) -> ResultCode {
+        self.enable_with(&self.service, input, request)
+    }
+
+    fn enable_with(
+        &self,
+        service: &RepositoryService,
+        input: &RepoEnableInput,
+        request: &str,
+    ) -> ResultCode {
+        let prepared = self.service.prepare(&Mutation::RepoEnable(input.clone()));
+        match prepared.data {
+            Some(PrepareDataDto::Preview(preview)) => self.send(
+                service,
+                input,
+                request,
+                ConfirmationId::parse(&preview.confirmation_id).unwrap(),
+            ),
+            _ => prepared.code,
+        }
+    }
+
+    /// One call of the request under `confirmation`.
+    fn send(
+        &self,
+        service: &RepositoryService,
+        input: &RepoEnableInput,
+        request: &str,
+        confirmation: ConfirmationId,
+    ) -> ResultCode {
+        // A setup, were one reached, finds no credentials.
+        let session = Scripted::new(vec![Step::NoCredentials]);
+        service
+            .execute_binding(
+                RequestId::parse(request).unwrap(),
+                Some(confirmation),
+                Mutation::RepoEnable(input.clone()).into_binding(),
+                &session,
+            )
+            .code
+    }
+
+    fn confirmation_of(&self, input: &RepoEnableInput) -> ConfirmationId {
+        let prepared = self.service.prepare(&Mutation::RepoEnable(input.clone()));
+        match prepared.data {
+            Some(PrepareDataDto::Preview(preview)) => {
+                ConfirmationId::parse(&preview.confirmation_id).unwrap()
+            }
+            other => panic!("no preview: {other:?} {}", prepared.message),
+        }
+    }
+
+    /// The preview's `publication`: its text, or null (decision 12: always there).
+    fn previewed_publication(&self, input: &RepoEnableInput) -> Option<Value> {
+        let prepared = self.service.prepare(&Mutation::RepoEnable(input.clone()));
+        let data = serde_json::to_value(&prepared.data).unwrap();
+        assert_eq!(prepared.code, ResultCode::Ok, "{}", prepared.message);
+        data["details"].get("publication").cloned()
+    }
+
+    fn publication(&self) -> Option<Publication> {
+        self.service.registration_publication(&self.root).unwrap()
+    }
+
+    fn written(&self) -> Written {
+        Written {
+            head: Repository::open(&self.root)
+                .unwrap()
+                .head()
+                .unwrap()
+                .target()
+                .unwrap(),
+            registrations: self.count("SELECT COUNT(*) FROM repositories"),
+            requests: self.count("SELECT COUNT(*) FROM request_records"),
+            operations: self.count("SELECT COUNT(*) FROM operation_records"),
+            setups: self.count("SELECT COUNT(*) FROM repository_setups"),
+            configuration: self.root.join(".manyhands/config.toml").exists(),
+        }
+    }
+
+    /// The configuration file's text at the root.
+    fn configuration(&self) -> String {
+        std::fs::read_to_string(self.root.join(".manyhands/config.toml")).unwrap()
+    }
+}
+
+fn github() -> Option<crate::canonical::ForgeSetting> {
+    Some(crate::canonical::ForgeSetting {
+        kind: Some(crate::canonical::ForgeKind::Github),
+        web_url: None,
+        pull_request_url: None,
+    })
+}
+
+/// A clone with no remote, which commits `configuration` first, when given.
+fn clone_with(remote: Option<&str>, configuration: Option<&str>) -> World {
+    let w = World::new();
+    w.set_remote(remote);
+    if let Some(text) = configuration {
+        w.commit_configuration(Some(text));
+    }
+    w
+}
+
+#[test]
+fn repo_enable_local_only() {
+    let mut rows = Rows::default();
+
+    // A configured clone is registered and nothing is committed or written
+    // to it, whatever its publication remote: the eligibility refusals are
+    // skipped with the flag (R-4).
+    for (row, remote, text) in [
+        ("configured, naming no remote", None, CONFIGURED),
+        ("configured, its remote missing", None, NAMING_ORIGIN),
+        (
+            "configured, an HTTPS remote",
+            Some(HTTPS_URL),
+            NAMING_ORIGIN,
+        ),
+        (
+            "a configured pull-request clone",
+            Some(REMOTE_URL),
+            PULL_REQUEST,
+        ),
+    ] {
+        let w = clone_with(remote, Some(text));
+        let head = w.written().head;
+        rows.is(row, w.enable(&w.plain_input(true), R1), ResultCode::Ok);
+        rows.is(
+            &format!("{row}: the setting"),
+            w.publication(),
+            Some(Publication::Off),
+        );
+        rows.is(&format!("{row}: no commit"), w.written().head, head);
+        rows.is(&format!("{row}: no setup"), w.written().setups, 0);
+    }
+
+    // Without the flag the same two clones are refused as they were.
+    for (row, remote) in [
+        ("without the flag, its remote missing", None),
+        ("without the flag, an HTTPS remote", Some(HTTPS_URL)),
+    ] {
+        let w = clone_with(remote, Some(NAMING_ORIGIN));
+        let before = w.written();
+        rows.is(
+            row,
+            w.enable(&w.plain_input(false), R1),
+            ResultCode::InvalidRemote,
+        );
+        rows.is(&format!("{row}: nothing"), w.written(), before);
+        rows.is(&format!("{row}: unregistered"), w.publication(), None);
+    }
+
+    // No configuration, no remote named: the commit is written, and its
+    // configuration holds no publication key.
+    {
+        let w = World::new();
+        w.set_remote(None);
+        let head = w.written().head;
+        rows.is(
+            "no configuration",
+            w.enable(&w.plain_input(true), R1),
+            ResultCode::Ok,
+        );
+        rows.is(
+            "no configuration: the setting",
+            w.publication(),
+            Some(Publication::Off),
+        );
+        rows.is(
+            "no configuration: the commit",
+            w.written().head != head,
+            true,
+        );
+        rows.is(
+            "no configuration: no publication key",
+            w.configuration().contains("publication"),
+            false,
+        );
+    }
+
+    // No configuration, a remote the clone has, direct: the remote is
+    // written to the configuration, as an enable writes it.
+    {
+        let w = World::new();
+        rows.is(
+            "no configuration, an SSH remote",
+            w.enable(&w.enable_input(true, Some("origin"), None, None), R1),
+            ResultCode::Ok,
+        );
+        rows.is(
+            "no configuration, an SSH remote: the setting",
+            w.publication(),
+            Some(Publication::Off),
+        );
+        rows.is(
+            "no configuration, an SSH remote: named",
+            w.configuration()
+                .contains("publication_remote = \"origin\""),
+            true,
+        );
+    }
+
+    // An unconfigured clone's remote is checked as it was: it writes the
+    // configuration every clone reads (R-4).
+    for (row, remote) in [
+        ("no configuration, naming a remote the clone lacks", None),
+        (
+            "no configuration, naming an existing HTTPS remote",
+            Some(HTTPS_URL),
+        ),
+    ] {
+        let w = clone_with(remote, None);
+        let before = w.written();
+        rows.is(
+            row,
+            w.enable(&w.enable_input(true, Some("origin"), None, None), R1),
+            ResultCode::InvalidRemote,
+        );
+        rows.is(&format!("{row}: nothing"), w.written(), before);
+        rows.is(&format!("{row}: unregistered"), w.publication(), None);
+    }
+
+    // The flag never sets up pull-request mode (R-4): an intended
+    // `pull_request`, explicit or by the forge's default, is `invalid_input`
+    // with nothing written.
+    for (row, integration, forge) in [
+        (
+            "no configuration, an existing remote and pull_request",
+            Some(Integration::PullRequest),
+            None,
+        ),
+        (
+            "no configuration, a forge whose default is pull requests",
+            None,
+            github(),
+        ),
+    ] {
+        let w = World::new();
+        let before = w.written();
+        let input = w.enable_input(true, Some("origin"), integration, forge);
+        rows.is(row, w.enable(&input, R1), ResultCode::InvalidInput);
+        rows.is(&format!("{row}: nothing"), w.written(), before);
+        rows.is(&format!("{row}: unregistered"), w.publication(), None);
+    }
+
+    // Registered off, with the flag again: a no-op that leaves it off.
+    {
+        let w = clone_with(None, Some(NAMING_ORIGIN));
+        rows.is(
+            "off, setup",
+            w.enable(&w.plain_input(true), R1),
+            ResultCode::Ok,
+        );
+        let before = w.written();
+        rows.is(
+            "registered off with the flag",
+            w.enable(&w.plain_input(true), R2),
+            ResultCode::AlreadyApplied,
+        );
+        rows.is("registered off with the flag: nothing", w.written(), before);
+        rows.is(
+            "registered off with the flag: still off",
+            w.publication(),
+            Some(Publication::Off),
+        );
+        // Without the flag, its remote still missing: the setting is
+        // compared before the remote is (R-23), so `invalid_input`, not
+        // `invalid_remote`.
+        rows.is(
+            "registered off without the flag, its remote missing",
+            w.enable(&w.plain_input(false), "01ARZ3NDEKTSV4RRFFQ69G5FX3"),
+            ResultCode::InvalidInput,
+        );
+        rows.is(
+            "registered off without the flag: nothing",
+            w.written(),
+            before,
+        );
+        rows.is(
+            "registered off without the flag: still off",
+            w.publication(),
+            Some(Publication::Off),
+        );
+    }
+
+    // Registered on: the flag is refused, no flag is a no-op that leaves it
+    // on.
+    {
+        let w = World::new();
+        w.set_remote(None);
+        rows.is(
+            "on, setup",
+            w.enable(&w.plain_input(false), R1),
+            ResultCode::Ok,
+        );
+        let before = w.written();
+        rows.is(
+            "registered on with the flag",
+            w.enable(&w.plain_input(true), R2),
+            ResultCode::InvalidInput,
+        );
+        rows.is(
+            "registered on without the flag",
+            w.enable(&w.plain_input(false), "01ARZ3NDEKTSV4RRFFQ69G5FX3"),
+            ResultCode::AlreadyApplied,
+        );
+        rows.is("registered on: nothing", w.written(), before);
+        rows.is(
+            "registered on: still on",
+            w.publication(),
+            Some(Publication::On),
+        );
+    }
+
+    // An interruption after the initialization commit, then the same
+    // request: it ends `ok`, and off.
+    {
+        let w = World::new();
+        w.set_remote(None);
+        let input = w.plain_input(true);
+        let dying = RepositoryService::open_at_with_failure_point_for_testing(
+            w._data.path(),
+            FailurePoint::AfterInitializationCommit,
+        )
+        .unwrap();
+        let confirmation = w.confirmation_of(&input);
+        rows.is(
+            "interrupted after the commit",
+            w.send(&dying, &input, R1, confirmation),
+            ResultCode::InternalError,
+        );
+        rows.is("interrupted: not registered", w.publication(), None);
+        // The interrupted request is sent again, as its caller does, on the
+        // confirmation its first call used.
+        rows.is(
+            "the same request after the interruption",
+            w.send(&w.service, &input, R1, confirmation),
+            ResultCode::Ok,
+        );
+        rows.is(
+            "the same request after the interruption: off",
+            w.publication(),
+            Some(Publication::Off),
+        );
+    }
+
+    // An interrupted local-only enable whose root another enable then
+    // registered on: the same request is `invalid_input` when it is sent
+    // again, and the commit stays.
+    {
+        let w = World::new();
+        w.set_remote(None);
+        let head = w.written().head;
+        let input = w.plain_input(true);
+        let confirmation = w.confirmation_of(&input);
+        let dying = RepositoryService::open_at_with_failure_point_for_testing(
+            w._data.path(),
+            FailurePoint::AfterInitializationCommit,
+        )
+        .unwrap();
+        w.send(&dying, &input, R1, confirmation);
+        // Another enable registers the root, as it does an enabled
+        // repository it finds unregistered: with the setting it has.
+        open_registry(&w.service.registry_path, &mut |_| {})
+            .unwrap()
+            .execute(
+                "INSERT INTO repositories
+                     (root_path, enabled_at, accessibility, config_blob_oid, refresh_required,
+                      publication)
+                 VALUES (?1, 0, 'accessible', ?2, 1, 'on')",
+                (w.root.to_str().unwrap(), "0".repeat(40)),
+            )
+            .unwrap();
+        rows.is(
+            "raced, the other enable: on",
+            w.publication(),
+            Some(Publication::On),
+        );
+        rows.is(
+            "raced, the same request again",
+            w.send(&w.service, &input, R1, confirmation),
+            ResultCode::InvalidInput,
+        );
+        rows.is("raced: the commit stays", w.written().head != head, true);
+        rows.is("raced: still on", w.publication(), Some(Publication::On));
+    }
+
+    // PG13: an off registration whose configuration was then removed and
+    // committed, enabled without the flag with an existing remote and
+    // `integration: pull_request`: refused before the setup route, with
+    // nothing published or recorded.
+    {
+        let w = clone_with(None, Some(CONFIGURED));
+        rows.is(
+            "PG13, setup",
+            w.enable(&w.plain_input(true), R1),
+            ResultCode::Ok,
+        );
+        w.commit_configuration(None);
+        w.set_remote(Some(REMOTE_URL));
+        let before = w.written();
+        let input = w.enable_input(false, Some("origin"), Some(Integration::PullRequest), None);
+        rows.is("PG13", w.enable(&input, R2), ResultCode::InvalidInput);
+        rows.is("PG13: nothing recorded", w.written(), before);
+        rows.is("PG13: still off", w.publication(), Some(Publication::Off));
+    }
+
+    // The preview names the setting with the flag and holds null without it
+    // (decision 12), in the branch that registers alone and in the one that
+    // commits.
+    {
+        let w = World::new();
+        w.set_remote(None);
+        rows.is(
+            "the direct preview with the flag",
+            w.previewed_publication(&w.plain_input(true)),
+            Some(json!("off")),
+        );
+        rows.is(
+            "the direct preview without the flag",
+            w.previewed_publication(&w.plain_input(false)),
+            Some(Value::Null),
+        );
+        let configured = clone_with(None, Some(CONFIGURED));
+        rows.is(
+            "the registering preview with the flag",
+            configured.previewed_publication(&configured.plain_input(true)),
+            Some(json!("off")),
+        );
+        rows.is(
+            "the registering preview without the flag",
+            configured.previewed_publication(&configured.plain_input(false)),
+            Some(Value::Null),
+        );
+    }
+
+    rows.finish();
+}
+
+#[test]
+fn enable_recorded_refuses_the_other_setting() {
+    let w = World::new();
+    w.set_remote(None);
+    assert_eq!(w.enable(&w.plain_input(false), R1), ResultCode::Ok);
+    assert_eq!(w.publication(), Some(Publication::On));
+    let before = w.written();
+    let request = |operation_id| crate::repository::EnableRepositoryRequest {
+        root: w.root.clone(),
+        primary_branch: "main".into(),
+        identity: None,
+        operation_id,
+    };
+
+    let error = w
+        .service
+        .enable_direct_with(
+            request(crate::repository::OperationId::new()),
+            None,
+            None,
+            None,
+            Publication::Off,
+        )
+        .unwrap_err();
+
+    assert_eq!(error.kind, RepositoryErrorKind::PublicationSettingDiffers);
+    assert_eq!(
+        crate::repository::mutation::outcome::repository_error_code(error.kind),
+        ResultCode::InvalidInput
+    );
+    // The call's own row is settled as rejected, as a refusal's always is
+    // for a root that is registered; no registration, commit, configuration
+    // or pending row is left.
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM operation_records WHERE state != 'completed'"),
+        0
+    );
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM operation_records WHERE completed_step = 'rejected'"),
+        1
+    );
+    assert_eq!(
+        Written {
+            operations: before.operations,
+            ..w.written()
+        },
+        before,
+        "nothing written"
+    );
+    assert_eq!(w.publication(), Some(Publication::On));
+
+    // The same setting is the enable it always was, and a registration that
+    // is off is left off by an enable of the other setting's own kind.
+    let off = World::new();
+    off.set_remote(None);
+    assert_eq!(off.enable(&off.plain_input(true), R1), ResultCode::Ok);
+    off.service
+        .enable_direct_with(
+            crate::repository::EnableRepositoryRequest {
+                root: off.root.clone(),
+                primary_branch: "main".into(),
+                identity: None,
+                operation_id: crate::repository::OperationId::new(),
+            },
+            None,
+            None,
+            None,
+            Publication::Off,
+        )
+        .unwrap();
+    assert_eq!(off.publication(), Some(Publication::Off));
+    let error = off
+        .service
+        .enable_direct_with(
+            crate::repository::EnableRepositoryRequest {
+                root: off.root.clone(),
+                primary_branch: "main".into(),
+                identity: None,
+                operation_id: crate::repository::OperationId::new(),
+            },
+            None,
+            None,
+            None,
+            Publication::On,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, RepositoryErrorKind::PublicationSettingDiffers);
+    assert_eq!(off.publication(), Some(Publication::Off));
+}
+
+#[test]
+fn enable_with_setup_refuses_an_off_registration() {
+    use crate::repository::setup::{enable::SetupRequest, intent::for_enable};
+
+    let w = World::new();
+    assert_eq!(w.enable(&w.plain_input(true), R1), ResultCode::Ok);
+    assert_eq!(w.publication(), Some(Publication::Off));
+    w.commit_configuration(None);
+    let before = w.written();
+    let intended = for_enable(
+        "main",
+        Some("origin"),
+        Some(Integration::PullRequest),
+        None,
+        Some(REMOTE_URL),
+    )
+    .unwrap();
+
+    let error = w
+        .service
+        .enable_with_setup(
+            crate::repository::EnableRepositoryRequest {
+                root: w.root.clone(),
+                primary_branch: "main".into(),
+                identity: None,
+                operation_id: crate::repository::OperationId::new(),
+            },
+            SetupRequest {
+                request_id: RequestId::parse(R2).unwrap(),
+                prefix: None,
+                remote_name: "origin".into(),
+                intended: Some(intended),
+                recorded: false,
+            },
+            &|_, _| panic!("a setup that is refused is never published"),
+        )
+        .unwrap_err();
+
+    assert_eq!(error.kind, RepositoryErrorKind::PublicationSettingDiffers);
+    assert_eq!(
+        Written {
+            operations: before.operations,
+            ..w.written()
+        },
+        before
+    );
+    assert_eq!(w.publication(), Some(Publication::Off));
+}
+
+#[test]
+fn the_flag_and_an_off_registration_change_the_digests() {
+    use super::{Head, State};
+    use crate::repository::{
+        ConfigurationInspection, WorktreeState,
+        mutation::identity::{DigestSalt, IntentDigest, ScopeKey},
+    };
+
+    let w = World::new();
+    let digest = |local_only: bool| {
+        RepoBinding::from(w.plain_input(local_only))
+            .fields(IntentDigest::builder(
+                DigestSalt::Request(RequestId::parse(R1).unwrap()),
+                "repo enable",
+                &ScopeKey::from_stored("/fixed"),
+                "",
+            ))
+            .finish()
+            .to_string()
+    };
+    // The request with the flag is another request than the one without.
+    assert_ne!(digest(true), digest(false));
+
+    let commit = Oid::from_str(&"1".repeat(40)).unwrap();
+    let state = |registered| State::Enable {
+        head: Head::Branch {
+            name: "main".into(),
+            commit,
+        },
+        worktree: WorktreeState::Clean,
+        configuration: ConfigurationInspection::Missing,
+        registered,
+        remote_eligible: true,
+    };
+    let ordinary = RepoBinding::from(w.plain_input(false));
+    let local = RepoBinding::from(w.plain_input(true));
+    let digests =
+        |binding: &RepoBinding, registered| binding.state_digest(&state(registered), None);
+    // What a flag sets is covered, and so is an off registration, which an
+    // ordinary request must not find the same as an on one.
+    assert_ne!(digests(&local, None), digests(&ordinary, None));
+    assert_ne!(
+        digests(&ordinary, Some(Publication::Off)),
+        digests(&ordinary, Some(Publication::On))
+    );
+    assert_ne!(
+        digests(&local, Some(Publication::Off)),
+        digests(&local, Some(Publication::On))
+    );
+    // An on registration of an ordinary request is what it always was.
+    assert_eq!(
+        digests(&ordinary, Some(Publication::On)),
+        ordinary.state_digest(&state(Some(Publication::On)), None)
+    );
+}
+
+#[test]
+fn local_only_never_takes_the_setup_route() {
+    use super::{Head, Observed, Route, SetupObservation, State};
+    use crate::repository::{ConfigurationInspection, WorktreeState, setup::intent::for_enable};
+
+    let w = World::new();
+    let observed = Observed {
+        root: w.root.clone(),
+        state: State::Enable {
+            head: Head::Branch {
+                name: "main".into(),
+                commit: w.head,
+            },
+            worktree: WorktreeState::Clean,
+            configuration: ConfigurationInspection::Missing,
+            registered: None,
+            remote_eligible: true,
+        },
+        effective: None,
+        intent: Some(SetupObservation {
+            fetch_url: Some(REMOTE_URL.into()),
+            push_url: Some(REMOTE_URL.into()),
+            eligible: true,
+            intended: for_enable(
+                "main",
+                Some("origin"),
+                Some(Integration::PullRequest),
+                None,
+                Some(REMOTE_URL),
+            ),
+        }),
+    };
+    let pull_request = |local_only| {
+        RepoBinding::from(w.enable_input(
+            local_only,
+            Some("origin"),
+            Some(Integration::PullRequest),
+            None,
+        ))
+    };
+
+    assert!(matches!(
+        pull_request(false).route_of(&observed),
+        Route::Setup(_)
+    ));
+    assert!(matches!(
+        pull_request(true).route_of(&observed),
+        Route::Direct
+    ));
+}
+
+#[test]
+fn end_state_holds_asks_for_the_requested_setting() {
+    for (registered_with, asked_with, holds) in [
+        (true, true, true),
+        (false, false, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let w = clone_with(None, Some(CONFIGURED));
+        assert_eq!(
+            w.enable(&w.plain_input(registered_with), R1),
+            ResultCode::Ok
+        );
+        let binding = RepoBinding::from(w.plain_input(asked_with));
+        assert_eq!(
+            binding.end_state_holds(&w.service, &w.root),
+            holds,
+            "registered with local_only {registered_with}, asked with {asked_with}"
+        );
+    }
 }

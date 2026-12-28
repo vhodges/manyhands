@@ -1,6 +1,7 @@
 //! Part B's rows 1 to 13, each alone.
 
 use super::*;
+use crate::desktop::services::setup_poll::CheckoutProblem;
 
 pub(super) fn alone() -> Vec<Case> {
     use StateKind::*;
@@ -204,6 +205,21 @@ pub(super) fn alone() -> Vec<Case> {
             |s| s.checked(Vec::new(), vec![dirty()]),
             NeedsAttention,
             Some(NEEDS_ATTENTION),
+            Act::None,
+        ),
+        // The checkout warning, before the rows that rest.
+        case(
+            "not on the primary",
+            |s| checkout::read(s, CheckoutProblem::NotOnPrimary),
+            OffPrimary,
+            Some("Not on main"),
+            Act::None,
+        ),
+        case(
+            "the primary has changes",
+            |s| checkout::read(s, CheckoutProblem::Dirty),
+            OffPrimary,
+            Some("main has changes"),
             Act::None,
         ),
         // Row 7.

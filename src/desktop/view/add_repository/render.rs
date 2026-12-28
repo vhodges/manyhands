@@ -223,8 +223,10 @@ impl AddRepositorySheet {
             .children(self.checks(cx))
             .child(self.branch_field(cx))
             .children(self.share_field(cx))
+            .children(self.way_fields(cx))
             .children(prefix)
             .children(identity)
+            .children(self.notice())
             .child(remove_note("add-note", cx))
     }
 
@@ -237,6 +239,7 @@ impl AddRepositorySheet {
         cx: &mut Context<Self>,
     ) -> Sheet {
         self.sync_choices(window, cx);
+        self.sync_way(window, cx);
         let handle = self.scroll.handle().clone();
         let submit = match self.mode {
             Mode::Existing => {

@@ -11,6 +11,12 @@
 //! synchronization refuses `repo sync` before it would merge or push the
 //! primary, which it only fast-forwards there.
 //!
+//! The factory's binding (`SyncBinding::factory`) is the exception: it
+//! makes the same request as `item sync` but does not merge. It refuses
+//! divergent history, which is answered `merge_required`, and the
+//! dispatcher brings the branch up to date itself before it publishes
+//! with a new request (K-2, K-12, R-2).
+//!
 //! A merge that conflicts is left in the target worktree, with the
 //! branch where the merge began and the reservation released. The
 //! request is `recovery_required` with the integration pending, and its
@@ -86,12 +92,12 @@ use super::{
         context::context_names,
         dto::{
             ConflictNextAction, ConflictNextDto, LocalCommitDto, MutationDataDto,
-            PrimaryLocalCommitsDto, PrimaryLocalCommitsType, PullRequestLinkDataDto,
-            SynchronizationConflictMutationDto, SynchronizationConflictType,
-            SynchronizationMutationDto,
+            PrimaryLocalCommitsDto, PrimaryLocalCommitsType, PrimaryMergeConflictDto,
+            PullRequestLinkDataDto, SynchronizationConflictMutationDto,
+            SynchronizationConflictType, SynchronizationMutationDto,
         },
         evidence::Position,
-        identity::{IntentDigestBuilder, RequestId},
+        identity::{FieldValue, IntentDigestBuilder, RequestId},
         outcome,
         progress::{ProgressStage, Subject},
     },
@@ -120,6 +126,9 @@ pub(crate) struct SyncBinding {
     /// call of (R-18): the push-only path is called with it in place of
     /// the synchronization. `None` for every synchronization.
     republish: Option<RepublishConsent>,
+    /// How the synchronization treats divergent history: `MERGING` for
+    /// every binding but the factory's (R-2), which refuses it.
+    settings: SynchronizationSettings,
 }
 
 impl From<ItemSyncInput> for SyncBinding {
@@ -131,6 +140,7 @@ impl From<ItemSyncInput> for SyncBinding {
             root,
             target: SynchronizationTarget::Context { kind, item_id: id },
             republish: None,
+            settings: MERGING,
         }
     }
 }
@@ -142,14 +152,18 @@ impl From<RepoSyncInput> for SyncBinding {
             root,
             target: SynchronizationTarget::Primary,
             republish: None,
+            settings: MERGING,
         }
     }
 }
 
-/// How the bindings synchronize: divergent history is merged, and a
-/// synchronization that holds a merge of its own is continued.
+/// How `item sync` and `repo sync` synchronize: divergent history is
+/// merged, and a synchronization that holds a merge of its own is
+/// continued. The factory's binding (`SyncBinding::factory`) does not use
+/// it: it refuses divergence, and is answered `merge_required`.
 pub(super) const MERGING: SynchronizationSettings = SynchronizationSettings {
     refuse_divergence: false,
+    publish_past_primary_conflict: true,
 };
 
 /// The stage a synchronization is at when it reaches `point`: what it is
@@ -376,6 +390,9 @@ pub(super) struct Watch<'a> {
     /// What the domain said of the commit, from what the push endpoint
     /// advertised.
     verified: Option<Publication>,
+    /// The paths of a primary merge the domain passed over to publish: it
+    /// conflicts.
+    primary_merge_skipped: Option<Vec<String>>,
 }
 
 impl<'a> Watch<'a> {
@@ -406,6 +423,7 @@ impl<'a> Watch<'a> {
             asked_at: None,
             pushed: false,
             verified: None,
+            primary_merge_skipped: None,
         }
     }
 }
@@ -452,6 +470,10 @@ impl Watch<'_> {
 }
 
 impl SynchronizationObserver for Watch<'_> {
+    fn primary_merge_skipped(&mut self, paths: Vec<String>) {
+        self.primary_merge_skipped = Some(paths);
+    }
+
     fn safe_point(&mut self, point: RemoteOperationSafePoint) -> SafePointRequest {
         if point == RemoteOperationSafePoint::AfterPushReturn {
             self.pushed = true;
@@ -610,6 +632,7 @@ pub(crate) fn resumed(
         root: accepted.root(),
         target,
         republish: None,
+        settings: MERGING,
     }
     .taken_up(call, accepted, subject, owner, None)
 }
@@ -633,6 +656,7 @@ pub(super) fn continued(
         root: accepted.root(),
         target,
         republish: None,
+        settings: MERGING,
     }
     .taken_up(call, accepted, subject, owner, holder)
 }
@@ -677,6 +701,7 @@ pub(super) fn of_a_comment(
         root: accepted.root(),
         target,
         republish: None,
+        settings: MERGING,
     }
     .observed(call, accepted, subject, owner, holder, restart)
 }
@@ -703,6 +728,7 @@ pub(super) fn republished(
         root: accepted.root(),
         target,
         republish: Some(consent),
+        settings: MERGING,
     }
     .observed(
         call,
@@ -727,12 +753,31 @@ pub(crate) fn resumed_position(
         root: root.to_owned(),
         target,
         republish: None,
+        settings: MERGING,
     };
     let configured = binding.configured(service)?;
     binding.position(&configured)
 }
 
 impl SyncBinding {
+    /// The factory's synchronization of `ticket`'s branch (K-2): `item
+    /// sync`'s command and target, which refuses divergent history
+    /// instead of merging it. Only the factory's dispatcher builds it.
+    pub(crate) fn factory(root: PathBuf, ticket: ItemId) -> Self {
+        Self {
+            root,
+            target: SynchronizationTarget::Context {
+                kind: AuthoringKind::Ticket,
+                item_id: ticket,
+            },
+            republish: None,
+            settings: SynchronizationSettings {
+                refuse_divergence: true,
+                publish_past_primary_conflict: false,
+            },
+        }
+    }
+
     /// Resolves the request's root and reads the repository's
     /// configuration.
     fn configured(&self, service: &RepositoryService) -> Result<Configured, Answer> {
@@ -841,7 +886,7 @@ impl SyncBinding {
         match &self.republish {
             None => call
                 .session
-                .synchronize(call.service, request, MERGING, watch),
+                .synchronize(call.service, request, self.settings, watch),
             Some(consent) => call
                 .session
                 .republish(call.service, request, consent, watch),
@@ -927,7 +972,13 @@ impl SyncBinding {
         };
         let error = match result {
             Ok(result) => {
-                let ran = self.finished(service, accepted, &result);
+                let mut ran = self.finished(service, accepted, &result);
+                // A branch published without the primary merged into it is
+                // warned of in the data, which carries the pull request
+                // link the answer would have given.
+                if let Some(paths) = watch.primary_merge_skipped.take() {
+                    warn_of_primary_merge(&mut ran, paths);
+                }
                 return (Some(Ok(result)), ran);
             }
             Err(error) => error,
@@ -1103,24 +1154,26 @@ impl SyncBinding {
         }
     }
 
-    /// The pull request link of a ticket whose branch this `item sync`
-    /// published, or found current, holding a closure no primary holds (design
-    /// Part H, decision 12), and the link record's row, given here. Every
-    /// other synchronization gives no data: a republish, the primary's, a
-    /// document's, a direct repository's, a ticket that is open or closed.
-    /// A link that cannot be recorded is not given, and the next `item sync`
-    /// gives it.
+    /// The pull request link of an item whose branch this `item sync`
+    /// published, or found current, in a pull-request repository with a
+    /// remote (design Part H, decision 12, and Part F, decision 4).
+    ///
+    /// A ticket gets it when its branch holds a closure no primary holds,
+    /// and the link record's row is given here. A document gets it when its
+    /// link row exists and the primary does not hold the document after the
+    /// synchronization (R-3, the full proof); the row is read and never
+    /// written, so `given_at` stays the promote's (R-10). Every other
+    /// synchronization gives no data: a republish, the primary's, a direct
+    /// repository's, a ticket that is open or closed, a document with no row
+    /// or that the primary holds. A link that cannot be recorded is not
+    /// given, and the next `item sync` gives it.
     fn link_given(
         &self,
         service: &RepositoryService,
         accepted: &Accepted,
         outcome: &SynchronizationOutcome,
     ) -> Option<MutationDataDto> {
-        let SynchronizationTarget::Context {
-            kind: AuthoringKind::Ticket,
-            item_id,
-        } = &self.target
-        else {
+        let SynchronizationTarget::Context { kind, item_id } = &self.target else {
             return None;
         };
         let (SynchronizationOutcome::Published { target: _, oid }
@@ -1142,40 +1195,90 @@ impl SyncBinding {
             return None;
         }
         let repository = git2::Repository::open(&root).ok()?;
-        let primaries: Vec<git2::Oid> = [
-            format!("refs/heads/{}", config.primary_branch),
-            format!("refs/remotes/{remote}/{}", config.primary_branch),
-        ]
-        .iter()
-        .filter_map(|name| repository.refname_to_id(name).ok())
-        .collect();
-        if !crate::repository::closure::observe::holds_provisional_closure(
-            &repository,
-            item_id,
-            *oid,
-            &primaries,
-        ) {
-            return None;
-        }
-        let link = crate::repository::closure::checkpoint::branch_link(
-            &repository,
-            &config.primary_branch,
-            config.forge().as_ref(),
-            remote,
-            item_id,
-        );
-        crate::repository::remote::state::with_transaction(service, &root, |tx, repository_id| {
-            crate::repository::pull_request_links::upsert_link(
-                tx,
-                repository_id,
-                authoring_kind_segment(&AuthoringKind::Ticket),
-                &item_id.to_string(),
-                &link,
-                time::OffsetDateTime::now_utc().unix_timestamp(),
-            )
-            .map_err(|_| crate::repository::remote::state::recovery_required())
-        })
-        .ok()?;
+        let link = match kind {
+            AuthoringKind::Ticket => {
+                let primaries: Vec<git2::Oid> = [
+                    format!("refs/heads/{}", config.primary_branch),
+                    format!("refs/remotes/{remote}/{}", config.primary_branch),
+                ]
+                .iter()
+                .filter_map(|name| repository.refname_to_id(name).ok())
+                .collect();
+                if !crate::repository::closure::observe::holds_provisional_closure(
+                    &repository,
+                    item_id,
+                    *oid,
+                    &primaries,
+                ) {
+                    return None;
+                }
+                let link = crate::repository::closure::checkpoint::branch_link(
+                    &repository,
+                    &config.primary_branch,
+                    config.forge().as_ref(),
+                    remote,
+                    item_id,
+                );
+                crate::repository::remote::state::with_transaction(
+                    service,
+                    &root,
+                    |tx, repository_id| {
+                        crate::repository::pull_request_links::upsert_link(
+                            tx,
+                            repository_id,
+                            authoring_kind_segment(&AuthoringKind::Ticket),
+                            &item_id.to_string(),
+                            &link,
+                            time::OffsetDateTime::now_utc().unix_timestamp(),
+                        )
+                        .map_err(|_| crate::repository::remote::state::recovery_required())
+                    },
+                )
+                .ok()?;
+                link
+            }
+            AuthoringKind::Document => {
+                // The row is read first, outside any write: a document that
+                // was never promoted has none, and gets no answer without
+                // the full content proof being run for it.
+                let scope = super::super::identity::ScopeKey::for_repository(&root)?;
+                let link = service
+                    .read_session(RepositoryOperation::Read, |db| {
+                        let repository_id: Option<i64> = db
+                            .query_row(
+                                "SELECT id FROM repositories WHERE root_path=?1",
+                                [scope.as_str()],
+                                |row| row.get(0),
+                            )
+                            .optional()?;
+                        let Some(repository_id) = repository_id else {
+                            return Ok(None);
+                        };
+                        Ok(crate::repository::pull_request_links::link_of(
+                            db,
+                            repository_id,
+                            authoring_kind_segment(&AuthoringKind::Document),
+                            &item_id.to_string(),
+                        )?)
+                    })
+                    .ok()??;
+                let tracking_primary = repository
+                    .refname_to_id(&format!("refs/remotes/{remote}/{}", config.primary_branch))
+                    .ok();
+                if crate::repository::promotion::observe::primary_holds_document(
+                    &repository,
+                    *oid,
+                    tracking_primary,
+                    &config.primary_branch,
+                    remote,
+                    item_id,
+                    false,
+                ) {
+                    return None;
+                }
+                link
+            }
+        };
         Some(MutationDataDto::PullRequestLink(Box::new(
             PullRequestLinkDataDto::of(&link),
         )))
@@ -1201,16 +1304,18 @@ impl SyncBinding {
                 standing: Standing::Final,
             };
         }
-        // The domain ends an operation on unresolved history, on the local
-        // commits of a pull-only primary, or on a ticket closed on the
-        // primary (R-30), as it ends a cancelled one, but none is the
+        // The domain ends an operation on unresolved history, on a primary
+        // the remote has lost, on the local commits of a pull-only primary,
+        // or on a ticket closed on the primary (R-30), as it ends a
+        // cancelled one, but none is the
         // caller's cancellation: the answer is the error's. The first names
         // the repair; the others offer none.
         let unresolved = matches!(error, SynchronizationError::HistoryUnresolved);
         let own_end = unresolved
             || matches!(
                 error,
-                SynchronizationError::PrimaryHasLocalCommits { .. }
+                SynchronizationError::PrimaryMissing
+                    | SynchronizationError::PrimaryHasLocalCommits { .. }
                     | SynchronizationError::TicketClosed
             );
         let cancelled = match &journal {
@@ -1588,14 +1693,22 @@ impl Binding for SyncBinding {
 
     fn fields(&self, builder: IntentDigestBuilder) -> IntentDigestBuilder {
         // The command, the repository and the target are what the digest
-        // is begun with, and the binding holds nothing else. A republish's
-        // consent is its own binding's, which never comes here.
+        // is begun with. A republish's consent is its own binding's, which
+        // never comes here.
         let Self {
             root: _,
             target: _,
             republish: _,
+            settings,
         } = self;
-        builder
+        // A field of the request only when it is set (R-2), as `repo`'s
+        // `local_only` is, so that every digest of the merging commands
+        // stays what it was; the factory's differs from `item sync`'s.
+        if settings.refuse_divergence {
+            builder.field("refuse_divergence", FieldValue::Flag(true))
+        } else {
+            builder
+        }
     }
 
     fn scope(&self, repository: Option<String>, position: Option<&Position>) -> Scope {
@@ -1678,6 +1791,18 @@ impl Binding for SyncBinding {
             true,
         ))
     }
+}
+
+/// Warns, in `ran`'s answer, of a branch published without the primary
+/// merged into it. The warning takes the place of the answer's data and
+/// carries the pull request link that data held.
+fn warn_of_primary_merge(ran: &mut Ran, paths: Vec<String>) {
+    let link = match &ran.answer.data {
+        Some(MutationDataDto::PullRequestLink(link)) => Some(link.as_ref()),
+        _ => None,
+    };
+    let warning = PrimaryMergeConflictDto::of(paths).with_link(link);
+    ran.answer.data = Some(MutationDataDto::PrimaryMergeConflict(Box::new(warning)));
 }
 
 #[cfg(test)]

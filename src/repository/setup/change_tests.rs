@@ -569,6 +569,30 @@ impl World {
             .unwrap();
     }
 
+    /// An unfinished cleanup record of a new item in `table`, at `step`, with no
+    /// reservation row: a `context cleanup` that has begun and holds nothing.
+    pub(crate) fn cleanup_parent(&self, table: &str, step: &str) -> OperationId {
+        let operation = OperationId::new();
+        self.db()
+            .execute(
+                &format!(
+                    "INSERT INTO {table}
+                       (repository_id, operation_id, item_id, expectation, step, updated_at,
+                        action, context_oid, unheld_digest, primary_branch)
+                     VALUES (?1, ?2, ?3, zeroblob(32), ?4, 0, 'cleanup', ?5, zeroblob(32), 'main')"
+                ),
+                params![
+                    self.id(),
+                    operation.to_string(),
+                    crate::canonical::ItemId::generate().to_string(),
+                    step,
+                    "1".repeat(40),
+                ],
+            )
+            .unwrap();
+        operation
+    }
+
     /// A branch record of a pull-request close, at `step`: an unfinished one
     /// is in a setup's way as any parent of a closure is.
     pub(crate) fn branch_parent(&self, action: &str, step: &str) {
@@ -814,6 +838,16 @@ fn the_pull_request_path_records_a_change_and_never_commits() {
         ("another accepted selection", |w| {
             w.accept(request(R3), "remote select")
         }),
+        // CC29: a cleanup is in a change's way as a close or a promotion is.
+        ("an accepted cleanup", |w| {
+            w.accept(request(R3), "context cleanup")
+        }),
+        ("an unfinished ticket cleanup", |w| {
+            w.cleanup_parent("ticket_closures", "confirmed");
+        }),
+        ("an unfinished document cleanup", |w| {
+            w.cleanup_parent("document_promotions", "confirmed");
+        }),
     ];
     for (what, block) in in_the_way {
         let w = World::new(DIRECT_ORIGIN);
@@ -838,6 +872,45 @@ fn the_pull_request_path_records_a_change_and_never_commits() {
             "{what}: no operation is left in flight"
         );
         w.assert_primary_untouched(what, &configuration);
+    }
+    // CC29: the change names the cleanup it waits for, by its operation.
+    type Arranged = fn(&World, OperationId);
+    let named: [(&str, Arranged); 3] = [
+        ("an accepted cleanup", |w, op| {
+            w.accept_with(request(R3), "context cleanup", op)
+        }),
+        ("an unfinished ticket cleanup", |w, _| {
+            w.cleanup_parent("ticket_closures", "confirmed");
+        }),
+        ("an unfinished document cleanup", |w, _| {
+            w.cleanup_parent("document_promotions", "confirmed");
+        }),
+    ];
+    for (what, arrange) in named {
+        let w = World::new(DIRECT_ORIGIN);
+        let planned = w.planned("origin", Some(Integration::PullRequest));
+        w.accept(request(R1), "remote select");
+        let operation = OperationId::new();
+        arrange(&w, operation);
+        let SetupOutcome::InTheWay { blocker } = w.change(w.first(request(R1), planned)).unwrap()
+        else {
+            panic!("{what}: not in the way");
+        };
+        let named = blocker.map(|blocker| blocker.operation_id);
+        if what == "an accepted cleanup" {
+            assert_eq!(named, Some(operation), "{what}");
+        } else {
+            let held: String = w
+                .db()
+                .query_row(
+                    "SELECT operation_id FROM ticket_closures WHERE action='cleanup'
+                     UNION SELECT operation_id FROM document_promotions WHERE action='cleanup'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(named.map(|id| id.to_string()), Some(held), "{what}");
+        }
     }
     // A finished close, and the change's own accepted request alone, are
     // not in the way.
