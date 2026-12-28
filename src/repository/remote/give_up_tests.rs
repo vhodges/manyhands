@@ -272,3 +272,132 @@ fn a_resume_after_an_aborted_merge_leaves_the_conflict_to_give_up() {
     assert!(matches!(outcome, ConflictGiveUpOutcome::GivenUp(_)), "{outcome:?}");
     assert!(!pending(&db));
 }
+
+/// The verb, through the mutation boundary: a preview that names the paths
+/// the merge wrote and what it will do, a confirmed request that gives the
+/// conflict up, and the same request again, which answers what it answered.
+#[test]
+fn the_verb_previews_confirms_and_answers_the_same_request_again() {
+    use crate::repository::{
+        CancellationToken, ConfirmationId, MutationCall, MutationDataDto, NoProgress,
+        PreviewDetailsDto, PreviewEffect, RequestId,
+    };
+    let files = files();
+    let (root, data, service, operation, local, _incoming) =
+        recorded_resolution_fixture(&borrowed(&files));
+    let input = || {
+        crate::repository::Mutation::ConflictAbandon(crate::repository::ConflictAbandonInput {
+            root: root.path().to_owned(),
+            operation_id: operation,
+        })
+    };
+    let prepared = service.prepare(&input());
+    assert_eq!(prepared.code, crate::results::ResultCode::Ok);
+    let preview = prepared.data.as_ref().and_then(|data| data.preview()).unwrap();
+    assert_eq!(preview.command, "conflict abandon");
+    assert_eq!(
+        preview
+            .effects
+            .iter()
+            .map(|effect| effect.effect)
+            .collect::<Vec<_>>(),
+        vec![PreviewEffect::WorktreeRestored, PreviewEffect::ConflictClosed]
+    );
+    let PreviewDetailsDto::ConflictAbandon(details) = &preview.details else {
+        panic!("{:?}", preview.details)
+    };
+    assert_eq!(details.operation_id, operation.to_string());
+    assert_eq!(details.worktree, ".");
+    assert!(details.worktree_restored && details.files_changed);
+    assert_eq!(
+        details
+            .paths
+            .iter()
+            .map(|path| (path.path.as_str(), path.conflicted))
+            .collect::<Vec<_>>(),
+        vec![("docs/document.md", true), ("notes/merged.txt", false)]
+    );
+    let confirmation = ConfirmationId::parse(&preview.confirmation_id).unwrap();
+    let request = RequestId::new();
+    let run = |confirmation| {
+        service.execute(
+            MutationCall {
+                request_id: request,
+                confirmation,
+                mutation: input(),
+            },
+            &mut SessionCredentials::new(NoPrompt),
+            &mut NoProgress,
+            &CancellationToken::new(),
+        )
+    };
+    // Without a confirmation the command does nothing.
+    let refused = service.execute(
+        MutationCall {
+            request_id: RequestId::new(),
+            confirmation: None,
+            mutation: input(),
+        },
+        &mut SessionCredentials::new(NoPrompt),
+        &mut NoProgress,
+        &CancellationToken::new(),
+    );
+    assert_eq!(refused.code, crate::results::ResultCode::ConfirmationRequired);
+    let done = run(Some(confirmation));
+    assert_eq!(done.code, crate::results::ResultCode::Ok, "{done:?}");
+    let Some(MutationDataDto::Operation(answer)) = &done.data else {
+        panic!("{:?}", done.data)
+    };
+    assert_eq!(answer.operation_id, operation.to_string());
+    assert_eq!(answer.state, "cancelled");
+    assert_eq!(answer.step.as_deref(), Some("conflict_given_up"));
+    assert_eq!(answer.paths.len(), 2);
+    let repository = git2::Repository::open(root.path()).unwrap();
+    assert_eq!(repository.head().unwrap().target(), Some(local));
+    assert!(repository.statuses(None).unwrap().is_empty());
+    // The same request again is answered from its record.
+    let again = run(None);
+    assert_eq!(again.code, crate::results::ResultCode::Ok);
+    assert_eq!(again.data, done.data);
+    let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+    assert!(!pending(&db));
+}
+
+/// A pending conflict is named where it holds the repository: the
+/// synchronization is found for a `busy`, and `operation list` shows it as a
+/// conflict, until it is given up.
+#[test]
+fn a_pending_conflict_is_named_until_it_is_given_up() {
+    let files = files();
+    let (root, _data, service, operation, _local, _incoming) =
+        recorded_resolution_fixture(&borrowed(&files));
+    let root_text = root.path().to_str().unwrap();
+    let resolved = service.resolve_repository(root.path()).unwrap();
+    let listed = |service: &RepositoryService| {
+        service
+            .list_operations(&resolved)
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|item| item.operation_id.as_deref() == Some(&operation.to_string()))
+            .map(|item| (item.state, item.failure_code))
+    };
+    assert_eq!(service.pending_conflict_operation(root_text), Some(operation));
+    assert_eq!(
+        listed(&service),
+        Some((
+            "interrupted".to_owned(),
+            Some(crate::results::OperationFailureCode::ConflictPending)
+        ))
+    );
+    let outcome = service
+        .give_up_conflict(&resolved, operation, None, &OperationId::new().to_string())
+        .unwrap();
+    assert!(matches!(outcome, ConflictGiveUpOutcome::GivenUp(_)));
+    assert_eq!(service.pending_conflict_operation(root_text), None);
+    // Ended: it is not a conflict any more, whatever else it is listed as.
+    assert!(
+        listed(&service).is_none_or(|(_, code)| code
+            != Some(crate::results::OperationFailureCode::ConflictPending))
+    );
+}
