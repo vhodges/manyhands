@@ -48,6 +48,8 @@ pub(crate) enum FactoryCloseAbandon {
     /// The registry holds no unfinished closure operation of the ticket.
     NothingUnfinished,
     Abandoned {
+        /// Whether it was done: `false` for a preview, which writes nothing.
+        applied: bool,
         operation_id: OperationId,
         /// The step the record stood at.
         step: &'static str,
@@ -70,16 +72,6 @@ pub(crate) enum FactoryCloseAbandonError {
     /// A live process works under the operation or one of its children.
     Busy,
     Repository(RepositoryError),
-}
-
-impl FactoryCloseAbandonError {
-    /// The code a repository failure answers with.
-    pub(crate) fn repository_kind(&self) -> Option<RepositoryErrorKind> {
-        match self {
-            Self::Repository(error) => Some(error.kind),
-            _ => None,
-        }
-    }
 }
 
 impl From<RepositoryError> for FactoryCloseAbandonError {
@@ -152,11 +144,13 @@ impl RepositoryService {
     /// Abandons the unfinished closure operation of `ticket` in the clone at
     /// `root`, which the dispatcher's close of these `tips` left after its
     /// checkpoint, and puts the clone back to the tips (see the module).
+    /// With `apply` false it makes every check and writes nothing.
     pub(crate) fn factory_abandon_close(
         &self,
         root: &Path,
         ticket: &ItemId,
         tips: ClosureTips,
+        apply: bool,
     ) -> Result<FactoryCloseAbandon, FactoryCloseAbandonError> {
         let operation = RepositoryOperation::AbandonOperation;
         self.require_index_available(operation, Some(root))?;
@@ -178,19 +172,22 @@ impl RepositoryService {
         // Owed an indexing first, before Git is touched, as a move of the
         // context is: a process lost in between leaves the contexts reading
         // owed until an indexing stores them.
-        mark_contexts_dirty(
-            &self.registry_path,
-            &root,
-            &lifecycle_contexts(ticket),
-            RepositoryOperation::RepositorySnapshot,
-        )?;
+        if apply {
+            mark_contexts_dirty(
+                &self.registry_path,
+                &root,
+                &lifecycle_contexts(ticket),
+                RepositoryOperation::RepositorySnapshot,
+            )?;
+        }
         state::with_transaction(self, &root, |tx, id| {
-            self.abandon_in(tx, id, &root, &primary_repo, ticket, tips)
+            self.abandon_in(tx, id, &root, &primary_repo, ticket, tips, apply)
         })
         .map_err(FactoryCloseAbandonError::from)
         .and_then(|outcome| outcome)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn abandon_in(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -199,6 +196,7 @@ impl RepositoryService {
         primary_repo: &Repository,
         ticket: &ItemId,
         tips: ClosureTips,
+        apply: bool,
     ) -> Result<Result<FactoryCloseAbandon, FactoryCloseAbandonError>, RepositoryError> {
         let refuse = |error| Ok(Err(error));
         let Some(record) = parent::unfinished_record::<ClosureRecord>(tx, id, ticket)? else {
@@ -310,6 +308,15 @@ impl RepositoryService {
         let (Some(context_reset), Some(primary_reset)) = (context_reset, primary_reset) else {
             return refuse(FactoryCloseAbandonError::Moved);
         };
+        if !apply {
+            return Ok(Ok(FactoryCloseAbandon::Abandoned {
+                applied: false,
+                operation_id: record.operation_id,
+                step: record.step.name(),
+                context_reset,
+                primary_reset,
+            }));
+        }
         // The record ends as a refused closure's does, and the parent's row
         // with it.
         parent::end_parent_row(tx, id, record.operation_id)?;
@@ -342,6 +349,7 @@ impl RepositoryService {
             .made()?;
         }
         Ok(Ok(FactoryCloseAbandon::Abandoned {
+            applied: true,
             operation_id: record.operation_id,
             step: record.step.name(),
             context_reset,

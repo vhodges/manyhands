@@ -14,6 +14,7 @@
 //!
 //! Nothing here depends on GPUI.
 
+mod abandon;
 mod agent;
 mod approval;
 mod check;
@@ -63,6 +64,7 @@ mod worker;
 mod workflow;
 mod write;
 
+pub use abandon::{AbandonRefusal, CloseAbandoned, abandon_close};
 pub use agent::{AgentDefinition, AgentEntry, agent_body, parse_agent};
 pub use approval::{
     ApprovalHolds, ApprovalInput, ApprovalReason, ApprovalVoid, FactoryRecords, approval_check,
@@ -177,6 +179,8 @@ pub fn default_factory_directory() -> Option<std::path::PathBuf> {
     )
 }
 
+#[cfg(test)]
+mod abandon_tests;
 #[cfg(test)]
 mod act_tests;
 #[cfg(test)]

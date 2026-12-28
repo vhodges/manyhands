@@ -1695,7 +1695,7 @@ impl Scene {
     fn abandon(&self) -> Result<FactoryCloseAbandon, FactoryCloseAbandonError> {
         self.world
             .service
-            .factory_abandon_close(&self.root(), &id(), self.tips)
+            .factory_abandon_close(&self.root(), &id(), self.tips, true)
     }
     /// What the clone shows after an abandon: its refs are at the tips (or,
     /// for the primary, at `primary`), its operation is ended, no reservation
@@ -1748,10 +1748,34 @@ fn abandoned_with_the_closure_merged() {
         pushed,
         &result,
     );
+    // A preview says what would be done and writes nothing.
+    let previewed = scene
+        .world
+        .service
+        .factory_abandon_close(&scene.root(), &id(), scene.tips, false)
+        .unwrap();
+    let closure = scene.world.clone_tip(&ticket_ref());
+    assert!(matches!(
+        previewed,
+        FactoryCloseAbandon::Abandoned {
+            applied: false,
+            context_reset: true,
+            primary_reset: true,
+            ..
+        }
+    ));
+    assert_ne!(closure, Some(scene.tips.context));
+    assert!(
+        scene
+            .world
+            .service
+            .factory_close_unfinished(&scene.root(), &id())
+    );
     let answered = scene.abandon().unwrap();
     assert_eq!(
         answered,
         FactoryCloseAbandon::Abandoned {
+            applied: true,
             operation_id: request.operation_id,
             step: "publication_pending",
             context_reset: true,

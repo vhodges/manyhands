@@ -30,6 +30,7 @@ mod basis;
 mod bridges;
 mod cleanup;
 mod closure;
+pub(crate) use closure::factory_abandon::{FactoryCloseAbandon, FactoryCloseAbandonError};
 pub use closure::{
     BranchAnswer, BranchClosureOutcome, BranchRecording, CloseTicketRequest, ClosureAction,
     ClosureBlocker, ClosureExpectation, ClosureRecording, ClosureTips, ClosureWithdrawalPreflight,

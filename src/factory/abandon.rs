@@ -1,0 +1,200 @@
+//! `factory abandon-close`: the way out for a close the dispatcher stopped
+//! after its checkpoint. The close's closure operation is left unfinished in
+//! the factory's registry (`<factory>/data`) for the operator, and the
+//! dispatcher tells the operator once under `close:` and never sends it
+//! again. This ends that operation without merging what moved, and puts the
+//! factory's clone back to the tips the close was prepared against; see
+//! `RepositoryService::factory_abandon_close` for what it undoes and what it
+//! refuses.
+//!
+//! The command takes the dispatcher's machine-wide lock, so that it never runs
+//! beside a dispatcher, and reads which close it ends from the store: the
+//! ticket's newest run whose close stopped, with the tips its owed close
+//! carries. It writes no ticket: the clone's ticket stays at the status the
+//! close was sent at, which no worker takes, and a person's new
+//! `merge_approved` on the published branch is the approval again. The
+//! notice the stopped close told is withdrawn, and the next close of the
+//! ticket, being another run, tells its own.
+
+use std::path::{Path, PathBuf};
+
+use git2::Oid;
+
+use super::{
+    Action, ActionResult, FactoryLock, FactoryStore, FactoryStoreError, LockError, OwedKind,
+    RepositoryUrl, RunAction, RunProgress, lock_held, read_factory_config, running,
+};
+use crate::{
+    canonical::ItemId,
+    repository::{
+        ClosureTips, FactoryCloseAbandon, FactoryCloseAbandonError, ProcessProbe, RepositoryService,
+    },
+};
+
+/// How many of a ticket's latest runs are looked through for its stopped
+/// close.
+const RUNS_LOOKED_AT: usize = 200;
+
+/// A close that was ended, or with `applied` false, that would be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CloseAbandoned {
+    pub ticket: ItemId,
+    /// The repository's URL as the store keeps it.
+    pub repository: RepositoryUrl,
+    /// The run whose close stopped.
+    pub run: i64,
+    /// The closure operation ended.
+    pub operation: String,
+    /// The step the operation was left at.
+    pub step: &'static str,
+    /// The ticket's branch was put back to its published tip.
+    pub context_reset: bool,
+    /// The clone's primary was put back to its published tip.
+    pub primary_reset: bool,
+    pub applied: bool,
+}
+
+/// Why a close was not abandoned. Nothing is changed by any of them.
+#[derive(Debug)]
+pub enum AbandonRefusal {
+    /// The directory holds no store, or the store holds nothing of the ticket.
+    ItemNotFound,
+    /// A dispatcher holds the lock or the store shows one running.
+    FactoryRunning,
+    /// The lock cannot be tested on this machine.
+    PlatformUnsupported,
+    /// The lock's path cannot be used.
+    InvalidPath,
+    /// The ticket's runs show no close that stopped, or its operation is not
+    /// unfinished any more: the end state holds.
+    NothingToAbandon,
+    /// The closure reached the published primary: the close is done.
+    Published,
+    /// A ref or a worktree of the clone holds what the close did not add.
+    Moved,
+    /// A live process works under the operation.
+    Busy,
+    /// The store, the configuration or the registry could not be read or
+    /// written.
+    Failed(String),
+}
+
+impl From<FactoryStoreError> for AbandonRefusal {
+    fn from(error: FactoryStoreError) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
+/// The close of `run` as the store holds it: the tips its owed close carries,
+/// when its action is a stopped close.
+pub(super) fn stopped_tips(run: &RunProgress) -> Option<ClosureTips> {
+    let Some(RunAction::Act {
+        action: Action::Close,
+        result: Some(ActionResult::CloseStopped),
+        ..
+    }) = &run.action
+    else {
+        return None;
+    };
+    let owed = run.owed.iter().find(|owed| owed.kind == OwedKind::Close)?;
+    let oid = |key: &str| Oid::from_str(owed.arguments.get(key)?.as_str()?).ok();
+    Some(ClosureTips {
+        context: oid("context")?,
+        published_primary: oid("published_primary")?,
+    })
+}
+
+/// The clone of `source`: its folder under `clones`, named by `factory.toml`.
+fn clone_of(directory: &Path, source: &RepositoryUrl) -> Option<(String, PathBuf)> {
+    let config = read_factory_config(directory).ok()?;
+    let entry = config
+        .repositories
+        .into_iter()
+        .find(|entry| entry.url == *source)?;
+    let root = directory.join("clones").join(&entry.name);
+    Some((entry.name, root))
+}
+
+/// Ends `ticket`'s stopped close in the factory at `directory`, whose own
+/// registry `own` is. With `apply` false it checks everything and writes
+/// nothing.
+pub fn abandon_close(
+    directory: &Path,
+    lock: Option<&Path>,
+    own: &RepositoryService,
+    ticket: &ItemId,
+    apply: bool,
+    probe: &dyn ProcessProbe,
+) -> Result<CloseAbandoned, AbandonRefusal> {
+    let store = FactoryStore::open_existing(directory)?.ok_or(AbandonRefusal::ItemNotFound)?;
+    let sources = store.find_ticket(ticket)?;
+    if sources.is_empty() {
+        return Err(AbandonRefusal::ItemNotFound);
+    }
+    let Some(lock) = lock else {
+        return Err(AbandonRefusal::PlatformUnsupported);
+    };
+    // Never beside a dispatcher: the machine's lock, held while this runs, and
+    // the store's record of one.
+    let held = match lock_held(lock) {
+        Ok(held) => held,
+        Err(LockError::Unsupported) => return Err(AbandonRefusal::PlatformUnsupported),
+        Err(_) => return Err(AbandonRefusal::InvalidPath),
+    };
+    if held || running(&store, probe) {
+        return Err(AbandonRefusal::FactoryRunning);
+    }
+    let _lock = match FactoryLock::acquire(lock) {
+        Ok(lock) => lock,
+        Err(LockError::Held) => return Err(AbandonRefusal::FactoryRunning),
+        Err(LockError::Unsupported) => return Err(AbandonRefusal::PlatformUnsupported),
+        Err(_) => return Err(AbandonRefusal::InvalidPath),
+    };
+    let mut found = None;
+    for source in sources {
+        let runs = store.ticket_runs(&source, ticket, RUNS_LOOKED_AT)?;
+        if let Some((run, tips)) = runs
+            .iter()
+            .find_map(|run| stopped_tips(run).map(|tips| (run.run, tips)))
+        {
+            found = Some((source, run, tips));
+            break;
+        }
+    }
+    let Some((source, run, tips)) = found else {
+        return Err(AbandonRefusal::NothingToAbandon);
+    };
+    let Some((name, root)) = clone_of(directory, &source) else {
+        return Err(AbandonRefusal::ItemNotFound);
+    };
+    match own.factory_abandon_close(&root, ticket, tips, apply) {
+        Ok(FactoryCloseAbandon::NothingUnfinished) => Err(AbandonRefusal::NothingToAbandon),
+        Ok(FactoryCloseAbandon::Abandoned {
+            applied,
+            operation_id,
+            step,
+            context_reset,
+            primary_reset,
+        }) => {
+            if applied {
+                store.withdraw_notice(&format!("close:{name}:{ticket}:{run}"))?;
+            }
+            Ok(CloseAbandoned {
+                ticket: ticket.clone(),
+                repository: source,
+                run,
+                operation: operation_id.to_string(),
+                step,
+                context_reset,
+                primary_reset,
+                applied,
+            })
+        }
+        Err(FactoryCloseAbandonError::Published) => Err(AbandonRefusal::Published),
+        Err(FactoryCloseAbandonError::Moved) => Err(AbandonRefusal::Moved),
+        Err(FactoryCloseAbandonError::Busy) => Err(AbandonRefusal::Busy),
+        Err(FactoryCloseAbandonError::Repository(error)) => {
+            Err(AbandonRefusal::Failed(error.to_string()))
+        }
+    }
+}

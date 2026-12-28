@@ -2340,6 +2340,28 @@ impl FactoryStore {
         Ok(())
     }
 
+    /// Withdraws the notice `subject` altogether: told to anyone, attempted
+    /// or still owed in the outbox, in one transaction. What an operator's
+    /// answer to a notice does to it.
+    pub fn withdraw_notice(&self, subject: &str) -> Result<(), FactoryStoreError> {
+        let rails = self.has_rails()?;
+        let transaction = self.write_transaction()?;
+        transaction.execute(
+            "DELETE FROM notices_told WHERE subject = ?1",
+            params![subject],
+        )?;
+        if rails {
+            for table in ["notice_attempts", "notice_outbox"] {
+                transaction.execute(
+                    &format!("DELETE FROM {table} WHERE subject = ?1"),
+                    params![subject],
+                )?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Every subject told to the operator, with its reason, by subject. A
     /// person's tellings are not among them.
     pub fn told_all(&self) -> Result<Vec<(String, String)>, FactoryStoreError> {
