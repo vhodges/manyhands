@@ -2,10 +2,12 @@
 slug: vh-ra8h5
 queue: implementation
 priority: 10
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2026-12-28T13:37:53Z
 id: 01MAQ890A7ZFTC6DTD80T9N9CJ
 title: 'Factory: a login its provider refuses marks each of its agent''s tickets stuck in turn'
 type: gap
-status: waiting
+status: implementing
 project: manyhands
 manyhands_managed: true
 manyhands_kind: ticket
