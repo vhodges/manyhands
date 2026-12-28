@@ -7,7 +7,7 @@ worker_since: 2026-12-28T02:09:33Z
 id: 01MAW2NX66286JVG7SYFP0C3XT
 title: factory status judges the runnable harnesses by its caller's PATH, so it shows running agents as paused
 type: defect
-status: review_ready
+status: review_passed
 project: manyhands
 manyhands_managed: true
 manyhands_kind: ticket
