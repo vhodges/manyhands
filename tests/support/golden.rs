@@ -32,6 +32,7 @@ pub const CASES: &[&str] = &[
     "document_list",
     "document_show",
     "document_show_nonconforming",
+    "ticket_show_invalid_context",
     "failure_authority_not_found",
     "failure_bare_repository",
     "failure_busy",

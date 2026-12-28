@@ -603,3 +603,35 @@ fn retirement_pass_encoding_sorts_keys_whatever_serde_json_features() {
     let decoded = crate::repository::RemotePollReport::decode_frozen(report, &plan).unwrap();
     assert_eq!(super::handoff::report_image(&decoded).unwrap(), report);
 }
+
+#[test]
+fn retained_preservation_proves_the_stale_remote_tip_as_well() {
+    let dir = crate::repository::path_identity::test_support::canonical_tempdir();
+    let repo = git2::Repository::init(dir.path()).unwrap();
+    let id = ID.parse::<ItemId>().unwrap();
+    let local = commit(&repo, &files(false), &[]);
+    // The primary holds `local`'s work and closed the ticket.
+    let primary = commit(&repo, &files(true), &[local]);
+    // The stale tip holds a file the primary lacks, pushed before the forge
+    // deleted the branch; the held one only what the primary already has.
+    let mut extra = files(false);
+    extra.insert(b"pushed".to_vec(), (b"late".to_vec(), 0o100644));
+    let unheld = commit(&repo, &extra, &[local]);
+    let held = commit(&repo, &files(false), &[local]);
+    for (name, stale, expected) in [
+        ("no stale tip", None, Ok(Ancestor)),
+        ("R equal to L", Some(local), Ok(Ancestor)),
+        ("R other than L, held", Some(held), Ok(Ancestor)),
+        (
+            "R other than L, not held",
+            Some(unheld),
+            Err(ContentMismatch),
+        ),
+    ] {
+        assert_eq!(
+            proof::retained_preservation(&repo, local, stale, primary, AuthoringKind::Ticket, &id),
+            expected,
+            "{name}"
+        );
+    }
+}

@@ -27,6 +27,7 @@ fn problem(code: ProblemCode, path: Option<&str>, worktree: Option<&str>) -> Ind
         code,
         path: path.map(str::to_owned),
         worktree: worktree.map(str::to_owned),
+        reason: None,
     }
 }
 

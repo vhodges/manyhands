@@ -40,6 +40,7 @@ mod credentials;
 mod dto;
 mod factory;
 mod graph;
+mod invalid_contexts;
 mod items;
 mod local_sync;
 pub(crate) mod pending_setup;
