@@ -508,3 +508,48 @@ fn the_built_in_profiles() {
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
+
+/// The login-refused rule reads what the rate-limit rule does, over its own
+/// patterns: a built-in's error event, never its ordinary output.
+#[test]
+fn the_built_ins_tell_a_refused_login() {
+    let refused = |harness: &HarnessSpec, line: &str| {
+        RateLimit::login_refused(harness)
+            .unwrap()
+            .limited(&[line.to_owned()], &[])
+    };
+    let opencode_event = r#"{"type":"error","timestamp":1,"error":{"type":"provider.auth","message":"Request failed: 401"}}"#;
+    let claude_event =
+        r#"{"type":"result","is_error":true,"result":"Invalid API key · Please run /login"}"#;
+    let codex_event = r#"{"type":"error","message":"unexpected status 401 Unauthorized"}"#;
+    let rows = [
+        ("opencode's 401", opencode(), opencode_event, true),
+        ("claude's invalid key", claude(), claude_event, true),
+        ("codex's 401", codex(), codex_event, true),
+        (
+            "a rate limit is not a refused login",
+            opencode(),
+            r#"{"type":"error","error":{"message":"Request failed: 429"}}"#,
+            false,
+        ),
+        (
+            "ordinary output that says 401 is not an event",
+            opencode(),
+            "401 tests passed",
+            false,
+        ),
+        (
+            "another harness's event shape is not this one's",
+            claude(),
+            opencode_event,
+            false,
+        ),
+    ];
+    for (name, harness, line, want) in rows {
+        assert_eq!(refused(&harness, line), want, "{name}");
+    }
+    let mut custom = claude();
+    custom.error_event = None;
+    custom.login_refused_patterns = own(&["not logged in"]);
+    assert!(refused(&custom, "Error: Not logged in"), "a custom line");
+}
