@@ -5,7 +5,7 @@ priority: 10
 id: 01M5B163PQTE9C1T6NMHATR3KX
 title: Item reads must report the item's context problems instead of not found
 type: gap
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
