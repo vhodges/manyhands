@@ -83,6 +83,54 @@ fn successful_unlock_prompts_once_per_session() {
 }
 
 #[test]
+fn an_unrelated_failure_keeps_a_cached_passphrase_and_caches_nothing_new() {
+    let (_source, request) = observed_request("primary");
+    let (provider, calls) = CountingProvider::new([supplied("one"), supplied("two")]);
+    let mut session = SessionCredentials::new(provider);
+
+    // Never cached: the first attempt failed before it proved the passphrase.
+    assert_eq!(
+        session.with_passphrase(request.clone(), |_| {
+            Err::<(), _>(PassphraseUseFailure::Unrelated)
+        }),
+        Err(SessionUnlockFailure::Unavailable)
+    );
+    assert!(!session.has_cached_passphrase(&request));
+    assert!(session.with_passphrase(request.clone(), |_| Ok(())).is_ok());
+    assert_eq!(calls.get(), 2);
+
+    // Cached by that success: a failure unrelated to it leaves it in place.
+    assert_eq!(
+        session.with_passphrase(request.clone(), |_| {
+            Err::<(), _>(PassphraseUseFailure::Unrelated)
+        }),
+        Err(SessionUnlockFailure::Unavailable)
+    );
+    assert!(session.has_cached_passphrase(&request));
+    assert!(session.with_passphrase(request.clone(), |_| Ok(())).is_ok());
+    assert_eq!(calls.get(), 2);
+
+    // The other failures still evict it.
+    for failure in [
+        PassphraseUseFailure::Rejected,
+        PassphraseUseFailure::SourceChanged,
+        PassphraseUseFailure::Unavailable,
+    ] {
+        assert!(session.with_passphrase(request.clone(), |_| Ok(())).is_ok());
+        assert!(session.has_cached_passphrase(&request));
+        assert!(
+            session
+                .with_passphrase(request.clone(), |_| Err::<(), _>(failure))
+                .is_err()
+        );
+        assert!(!session.has_cached_passphrase(&request), "{failure:?}");
+        let (provider, _) = CountingProvider::new([supplied("again")]);
+        session = SessionCredentials::new(provider);
+        assert!(session.with_passphrase(request.clone(), |_| Ok(())).is_ok());
+    }
+}
+
+#[test]
 fn failed_validation_is_not_cached() {
     let (_source, request) = observed_request("primary");
     let (provider, calls) = CountingProvider::new([supplied("wrong"), supplied("correct")]);
@@ -150,11 +198,10 @@ fn unavailable_provider_has_no_cached_value() {
 }
 
 #[test]
-fn new_key_or_source_evicts_secret() {
+fn a_job_using_another_key_does_not_evict_a_cached_passphrase() {
     let (_source_a, request_a) = observed_request("A");
     let (_source_b, request_b) = observed_request("B");
-    let (provider, calls) =
-        CountingProvider::new([supplied("A first"), supplied("B"), supplied("A second")]);
+    let (provider, calls) = CountingProvider::new([supplied("A"), supplied("B")]);
     let mut session = SessionCredentials::new(provider);
 
     assert!(
@@ -162,9 +209,78 @@ fn new_key_or_source_evicts_secret() {
             .with_passphrase(request_a.clone(), |_| Ok(()))
             .is_ok()
     );
-    assert!(session.with_passphrase(request_b, |_| Ok(())).is_ok());
-    assert!(session.with_passphrase(request_a, |_| Ok(())).is_ok());
+    assert!(
+        session
+            .with_passphrase(request_b.clone(), |_| Ok(()))
+            .is_ok()
+    );
+    assert_eq!(calls.get(), 2);
+    assert!(session.has_cached_passphrase(&request_a));
+    assert!(session.has_cached_passphrase(&request_b));
+    for request in [request_a, request_b] {
+        assert!(
+            session
+                .with_passphrase(request, |passphrase| {
+                    assert!(!passphrase.is_empty());
+                    Ok(())
+                })
+                .is_ok()
+        );
+    }
+    assert_eq!(calls.get(), 2, "neither key asked the provider again");
+}
+
+#[test]
+fn clearing_one_key_leaves_the_others() {
+    let (_source_a, request_a) = observed_request("A");
+    let (_source_b, request_b) = observed_request("B");
+    let (provider, _) = CountingProvider::new([supplied("A"), supplied("B")]);
+    let mut session = SessionCredentials::new(provider);
+    session
+        .with_passphrase(request_a.clone(), |_| Ok(()))
+        .unwrap();
+    session
+        .with_passphrase(request_b.clone(), |_| Ok(()))
+        .unwrap();
+
+    session.invalidate(request_a.key_id);
+    assert!(!session.has_cached_passphrase(&request_a));
+    assert!(session.has_cached_passphrase(&request_b));
+
+    // A source change for B drops only B's entry: a new prompt, for B only.
+    let (_other, other_source) = observed_request("moved");
+    let mut moved = request_b.clone();
+    moved.source = other_source.source;
+    let (provider, calls) = CountingProvider::new([
+        supplied("A again"),
+        supplied("B again"),
+        supplied("B moved"),
+    ]);
+    let mut session = SessionCredentials::new(provider);
+    session
+        .with_passphrase(request_a.clone(), |_| Ok(()))
+        .unwrap();
+    session
+        .with_passphrase(request_b.clone(), |_| Ok(()))
+        .unwrap();
+    session.with_passphrase(moved.clone(), |_| Ok(())).unwrap();
     assert_eq!(calls.get(), 3);
+    assert!(session.has_cached_passphrase(&request_a));
+    assert!(!session.has_cached_passphrase(&request_b));
+    assert!(session.has_cached_passphrase(&moved));
+
+    // A failed unlock with B's passphrase drops B's entry, not A's.
+    assert_eq!(
+        session.with_passphrase(moved.clone(), |_| Err::<(), _>(
+            PassphraseUseFailure::Rejected
+        )),
+        Err(SessionUnlockFailure::Rejected)
+    );
+    assert!(!session.has_cached_passphrase(&moved));
+    assert!(session.has_cached_passphrase(&request_a));
+
+    session.clear();
+    assert!(!session.has_cached_passphrase(&request_a));
 }
 
 #[test]

@@ -10,8 +10,12 @@
     "head_branch",
     "local_branches",
     "configuration",
+    "setup",
     "identity_state",
-    "remotes"
+    "remotes",
+    "operations",
+    "pull_requests",
+    "publication"
   ],
   "properties": {
     "selected_path": {
@@ -35,6 +39,9 @@
     "configuration": {
       "$ref": "repository_configuration.schema.json"
     },
+    "setup": {
+      "$ref": "repository_setup.schema.json"
+    },
     "identity_state": {
       "type": "string",
       "enum": ["available", "required"]
@@ -44,6 +51,53 @@
       "items": {
         "$ref": "remote.schema.json"
       }
+    },
+    "operations": {
+      "description": "The repository's unfinished operations, as the operation list gives them for it and in its order, each with who started it and whether that holder still works. The application's key-material operations are not repository operations and are not listed here.",
+      "type": "array",
+      "items": {
+        "$ref": "operation.schema.json"
+      }
+    },
+    "pull_requests": {
+      "description": "The items whose pull request link this clone gave and which is still outstanding, by the rule ticket show and document show give pull_request by: a closing or withdrawn ticket, and a document the primary does not hold; no closed ticket and no document the primary holds. Ordered by kind (document, then ticket) and ID. Empty for a root that is not registered; when it cannot be read it is empty and configuration.problems holds pull_requests_unreadable.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "slug", "pull_request"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["document", "ticket"]
+          },
+          "slug": {
+            "type": ["string", "null"]
+          },
+          "pull_request": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "target", "forge", "url"],
+            "properties": {
+              "source": { "type": "string" },
+              "target": { "type": "string" },
+              "forge": {
+                "type": ["string", "null"],
+                "enum": ["bitbucket-cloud", "bitbucket-data-center", "github", "gitlab", null]
+              },
+              "url": { "type": ["string", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "publication": {
+      "description": "Whether the registration may publish to its remote: off for one enabled with --local-only. Null for a root that is not registered.",
+      "type": ["string", "null"],
+      "enum": ["on", "off", null]
     }
   }
 }

@@ -7,6 +7,7 @@ use crate::{
 };
 use std::{cell::Cell, path::Path};
 pub const CASES: &[crate::ssh_harness::Case] = &[
+    ("synchronization_gitdir_encoding", gitdir_encoding),
     ("synchronization_primary_service", primary_service),
     (
         "synchronization_authoritative_replay_remote_removed",
@@ -174,6 +175,7 @@ fn request(case: &Case) -> SynchronizeRemoteRequest {
         operation_id: OperationId::new(),
         target: SynchronizationTarget::Primary,
         approval: case.request().approval,
+        confirmed_identity: None,
         restart: false,
     }
 }
@@ -266,7 +268,7 @@ fn cancel_before_transfer() -> Result<(), FixtureError> {
     ))?;
     let called = Cell::new(false);
     let hook = crate::repository::transport::operation_tests::install_hook(move |point| {
-        if point == crate::repository::transport::operation_tests::Checkpoint::Reconnected
+        if point == crate::repository::transport::operation_tests::Checkpoint::TransferStarted
             && !called.replace(true)
         {
             service.cancel_remote_operation(&root, operation).unwrap();
@@ -431,10 +433,6 @@ fn author_context(case: &Case) -> Result<ItemContext, FixtureError> {
         SaveOutcome::Saved { context, .. } | SaveOutcome::IndexPending { context, .. } => context,
         _ => return Err(FixtureError),
     };
-    let linked = fixed(git2::Repository::open(&context.worktree))?;
-    let mut index = fixed(linked.index())?;
-    fixed(index.read_tree(&fixed(fixed(linked.head())?.peel_to_tree())?))?;
-    fixed(index.write())?;
     Ok(context)
 }
 fn context_request(case: &Case) -> Result<SynchronizeRemoteRequest, FixtureError> {
@@ -534,9 +532,20 @@ fn context_identity_preservation() -> Result<(), FixtureError> {
     fixed(std::fs::write(alternate.join(".git"), b"fixture decoy"))?;
     fixed(std::fs::write(
         repo.commondir().join("worktrees").join(ITEM).join("gitdir"),
-        format!("{}\n", alternate.join(".git").display()),
+        registered_gitdir_text(
+            fixed(alternate.join(".git").to_str().ok_or(FixtureError))?,
+            cfg!(windows),
+        ),
     ))?;
-    assert_eq!(fixed(repo.find_worktree(ITEM))?.path(), alternate);
+    let registered = fixed(repo.find_worktree(ITEM))?;
+    assert!(
+        fixed(registered.path().canonicalize())? == fixed(alternate.canonicalize())?,
+        "registered metadata must name the actual decoy directory"
+    );
+    assert!(
+        fixed(registered.path().canonicalize())? != fixed(context.worktree.canonicalize())?,
+        "decoy registration must remain a different physical worktree"
+    );
     let before = target_state(&case.root, &context.worktree)?;
     assert!(matches!(
         case.service
@@ -549,6 +558,101 @@ fn context_identity_preservation() -> Result<(), FixtureError> {
         b"fixture decoy"
     );
     assert_eq!(case.fixture.accepted_keys().len(), effects);
+    Ok(())
+}
+fn registered_gitdir_text(gitdir: &str, windows: bool) -> String {
+    // This is Git metadata, not native path display: libgit2 reads the field
+    // verbatim and dirname scans only '/'. Preserve literal Unix backslashes.
+    if !windows {
+        return format!("{gitdir}\n");
+    }
+    let gitdir = if let Some(unc) = gitdir.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else {
+        gitdir.strip_prefix(r"\\?\").unwrap_or(gitdir).to_owned()
+    };
+    format!("{}\n", gitdir.replace('\\', "/"))
+}
+fn gitdir_encoding() -> Result<(), FixtureError> {
+    let directory = fixed(tempfile::tempdir())?;
+    let repository = fixed(git2::Repository::init(directory.path().join("root")))?;
+    let tree = fixed(repository.find_tree(fixed(fixed(repository.treebuilder(None))?.write())?))?;
+    let signature = fixed(git2::Signature::now("Fixture", "fixture@example.invalid"))?;
+    fixed(repository.commit(Some("HEAD"), &signature, &signature, "fixture", &tree, &[]))?;
+    fixed(repository.worktree(ITEM, &directory.path().join("linked"), None))?;
+    let metadata = repository
+        .commondir()
+        .join("worktrees")
+        .join(ITEM)
+        .join("gitdir");
+    // Exercise the actual parser with Windows metadata even on a Unix runner.
+    for (input, expected) in [
+        (
+            r"C:\fixture\.manyhands/worktrees/registered-elsewhere\.git",
+            "C:/fixture/.manyhands/worktrees/registered-elsewhere",
+        ),
+        (
+            r"\\?\C:\fixture\registered-elsewhere\.git",
+            "C:/fixture/registered-elsewhere",
+        ),
+        (
+            r"\\server\share\fixture\registered-elsewhere\.git",
+            "//server/share/fixture/registered-elsewhere",
+        ),
+        (
+            r"\\?\UNC\server\share\fixture\registered-elsewhere\.git",
+            "//server/share/fixture/registered-elsewhere",
+        ),
+    ] {
+        fixed(std::fs::write(
+            &metadata,
+            registered_gitdir_text(input, true),
+        ))?;
+        assert!(
+            fixed(repository.find_worktree(ITEM))?.path() == Path::new(expected),
+            "Git metadata must name the exact intended directory"
+        );
+    }
+    #[cfg(unix)]
+    {
+        let literal = directory.path().join(r"literal\backslash");
+        fixed(std::fs::create_dir(&literal))?;
+        let gitdir = literal.join(".git");
+        fixed(std::fs::write(
+            &metadata,
+            registered_gitdir_text(fixed(gitdir.to_str().ok_or(FixtureError))?, false),
+        ))?;
+        assert!(
+            fixed(repository.find_worktree(ITEM))?.path() == literal,
+            "Unix backslashes remain literal path characters"
+        );
+    }
+    Ok(())
+}
+fn verified_push_without_fetch(
+    service: &RepositoryService,
+    root: &Path,
+) -> Result<(), FixtureError> {
+    let snapshot = fixed(service.remote_snapshot(root))?;
+    let item = fixed(ITEM.parse())?;
+    // Cycle 09 reports qualified Push history in the public evidence projection,
+    // without inventing a Fetch-present observation or tracking OID.
+    assert_eq!(
+        snapshot.publication_evidence_for(AuthoringKind::Ticket, &item),
+        RemotePublicationEvidence::ObservedPublished
+    );
+    let context = snapshot
+        .contexts()
+        .iter()
+        .find(|context| context.item_id() == Some(&item))
+        .ok_or(FixtureError)?;
+    assert_eq!(
+        context.publication_evidence(),
+        RemotePublicationEvidence::ObservedPublished
+    );
+    assert_eq!(context.advertised_oid(), None);
+    assert_eq!(context.tracking_oid(), None);
+    assert_eq!(context.state(), RemoteContextState::HistoryUnknown);
     Ok(())
 }
 fn context_absence_boundaries() -> Result<(), FixtureError> {
@@ -594,11 +698,7 @@ fn context_absence_boundaries() -> Result<(), FixtureError> {
     ));
     assert_eq!(target_state(&case.root, &context.worktree)?, before);
     assert!(server.find_reference(CONTEXT_REF).is_err());
-    assert_eq!(
-        fixed(case.service.remote_snapshot(&case.root))?
-            .publication_evidence_for(AuthoringKind::Ticket, &fixed(ITEM.parse())?),
-        RemotePublicationEvidence::NeverPublished
-    ); // Push evidence must not manufacture a Fetch-present observation.
+    verified_push_without_fetch(&case.service, &case.root)?;
     // Cache history loss cannot manufacture first-publication evidence.
     let (unknown, context) = context_fixture()?;
     fixed(database(&unknown)?.execute_batch("UPDATE remote_polling_state SET history_unknown=1"))?;
@@ -607,7 +707,7 @@ fn context_absence_boundaries() -> Result<(), FixtureError> {
         unknown
             .service
             .synchronize_remote(context_request(&unknown)?, &mut session),
-        Err(SynchronizationError::HistoryUnknown)
+        Err(SynchronizationError::HistoryUnresolved)
     ));
     assert_eq!(target_state(&unknown.root, &context.worktree)?, before);
     let server = fixed(git2::Repository::open_bare(
@@ -643,10 +743,10 @@ fn missing_remote_primary() -> Result<(), FixtureError> {
     Ok(())
 }
 fn service_divergence_preservation() -> Result<(), FixtureError> {
-    // Remote-context divergence and virtual-primary divergence after a valid
-    // prospective context FF must both fail before any local branch update.
+    // Remote-context divergence and virtual-primary divergence compose ordered
+    // two-parent integrations and publish the resulting target ref.
     for virtual_primary in [false, true] {
-        let (case, context) = context_fixture()?;
+        let (case, _context) = context_fixture()?;
         let (mut session, _) = session(vec![]);
         fixed(
             case.service
@@ -662,23 +762,30 @@ fn service_divergence_preservation() -> Result<(), FixtureError> {
             b"remote context\n",
         )?;
         fixed(server.reference(CONTEXT_REF, remote, true, "fixture"))?;
-        if virtual_primary {
+        let primary = if virtual_primary {
             let primary = child_commit(&server, base, "primary-remote.txt", b"primary diverged\n")?;
             fixed(server.reference("refs/heads/main", primary, true, "fixture"))?;
-        }
-        let before = target_state(&case.root, &context.worktree)?;
-        assert!(matches!(
+            Some(primary)
+        } else {
+            None
+        };
+        fixed(
             case.service
                 .synchronize_remote(context_request(&case)?, &mut session),
-            Err(SynchronizationError::MergeRequired { .. })
-        ));
-        assert_eq!(target_state(&case.root, &context.worktree)?, before);
+        )?;
         let repo = fixed(git2::Repository::open(&case.root))?;
-        assert_eq!(fixed(repo.refname_to_id(CONTEXT_REF))?, local);
+        let merged = fixed(repo.refname_to_id(CONTEXT_REF))?;
+        let commit = fixed(repo.find_commit(merged))?;
+        assert_eq!(commit.parent_count(), 2);
         assert_eq!(
-            fixed(repo.refname_to_id(&format!("refs/remotes/origin/manyhands/ticket/{ITEM}")))?,
-            remote
+            [fixed(commit.parent_id(0))?, fixed(commit.parent_id(1))?],
+            if let Some(primary) = primary {
+                [remote, primary]
+            } else {
+                [local, remote]
+            }
         );
+        assert_eq!(fixed(server.refname_to_id(CONTEXT_REF))?, merged);
     }
     let case = prepare()?;
     publish_primary(&case)?;
@@ -690,15 +797,21 @@ fn service_divergence_preservation() -> Result<(), FixtureError> {
         Some(git2::build::CheckoutBuilder::new().safe()),
     ))?;
     fixed(repository.reference("refs/heads/main", local, true, "fixture"))?;
-    remote_advance(&case)?;
-    let before = target_state(&case.root, &case.root)?;
+    let remote = remote_advance(&case)?;
     let (mut session, _) = session(vec![]);
-    assert!(matches!(
+    fixed(
         case.service
             .synchronize_remote(request(&case), &mut session),
-        Err(SynchronizationError::MergeRequired { .. })
-    ));
-    assert_eq!(target_state(&case.root, &case.root)?, before);
+    )?;
+    let merged = fixed(repository.refname_to_id("refs/heads/main"))?;
+    let commit = fixed(repository.find_commit(merged))?;
+    assert_eq!(commit.parent_count(), 2);
+    assert_eq!(
+        [fixed(commit.parent_id(0))?, fixed(commit.parent_id(1))?],
+        [local, remote]
+    );
+    let server = fixed(git2::Repository::open_bare(case.fixture.repository_path()))?;
+    assert_eq!(fixed(server.refname_to_id("refs/heads/main"))?, merged);
     Ok(())
 }
 fn cancel_after_fetch() -> Result<(), FixtureError> {
@@ -978,11 +1091,7 @@ fn distinct_push_context_deleted() -> Result<(), FixtureError> {
     let fetch = fixed(git2::Repository::open_bare(case.fixture.repository_path()))?;
     assert!(fetch.find_reference(CONTEXT_REF).is_err());
     assert!(server.find_reference(CONTEXT_REF).is_ok());
-    assert_eq!(
-        fixed(case.service.remote_snapshot(&case.root))?
-            .publication_evidence_for(AuthoringKind::Ticket, &fixed(ITEM.parse())?),
-        RemotePublicationEvidence::NeverPublished
-    );
+    verified_push_without_fetch(&case.service, &case.root)?;
     fixed(fixed(server.find_reference(CONTEXT_REF))?.delete())?;
     // Recreated service + new ID must retain terminal direction-qualified proof.
     let reopened = fixed(RepositoryService::open_at(
@@ -998,11 +1107,7 @@ fn distinct_push_context_deleted() -> Result<(), FixtureError> {
     assert_eq!(target_state(&case.root, &context.worktree)?, before);
     assert!(server.find_reference(CONTEXT_REF).is_err());
     assert!(fetch.find_reference(CONTEXT_REF).is_err());
-    assert_eq!(
-        fixed(reopened.remote_snapshot(&case.root))?
-            .publication_evidence_for(AuthoringKind::Ticket, &fixed(ITEM.parse())?),
-        RemotePublicationEvidence::NeverPublished
-    );
+    verified_push_without_fetch(&reopened, &case.root)?;
     Ok(())
 }
 fn push_history_generation_fencing() -> Result<(), FixtureError> {
@@ -1079,10 +1184,17 @@ fn ambiguous_cancelled_context_absent() -> Result<(), FixtureError> {
             _ => {}
         }
     });
-    assert!(matches!(
-        reopened.synchronize_remote(context_request(&case)?, &mut session),
-        Err(SynchronizationError::RecoveryRequired)
-    ));
+    // The cancelled operation's push intent is ambiguous to a new
+    // synchronization, which is refused for it, naming it.
+    let refused = reopened.synchronize_remote(context_request(&case)?, &mut session);
+    let Err(SynchronizationError::Repository(error)) = &refused else {
+        panic!("not refused for the cancelled operation: {refused:?}");
+    };
+    assert_eq!(error.kind, RepositoryErrorKind::RecoveryRequired);
+    assert_eq!(
+        error.blocker().map(|blocker| blocker.operation_id),
+        Some(id)
+    );
     drop(hook);
     assert_eq!(pushes.get(), 0);
     assert!(observations.get() > 0);
@@ -1189,11 +1301,11 @@ fn context_deleted_before_push() -> Result<(), FixtureError> {
     let server = fixed(git2::Repository::open_bare(case.fixture.repository_path()))?;
     let path = case.fixture.repository_path().to_owned();
     let deleted = Cell::new(false);
-    let hook = crate::repository::transport::operation_tests::install_hook(move |point| {
-        if point
-            == crate::repository::transport::operation_tests::Checkpoint::PushAdvertisementObserved
-            && !deleted.replace(true)
-        {
+    // Deleted once the fetch has observed it, before the push's call (E-60).
+    // A synchronization with nothing to update locally lists the push
+    // endpoint only on that call, whose listing refuses the absence.
+    let hook = crate::repository::observation_tests::install_hook(move |point| {
+        if point == RemoteOperationSafePoint::AfterFetch && !deleted.replace(true) {
             git2::Repository::open_bare(&path)
                 .unwrap()
                 .find_reference(CONTEXT_REF)
@@ -1304,8 +1416,9 @@ fn authoritative_replay_remote_removed() -> Result<(), FixtureError> {
         fixed(case.service.synchronize_remote(req.clone(), &mut session))?,
         expected
     );
-    // A completed empty-target remote handoff still replays, without scan or
-    // new tagged local authority, even after removal/another clean local commit.
+    // A completed remote handoff still replays, without scan or new tagged
+    // local authority, even after removal/another clean local commit. Its
+    // row is the primary's handoff at the published commit (P-4).
     case.service.set_observation_hook_for_testing(|| {
         panic!("completed authoritative replay scanned discovery")
     });
@@ -1315,13 +1428,18 @@ fn authoritative_replay_remote_removed() -> Result<(), FixtureError> {
     );
     assert_eq!(case.fixture.accepted_keys().len(), effects);
     assert_eq!(target_state(&case.root, &case.root)?, before);
+    let (SynchronizationOutcome::Published { oid, .. }
+    | SynchronizationOutcome::AlreadyCurrent { oid, .. }) = pending.authoritative
+    else {
+        return Err(FixtureError);
+    };
     assert_eq!(
         fixed(db.query_row(
             "SELECT target FROM operation_records WHERE operation_ulid=?1",
             [req.operation_id.to_string()],
             |r| r.get::<_, String>(0)
         ))?,
-        ""
+        format!("synchronization-index-v1/primary/{oid}")
     );
     Ok(())
 }
@@ -1474,11 +1592,11 @@ fn before_push_endpoint_changed() -> Result<(), FixtureError> {
     let (mut session, _) = session(vec![]);
     let mut req = request(&case);
     req.approval = None;
-    assert!(
-        case.service
-            .synchronize_remote(req.clone(), &mut session)
-            .is_err()
-    );
+    // The change after the push intent is answered as one after it (E-59).
+    assert!(matches!(
+        case.service.synchronize_remote(req.clone(), &mut session),
+        Err(SynchronizationError::RecoveryRequired)
+    ));
     drop(hook);
     let server = fixed(git2::Repository::open_bare(destination.repository_path()))?;
     assert!(server.find_reference("refs/heads/main").is_err());
@@ -1650,11 +1768,14 @@ fn authenticated_action_snapshot() -> Result<(), FixtureError> {
     let repo = fixed(git2::Repository::open(&case.root))?;
     // Keep Push explicitly pinned to A; alter only Fetch during Push auth. The
     // per-call Push endpoint remains valid, but the whole action snapshot does not.
+    // The push's call is the first Push call after the fetch, and it
+    // authenticates before its listing and the push intent (E-55): the change
+    // is refused there, before the intent, as before any other call.
     fixed(repo.remote_set_pushurl("origin", Some(&case.fixture.url())))?;
     let pushing = std::rc::Rc::new(Cell::new(false));
     let stage = pushing.clone();
     let hook = crate::repository::observation_tests::install_hook(move |point| {
-        if point == RemoteOperationSafePoint::BeforePush {
+        if point == RemoteOperationSafePoint::AfterFetch {
             stage.set(true);
         }
     });
@@ -1678,11 +1799,20 @@ fn authenticated_action_snapshot() -> Result<(), FixtureError> {
     let mut req = request(&case);
     req.approval = None;
     assert!(matches!(
-        case.service.synchronize_remote(req, &mut session),
-        Err(SynchronizationError::RecoveryRequired)
+        case.service.synchronize_remote(req.clone(), &mut session),
+        Err(SynchronizationError::ExternalChange)
     ));
     drop(transport_hook);
     drop(hook);
+    let checkpoint: String = fixed(database(&case)?.query_row(
+        "SELECT sync_checkpoint FROM remote_operation_records WHERE operation_ulid=?1",
+        [req.operation_id.to_string()],
+        |r| r.get(0),
+    ))?;
+    assert_eq!(
+        checkpoint, "fetch_observed",
+        "refused before the push intent"
+    );
     assert_eq!(
         fixed(
             fixed(git2::Repository::open_bare(case.fixture.repository_path()))?
@@ -1752,10 +1882,13 @@ fn prompt_action_snapshot_and_cancel() -> Result<(), FixtureError> {
 fn scope_prepare_endpoint_race() -> Result<(), FixtureError> {
     let case = prepare()?;
     let destination = alternate_push(&case)?;
+    // The push's call is the first Push call after the fetch; its snapshot
+    // check and preparation come before its listing and the push intent
+    // (E-56), so the race is refused there, unmapped, before the intent.
     let pushing = std::rc::Rc::new(Cell::new(false));
     let stage = pushing.clone();
     let hook = crate::repository::observation_tests::install_hook(move |point| {
-        if point == RemoteOperationSafePoint::BeforePush {
+        if point == RemoteOperationSafePoint::AfterFetch {
             stage.set(true);
         }
     });
@@ -1783,11 +1916,21 @@ fn scope_prepare_endpoint_race() -> Result<(), FixtureError> {
     let mut req = request(&case);
     req.approval = None;
     assert!(matches!(
-        case.service.synchronize_remote(req, &mut session),
-        Err(SynchronizationError::RecoveryRequired)
+        case.service.synchronize_remote(req.clone(), &mut session),
+        Err(SynchronizationError::Transport(error))
+            if error.kind == SshTransportErrorKind::EndpointChanged
     ));
     drop(transport_hook);
     drop(hook);
+    let checkpoint: String = fixed(database(&case)?.query_row(
+        "SELECT sync_checkpoint FROM remote_operation_records WHERE operation_ulid=?1",
+        [req.operation_id.to_string()],
+        |r| r.get(0),
+    ))?;
+    assert_eq!(
+        checkpoint, "fetch_observed",
+        "refused before the push intent"
+    );
     assert_eq!(attempts.get(), 0);
     assert_eq!(prompts.borrow().len(), 0);
     assert_eq!(destination.accepted_keys().len(), effects);

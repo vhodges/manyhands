@@ -36,8 +36,17 @@ impl ResolvedRepository {
         root_scope(&self.root)
     }
 
-    pub(super) fn registration_id(&self) -> i64 {
+    pub(in super::super) fn registration_id(&self) -> i64 {
         self.registration_id
+    }
+
+    /// The registration `registration_id` of `root`, as a read that has
+    /// looked both up in its own session takes it.
+    pub(super) fn registered(registration_id: i64, root: PathBuf) -> Self {
+        Self {
+            registration_id,
+            root,
+        }
     }
 
     /// Opens the registered root. A root that can no longer be opened is
@@ -142,7 +151,8 @@ fn owner_root(worktree: &Repository, selected: &Path) -> Result<PathBuf, ReadErr
     let root = working_directory(&common)?;
     let owner = open_exactly(&root).map_err(git_failure)?;
     if owner.is_worktree()
-        || fs::canonicalize(owner.commondir()).map_err(inaccessible)? != common_directory
+        || !crate::repository::path_identity::is_at(owner.commondir(), &common_directory)
+            .map_err(inaccessible)?
     {
         return Err(ReadError::new(ResultCode::NotRepository));
     }
@@ -150,11 +160,9 @@ fn owner_root(worktree: &Repository, selected: &Path) -> Result<PathBuf, ReadErr
         .worktrees()
         .map_err(|error| ReadError::new(ResultCode::RepositoryInaccessible).with_source(error))?;
     let is_listed = listed.iter().flatten().any(|name| {
-        owner
-            .find_worktree(name)
-            .ok()
-            .and_then(|listed| fs::canonicalize(listed.path()).ok())
-            .is_some_and(|path| path == selected)
+        owner.find_worktree(name).ok().is_some_and(|listed| {
+            crate::repository::path_identity::same(listed.path(), selected).unwrap_or(false)
+        })
     });
     if !is_listed {
         return Err(ReadError::new(ResultCode::NotRepository));
@@ -238,6 +246,29 @@ impl RepositoryService {
             )),
             Err(error) => Err(at_root(error, &root)),
         }
+    }
+
+    /// The registration whose stored root is exactly `root`, for the
+    /// mutation boundary: its ID and the time it was made, which together
+    /// tell it from a later registration of the same root. `None` when
+    /// no registration has that root.
+    pub(in super::super) fn registration(
+        &self,
+        root: &Path,
+    ) -> Result<Option<(i64, i64)>, ReadError> {
+        self.read_session(RepositoryOperation::Read, |connection| {
+            // A root that is not UTF-8 cannot have been stored.
+            let Some(root_path) = root.to_str() else {
+                return Ok(None);
+            };
+            Ok(connection
+                .query_row(
+                    "SELECT id, enabled_at FROM repositories WHERE root_path = ?1",
+                    [root_path],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?)
+        })
     }
 
     /// The registration whose stored root is exactly `root`, the canonical

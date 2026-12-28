@@ -252,7 +252,21 @@ pub(super) fn plan_clean_integration<E>(
     publication_evidence: RemotePublicationEvidence,
     mut is_ancestor: impl FnMut(Oid, Oid) -> Result<bool, E>,
 ) -> Result<CleanIntegrationPlan, CleanIntegrationError<E>> {
-    let primary = primary_tracking_oid.ok_or(CleanIntegrationError::PrimaryMissing)?;
+    let Some(primary) = primary_tracking_oid else {
+        // A primary the remote has never advertised, and this repository
+        // has never seen there, is created by the first publication. One it
+        // once had, or whose history is lost, is never recreated silently.
+        return match (target, publication_evidence) {
+            (SynchronizationTarget::Primary, RemotePublicationEvidence::NeverPublished) => {
+                Ok(CleanIntegrationPlan {
+                    final_oid: local_oid,
+                    local_update: false,
+                    push_needed: true,
+                })
+            }
+            _ => Err(CleanIntegrationError::PrimaryMissing),
+        };
+    };
     let (final_oid, remote_oid) = match target {
         SynchronizationTarget::Primary => (
             clean_descendant(local_oid, primary, &mut is_ancestor)?,
@@ -285,7 +299,7 @@ pub(super) fn plan_clean_integration<E>(
     })
 }
 
-fn clean_descendant<E>(
+pub(super) fn clean_descendant<E>(
     local: Oid,
     remote: Oid,
     is_ancestor: &mut impl FnMut(Oid, Oid) -> Result<bool, E>,
