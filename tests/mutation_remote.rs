@@ -5101,6 +5101,7 @@ fn setup_call(
         Some("setup") => Some("setup_mutation.schema.json"),
         Some("setup_poll") => Some("setup_poll.schema.json"),
         Some("setup_cancel") => Some("setup_cancel.schema.json"),
+        Some("poll_failure") => Some("poll_failure.schema.json"),
         _ => None,
     };
     if let Some(data_schema) = data_schema {

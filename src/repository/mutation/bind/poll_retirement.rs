@@ -332,7 +332,13 @@ impl PollRetirementBinding {
                     {
                         return Ran {
                             answer: Answer {
-                                data: stopped.answer.data.or(finished.answer.data),
+                                // The kind of a stop with no host gives way to the
+                                // retirement's own report, which names the stop's code.
+                                data: stopped
+                                    .answer
+                                    .data
+                                    .filter(|data| !matches!(data, MutationDataDto::PollFailure(_)))
+                                    .or(finished.answer.data),
                                 ..stopped.answer
                             },
                             standing: stopped.standing,
