@@ -2164,8 +2164,13 @@ limits, which the final review recorded:
   the host and the key it presents without the reservation (with
   `--authority` for a push host that differs); `host approve`,
   or `host replace` naming the pinned fingerprint, is not blocked by it;
-  then the same `comment add` request publishes. Follow-up offered: offer
-  the host action from the comment's synchronization;
+  then the same `comment add` request publishes. Amended 2026-12-27 by
+  vh-rbqz2: fixed. The answer of `comment add`, of the resume of a comment's
+  publication and of a resolution's continuation offers `host.approve` or
+  `host.replace` first, with the `authority` and `root` of the host the
+  comment's synchronization stopped for, then `request.retry` as before; the
+  human output prints it as a `next:` line. No result code or recovery action
+  kind is added (C4 decision 8);
 - two requests resolving one conflict at once can leave an attempt with no
   owner. A later re-entry of the first request after a stop is treated as
   a new request, and `conflict show` names no `request_id` for the

@@ -132,6 +132,7 @@ impl Reply<'_> {
             host_replacement: _,
             lifecycle_blocked: _,
             blocker,
+            host,
         } = answer;
         // The operation in the request's way is the data of a `busy` or
         // `recovery_required` answer, in place of the command's own, but
@@ -166,6 +167,7 @@ impl Reply<'_> {
             offers_nothing,
             data.as_ref()
                 .and_then(MutationDataDto::authority)
+                .or(host)
                 .as_deref(),
         );
         let recovery = match &blocker {

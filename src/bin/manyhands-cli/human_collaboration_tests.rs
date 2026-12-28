@@ -1372,3 +1372,35 @@ fn an_item_sync_that_gives_a_link_prints_its_line() {
     no_raw_control(stdout(&odd));
     no_raw_control(stderr(&odd));
 }
+
+/// A comment stopped for a host that is not trusted prints the host action
+/// the library offers as a `next:` line, before the same request's.
+#[test]
+fn a_comment_stopped_for_an_untrusted_host_prints_the_host_action_as_a_next_line() {
+    let mut envelope = golden("comment_add_push_rejected");
+    envelope.scope.repository = Some("/work/repo".into());
+    envelope.code = ResultCode::HostApprovalRequired;
+    envelope.message = ResultCode::HostApprovalRequired.message().into();
+    envelope.recovery = vec![
+        RecoveryAction::new(
+            RecoveryActionKind::HostApprove,
+            [
+                ("authority", "example.invalid:22".into()),
+                ("root", "/work/repo".into()),
+            ],
+        ),
+        RecoveryAction::new(
+            RecoveryActionKind::RequestRetry,
+            [("request_id", R1.into())],
+        ),
+    ];
+    let text = stderr(&output(&envelope, false, &Seen::default())).to_owned();
+    let next: Vec<_> = text.lines().filter(|l| l.starts_with("next: ")).collect();
+    assert!(
+        next.first()
+            .is_some_and(|line| line.starts_with("next: host.approve ")
+                && line.contains("authority=example.invalid:22")),
+        "{text}"
+    );
+    assert!(text.contains("hint: send request"), "{text}");
+}
