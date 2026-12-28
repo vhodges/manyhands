@@ -9,7 +9,7 @@ worker_since: 2026-12-28T19:04:58Z
 id: 01MAW764VJMQ4A61YJNRJQG16Y
 title: Report a worktree entry that is not a folder, and an authoring branch with no worktree, instead of dropping the item
 type: gap
-status: review_ready
+status: review_passed
 project: manyhands
 manyhands_managed: true
 manyhands_kind: ticket
