@@ -3230,6 +3230,11 @@ impl PollTargetDisposition {
     /// What a person is told of the target, in the domain's words. A front end
     /// prints this; it is no part of the data.
     pub fn guidance(self) -> &'static str {
+        self.guidance_for(false)
+    }
+
+    /// `guidance` for a target that is the primary (`primary`) or a context.
+    pub fn guidance_for(self, primary: bool) -> &'static str {
         use super::super::PollDisposition as Domain;
         match self {
             Self::Current => Domain::Current,
@@ -3253,7 +3258,7 @@ impl PollTargetDisposition {
             Self::Merged => Domain::Merged,
             Self::Unheld => Domain::Unheld,
         }
-        .guidance()
+        .guidance_for(primary)
     }
 }
 

@@ -2233,8 +2233,13 @@ list them all):
   context answers `recovery_required` with the recovery action `remote.history`
   and no `request.retry`; only a push whose proof is not yet fetched keeps
   `history_unknown`, and `poll once` settles that. Amended 2026-11-27 by Wave 06 Cycle 04 (vh-rphcs): in a pull-request repository `history_unknown` does not block `document promote`'s prepare, because the confirm's fetch settles the history and a deleted branch answers `remote_branch_deleted` at confirm; `ticket close` and the direct promote keep it as a blocker;
-- a contained context whose remote branch has no tracking ref keeps that
-  branch on the remote (decision 32, withdrawn);
+- a contained context whose remote branch has no tracking ref and no proven
+  push of its own keeps nothing on the remote to delete. Amended 2026-12-27
+  by vh-ew8pt (`01M6K06B7H8V7347SRM3XGV7CB`): one that a proven push put on
+  the remote (an `item sync`'s first push makes no tracking ref) is deleted
+  by the close or promote, guarded by the tip of the newest proven push,
+  and its preview says `remote_branch: true`; a branch that has moved from
+  that tip is kept and the cleanup waits (decision 32's withdrawn gap);
 - policy verbs are last commit wins (decision 15); a killed poll whose
   request ID is lost is found through `operation list`;
 - a result's `Item id:` carries no slug, while a preview shows `Slug:` and

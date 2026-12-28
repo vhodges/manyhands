@@ -62,7 +62,7 @@ fn a_new_repository_is_shared_without_git() {
         let polled = a.poll();
         assert_eq!(
             disposition(&polled, "refs/heads/main").as_deref(),
-            Some("history_unknown"),
+            Some("unpublished"),
             "{polled}"
         );
 
