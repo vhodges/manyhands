@@ -2,6 +2,8 @@
 slug: vh-hrbr4
 queue: implementation
 priority: 10
+worker: Dijkstra <noreply@manyhands.invalid>
+worker_since: 2026-12-28T00:21:50Z
 id: 01M8KFT1KMYNP29PMA1PTAV81X
 title: Close, promote and context cleanup leave the poll's materialization record for the item
 type: gap
