@@ -2,6 +2,8 @@
 slug: vh-rbqz2
 queue: implementation
 priority: 10
+worker: Lovelace <noreply@manyhands.invalid>
+worker_since: 2026-12-28T19:31:07Z
 id: 01M67BN4C1SY2HQBGNE9NBYMW8
 title: A comment stopped for an untrusted host should offer the host action
 type: task
