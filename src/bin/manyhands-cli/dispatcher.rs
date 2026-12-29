@@ -2167,7 +2167,7 @@ fn abandon_close_text(data: &FactoryAbandonCloseDto) -> Human {
             }
             if data.applied && data.cleanup_only {
                 notes.push(
-                    "The close is ended. Its primary was already published, so the ticket is closed and nothing was put back; the clone's local branch and worktree of the ticket stay until `context retire` removes them."
+                    "The close is ended. Its primary was already published, so the ticket is closed and nothing was put back; the clone's local branch and worktree of the ticket stay, since `context retire` refuses them while the published branch holds a commit they lack: a person removes them in the factory's clone."
                         .to_owned(),
                 );
             } else if data.applied {

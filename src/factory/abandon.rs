@@ -99,14 +99,23 @@ impl From<FactoryStoreError> for AbandonRefusal {
 /// The close of `run` as the store holds it: the request its owed close was
 /// sent under and the tips it carries, when its action is a stopped close.
 pub(super) fn stopped_tips(run: &RunProgress) -> Option<(RequestId, ClosureTips)> {
+    // A close that stopped, or one that published its primary and stopped at
+    // its cleanup: the run then ended `closed` or `closed_elsewhere` with the
+    // stop's code in `cleanup`. A close with no cleanup left is done.
     let Some(RunAction::Act {
         action: Action::Close,
-        result: Some(ActionResult::CloseStopped),
+        result: Some(result),
+        cleanup,
         ..
     }) = &run.action
     else {
         return None;
     };
+    match result {
+        ActionResult::CloseStopped => {}
+        ActionResult::Closed | ActionResult::ClosedElsewhere if cleanup.is_some() => {}
+        _ => return None,
+    }
     let owed = run.owed.iter().find(|owed| owed.kind == OwedKind::Close)?;
     let oid = |key: &str| Oid::from_str(owed.arguments.get(key)?.as_str()?).ok();
     let request = RequestId::parse(&owed.id).ok()?;

@@ -38,6 +38,11 @@ fn at(seconds: i128) -> OffsetDateTime {
 /// A run of the ticket whose close was sent with tips and ended with
 /// `result`, its close paid.
 fn closed_with(store: &FactoryStore, result: ActionResult) -> i64 {
+    closed_leaving(store, result, None)
+}
+
+/// As `closed_with`, the run's `cleanup` being what the close left.
+fn closed_leaving(store: &FactoryStore, result: ActionResult, cleanup: Option<&str>) -> i64 {
     let source = RepositoryUrl::from_normalised(SOURCE).unwrap();
     let run = store
         .start_run(&source, &ticket(), "agent", "Ada", RunKind::Run, at(1))
@@ -60,7 +65,7 @@ fn closed_with(store: &FactoryStore, result: ActionResult) -> i64 {
                     action: Action::Close,
                     result: Some(result),
                     reason: None,
-                    cleanup: None,
+                    cleanup: cleanup.map(str::to_owned),
                 }),
                 paid: Some(seq),
                 ..StepChange::default()
@@ -98,6 +103,15 @@ fn a_stopped_close_is_read_from_the_store() {
             assert_eq!(tips.context.to_string(), CONTEXT);
             assert_eq!(tips.published_primary.to_string(), PRIMARY);
         }
+    }
+    // A close that published its primary and stopped at its cleanup is
+    // selected too, with the tips its owed close carries.
+    for result in [ActionResult::Closed, ActionResult::ClosedElsewhere] {
+        let run = closed_leaving(&store, result, Some("remote_context_changed"));
+        let progress = store.run_progress(run).unwrap().unwrap();
+        let (request, tips) = stopped_tips(&progress).expect("{result:?}");
+        assert_eq!(request.to_string(), "01M9GN6FHPJM8SAGQN6RN7WCYN");
+        assert_eq!(tips.published_primary.to_string(), PRIMARY);
     }
 }
 
@@ -146,6 +160,20 @@ fn what_stops_an_abandon_before_the_registry() {
         abandon(&stopped, &lock, &Probe(true)),
         AbandonRefusal::FactoryRunning
     ));
+    // A close that published and stopped at its cleanup (a stored `closed`
+    // run with a cleanup code) is selected by the command and reaches the
+    // same gates; with no cleanup left it is still nothing to end.
+    let published = directory.path().join("published");
+    std::fs::create_dir(&published).unwrap();
+    let store = FactoryStore::open_or_create(&published).unwrap();
+    closed_leaving(&store, ActionResult::Closed, Some("remote_context_changed"));
+    {
+        let _held = FactoryLock::acquire(&lock).unwrap();
+        assert!(matches!(
+            abandon(&published, &lock, &Probe(false)),
+            AbandonRefusal::FactoryRunning
+        ));
+    }
     // With no lock to test, the command cannot say no dispatcher runs.
     let own = RepositoryService::open_at(&stopped.join("data")).unwrap();
     assert!(matches!(
