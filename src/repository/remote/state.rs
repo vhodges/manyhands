@@ -356,9 +356,9 @@ const CONFLICT_GIVE_UPS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS remote_confli
             operation_ulid TEXT NOT NULL,
             window_number INTEGER NOT NULL CHECK(window_number BETWEEN 0 AND 4294967295),
             ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 1),
-            path BLOB NOT NULL,
+            path_digest BLOB NOT NULL CHECK(typeof(path_digest)='blob' AND length(path_digest)=32),
             worktree_digest BLOB NOT NULL CHECK(typeof(worktree_digest)='blob' AND length(worktree_digest)=32),
-            PRIMARY KEY(operation_ulid, window_number, ordinal, path)
+            PRIMARY KEY(operation_ulid, window_number, ordinal, path_digest)
         )";
 
 /// The give-up table's own migration step: a registry made before it gains
@@ -385,6 +385,9 @@ pub(in super::super) fn step_given_up(
         .map_err(|_| recovery_required())
 }
 
+/// The recorded worktree digests, by the digest of each path.
+pub(super) type WrittenDigests = Vec<([u8; 32], [u8; 32])>;
+
 /// The digest of a conflicted path's worktree file, by the path's bytes.
 pub(super) type WrittenPaths = Vec<(Vec<u8>, [u8; 32])>;
 
@@ -406,8 +409,8 @@ pub(super) fn record_conflict_written_paths(
     let operation = record.operation_id.to_string();
     for (path, digest) in paths {
         tx.execute(
-            "INSERT OR IGNORE INTO remote_conflict_written_paths(operation_ulid,window_number,ordinal,path,worktree_digest) VALUES(?1,?2,?3,?4,?5)",
-            params![operation, i64::from(window_number), i64::from(ordinal), path, digest.as_slice()],
+            "INSERT OR IGNORE INTO remote_conflict_written_paths(operation_ulid,window_number,ordinal,path_digest,worktree_digest) VALUES(?1,?2,?3,?4,?5)",
+            params![operation, i64::from(window_number), i64::from(ordinal), blake3::hash(path).as_bytes().as_slice(), digest.as_slice()],
         )
         .map_err(|_| recovery_required())?;
     }
@@ -415,15 +418,15 @@ pub(super) fn record_conflict_written_paths(
 }
 
 /// The worktree digests the install recorded of a step's conflicted paths,
-/// ordered by path; empty for a conflict installed before they were recorded.
+/// by the digest of the path; empty for a conflict installed before they were recorded.
 pub(super) fn conflict_written_paths(
     connection: &Connection,
     operation_ulid: &str,
     window_number: u32,
     ordinal: u8,
-) -> Result<WrittenPaths, RepositoryError> {
+) -> Result<WrittenDigests, RepositoryError> {
     connection
-        .prepare("SELECT path,worktree_digest FROM remote_conflict_written_paths WHERE operation_ulid=?1 AND window_number=?2 AND ordinal=?3 ORDER BY path")
+        .prepare("SELECT path_digest,worktree_digest FROM remote_conflict_written_paths WHERE operation_ulid=?1 AND window_number=?2 AND ordinal=?3 ORDER BY path_digest")
         .and_then(|mut statement| {
             statement
                 .query_map(
@@ -434,7 +437,10 @@ pub(super) fn conflict_written_paths(
         })
         .map_err(|_| recovery_required())?
         .into_iter()
-        .map(|(path, digest)| Ok((path, digest.try_into().map_err(|_| recovery_required())?)))
+        .map(|(path, digest)| Ok((
+                path.try_into().map_err(|_| recovery_required())?,
+                digest.try_into().map_err(|_| recovery_required())?,
+            )))
         .collect()
 }
 

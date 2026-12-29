@@ -496,7 +496,7 @@ impl RepositoryService {
         let digests = digests.into_iter().collect::<BTreeMap<_, _>>();
         let mut unproven = digests.is_empty() && !conflicted.is_empty();
         for path in &conflicted {
-            let Some(recorded_digest) = digests.get(path) else {
+            let Some(recorded_digest) = digests.get(blake3::hash(path).as_bytes()) else {
                 unproven = true;
                 continue;
             };

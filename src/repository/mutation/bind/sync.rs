@@ -1480,7 +1480,8 @@ impl SyncBinding {
             // by a pending conflict: named as a stale holder, with `live`
             // false.
             .or_else(|| {
-                (matches!(error, SynchronizationError::Busy) && !cancelled)
+                ((matches!(error, SynchronizationError::Busy) || beside_a_pending_merge)
+                    && !cancelled)
                     .then(|| {
                         crate::results::absolute_path_string(&accepted.root())
                             .and_then(|root| service.pending_conflict_operation(&root))
