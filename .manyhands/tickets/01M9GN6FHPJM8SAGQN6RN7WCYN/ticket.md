@@ -8,7 +8,7 @@ deps:
 id: 01M9GN6FHPJM8SAGQN6RN7WCYN
 title: A factory close stopped after its checkpoint cannot be abandoned
 type: bug
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
