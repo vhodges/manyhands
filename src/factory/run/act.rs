@@ -276,7 +276,9 @@ fn handback_notice(
 /// abandon-close` ends it without merging what moved and puts the clone back
 /// to its published tips, and `operation resume` finishes it as a person's
 /// close does, merging the primary as it now stands with no approval check, so
-/// the notice says to resume it only after checking what moved. With nothing
+/// the notice says to resume it only after checking what moved, and that for a
+/// cleanup stopped by a person's push the abandon's answer names the commits
+/// main lacks and how to bring them in. With nothing
 /// left, the notice says so. It carries the ticket and a code, no path, ref name or
 /// commit ID.
 fn close_notice(
@@ -290,7 +292,10 @@ fn close_notice(
         "its operation is left unfinished: factory abandon-close ends it without merging what \
          moved and puts the clone back to its published tips, and operation resume finishes it \
          as a person's close does, merging the primary as it now stands without the approval \
-         check, so resume it only after checking what moved"
+         check, so resume it only after checking what moved; when only its cleanup stopped \
+         because a person pushed to the ticket's published branch, abandon-close ends it \
+         without putting anything back and its answer names the commits on that branch that \
+         main lacks, which you bring in with a new ticket or a merge by hand"
     } else {
         "nothing of it is left to recover"
     };

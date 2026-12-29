@@ -3,7 +3,9 @@
   "command": "factory abandon-close",
   "data": {
     "applied": false,
+    "cleanup_only": false,
     "context_reset": false,
+    "kept_commits": [],
     "operation_id": null,
     "primary_reset": false,
     "repository": null,

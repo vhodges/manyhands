@@ -30,10 +30,10 @@ use crate::{
         TicketFieldsWrite,
         keys::SessionCredentials,
         mutation::{
-            CancellationToken, ConfirmationId, DocumentPromoteInput, ItemSyncInput, Mutation,
-            MutationCall, NoProgress, OperationResumeInput, PollOnceInput, ProgressEvent,
-            ProgressSink, ProgressStage, RequestId, TicketCloseInput, TicketCreateInput,
-            TicketWithdrawClosureInput,
+            CancellationToken, ConfirmationId, ContextRetireInput, DocumentPromoteInput,
+            ItemSyncInput, Mutation, MutationCall, NoProgress, OperationResumeInput, PollOnceInput,
+            ProgressEvent, ProgressSink, ProgressStage, RequestId, TicketCloseInput,
+            TicketCreateInput, TicketWithdrawClosureInput,
             dto::{
                 LifecycleCleanupState, LifecyclePublicationState, LifecycleRecording,
                 MutationDataDto, RequestState,
@@ -1054,6 +1054,45 @@ fn a_cleanup_stopped_after_the_primary_was_published() {
         true,
     );
     assert_eq!(scene.written(), written, "{label}: nothing more is written");
+    // What the stopped cleanup holds: nothing. The closure's reservation was
+    // released, so a poll and a write on another ticket go on, and a new
+    // request does not replace the record (it answers `recovery_required`
+    // and writes no closure record), so only an abandon or the resume ends it.
+    assert_eq!(scene.poll(), ResultCode::Ok, "{label}: a poll");
+    let other = scene
+        .world
+        .execute(Mutation::TicketCreate(TicketCreateInput {
+            root: scene.world.root.clone(),
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(),
+            draft: TicketDraft {
+                title: "Another".into(),
+                ticket_type: "task".into(),
+                status: "open".into(),
+                project: None,
+                team: None,
+                body: String::new(),
+            },
+            deps: Vec::new(),
+            parent: None,
+            initials: None,
+            metadata: MetadataPatch {
+                entries: Vec::new(),
+            },
+            fields: TicketFieldsWrite::default(),
+        }));
+    assert_eq!(other.code, ResultCode::Ok, "{label}: a write elsewhere");
+    let before = scene.written().closures;
+    answers(
+        &format!("{label}, a new request"),
+        scene.close(RequestId::new(), scene.tips),
+        ResultCode::RecoveryRequired,
+        true,
+    );
+    assert_eq!(
+        scene.written().closures,
+        before,
+        "{label}: a new request left the record as it was"
+    );
     // The operator's way out: the operation is resumed.
     let operation = scene.unfinished().expect("the operation is unfinished");
     let resumed = scene
@@ -1073,7 +1112,7 @@ fn a_cleanup_stopped_after_the_primary_was_published() {
     );
     assert_eq!(
         scene.unfinished(),
-        Some(operation),
+        Some(operation.clone()),
         "{label}: the resume did not end the operation"
     );
     let bare = git2::Repository::open_bare(&scene.world.bare).unwrap();
@@ -1081,6 +1120,100 @@ fn a_cleanup_stopped_after_the_primary_was_published() {
         bare.refname_to_id(&ticket_ref()).unwrap(),
         pushed,
         "{label}: the person's commit is kept"
+    );
+    // The abandon ends it: published, so only the record ends and the preview
+    // names the person's commit. Refs, branch and worktree are left alone.
+    let operation_id = OperationId::parse(&operation).unwrap();
+    let refs = (
+        scene.world.clone_tip(&ticket_ref()),
+        scene.world.clone_tip("refs/heads/main"),
+        scene.world.bare_tip(&ticket_ref()),
+        scene.world.bare_tip("refs/heads/main"),
+    );
+    let ended = FactoryCloseAbandon::Abandoned {
+        applied: false,
+        operation_id,
+        step: "published",
+        context_reset: false,
+        primary_reset: false,
+        cleanup_only: true,
+        kept: vec![KeptCommit {
+            oid: pushed,
+            summary: "A person's commit".into(),
+        }],
+    };
+    let written = scene.written();
+    assert_eq!(scene.abandon(request, false).unwrap(), ended, "{label}");
+    assert_eq!(scene.written(), written, "{label}: the preview wrote");
+    let FactoryCloseAbandon::Abandoned {
+        step,
+        context_reset,
+        primary_reset,
+        cleanup_only,
+        kept,
+        ..
+    } = ended
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        scene.abandon(request, true).unwrap(),
+        FactoryCloseAbandon::Abandoned {
+            applied: true,
+            operation_id,
+            step,
+            context_reset,
+            primary_reset,
+            cleanup_only,
+            kept,
+        },
+        "{label}"
+    );
+    assert_eq!(scene.unfinished(), None, "{label}: the operation is ended");
+    assert_eq!(
+        (
+            scene.world.clone_tip(&ticket_ref()),
+            scene.world.clone_tip("refs/heads/main"),
+            scene.world.bare_tip(&ticket_ref()),
+            scene.world.bare_tip("refs/heads/main"),
+        ),
+        refs,
+        "{label}: no ref moved"
+    );
+    assert!(scene.worktree().is_dir(), "{label}: the worktree stays");
+    assert_eq!(
+        scene.abandon(request, true).unwrap(),
+        FactoryCloseAbandon::NothingUnfinished,
+        "{label}: abandoned again"
+    );
+    // The leftover local branch and worktree stay while the published branch
+    // holds a commit the clone's branch lacks: `context retire` refuses
+    // (`external_change`). A person removes them by hand in the factory's
+    // clone; nothing else deletes the branch or the person's commit.
+    let retire = || {
+        scene
+            .world
+            .execute(Mutation::ContextRetire(ContextRetireInput {
+                root: scene.root(),
+                kind: AuthoringKind::Ticket,
+                id: id(),
+            }))
+    };
+    let retired = retire();
+    assert_eq!(
+        retired.code,
+        ResultCode::ExternalChange,
+        "{label}: {retired:?}"
+    );
+    assert!(scene.worktree().is_dir(), "{label}: the worktree stays");
+    assert!(
+        scene.world.clone_tip(&ticket_ref()).is_some(),
+        "{label}: so does the branch"
+    );
+    assert_eq!(
+        scene.world.bare_tip(&ticket_ref()),
+        Some(pushed),
+        "{label}: the person's commit stays published"
     );
 }
 
@@ -1337,7 +1470,7 @@ fn the_factory_close() {
 
 // --- The factory's abandon of a stopped close --------------------------------
 
-use crate::repository::{FactoryCloseAbandon, FactoryCloseAbandonError};
+use crate::repository::{FactoryCloseAbandon, FactoryCloseAbandonError, KeptCommit};
 
 impl Scene {
     /// A close stopped after its checkpoint, with the primary moved: the clone
@@ -1417,6 +1550,8 @@ fn abandoned_with_the_closure_merged() {
             step: "publication_pending",
             context_reset: true,
             primary_reset: true,
+            cleanup_only: false,
+            kept: Vec::new(),
         }
     );
     scene.is_back_at_the_tips(label, operation);
@@ -1622,6 +1757,36 @@ fn not_abandoned_a_push_that_went_out_unverified() {
     let _ = first;
 }
 
+/// Only a cleanup stopped by a person's push to the published branch is
+/// ended with the primary published; any other cleanup stop is left for
+/// `operation resume`.
+fn not_abandoned_another_cleanup_stop() {
+    let scene = Scene::new();
+    let request = RequestId::new();
+    let stopped = scene.send_cancelled_at(request, ProgressStage::Integrating);
+    assert_eq!(stopped.code, ResultCode::Cancelled, "{stopped:?}");
+    scene.person_adds(&ticket_ref(), "peer.txt");
+    let _ = scene.close(request, scene.tips);
+    let operation = scene.unfinished().expect("unfinished");
+    rusqlite::Connection::open(&scene.world.service.registry_path)
+        .unwrap()
+        .execute(
+            "UPDATE ticket_closures SET cleanup_category='context_changed'",
+            [],
+        )
+        .unwrap();
+    let written = scene.written();
+    for apply in [false, true] {
+        let refused = scene.abandon(request, apply);
+        assert!(
+            matches!(refused, Err(FactoryCloseAbandonError::Published)),
+            "apply {apply}: {refused:?}"
+        );
+    }
+    assert_eq!(scene.written(), written);
+    assert_eq!(scene.unfinished(), Some(operation));
+}
+
 /// A close that finished has nothing to abandon.
 fn nothing_to_abandon() {
     let scene = Scene::new();
@@ -1667,6 +1832,10 @@ fn a_factory_close_abandoned() {
         (
             "a push that went out and was not verified",
             not_abandoned_a_push_that_went_out_unverified,
+        ),
+        (
+            "a cleanup stopped for another reason",
+            not_abandoned_another_cleanup_stop,
         ),
         ("nothing unfinished", nothing_to_abandon),
     ];

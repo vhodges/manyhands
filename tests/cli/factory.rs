@@ -3121,6 +3121,8 @@ fn factory_abandon_close_of_a_ticket_with_no_stopped_close_is_already_applied() 
             "step": null,
             "context_reset": false,
             "primary_reset": false,
+            "cleanup_only": false,
+            "kept_commits": [],
             "applied": false,
         }),
         "{answered}"

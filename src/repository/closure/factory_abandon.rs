@@ -14,7 +14,11 @@
 //! close added, and the abandon refuses with nothing changed. It never merges,
 //! publishes, deletes a commit, a branch or a worktree, and contacts no
 //! remote. A closure that reached the published primary is not abandoned: the
-//! close is done.
+//! close is done, except for one stopped only at its cleanup, whose
+//! publication is proven (see `cleanup_only`): there is nothing to merge or put
+//! back, so it only ends the record and leaves every ref, branch and worktree
+//! alone, and names the commits a person pushed to the published ticket branch
+//! that the primary does not hold.
 
 use super::{
     ClosureAction, ClosureTips,
@@ -32,6 +36,7 @@ use crate::{
             lifecycle_record as parent,
             lifecycle_record::{ChildRole, ChildState},
             observe as shared,
+            record::CleanupCategory,
         },
         remote::{
             RemoteOperationPhase, RemoteOutcomeCategory, reservation,
@@ -60,7 +65,54 @@ pub(crate) enum FactoryCloseAbandon {
         context_reset: bool,
         /// The local primary was put back to the tips' published primary.
         primary_reset: bool,
+        /// A close stopped only at its cleanup, its primary published: the
+        /// ticket is closed on the published primary and nothing was put
+        /// back.
+        cleanup_only: bool,
+        /// The commits of the published ticket branch, as the clone last saw
+        /// it, that the clone's primary does not hold, newest first.
+        kept: Vec<KeptCommit>,
     },
+}
+
+/// A commit on the published ticket branch that the primary does not hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptCommit {
+    pub oid: Oid,
+    pub summary: String,
+}
+
+/// Most commits an answer names.
+const KEPT_LIMIT: usize = 20;
+
+/// The commits of `remote`'s ticket branch that the clone's primary lacks.
+fn kept_commits(
+    repo: &Repository,
+    remote: Option<&str>,
+    ticket: &ItemId,
+    primary: Option<&str>,
+) -> Vec<KeptCommit> {
+    let (Some(remote), Some(primary)) = (remote, primary) else {
+        return Vec::new();
+    };
+    let walk = || -> Result<Vec<KeptCommit>, git2::Error> {
+        let name = KIND.context_ref(ticket);
+        let name = name.strip_prefix("refs/heads/").unwrap_or(&name);
+        let tip = repo.refname_to_id(&format!("refs/remotes/{remote}/{name}"))?;
+        let mut walk = repo.revwalk()?;
+        walk.push(tip)?;
+        walk.hide(repo.refname_to_id(primary)?)?;
+        let mut kept = Vec::new();
+        for oid in walk.take(KEPT_LIMIT) {
+            let commit = repo.find_commit(oid?)?;
+            kept.push(KeptCommit {
+                oid: commit.id(),
+                summary: commit.summary().unwrap_or_default().to_owned(),
+            });
+        }
+        Ok(kept)
+    };
+    walk().unwrap_or_default()
 }
 
 /// Why a close was not abandoned. Nothing is changed by any of them.
@@ -250,17 +302,6 @@ impl RepositoryService {
         {
             return refuse(FactoryCloseAbandonError::Moved);
         }
-        if matches!(
-            record.step,
-            ClosureStep::Published
-                | ClosureStep::RemoteDeleted
-                | ClosureStep::WorktreeRemoving
-                | ClosureStep::WorktreeRemoved
-                | ClosureStep::BranchDeleted
-                | ClosureStep::Retired
-        ) {
-            return refuse(FactoryCloseAbandonError::Published);
-        }
         // The primary child's own record is the publication's truth, not the
         // parent's step: a child that completed and published may be
         // unacknowledged by the parent (a process lost between them), and a
@@ -269,25 +310,44 @@ impl RepositoryService {
         // remote did not refuse is possibly published, so the close is left
         // for `operation resume`, which observes the remote. A child that
         // cannot be read fails closed.
+        let mut proven = false;
         if record.primary_sync_id.is_some() {
-            let child = match record::child_state(tx, &record, ChildRole::Primary)? {
-                ChildState::Absent => None,
-                ChildState::Complete(child)
-                | ChildState::Retained(child)
-                | ChildState::Unowned(child) => Some(child),
+            let (child, complete) = match record::child_state(tx, &record, ChildRole::Primary)? {
+                ChildState::Absent => (None, false),
+                ChildState::Complete(child) => (Some(child), true),
+                ChildState::Retained(child) | ChildState::Unowned(child) => (Some(child), false),
             };
             if let Some(child) = child {
                 let refused = child.phase == RemoteOperationPhase::Cancelled
                     && child.outcome == Some(RemoteOutcomeCategory::ProtocolRejected);
+                proven = complete && child.authority.is_some();
                 if child.authority.is_some()
                     || !refused
                         && reservation::abandon_evidence(tx, &child)?
                             .push_oid
                             .is_some()
                 {
-                    return refuse(FactoryCloseAbandonError::Published);
+                    // Published, or possibly: only a cleanup-only stop whose
+                    // publication is proven goes on.
+                    if !(proven && cleanup_only_stop(&record)) {
+                        return refuse(FactoryCloseAbandonError::Published);
+                    }
                 }
             }
+        }
+        let cleanup_only = proven && cleanup_only_stop(&record);
+        if !cleanup_only
+            && matches!(
+                record.step,
+                ClosureStep::Published
+                    | ClosureStep::RemoteDeleted
+                    | ClosureStep::WorktreeRemoving
+                    | ClosureStep::WorktreeRemoved
+                    | ClosureStep::BranchDeleted
+                    | ClosureStep::Retired
+            )
+        {
+            return refuse(FactoryCloseAbandonError::Published);
         }
         // A live process under the operation or a child is never taken from.
         for op in [
@@ -304,6 +364,27 @@ impl RepositoryService {
             {
                 return refuse(FactoryCloseAbandonError::Busy);
             }
+        }
+        let primary_branch = head_ref(primary_repo);
+        if cleanup_only {
+            let kept = kept_commits(
+                primary_repo,
+                record.remote_name.as_deref(),
+                ticket,
+                primary_branch.as_deref(),
+            );
+            if apply {
+                end_record(tx, id, &record)?;
+            }
+            return Ok(Ok(FactoryCloseAbandon::Abandoned {
+                applied: apply,
+                operation_id: record.operation_id,
+                step: record.step.name(),
+                context_reset: false,
+                primary_reset: false,
+                cleanup_only: true,
+                kept,
+            }));
         }
         // What the clone holds: each ref at the tips or at what the close added.
         let context_repo = context_repository(root, ticket).ok();
@@ -354,7 +435,6 @@ impl RepositoryService {
         // The local primary, in the root's own checkout: at the tips'
         // published primary, at the merge the close made, or at a commit
         // that is published.
-        let primary_branch = head_ref(primary_repo);
         let published = record
             .remote_name
             .as_deref()
@@ -385,21 +465,11 @@ impl RepositoryService {
                 step: record.step.name(),
                 context_reset,
                 primary_reset,
+                cleanup_only: false,
+                kept: Vec::new(),
             }));
         }
-        // The record ends as a refused closure's does, and the parent's row
-        // with it.
-        parent::end_parent_row(tx, id, record.operation_id)?;
-        let changed = tx
-            .execute(
-                "UPDATE ticket_closures SET step='abandoned', refusal_category='external_change', refusal_blockers=NULL, cancel_requested=0, updated_at=max(updated_at,?2) WHERE operation_id=?1 AND step NOT IN ('complete','abandoned','superseded')",
-                rusqlite::params![record.operation_id.to_string(), parent::now()],
-            )
-            .map_err(|_| state::recovery_required())?;
-        let ended = record::read_record(tx, id, record.operation_id)?;
-        if changed != 1 || ended.is_none_or(|ended| ended.step != ClosureStep::Abandoned) {
-            return Err(state::recovery_required());
-        }
+        end_record(tx, id, &record)?;
         // Git last: the ticket's branch first, the primary after, each by the
         // checkpoint's own safe checkout and guarded move. A stop between
         // them leaves the transaction unwritten, and the same abandon again
@@ -424,6 +494,36 @@ impl RepositoryService {
             step: record.step.name(),
             context_reset,
             primary_reset,
+            cleanup_only: false,
+            kept: Vec::new(),
         }))
     }
+}
+
+/// A close stopped at its cleanup after publishing, on the published ticket
+/// branch that a person's push moved: its integration and publication are
+/// done, and it has nothing to merge.
+fn cleanup_only_stop(record: &ClosureRecord) -> bool {
+    record.step == ClosureStep::Published
+        && record.cleanup == Some(CleanupCategory::RemoteContextChanged)
+}
+
+/// The record ends as a refused closure's does, and the parent's row with it.
+fn end_record(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+    record: &ClosureRecord,
+) -> Result<(), RepositoryError> {
+    parent::end_parent_row(tx, id, record.operation_id)?;
+    let changed = tx
+        .execute(
+            "UPDATE ticket_closures SET step='abandoned', refusal_category='external_change', refusal_blockers=NULL, cancel_requested=0, updated_at=max(updated_at,?2) WHERE operation_id=?1 AND step NOT IN ('complete','abandoned','superseded')",
+            rusqlite::params![record.operation_id.to_string(), parent::now()],
+        )
+        .map_err(|_| state::recovery_required())?;
+    let ended = record::read_record(tx, id, record.operation_id)?;
+    if changed != 1 || ended.is_none_or(|ended| ended.step != ClosureStep::Abandoned) {
+        return Err(state::recovery_required());
+    }
+    Ok(())
 }

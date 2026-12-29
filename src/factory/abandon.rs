@@ -27,7 +27,7 @@ use super::{
 use crate::{
     canonical::ItemId,
     repository::{
-        ClosureTips, FactoryCloseAbandon, FactoryCloseAbandonError, ProcessProbe,
+        ClosureTips, FactoryCloseAbandon, FactoryCloseAbandonError, KeptCommit, ProcessProbe,
         RepositoryService, RequestId,
     },
 };
@@ -52,6 +52,13 @@ pub struct CloseAbandoned {
     pub context_reset: bool,
     /// The clone's primary was put back to its published tip.
     pub primary_reset: bool,
+    /// The close was stopped only at its cleanup, its primary published: the
+    /// ticket is closed on the published primary and nothing was put back.
+    pub cleanup_only: bool,
+    /// The commits of the published ticket branch, as the clone last saw it,
+    /// that the primary does not hold (a person's push, most likely a comment
+    /// added while the close ran), newest first. Nothing deletes them.
+    pub kept: Vec<KeptCommit>,
     pub applied: bool,
 }
 
@@ -198,6 +205,8 @@ pub fn abandon_close(
             step,
             context_reset,
             primary_reset,
+            cleanup_only,
+            kept,
         }) => {
             if applied {
                 store.withdraw_notice(&format!("close:{name}:{ticket}:{run}"))?;
@@ -210,6 +219,8 @@ pub fn abandon_close(
                 step,
                 context_reset,
                 primary_reset,
+                cleanup_only,
+                kept,
                 applied,
             })
         }

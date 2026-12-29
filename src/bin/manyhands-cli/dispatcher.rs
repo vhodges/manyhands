@@ -2043,8 +2043,21 @@ pub struct FactoryAbandonCloseDto {
     pub context_reset: bool,
     /// The clone's primary was put back (or would be) to its published tip.
     pub primary_reset: bool,
+    /// The close was stopped only at its cleanup, its primary published: the
+    /// ticket is closed on the published primary, and nothing was put back.
+    pub cleanup_only: bool,
+    /// The commits on the published ticket branch, as the clone last saw it,
+    /// that the primary does not hold. Nothing deletes them.
+    pub kept_commits: Vec<FactoryKeptCommitDto>,
     /// Whether this answer ended the close: false for a preview.
     pub applied: bool,
+}
+
+/// A commit on the published ticket branch that the primary does not hold.
+#[derive(Debug, Serialize)]
+pub struct FactoryKeptCommitDto {
+    pub oid: String,
+    pub summary: String,
 }
 
 fn abandoned_data(ticket: &ItemId, abandoned: Option<&CloseAbandoned>) -> FactoryAbandonCloseDto {
@@ -2056,6 +2069,18 @@ fn abandoned_data(ticket: &ItemId, abandoned: Option<&CloseAbandoned>) -> Factor
         step: abandoned.map(|done| done.step.to_owned()),
         context_reset: abandoned.is_some_and(|done| done.context_reset),
         primary_reset: abandoned.is_some_and(|done| done.primary_reset),
+        cleanup_only: abandoned.is_some_and(|done| done.cleanup_only),
+        kept_commits: abandoned
+            .map(|done| {
+                done.kept
+                    .iter()
+                    .map(|kept| FactoryKeptCommitDto {
+                        oid: kept.oid.to_string(),
+                        summary: kept.summary.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         applied: abandoned.is_some_and(|done| done.applied),
     }
 }
@@ -2127,9 +2152,32 @@ fn abandon_close_text(data: &FactoryAbandonCloseDto) -> Human {
                 data.primary_reset,
                 data.applied
             ));
-            if data.applied {
+            for kept in &data.kept_commits {
+                out.push_str(&format!(
+                    "kept commit={} summary={}\n",
+                    kept.oid,
+                    quote_text(&kept.summary)
+                ));
+            }
+            if !data.kept_commits.is_empty() {
+                notes.push(
+                    "The commits listed are on the published ticket branch and not in main (most likely a comment added while the close ran). Nothing deletes them: to bring them in, file a new ticket for what they say, or merge the branch into main by hand."
+                        .to_owned(),
+                );
+            }
+            if data.applied && data.cleanup_only {
+                notes.push(
+                    "The close is ended. Its primary was already published, so the ticket is closed and nothing was put back; the clone's local branch and worktree of the ticket stay until `context retire` removes them."
+                        .to_owned(),
+                );
+            } else if data.applied {
                 notes.push(
                     "The close is ended and the clone is back at its published tips. Set the ticket's status to merge_approved again, on the published branch, to have it closed."
+                        .to_owned(),
+                );
+            } else if data.cleanup_only {
+                notes.push(
+                    "Nothing was changed. Run it again with --confirm to end the close; its primary is published, so nothing is put back."
                         .to_owned(),
                 );
             } else {
