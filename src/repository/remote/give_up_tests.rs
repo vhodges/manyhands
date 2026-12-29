@@ -515,10 +515,11 @@ fn a_prepared_resolution_aborted_with_git_is_given_up() {
             !state::has_pending_context_conflict(&db, 1, "document", "01ARZ3NDEKTSV4RRFFQ69G5FAV")
                 .unwrap()
         );
-        assert!(matches!(
-            service.pending_conflict_operation(root.path().to_str().unwrap()),
-            None
-        ));
+        assert!(
+            service
+                .pending_conflict_operation(root.path().to_str().unwrap())
+                .is_none()
+        );
     }
 }
 
