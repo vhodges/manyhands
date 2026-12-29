@@ -2,6 +2,8 @@
 slug: vh-ra8h5
 queue: implementation
 priority: 10
+worker: Lovelace <noreply@manyhands.invalid>
+worker_since: 2026-12-29T01:16:55Z
 id: 01MAQ890A7ZFTC6DTD80T9N9CJ
 title: 'Factory: a login its provider refuses marks each of its agent''s tickets stuck in turn'
 type: gap
