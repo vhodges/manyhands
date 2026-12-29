@@ -511,16 +511,19 @@ impl RepositoryService {
         let mut unproven = false;
         for path in &conflicted {
             if recomputed {
-                let current = std::str::from_utf8(path)
-                    .ok()
-                    .and_then(|relative| std::fs::read(workdir.join(relative)).ok());
+                // Read through the no-follow reader: a link the person put
+                // in the file's place is not what the install wrote.
+                let current = std::str::from_utf8(path).ok().and_then(|relative| {
+                    resolution::conflict_worktree_digest(&workdir, relative.as_ref()).ok()
+                });
                 let expected = expected_conflict_bytes(
                     &repository,
                     step.intent.local_oid,
                     step.intent.incoming_oid,
                     path,
                 );
-                unproven |= current.is_none() || current != expected;
+                unproven |= current.is_none()
+                    || current != expected.map(|bytes| resolution::worktree_image_digest(&bytes));
                 continue;
             }
             let Some(recorded_digest) = digests.get(blake3::hash(path).as_bytes()) else {

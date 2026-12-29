@@ -535,9 +535,17 @@ fn an_installed_but_unrecorded_conflict_is_given_up() {
     enum Crash {
         Installed,
         Edited,
+        #[cfg(unix)]
+        LinkedToTheSameBytes,
         AbortedWithGit,
     }
-    for crash in [Crash::Installed, Crash::Edited, Crash::AbortedWithGit] {
+    for crash in [
+        Crash::Installed,
+        Crash::Edited,
+        #[cfg(unix)]
+        Crash::LinkedToTheSameBytes,
+        Crash::AbortedWithGit,
+    ] {
         let files = files();
         let (root, data, service, operation, local, _incoming) =
             resolution_fixture(&borrowed(&files));
@@ -551,6 +559,14 @@ fn an_installed_but_unrecorded_conflict_is_given_up() {
         match crash {
             Crash::Installed => {}
             Crash::Edited => fs::write(root.path().join("docs/document.md"), "mine\n").unwrap(),
+            #[cfg(unix)]
+            Crash::LinkedToTheSameBytes => {
+                let path = root.path().join("docs/document.md");
+                let outside = data.path().join("outside.md");
+                fs::copy(&path, &outside).unwrap();
+                fs::remove_file(&path).unwrap();
+                std::os::unix::fs::symlink(&outside, &path).unwrap();
+            }
             Crash::AbortedWithGit => {
                 repository
                     .reset(
@@ -566,6 +582,19 @@ fn an_installed_but_unrecorded_conflict_is_given_up() {
         let outcome = service
             .give_up_conflict(&resolved, operation, None, &OperationId::new().to_string())
             .unwrap();
+        #[cfg(unix)]
+        if matches!(crash, Crash::LinkedToTheSameBytes) {
+            assert!(
+                matches!(outcome, ConflictGiveUpOutcome::Refused(_)),
+                "{crash:?}: {outcome:?}"
+            );
+            let path = root.path().join("docs/document.md");
+            assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
+            let repository = git2::Repository::open(root.path()).unwrap();
+            assert!(repository.index().unwrap().has_conflicts());
+            assert!(sync::merge_metadata_present(&repository));
+            continue;
+        }
         if matches!(crash, Crash::Edited) {
             assert!(
                 matches!(
