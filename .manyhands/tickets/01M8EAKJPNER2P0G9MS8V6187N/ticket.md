@@ -7,7 +7,7 @@ priority: 10
 id: 01M8EAKJPNER2P0G9MS8V6187N
 title: A pending synchronization conflict is stranded for good once a changed configuration is registered
 type: defect
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
