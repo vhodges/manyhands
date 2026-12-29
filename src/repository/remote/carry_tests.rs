@@ -1,0 +1,450 @@
+//! A pending conflict under a new configuration generation: carried and
+//! resolvable when no fence since its generation forgot anything, refused
+//! with the way out when one did.
+
+use super::*;
+
+const BASE: &str = "---\nmanyhands_managed: true\nmanyhands_kind: document\nid: \"01ARZ3NDEKTSV4RRFFQ69G5FAV\"\ntitle: \"Document\"\n---\n\nbase\n";
+
+/// What the registry sees change after the conflict is pending.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    /// Credentials only: forgets nothing.
+    Key,
+    /// A plan nobody could read: dormant, forgets nothing.
+    Unavailable,
+    /// A different fetch or push URL.
+    Url,
+    /// A different publication remote name.
+    RemoteName,
+    /// A different primary branch.
+    PrimaryBranch,
+}
+
+fn apply(service: &RepositoryService, root: &Path, change: Change) {
+    let origin = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    state::with_transaction(service, root, |tx, id| {
+        match change {
+            Change::Key => {
+                state::configure(
+                    tx,
+                    id,
+                    Some(&origin),
+                    state::ConfigurationChange::Credentials,
+                )?;
+            }
+            Change::Unavailable => {
+                state::configure(tx, id, None, state::ConfigurationChange::Unavailable)?;
+            }
+            Change::Url => {
+                state::configure_endpoints(tx, id, &origin, &[1; 32])?;
+                state::configure_endpoints(tx, id, &origin, &[2; 32])?;
+            }
+            Change::RemoteName => {
+                let plan = RemoteRefPlan::from_configuration("upstream", "main").unwrap();
+                state::configure(tx, id, Some(&plan), state::ConfigurationChange::Plan)?;
+            }
+            Change::PrimaryBranch => {
+                let plan = RemoteRefPlan::from_configuration("origin", "trunk").unwrap();
+                state::configure(tx, id, Some(&plan), state::ConfigurationChange::Plan)?;
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// What the plan is when the next registration reads the configuration file
+/// (the file says what the person changed it to).
+fn write_configuration(root: &Path, change: Change) {
+    let (remote, branch) = match change {
+        Change::RemoteName => ("upstream", "main"),
+        Change::PrimaryBranch => ("origin", "trunk"),
+        _ => return,
+    };
+    fs::write(
+        root.join(".manyhands/config.toml"),
+        format!(
+            "format_version = 1\nprimary_branch = \"{branch}\"\npublication_remote = \"{remote}\"\n"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_conflict_is_carried_into_a_new_generation_unless_a_fence_forgot() {
+    use Change::*;
+    // (change, carried)
+    for (change, carried) in [
+        (Key, true),
+        (Unavailable, true),
+        (Url, false),
+        (RemoteName, false),
+        (PrimaryBranch, false),
+    ] {
+        let files = [("docs/document.md", BASE, "local", "incoming")];
+        let files: Vec<(&str, String, String, String)> = files
+            .iter()
+            .map(|(path, base, local, incoming)| {
+                (
+                    *path,
+                    (*base).to_owned(),
+                    base.replace("base", local),
+                    base.replace("base", incoming),
+                )
+            })
+            .collect();
+        let borrowed: Vec<(&str, &str, &str, &str)> = files
+            .iter()
+            .map(|(p, b, l, i)| (*p, b.as_str(), l.as_str(), i.as_str()))
+            .collect();
+        let (root, _data, service, operation, _local, _incoming) =
+            recorded_resolution_fixture(&borrowed);
+        let before =
+            state::with_transaction(&service, root.path(), |tx, id| state::generation(tx, id))
+                .unwrap();
+        apply(&service, root.path(), change);
+        let after =
+            state::with_transaction(&service, root.path(), |tx, id| state::generation(tx, id))
+                .unwrap();
+        assert!(after > before, "{change:?} fenced");
+        write_configuration(root.path(), change);
+        // The row stays on its own generation.
+        let merged = BASE.replace("base", "merged");
+        let outcome = service
+            .inspect_synchronization_recovery(root.path(), operation)
+            .map_err(|error| format!("{error:?}"))
+            .and_then(|inspection| {
+                let resolutions = inspection
+                    .paths
+                    .iter()
+                    .map(|path| {
+                        (
+                            path.token.clone(),
+                            RedactedConflictBytes::from_bytes(merged.as_bytes().to_vec()),
+                        )
+                    })
+                    .collect();
+                service
+                    .resolve_synchronization(ResolveSynchronizationRequest::new(
+                        root.path().to_owned(),
+                        operation,
+                        OperationId::new(),
+                        inspection.observation,
+                        resolutions,
+                        None,
+                    ))
+                    .map_err(|error| format!("{error:?}"))
+            });
+        if carried {
+            assert!(
+                matches!(
+                    outcome,
+                    Ok(ResolveSynchronizationOutcome::LocalCheckpointComplete { .. })
+                ),
+                "{change:?}: {outcome:?}"
+            );
+        } else {
+            assert!(outcome.is_err(), "{change:?}: {outcome:?}");
+        }
+    }
+}
+
+/// A real conflict from a synchronization over the publication seam's world,
+/// a key change over it, then its resolve and its resume: carried, they finish
+/// and publish. The same under a changed remote name is refused until the
+/// conflict is given up.
+mod over_a_world {
+    use super::*;
+    use crate::repository::{
+        AuthoringKind, DocumentDraft, Mutation,
+        mutation::{DocumentCreateInput, ItemSyncInput},
+        transport::local_remote::RemoteWorld,
+    };
+    use crate::results::ResultCode;
+    use std::path::PathBuf;
+
+    const DOCUMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    fn branch() -> String {
+        format!("refs/heads/manyhands/document/{DOCUMENT}")
+    }
+
+    fn commit_body(repository: &git2::Repository, root: &Path, body: &str, at: i64) -> git2::Oid {
+        let file = root.join("docs/c.md");
+        let text = fs::read_to_string(&file)
+            .unwrap()
+            .replace("# Shared\n", body);
+        fs::write(&file, text).unwrap();
+        let mut index = repository.index().unwrap();
+        index.add_path(Path::new("docs/c.md")).unwrap();
+        index.write().unwrap();
+        let tree = repository.find_tree(index.write_tree().unwrap()).unwrap();
+        let parent = repository.head().unwrap().peel_to_commit().unwrap();
+        let signature = git2::Signature::new(
+            "Someone",
+            "someone@example.invalid",
+            &git2::Time::new(at, 0),
+        )
+        .unwrap();
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "Edit",
+                &tree,
+                &[&parent],
+            )
+            .unwrap()
+    }
+
+    /// A shared document with a local edit and a peer's, which conflict; the
+    /// local synchronization stops on the conflict.
+    fn conflicted() -> (RemoteWorld, OperationId, SynchronizationTarget) {
+        let world = RemoteWorld::new();
+        let created = world.execute(Mutation::DocumentCreate(DocumentCreateInput {
+            root: world.root.clone(),
+            id: DOCUMENT.parse().unwrap(),
+            path: PathBuf::from("docs/c.md"),
+            draft: DocumentDraft {
+                title: "Shared".into(),
+                body: "# Shared\n".into(),
+            },
+            metadata: Default::default(),
+        }));
+        assert_eq!(created.code, ResultCode::Ok, "{created:?}");
+        let synced = world.execute(Mutation::ItemSync(ItemSyncInput {
+            root: world.root.clone(),
+            kind: AuthoringKind::Document,
+            id: DOCUMENT.parse().unwrap(),
+        }));
+        assert_eq!(synced.code, ResultCode::Ok, "{synced:?}");
+        let peer = git2::Repository::open(&world.peer).unwrap();
+        let branch = branch();
+        peer.find_remote("origin")
+            .unwrap()
+            .fetch(&[format!("+{branch}:{branch}")], None, None)
+            .unwrap();
+        let tip = peer.find_reference(&branch).unwrap().target().unwrap();
+        peer.set_head_detached(tip).unwrap();
+        peer.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .unwrap();
+        let theirs = commit_body(&peer, &world.peer, "peer\n", 1_700_000_300);
+        peer.find_remote("origin")
+            .unwrap()
+            .push(&[&format!("{theirs}:{branch}")], None)
+            .unwrap();
+        let worktree = world.root.join(".manyhands/worktrees").join(DOCUMENT);
+        let local = git2::Repository::open(&worktree).unwrap();
+        commit_body(&local, &worktree, "local\n", 1_700_000_200);
+        let target = SynchronizationTarget::Context {
+            kind: AuthoringKind::Document,
+            item_id: DOCUMENT.parse().unwrap(),
+        };
+        let operation = OperationId::new();
+        let result = world.service.synchronize_remote(
+            ask(&world, operation, &target, false),
+            &mut SessionCredentials::new(NoPrompt),
+        );
+        assert!(
+            matches!(result, Err(SynchronizationError::ConflictPending { operation_id, .. }) if operation_id == operation),
+            "{result:?}"
+        );
+        (world, operation, target)
+    }
+
+    fn ask(
+        world: &RemoteWorld,
+        operation_id: OperationId,
+        target: &SynchronizationTarget,
+        restart: bool,
+    ) -> SynchronizeRemoteRequest {
+        SynchronizeRemoteRequest {
+            root: world.root.clone(),
+            operation_id,
+            target: target.clone(),
+            approval: None,
+            confirmed_identity: None,
+            restart,
+        }
+    }
+
+    /// The resolve of the one conflicted path: the local side's file with the
+    /// body the person chose.
+    fn resolve(
+        world: &RemoteWorld,
+        operation: OperationId,
+    ) -> Result<ResolveSynchronizationOutcome, String> {
+        let worktree = world.root.join(".manyhands/worktrees").join(DOCUMENT);
+        let repository = git2::Repository::open(&worktree).unwrap();
+        let head = repository.head().unwrap().peel_to_commit().unwrap();
+        let blob = head
+            .tree()
+            .unwrap()
+            .get_path(Path::new("docs/c.md"))
+            .unwrap()
+            .to_object(&repository)
+            .unwrap()
+            .peel_to_blob()
+            .unwrap();
+        let merged = String::from_utf8(blob.content().to_vec())
+            .unwrap()
+            .replace("local\n", "merged\n");
+        let inspection = world
+            .service
+            .inspect_synchronization_recovery(&world.root, operation)
+            .map_err(|error| format!("{error:?}"))?;
+        let resolutions = inspection
+            .paths
+            .iter()
+            .map(|path| {
+                (
+                    path.token.clone(),
+                    RedactedConflictBytes::from_bytes(merged.as_bytes().to_vec()),
+                )
+            })
+            .collect();
+        world
+            .service
+            .resolve_synchronization(ResolveSynchronizationRequest::new(
+                world.root.clone(),
+                operation,
+                OperationId::new(),
+                inspection.observation,
+                resolutions,
+                None,
+            ))
+            .map_err(|error| format!("{error:?}"))
+    }
+
+    fn generation(world: &RemoteWorld) -> i64 {
+        state::with_transaction(&world.service, &world.root, |tx, id| {
+            state::generation(tx, id)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_key_change_leaves_the_conflict_resolvable_and_its_resume_publishes() {
+        let (world, operation, target) = conflicted();
+        let before = generation(&world);
+        let key = world.service.list_shared_keys().unwrap().remove(0);
+        world.service.clear_shared_key_selection().unwrap();
+        world.service.select_shared_key(key.id).unwrap();
+        assert!(generation(&world) > before, "fenced");
+        let resolved = resolve(&world, operation);
+        assert!(
+            matches!(
+                resolved,
+                Ok(ResolveSynchronizationOutcome::LocalCheckpointComplete { .. })
+            ),
+            "{resolved:?}"
+        );
+        let finished = world
+            .service
+            .synchronize_remote(
+                ask(&world, operation, &target, true),
+                &mut SessionCredentials::new(NoPrompt),
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                finished,
+                SynchronizationResult::Complete(SynchronizationOutcome::Published { .. })
+            ),
+            "{finished:?}"
+        );
+        assert_eq!(world.bare_tip(&branch()), world.clone_tip(&branch()));
+    }
+
+    #[test]
+    fn a_changed_remote_name_strands_the_conflict_until_it_is_given_up() {
+        let (world, operation, target) = conflicted();
+        apply(&world.service, &world.root, Change::RemoteName);
+        write_configuration(&world.root, Change::RemoteName);
+        assert!(resolve(&world, operation).is_err());
+        let resumed = world.service.synchronize_remote(
+            ask(&world, operation, &target, true),
+            &mut SessionCredentials::new(NoPrompt),
+        );
+        assert!(
+            matches!(
+                resumed,
+                Err(SynchronizationError::RecoveryRequired
+                    | SynchronizationError::Repository(_)
+                    | SynchronizationError::ExternalChange)
+            ),
+            "{resumed:?}"
+        );
+        assert!(
+            world
+                .service
+                .conflict_needs_abandon(world.root.to_str().unwrap(), operation)
+        );
+        let resolved = world.service.resolve_repository(&world.root).unwrap();
+        let plan = match world
+            .service
+            .preview_conflict_give_up(&resolved, operation)
+            .unwrap()
+        {
+            crate::repository::remote::give_up::ConflictGiveUpPreview::Ready(plan) => plan,
+            other => panic!("{other:?}"),
+        };
+        let outcome = world
+            .service
+            .give_up_conflict(
+                &resolved,
+                operation,
+                Some(&plan.standing),
+                &OperationId::new().to_string(),
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            crate::repository::remote::give_up::ConflictGiveUpOutcome::GivenUp(_)
+        ));
+        assert!(
+            world
+                .service
+                .pending_conflict_operation(world.root.to_str().unwrap())
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn a_registry_made_before_the_record_starts_it_at_its_generation() {
+    let files = [(
+        "docs/document.md",
+        BASE,
+        BASE.replace("base", "local"),
+        BASE.replace("base", "incoming"),
+    )];
+    let (root, data, service, operation, _local, _incoming) =
+        recorded_resolution_fixture(&[(files[0].0, files[0].1, &files[0].2, &files[0].3)]);
+    apply(&service, root.path(), Change::Key);
+    let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+    let carried = |service: &RepositoryService| {
+        state::with_transaction(service, root.path(), |tx, id| {
+            state::conflict_not_carried(tx, id, &operation.to_string())
+        })
+        .unwrap()
+    };
+    assert!(!carried(&service), "no forgetting fence yet");
+    db.execute_batch("DROP TABLE remote_forgetting_fences")
+        .unwrap();
+    drop(db);
+    let reopened = RepositoryService::open_at(data.path()).unwrap();
+    // The fences before the migration are unknown: the conflict is not carried.
+    assert!(carried(&reopened));
+    let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+    let (recorded, current): (i64, i64) = db
+        .query_row(
+            "SELECT f.generation, p.configuration_generation FROM remote_forgetting_fences f JOIN remote_polling_state p ON p.repository_id=f.repository_id",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(recorded, current);
+}
