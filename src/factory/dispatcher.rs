@@ -273,10 +273,6 @@ struct Overrides {
     recordings: Vec<(String, bool)>,
 }
 
-fn clone_path(directory: &Path, name: &str) -> PathBuf {
-    directory.join("clones").join(name)
-}
-
 fn gather(
     service: &RepositoryService,
     store: &FactoryStore,
@@ -292,7 +288,7 @@ fn gather(
     let clones = config
         .repositories
         .iter()
-        .map(|entry| clone_state(directory, entry, &clone_path(directory, &entry.name)))
+        .map(|entry| clone_state(directory, entry, &entry.clone_path(directory)))
         .collect();
     Ok(Gathered {
         sets,
@@ -316,7 +312,7 @@ fn build_facts(
         .iter()
         .enumerate()
         .map(|(index, entry)| {
-            let path = clone_path(directory, &entry.name);
+            let path = entry.clone_path(directory);
             // A registry root is stored: only the clone's path is resolved, and
             // a clone that is not there yet is compared as spelled.
             let registration = gathered.sets.iter().find(|set| {
@@ -2984,7 +2980,17 @@ impl Dispatcher<'_> {
         let root = survey
             .and_then(|survey| survey.facts.iter().find(|facts| facts.name == repository))
             .map(|facts| facts.root.clone())
-            .unwrap_or_else(|| clone_path(self.options.directory, repository));
+            .unwrap_or_else(|| {
+                self.options
+                    .config
+                    .repositories
+                    .iter()
+                    .find(|entry| entry.name == repository)
+                    .map_or_else(
+                        || self.options.directory.join("clones").join(repository),
+                        |entry| entry.clone_path(self.options.directory),
+                    )
+            });
         let Ok(resolved) = self.service.resolve_repository(&root) else {
             return (String::new(), String::new());
         };

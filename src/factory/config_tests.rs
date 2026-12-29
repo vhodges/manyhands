@@ -46,6 +46,7 @@ fn entry(name: &str, url: &str) -> RepositoryEntry {
         name: name.to_owned(),
         url: RepositoryUrl::parse(url).expect("a valid URL"),
         url_text: url.to_owned(),
+        path: None,
     }
 }
 
@@ -492,6 +493,21 @@ fn every_problem_is_reported() {
             "an agent name that starts with a digit",
             format!("{OPERATOR}{REPOSITORY}[agents.9x]\nworkers = [\"Ada\"]\n"),
             vec![("agents.9x", "invalid_name")],
+        ),
+        (
+            "a repository's path of an existing clone",
+            format!("{OPERATOR}{REPOSITORY}path = \"/home/ada/hub\"\n"),
+            vec![],
+        ),
+        (
+            "a repository's path that is relative or climbs",
+            format!(
+                "{OPERATOR}{REPOSITORY}path = \"hub\"\n[[repository]]\nname = \"two\"\nurl = \"host:o/two\"\npath = \"/a/../b\"\n"
+            ),
+            vec![
+                ("repository[0].path", "invalid_sandbox_path"),
+                ("repository[1].path", "invalid_sandbox_path"),
+            ],
         ),
         (
             "an https URL",

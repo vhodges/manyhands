@@ -86,10 +86,11 @@ pub const CONFIG_TEMPLATE: &str = "\
 ## Whether a worker's sandbox may reach the Nix daemon, so that a harness can run `nix build`. A user the daemon trusts is as powerful as root over Nix builds, so leave it off unless you need it. The default is false.
 # nix_daemon = false
 ##
-## One table per repository. The name is the clone's folder: lower case letters, digits and `-`, starting with a letter. The url is an SSH URL.
+## One table per repository. The name is lower case letters, digits and `-`, starting with a letter. The url is an SSH URL. The optional `path` is an absolute path to an existing clone of the repository for the factory to work in, for example the checkout you started it from; without it the clone is `clones/<name>` in the factory directory.
 # [[repository]]
 # name = \"hub\"
 # url = \"git@example.com:org/hub.git\"
+# path = \"/home/ada/hub\"
 ##
 ## One table per agent that runs here, named as its file in the repository's definitions is. Each worker has a name of its own across all agents: letters, digits, spaces, `.`, `-` and `_`, starting with a letter. `Manyhands Factory` is the dispatcher's.
 # [agents.implementer]
@@ -870,12 +871,25 @@ fn lies_in_mounted(path: &Path, allowed: &[PathBuf]) -> bool {
 /// One `[[repository]]` table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepositoryEntry {
-    /// The name, which is also the clone's folder.
+    /// The name, which is also the clone's folder under `clones/` when the
+    /// entry gives no `path`.
     pub name: String,
     /// The URL as governance compares it.
     pub url: RepositoryUrl,
     /// The URL as the file wrote it.
     pub url_text: String,
+    /// The existing clone to work in, absolute, when the file names one.
+    pub path: Option<PathBuf>,
+}
+
+impl RepositoryEntry {
+    /// The clone's root: the entry's `path`, else `clones/<name>` in the
+    /// factory `directory`.
+    pub fn clone_path(&self, directory: &Path) -> PathBuf {
+        self.path
+            .clone()
+            .unwrap_or_else(|| directory.join("clones").join(&self.name))
+    }
 }
 
 /// One `[agents.<agent>]` table.
@@ -930,7 +944,7 @@ pub enum ConfigProblemCode {
     /// A worker's name used twice.
     DuplicateWorker,
     /// A `sandbox_paths` or `home_sources` entry the sandbox may not mount,
-    /// or a `rewrite` or `login.files` entry that is not a relative path.
+    /// a repository's `path` that is not absolute without `.` or `..`, or a `rewrite` or `login.files` entry that is not a relative path.
     InvalidSandboxPath,
     /// A `rate_limit_patterns` entry that is not a pattern, or too many.
     InvalidPattern,
@@ -1295,6 +1309,7 @@ impl Reader {
         let mut url = None;
         let mut own_name = None;
         let mut own_url = None;
+        let mut path = None;
         let mut failed = false;
         for (key, item) in table.iter() {
             let at = format!("{location}.{key}");
@@ -1333,6 +1348,14 @@ impl Reader {
                     },
                     None => failed = true,
                 },
+                "path" => match self.string(&at, item) {
+                    Some(text) if !valid_sandbox_path(&text) => {
+                        self.add(at, ConfigProblemCode::InvalidSandboxPath);
+                        failed = true;
+                    }
+                    Some(text) => path = Some(PathBuf::from(text)),
+                    None => failed = true,
+                },
                 _ => {
                     self.add(at, ConfigProblemCode::UnknownKey);
                     failed = true;
@@ -1358,6 +1381,7 @@ impl Reader {
             name: name?,
             url,
             url_text,
+            path,
         })
     }
 

@@ -419,7 +419,7 @@ pub fn status_of(
             let record = store
                 .as_ref()
                 .and_then(|store| store.repository(&entry.url).ok().flatten());
-            let state = if !directory.join("clones").join(&entry.name).exists() {
+            let state = if !entry.clone_path(directory).exists() {
                 RepositoryState::CloneMissing
             } else if record.is_some_and(|record| record.set_up_at.is_some()) {
                 RepositoryState::Ready
