@@ -172,6 +172,7 @@ fn waits_remote(next: ConflictReadNextAction) -> bool {
         ConflictReadNextAction::Resolve
             | ConflictReadNextAction::RetryResolution
             | ConflictReadNextAction::ExternalRepair
+            | ConflictReadNextAction::Abandon
     )
 }
 

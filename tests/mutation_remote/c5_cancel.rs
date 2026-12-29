@@ -1488,11 +1488,13 @@ fn poll_leaves_a_retained_conflict(verb: Verb) -> Result<(), FixtureError> {
     assert_stuck(&w, verb)
 }
 
-/// A retained conflict once a generation has been raised over it: the resend
-/// stays `recovery_required`, with its record, however often it is sent, and a
+/// A retained conflict once a generation has been raised over it by a fence
+/// that forgot nothing (a key change, a plan nobody could read): it is carried
+/// into the generation, so that the resend meets the conflict again as it did
+/// before, `recovery_required` with its record however often it is sent, and a
 /// new prepare is refused the same way, so no new ID has a confirmation to run
-/// with. These answers are also a retained conflict's unfenced, so what the
-/// fence costs is the way out, which Task 13b's walk owes.
+/// with. The way on is `conflict resolve`, which the lifecycle walk of
+/// `cli_remote` takes (`c5_lifecycle_walk_retained_conflict_under_key_select_close`).
 fn assert_stuck_under_a_new_generation(w: &World, verb: Verb) -> Result<(), FixtureError> {
     assert_stuck(w, verb)?;
     assert_stuck(w, verb)?;
@@ -1509,7 +1511,7 @@ fn assert_stuck_under_a_new_generation(w: &World, verb: Verb) -> Result<(), Fixt
 }
 
 /// `key select` fences every remote: it raises the generation with no look at
-/// what a retained child holds.
+/// what a retained child holds, and forgets nothing.
 fn key_select_fences_a_retained_conflict(verb: Verb) -> Result<(), FixtureError> {
     let w = remote(verb)?;
     conflicted(&w, verb)?;

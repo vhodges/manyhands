@@ -1354,7 +1354,53 @@ impl RepositoryService {
             }
             CallKind::Prepare => envelope,
         };
-        self.offering_conflict(self.offering_abandon(envelope))
+        self.offering_stranded_conflict(self.offering_conflict(self.offering_abandon(envelope)))
+    }
+
+    /// A `recovery_required` or `external_change` of the person's own resolve or resume of a
+    /// pending conflict that a configuration change stranded (the remote it
+    /// came from was forgotten) says so, and offers `conflict.abandon` of it:
+    /// the way out the answer would otherwise leave out.
+    fn offering_stranded_conflict<T>(&self, mut envelope: Envelope<T>) -> Envelope<T> {
+        if !matches!(
+            envelope.code,
+            ResultCode::RecoveryRequired
+                | ResultCode::ExternalChange
+                | ResultCode::InvalidConfiguration
+        ) || !matches!(
+            envelope.command.as_str(),
+            "conflict resolve" | "operation resume" | "item sync" | "repo sync"
+        ) {
+            return envelope;
+        }
+        let Some(root) = envelope.scope.repository.clone() else {
+            return envelope;
+        };
+        let Some(conflict) = self.pending_conflict_operation(&root) else {
+            return envelope;
+        };
+        if !self.conflict_needs_abandon(&root, conflict) {
+            return envelope;
+        }
+        let operation_id = conflict.to_string();
+        envelope.message = "The conflict can no longer be resolved: the remote's name, the primary branch or an endpoint changed after it was fetched, or the configuration cannot be read. Give it up with conflict abandon."
+            .into();
+        for kind in [
+            RecoveryActionKind::ConflictShow,
+            RecoveryActionKind::ConflictAbandon,
+        ] {
+            if !envelope.recovery.iter().any(|action| {
+                action.action == kind
+                    && action.operation_id.as_deref() == Some(operation_id.as_str())
+            }) {
+                envelope.recovery.push(RecoveryAction::for_operation(
+                    kind,
+                    operation_id.clone(),
+                    [(ROOT_ARGUMENT, root.clone().into())],
+                ));
+            }
+        }
+        envelope
     }
 
     /// Names the pending synchronization conflict that holds the repository
