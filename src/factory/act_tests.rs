@@ -1639,8 +1639,9 @@ fn stopped_for_the_operator(checks: &mut Checks, code: ResultCode) {
         .map(|(_, _, detail)| detail)
         .unwrap_or_default();
     checks.that(
-        "its text says the operation is left, that operation resume merges without the approval check, and never advises operation abandon; no ref or path",
-        detail.contains("operation resume")
+        "its text says the operation is left, that factory abandon-close ends it without merging what moved, that operation resume merges without the approval check, and never advises operation abandon; no ref or path",
+        detail.contains("factory abandon-close")
+            && detail.contains("operation resume")
             && detail.contains("without the approval check")
             && !detail.contains("operation abandon")
             && !detail.contains("refs/")

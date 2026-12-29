@@ -30,10 +30,10 @@ use crate::{
         TicketFieldsWrite,
         keys::SessionCredentials,
         mutation::{
-            CancellationToken, ConfirmationId, DocumentPromoteInput, ItemSyncInput, Mutation,
-            MutationCall, NoProgress, OperationResumeInput, PollOnceInput, ProgressEvent,
-            ProgressSink, ProgressStage, RequestId, TicketCloseInput, TicketCreateInput,
-            TicketWithdrawClosureInput,
+            CancellationToken, ConfirmationId, ContextRetireInput, DocumentPromoteInput,
+            ItemSyncInput, Mutation, MutationCall, NoProgress, OperationResumeInput, PollOnceInput,
+            ProgressEvent, ProgressSink, ProgressStage, RequestId, TicketCloseInput,
+            TicketCreateInput, TicketWithdrawClosureInput,
             dto::{
                 LifecycleCleanupState, LifecyclePublicationState, LifecycleRecording,
                 MutationDataDto, RequestState,
@@ -1054,6 +1054,319 @@ fn a_cleanup_stopped_after_the_primary_was_published() {
         true,
     );
     assert_eq!(scene.written(), written, "{label}: nothing more is written");
+    // What the stopped cleanup holds: nothing. The closure's reservation was
+    // released, so a poll and a write on another ticket go on, and a new
+    // request does not replace the record (it answers `recovery_required`
+    // and writes no closure record), so only an abandon or the resume ends it.
+    assert_eq!(scene.poll(), ResultCode::Ok, "{label}: a poll");
+    let other = scene
+        .world
+        .execute(Mutation::TicketCreate(TicketCreateInput {
+            root: scene.world.root.clone(),
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(),
+            draft: TicketDraft {
+                title: "Another".into(),
+                ticket_type: "task".into(),
+                status: "open".into(),
+                project: None,
+                team: None,
+                body: String::new(),
+            },
+            deps: Vec::new(),
+            parent: None,
+            initials: None,
+            metadata: MetadataPatch {
+                entries: Vec::new(),
+            },
+            fields: TicketFieldsWrite::default(),
+        }));
+    assert_eq!(other.code, ResultCode::Ok, "{label}: a write elsewhere");
+    let before = scene.written().closures;
+    answers(
+        &format!("{label}, a new request"),
+        scene.close(RequestId::new(), scene.tips),
+        ResultCode::RecoveryRequired,
+        true,
+    );
+    assert_eq!(
+        scene.written().closures,
+        before,
+        "{label}: a new request left the record as it was"
+    );
+    // The operator's way out: the operation is resumed.
+    let operation = scene.unfinished().expect("the operation is unfinished");
+    let resumed = scene
+        .world
+        .execute(Mutation::OperationResume(OperationResumeInput {
+            root: scene.root(),
+            operation_id: OperationId::parse(&operation).unwrap(),
+        }));
+    // It stops again on the same moved branch: the closure is published and
+    // nothing is left to merge, but the guarded removal of the ticket's
+    // branch still finds a person's commit on it. The person's commit is
+    // kept and the operation stays unfinished.
+    assert_eq!(
+        resumed.code,
+        ResultCode::RecoveryRequired,
+        "{label}: operation resume: {resumed:?}"
+    );
+    assert_eq!(
+        scene.unfinished(),
+        Some(operation.clone()),
+        "{label}: the resume did not end the operation"
+    );
+    let bare = git2::Repository::open_bare(&scene.world.bare).unwrap();
+    assert_eq!(
+        bare.refname_to_id(&ticket_ref()).unwrap(),
+        pushed,
+        "{label}: the person's commit is kept"
+    );
+    // The abandon ends it: published, so only the record ends and the preview
+    // names the person's commit. Refs, branch and worktree are left alone.
+    let operation_id = OperationId::parse(&operation).unwrap();
+    let refs = (
+        scene.world.clone_tip(&ticket_ref()),
+        scene.world.clone_tip("refs/heads/main"),
+        scene.world.bare_tip(&ticket_ref()),
+        scene.world.bare_tip("refs/heads/main"),
+    );
+    let ended = FactoryCloseAbandon::Abandoned {
+        applied: false,
+        operation_id,
+        step: "published",
+        context_reset: false,
+        primary_reset: false,
+        cleanup_only: true,
+        kept: vec![KeptCommit {
+            oid: pushed,
+            summary: "A person's commit".into(),
+        }],
+    };
+    let written = scene.written();
+    assert_eq!(scene.abandon(request, false).unwrap(), ended, "{label}");
+    assert_eq!(scene.written(), written, "{label}: the preview wrote");
+    let FactoryCloseAbandon::Abandoned {
+        step,
+        context_reset,
+        primary_reset,
+        cleanup_only,
+        kept,
+        ..
+    } = ended
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        scene.abandon(request, true).unwrap(),
+        FactoryCloseAbandon::Abandoned {
+            applied: true,
+            operation_id,
+            step,
+            context_reset,
+            primary_reset,
+            cleanup_only,
+            kept,
+        },
+        "{label}"
+    );
+    assert_eq!(scene.unfinished(), None, "{label}: the operation is ended");
+    assert_eq!(
+        (
+            scene.world.clone_tip(&ticket_ref()),
+            scene.world.clone_tip("refs/heads/main"),
+            scene.world.bare_tip(&ticket_ref()),
+            scene.world.bare_tip("refs/heads/main"),
+        ),
+        refs,
+        "{label}: no ref moved"
+    );
+    assert!(scene.worktree().is_dir(), "{label}: the worktree stays");
+    assert_eq!(
+        scene.abandon(request, true).unwrap(),
+        FactoryCloseAbandon::NothingUnfinished,
+        "{label}: abandoned again"
+    );
+    // The leftover local branch and worktree stay while the published branch
+    // holds a commit the clone's branch lacks: `context retire` refuses
+    // (`external_change`). A person removes them by hand in the factory's
+    // clone; nothing else deletes the branch or the person's commit.
+    let retire = || {
+        scene
+            .world
+            .execute(Mutation::ContextRetire(ContextRetireInput {
+                root: scene.root(),
+                kind: AuthoringKind::Ticket,
+                id: id(),
+            }))
+    };
+    let retired = retire();
+    assert_eq!(
+        retired.code,
+        ResultCode::ExternalChange,
+        "{label}: {retired:?}"
+    );
+    assert!(scene.worktree().is_dir(), "{label}: the worktree stays");
+    assert!(
+        scene.world.clone_tip(&ticket_ref()).is_some(),
+        "{label}: so does the branch"
+    );
+    assert_eq!(
+        scene.world.bare_tip(&ticket_ref()),
+        Some(pushed),
+        "{label}: the person's commit stays published"
+    );
+}
+
+/// The cleanup-only stop through the factory's own command: a close that
+/// published its primary and stopped at its cleanup is stored as the
+/// dispatcher stores it (a `closed` run with the stop's code in `cleanup`, its
+/// owed close carrying the request and the tips), and `factory::abandon_close`
+/// reads it from the store, finds the registered clone and the closure
+/// record, previews, ends it, withdraws the notice and answers again with
+/// nothing left to end. The layers' own tests each pass without this one.
+#[test]
+fn a_stored_published_cleanup_is_abandoned_through_the_factory_command() {
+    use crate::factory::{
+        AbandonRefusal, ActionResult, FactoryStore, OwedKind, RepositoryUrl, RunAction, RunKind,
+        RunStep, StepChange, abandon_close,
+    };
+    use crate::repository::{KeptCommit, ProcessProbe};
+
+    struct NoProcess;
+    impl ProcessProbe for NoProcess {
+        fn exists(&self, _pid: u32) -> bool {
+            false
+        }
+    }
+
+    let label = "the factory command";
+    let scene = Scene::new();
+    let request = RequestId::new();
+    let stopped = scene.send_cancelled_at(request, ProgressStage::Integrating);
+    assert_eq!(stopped.code, ResultCode::Cancelled, "{label}: {stopped:?}");
+    let pushed = scene.person_adds(&ticket_ref(), "peer.txt");
+    answers(
+        label,
+        scene.close(request, scene.tips),
+        ResultCode::RecoveryRequired,
+        true,
+    );
+    let operation = scene.unfinished().expect("the operation is unfinished");
+
+    // The factory's directory: its configuration, the clone where the
+    // configuration puts it, and a store holding the run the dispatcher kept.
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(
+        directory.path().join("factory.toml"),
+        "operator = \"Ada Lovelace <ada@example.com>\"\n\n[[repository]]\nname = \"hub\"\n\
+         url = \"git@example.com:org/hub.git\"\n",
+    )
+    .unwrap();
+    fs::create_dir(directory.path().join("clones")).unwrap();
+    std::os::unix::fs::symlink(scene.root(), directory.path().join("clones/hub")).unwrap();
+    let lock = directory.path().join("lock");
+    fs::write(&lock, "").unwrap();
+    let store = FactoryStore::open_or_create(directory.path()).unwrap();
+    let at =
+        |seconds: i64| time::OffsetDateTime::from_unix_timestamp(1_800_000_000 + seconds).unwrap();
+    let source = RepositoryUrl::parse("git@example.com:org/hub.git").unwrap();
+    let run = store
+        .start_run(&source, &id(), "agent", "Ada", RunKind::Run, at(1))
+        .unwrap();
+    let seq = store
+        .owe(
+            run,
+            OwedKind::Close,
+            &request.to_string(),
+            &serde_json::json!({
+                "ticket": ID,
+                "context": scene.tips.context.to_string(),
+                "published_primary": scene.tips.published_primary.to_string(),
+            }),
+        )
+        .unwrap();
+    store
+        .advance(
+            run,
+            RunStep::LettingGo,
+            at(2),
+            &StepChange {
+                action: Some(RunAction::Act {
+                    action: crate::factory::Action::Close,
+                    result: Some(ActionResult::Closed),
+                    reason: None,
+                    cleanup: Some("remote_context_changed".to_owned()),
+                }),
+                paid: Some(seq),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    let subject = format!("close:hub:{ID}:{run}");
+    store.tell(&subject, "recovery_required", at(3)).unwrap();
+
+    let refs = || {
+        (
+            scene.world.clone_tip(&ticket_ref()),
+            scene.world.clone_tip("refs/heads/main"),
+            scene.world.bare_tip(&ticket_ref()),
+            scene.world.bare_tip("refs/heads/main"),
+        )
+    };
+    let (before, written) = (refs(), scene.written());
+    let command = |apply: bool| {
+        abandon_close(
+            directory.path(),
+            Some(&lock),
+            &scene.world.service,
+            &id(),
+            apply,
+            &NoProcess,
+        )
+    };
+
+    // The preview names the operation and the person's commit, and ends and
+    // withdraws nothing.
+    let previewed = command(false).unwrap_or_else(|refusal| panic!("{label}: {refusal:?}"));
+    assert_eq!(previewed.run, run, "{label}");
+    assert_eq!(previewed.operation, operation, "{label}");
+    assert_eq!(previewed.step, "published", "{label}");
+    assert!(previewed.cleanup_only && !previewed.applied, "{label}");
+    assert!(
+        !previewed.context_reset && !previewed.primary_reset,
+        "{label}"
+    );
+    assert_eq!(
+        previewed.kept,
+        vec![KeptCommit {
+            oid: pushed,
+            summary: "A person's commit".into(),
+        }],
+        "{label}"
+    );
+    assert_eq!(scene.written(), written, "{label}: the preview wrote");
+    assert_eq!(scene.unfinished(), Some(operation.clone()), "{label}");
+    assert!(store.told(&subject).unwrap().is_some(), "{label}: notice");
+
+    // The apply ends that operation and withdraws that notice; no ref moves,
+    // and the worktree and the person's commit stay.
+    let applied = command(true).unwrap_or_else(|refusal| panic!("{label}: {refusal:?}"));
+    assert!(applied.applied && applied.cleanup_only, "{label}");
+    assert_eq!(applied.operation, operation, "{label}");
+    assert_eq!(applied.kept, previewed.kept, "{label}");
+    assert_eq!(scene.unfinished(), None, "{label}: the operation is ended");
+    assert_eq!(store.told(&subject).unwrap(), None, "{label}: withdrawn");
+    assert_eq!(refs(), before, "{label}: no ref moved");
+    assert!(scene.worktree().is_dir(), "{label}: the worktree stays");
+    assert_eq!(scene.world.bare_tip(&ticket_ref()), Some(pushed), "{label}");
+
+    // Again: nothing is left to end, and nothing changes.
+    let again = command(true);
+    assert!(
+        matches!(again, Err(AbandonRefusal::NothingToAbandon)),
+        "{label}: {again:?}"
+    );
+    assert_eq!(refs(), before, "{label}: still no ref moved");
 }
 
 /// K-1 row 5 (before the checkpoint, any other stop that is not transient)
@@ -1305,4 +1618,384 @@ fn the_factory_close() {
         }
     }
     assert!(red.is_empty(), "rows that failed: {red:#?}");
+}
+
+// --- The factory's abandon of a stopped close --------------------------------
+
+use crate::repository::{FactoryCloseAbandon, FactoryCloseAbandonError, KeptCommit};
+
+impl Scene {
+    /// A close stopped after its checkpoint, with the primary moved: the clone
+    /// holds the closure merge, and the operation is unfinished.
+    fn stopped_with_the_primary_moved(&self) -> (RequestId, OperationId, Oid) {
+        let request = RequestId::new();
+        let stopped = self.send_cancelled_at(request, ProgressStage::Integrating);
+        assert_eq!(stopped.code, ResultCode::Cancelled, "{stopped:?}");
+        let operation = OperationId::parse(&self.unfinished().expect("unfinished")).unwrap();
+        let pushed = self.world.peer_pushes("peer.txt", "a peer's file\n");
+        assert_eq!(
+            self.close(request, self.tips).code,
+            ResultCode::RecoveryRequired
+        );
+        (request, operation, pushed)
+    }
+    fn abandon(
+        &self,
+        request: RequestId,
+        apply: bool,
+    ) -> Result<FactoryCloseAbandon, FactoryCloseAbandonError> {
+        self.world
+            .service
+            .factory_abandon_close(&self.root(), &id(), request, self.tips, apply)
+    }
+    /// The clone shows the tips: its refs, its operation ended, no
+    /// reservation held, and the worktree without the closure.
+    fn is_back_at_the_tips(&self, label: &str, operation: OperationId) {
+        assert_eq!(
+            self.world.clone_tip(&ticket_ref()),
+            Some(self.tips.context),
+            "{label}: the ticket branch"
+        );
+        assert_eq!(
+            self.world.clone_tip("refs/heads/main"),
+            Some(self.tips.published_primary),
+            "{label}: the primary"
+        );
+        let step = self
+            .written()
+            .closures
+            .into_iter()
+            .find(|closure| closure.0 == operation.to_string())
+            .map(|closure| closure.1);
+        assert_eq!(step.as_deref(), Some("abandoned"), "{label}: the record");
+        assert_eq!(self.unfinished(), None, "{label}: unfinished");
+        assert!(!self.reserved(), "{label}: a reservation is held");
+        let worktree = fs::read_to_string(self.worktree().join(ticket_file())).unwrap();
+        assert!(!worktree.contains("closed_at"), "{label}: the worktree");
+    }
+}
+
+/// The closure merged into the clone and the primary moved: a preview writes
+/// nothing, the abandon puts both refs back and leaves what moved published.
+fn abandoned_with_the_closure_merged() {
+    let label = "the closure merged into the clone";
+    let scene = Scene::new();
+    let (request, operation, pushed) = scene.stopped_with_the_primary_moved();
+    let written = scene.written();
+    let closure = scene.world.clone_tip(&ticket_ref());
+    assert!(matches!(
+        scene.abandon(request, false),
+        Ok(FactoryCloseAbandon::Abandoned {
+            applied: false,
+            context_reset: true,
+            primary_reset: true,
+            ..
+        })
+    ));
+    assert_eq!(scene.written(), written, "{label}: the preview wrote");
+    assert_eq!(scene.world.clone_tip(&ticket_ref()), closure);
+    assert_eq!(
+        scene.abandon(request, true).unwrap(),
+        FactoryCloseAbandon::Abandoned {
+            applied: true,
+            operation_id: operation,
+            step: "publication_pending",
+            context_reset: true,
+            primary_reset: true,
+            cleanup_only: false,
+            kept: Vec::new(),
+        }
+    );
+    scene.is_back_at_the_tips(label, operation);
+    assert_eq!(scene.world.bare_tip("refs/heads/main"), Some(pushed));
+    assert_eq!(
+        scene.abandon(request, true).unwrap(),
+        FactoryCloseAbandon::NothingUnfinished,
+        "{label}: sent again"
+    );
+}
+
+/// A poll brought the moved primary in: it is published, so it stays; only the
+/// ticket's branch goes back.
+fn abandoned_after_a_poll_brought_the_primary_in() {
+    let scene = Scene::new();
+    let (request, operation, pushed) = scene.stopped_with_the_primary_moved();
+    let _ = scene.poll();
+    let local = scene.world.clone_tip("refs/heads/main").unwrap();
+    let Ok(FactoryCloseAbandon::Abandoned { context_reset, .. }) = scene.abandon(request, true)
+    else {
+        panic!("not abandoned");
+    };
+    assert!(context_reset);
+    let now = scene.world.clone_tip("refs/heads/main").unwrap();
+    assert!(
+        now == local || now == scene.tips.published_primary,
+        "the primary"
+    );
+    assert_eq!(scene.world.bare_tip("refs/heads/main"), Some(pushed));
+    assert_eq!(
+        scene.world.clone_tip(&ticket_ref()),
+        Some(scene.tips.context)
+    );
+    assert_eq!(scene.unfinished(), None);
+    let _ = operation;
+}
+
+/// What the close did not add is the person's, and a worktree with changes of
+/// its own where a ref must move is too: each refuses, nothing changed.
+fn not_abandoned_what_a_person_changed() {
+    for dirty in [false, true] {
+        let scene = Scene::new();
+        let (request, operation, _) = scene.stopped_with_the_primary_moved();
+        let at = if dirty {
+            fs::write(scene.worktree().join("notes.txt"), "uncommitted\n").unwrap();
+            scene.world.clone_tip(&ticket_ref()).unwrap()
+        } else {
+            scene.person_commits_locally()
+        };
+        let written = scene.written();
+        let refused = scene.abandon(request, true);
+        assert!(
+            matches!(refused, Err(FactoryCloseAbandonError::Moved)),
+            "dirty {dirty}: {refused:?}"
+        );
+        assert_eq!(scene.world.clone_tip(&ticket_ref()), Some(at));
+        assert_eq!(scene.written(), written, "dirty {dirty}");
+        assert_eq!(scene.unfinished(), Some(operation.to_string()));
+    }
+}
+
+/// An unfinished close that another request left stands in the way of the
+/// factory's close, which is stopped by it: the abandon of the factory's
+/// request never ends someone else's operation.
+fn not_abandoned_a_close_that_is_not_the_requests() {
+    let scene = Scene::new();
+    let first = RequestId::new();
+    let stopped = scene.send_cancelled_at(first, ProgressStage::Integrating);
+    assert_eq!(stopped.code, ResultCode::Cancelled, "{stopped:?}");
+    let operation = scene.unfinished().unwrap();
+    let blocked = RequestId::new();
+    assert_eq!(
+        scene.close(blocked, scene.tips).code,
+        ResultCode::RecoveryRequired
+    );
+    let written = scene.written();
+    let closure = scene.world.clone_tip(&ticket_ref());
+    let refused = scene.abandon(blocked, true);
+    assert!(
+        matches!(refused, Err(FactoryCloseAbandonError::Foreign)),
+        "{refused:?}"
+    );
+    assert_eq!(scene.written(), written);
+    assert_eq!(scene.world.clone_tip(&ticket_ref()), closure);
+    assert_eq!(scene.unfinished(), Some(operation.clone()));
+    // The request that began it ends it.
+    assert!(scene.abandon(first, true).is_ok());
+    assert_eq!(scene.unfinished(), None);
+}
+
+/// A stop between the safe checkout and the ref move leaves the worktrees at
+/// the tips' trees with the refs still at the closure: the same abandon ends
+/// it, for the ticket's branch and the primary both.
+fn an_interrupted_reset_is_finished() {
+    let label = "an interrupted reset";
+    let scene = Scene::new();
+    let (request, operation, _) = scene.stopped_with_the_primary_moved();
+    for (path, at) in [
+        (scene.worktree(), scene.tips.context),
+        (scene.root(), scene.tips.published_primary),
+    ] {
+        let repository = git2::Repository::open(path).unwrap();
+        let commit = repository.find_commit(at).unwrap();
+        let mut checkout = git2::build::CheckoutBuilder::new();
+        checkout.safe();
+        repository
+            .checkout_tree(commit.as_object(), Some(&mut checkout))
+            .unwrap();
+    }
+    assert_ne!(
+        scene.world.clone_tip(&ticket_ref()),
+        Some(scene.tips.context),
+        "{label}: the ref has not moved"
+    );
+    assert!(scene.abandon(request, true).is_ok(), "{label}");
+    scene.is_back_at_the_tips(label, operation);
+}
+
+/// A close whose primary child published but whose parent never acknowledged
+/// it (a process lost between): the close is done, whatever step the parent
+/// shows, and the abandon leaves refs and records alone.
+fn not_abandoned_a_publication_the_parent_never_acknowledged() {
+    let scene = Scene::new();
+    let request = RequestId::new();
+    let service = scene.failing(FailurePoint::AfterPublication);
+    let first = scene.close_on(&service, request, scene.tips);
+    // The parent's acknowledgment lost: it reads as integrated, the
+    // publication unrecorded, though its primary child completed with the publication.
+    rusqlite::Connection::open(&scene.world.service.registry_path)
+        .unwrap()
+        .execute(
+            "UPDATE ticket_closures SET step='integrated', publication_category=NULL, cleanup_category=NULL",
+            [],
+        )
+        .unwrap();
+    let Some(operation) = scene.unfinished() else {
+        panic!("the close finished: {:?}", scene.written());
+    };
+    let written = scene.written();
+    let ticket = scene.world.clone_tip(&ticket_ref());
+    let primary = scene.world.clone_tip("refs/heads/main");
+    for apply in [false, true] {
+        let refused = scene.abandon(request, apply);
+        assert!(
+            matches!(refused, Err(FactoryCloseAbandonError::Published)),
+            "apply {apply}: {refused:?} at {written:?}"
+        );
+    }
+    assert_eq!(scene.written(), written);
+    assert_eq!(scene.world.clone_tip(&ticket_ref()), ticket);
+    assert_eq!(scene.world.clone_tip("refs/heads/main"), primary);
+    assert_eq!(scene.unfinished(), Some(operation));
+    let _ = first;
+}
+
+fn not_abandoned_a_push_that_went_out_unverified() {
+    let scene = Scene::new();
+    let request = RequestId::new();
+    let service = scene.failing(FailurePoint::AfterPublication);
+    let first = scene.close_on(&service, request, scene.tips);
+    // The parent's acknowledgment lost: it reads as integrated, the
+    // publication unrecorded, though its primary child completed with the publication.
+    rusqlite::Connection::open(&scene.world.service.registry_path)
+        .unwrap()
+        .execute(
+            "UPDATE ticket_closures SET step='integrated', publication_category=NULL, cleanup_category=NULL",
+            [],
+        )
+        .unwrap();
+    // The primary child's push returned and its verification failed: no
+    // authority, the push intent left at `push_returned`.
+    let connection = rusqlite::Connection::open(&scene.world.service.registry_path).unwrap();
+    connection
+        .execute(
+            "UPDATE remote_operation_records SET authoritative_kind=NULL, authoritative_oid=NULL, index_pending=0, phase='failed', outcome='transport_unavailable', sync_checkpoint='push_returned', push_oid=COALESCE(push_oid, local_oid) WHERE operation_ulid=(SELECT primary_sync_id FROM ticket_closures WHERE step='integrated')",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE remote_publication_attempts SET phase='returned' WHERE phase='verified'",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+    let Some(operation) = scene.unfinished() else {
+        panic!("the close finished: {:?}", scene.written());
+    };
+    let written = scene.written();
+    let ticket = scene.world.clone_tip(&ticket_ref());
+    let primary = scene.world.clone_tip("refs/heads/main");
+    for apply in [false, true] {
+        let refused = scene.abandon(request, apply);
+        assert!(
+            matches!(refused, Err(FactoryCloseAbandonError::Published)),
+            "apply {apply}: {refused:?} at {written:?}"
+        );
+    }
+    assert_eq!(scene.written(), written);
+    assert_eq!(scene.world.clone_tip(&ticket_ref()), ticket);
+    assert_eq!(scene.world.clone_tip("refs/heads/main"), primary);
+    assert_eq!(scene.unfinished(), Some(operation));
+    let _ = first;
+}
+
+/// Only a cleanup stopped by a person's push to the published branch is
+/// ended with the primary published; any other cleanup stop is left for
+/// `operation resume`.
+fn not_abandoned_another_cleanup_stop() {
+    let scene = Scene::new();
+    let request = RequestId::new();
+    let stopped = scene.send_cancelled_at(request, ProgressStage::Integrating);
+    assert_eq!(stopped.code, ResultCode::Cancelled, "{stopped:?}");
+    scene.person_adds(&ticket_ref(), "peer.txt");
+    let _ = scene.close(request, scene.tips);
+    let operation = scene.unfinished().expect("unfinished");
+    rusqlite::Connection::open(&scene.world.service.registry_path)
+        .unwrap()
+        .execute(
+            "UPDATE ticket_closures SET cleanup_category='context_changed'",
+            [],
+        )
+        .unwrap();
+    let written = scene.written();
+    for apply in [false, true] {
+        let refused = scene.abandon(request, apply);
+        assert!(
+            matches!(refused, Err(FactoryCloseAbandonError::Published)),
+            "apply {apply}: {refused:?}"
+        );
+    }
+    assert_eq!(scene.written(), written);
+    assert_eq!(scene.unfinished(), Some(operation));
+}
+
+/// A close that finished has nothing to abandon.
+fn nothing_to_abandon() {
+    let scene = Scene::new();
+    let request = RequestId::new();
+    assert_eq!(
+        scene.abandon(request, true).unwrap(),
+        FactoryCloseAbandon::NothingUnfinished
+    );
+    let _ = scene.close(request, scene.tips);
+    assert_eq!(
+        scene.abandon(request, true).unwrap(),
+        FactoryCloseAbandon::NothingUnfinished
+    );
+}
+
+#[test]
+fn a_factory_close_abandoned() {
+    let rows: &[(&str, fn())] = &[
+        (
+            "the closure merged into the clone, the primary moved",
+            abandoned_with_the_closure_merged,
+        ),
+        (
+            "a poll brought the moved primary in",
+            abandoned_after_a_poll_brought_the_primary_in,
+        ),
+        (
+            "a person's commit or a dirty worktree",
+            not_abandoned_what_a_person_changed,
+        ),
+        (
+            "an unfinished close that is not the request's",
+            not_abandoned_a_close_that_is_not_the_requests,
+        ),
+        (
+            "a reset interrupted between checkout and ref move",
+            an_interrupted_reset_is_finished,
+        ),
+        (
+            "a publication the parent never acknowledged",
+            not_abandoned_a_publication_the_parent_never_acknowledged,
+        ),
+        (
+            "a push that went out and was not verified",
+            not_abandoned_a_push_that_went_out_unverified,
+        ),
+        (
+            "a cleanup stopped for another reason",
+            not_abandoned_another_cleanup_stop,
+        ),
+        ("nothing unfinished", nothing_to_abandon),
+    ];
+    let mut failed = Vec::new();
+    for (name, row) in rows {
+        if std::panic::catch_unwind(AssertUnwindSafe(row)).is_err() {
+            failed.push(*name);
+        }
+    }
+    assert!(failed.is_empty(), "rows that failed: {failed:#?}");
 }

@@ -691,6 +691,15 @@ pub fn dispatch(
                 &manyhands::repository::SystemProbe,
             );
         }
+        "factory abandon-close" => {
+            return crate::dispatcher::factory_abandon_close(
+                service,
+                session,
+                args,
+                crate::dispatcher::lock_path(),
+                &manyhands::repository::SystemProbe,
+            );
+        }
         "factory resume" => {
             return crate::dispatcher::factory_resume(service, session, args);
         }

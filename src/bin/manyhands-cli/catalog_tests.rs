@@ -141,6 +141,8 @@ const DESIGN: &[(&str, &[&str])] = &[
             "factory check",
             // Wave 07 Cycle 06c: the clearing of what a ticket's runs left.
             "factory clear",
+            // vh-2twr9: the end of a close the dispatcher stopped.
+            "factory abandon-close",
             // Wave 07 Cycle 07b: the sign-in of a harness.
             "factory login",
             // Wave 07 Cycle 07b: the following of a run's log.
@@ -205,6 +207,7 @@ fn catalog_repository_rules_and_planned_metadata_match_the_design() {
                                 | "status"
                                 | "check"
                                 | "clear"
+                                | "abandon-close"
                                 | "login"
                                 | "follow"
                                 | "resume"

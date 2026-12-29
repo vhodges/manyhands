@@ -133,6 +133,7 @@ Command catalog:
   factory check  Start a scratch worker's sandboxes on this machine and report, check by check, whether the sandbox hides the host, whether the Nix daemon is trusted, and whether each harness's program starts in a sandbox and its login is kept and sound. Available now.
   factory login  Sign a harness in, at this terminal and in a login sandbox, and keep its login for the factory's runs. Available now.
   factory clear  List what can be cleared of a ticket in the factory's store and record a request for the running dispatcher to clear it. Available now.
+  factory abandon-close  End a close the dispatcher stopped after its checkpoint, without merging what moved, and put the factory's clone back to the tips it was prepared against; shows what it would do and changes nothing without --confirm. Available now.
   factory resume  Lift the pause that a refused login put on the agents of a harness, without signing in again. Available now.
   factory follow  Print the log of a factory run and follow it as it grows, with Claude's output rendered and every control character removed. Available now.
   skills list  List the published skills in the source directory and the files of each. Available now.
