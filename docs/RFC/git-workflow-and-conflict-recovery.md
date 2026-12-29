@@ -674,6 +674,29 @@ beside resolving it and repairing it outside:
   `conflict.show` and `conflict.abandon`; `operation list` shows the row with
   failure code `conflict_pending`.
 
+Amended 2026-12-29 by `01M8EAKJPNER2P0G9MS8V6187N` (vh-zn1fd; the same design,
+"Carrying a conflict into a new generation"): a pending conflict is carried
+into a newer configuration generation, and the earlier limit that a changed
+configuration strands it (Wave 06 Cycle 04's K-16) no longer holds for a change
+that forgets nothing.
+- The conflict row keeps its own generation and all its evidence; the row is
+  never rewritten. Its own `conflict resolve`, its resume and its resolution's
+  continuation accept it under a newer generation when no fence since its
+  generation forgot anything. A fence forgets when the publication remote's
+  name, the primary branch or an endpoint digest (a fetch or push URL) changed;
+  a key change and a configuration that could not be read forget nothing. A
+  table of its own records, for each repository, the generation of its last
+  forgetting fence; a conflict row at or after it is accepted. A conflict that
+  was pending when the table was made has no record of the fences before it: the
+  record starts at the generation current then, and such a conflict can be given
+  up but not carried.
+- A conflict that is not accepted is refused with `recovery_required` by
+  `conflict resolve`, `operation resume`, `item sync` and `repo sync`, with a
+  message that says the configuration changed, offering `conflict.show` and
+  `conflict.abandon`; `conflict show` stays a pure read and reports it with
+  `next_action` `abandon`. A poll or a synchronization that registers a change
+  neither refuses nor warns while a conflict is pending.
+
 Amended 2026-11-25 by Wave 06 Cycle 03 (vh-gy8gz): for a provisional closure, one that the ticket's branch holds and the primary does not (see the [Pull-Request Mode RFC](pull-request-mode.md), decision 20), the two limits above change in a remote synchronization of a ticket's context, and in no other. Immutability: a resolution of that synchronization, and an external integration of its conflict, are checked across the three sides and the primary it fetched, at the pinned window's primary (the Context stage) or the stage's incoming commit (the Primary stage). The result's closure must be the fetched primary's closure when the primary holds one, and otherwise none, the local side's closure or the incoming side's closure, never one that only the base holds. A primary-target synchronization, a local synchronization and a window with no pinned primary keep the rule above, that each side's closure must be kept. The fetched primary's closure is also given to a clean merge result that lacks it, and a head that lacks it is not published: a fast-forward, or a head the remote already holds, answers `ticket_closed` and ends the operation, whatever the forge's merge style; a forge merge after the fetch is not seen until the next synchronization. The conflict that settles itself (this changes Wave 02 Cycle 10's C11 for provisional closures only): in the Context stage of that synchronization, when the only conflicted path is the ticket's own file, both copies parse and hold two different closures, the stage's fetched primary holds no closure of the ticket, and the merge is clean once the local copy takes the remote copy's closure, the synchronization keeps the remote branch's closure, the one published first, and drops its own without notice, and publishes. Two different closures with any other conflicting content, or a fetched primary that holds one of them, stay `incompatible_closures` and external repair only: an outside repair that keeps either side's closure is accepted where the synchronization's window is pinned, and one that does not keep the closure the fetched primary holds is not.
 
 Recovery assumes cooperative Manyhands writers using the common-Git lease. Observed

@@ -197,6 +197,8 @@ The answer is `ok` with `data.type` `conflict_resolution`, the resolution commit
 
 ### Giving a conflict up
 
+A pending conflict survives a configuration change that forgets nothing, such as a key change: `conflict resolve` and the resume still work. After a change of the publication remote's name, the primary branch or a fetch or push SSH URL has been registered (by a poll or a sync), the conflict can no longer be resolved or resumed: `conflict show` reports `next_action` `abandon`, and `conflict resolve`, `operation resume`, `item sync` and `repo sync` answer `recovery_required` offering `conflict.abandon`. A conflict that was pending before this rule shipped can only be given up. Giving up is then the way out.
+
 The person may not want to resolve a conflict: the other side's change is wrong, they aborted the merge with Git, or the conflict is only in the way. `conflict abandon` gives it up. It is a confirmed verb that changes the person's worktree, so show, then wait: never run it alone ([autonomy](../manyhands-overview/references/autonomy.md)). A `busy` that a pending conflict causes names it: `data.blocker` is the conflict's synchronization with `live` false, and `recovery` offers `conflict.show` and `conflict.abandon` for it; `operation list` shows such a row with `failure_code` `conflict_pending`.
 
 ```sh
