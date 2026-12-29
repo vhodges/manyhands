@@ -61,7 +61,7 @@ enum Before {
 #[test]
 fn giving_up_a_pending_conflict_by_state() {
     use Before::*;
-    // (before, whether the install recorded its worktree, expectation)
+    // (before, refusal, worktree)
     let cases: [(
         Before,
         Option<ConflictGiveUpRefusal>,
@@ -88,7 +88,7 @@ fn giving_up_a_pending_conflict_by_state() {
             Some(ConflictGiveUpRefusal::ResolutionInProgress),
             None,
         ),
-        (NotRecorded, Some(ConflictGiveUpRefusal::Unproven), None),
+        (NotRecorded, None, Some(GiveUpWorktree::Restore)),
     ];
     for (before, refusal, worktree) in cases {
         let files = files();
@@ -523,46 +523,67 @@ fn a_prepared_resolution_aborted_with_git_is_given_up() {
     }
 }
 
-/// A process lost between installing the merge and recording the conflict
-/// leaves the step `applying`; that conflict is given up too. An `applying`
-/// step with no merge installed is not a conflict.
+/// A process lost between installing the merge and recording anything of it
+/// leaves the step `applying` with neither the merge metadata nor the written
+/// paths recorded. That conflict is proven by recomputation and given up; with
+/// the merge aborted by Git, or never installed, the give-up closes it
+/// touching no file. The give-up never reads the configuration, so a changed
+/// one does not matter.
 #[test]
 fn an_installed_but_unrecorded_conflict_is_given_up() {
-    for installed in [true, false] {
+    #[derive(Clone, Copy, Debug)]
+    enum Crash {
+        Installed,
+        Edited,
+        AbortedWithGit,
+    }
+    for crash in [Crash::Installed, Crash::Edited, Crash::AbortedWithGit] {
         let files = files();
         let (root, data, service, operation, local, _incoming) =
-            recorded_resolution_fixture(&borrowed(&files));
+            resolution_fixture(&borrowed(&files));
         let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
         db.execute(
             "UPDATE remote_integration_steps SET phase='applying',conflict_digest=NULL",
             [],
         )
         .unwrap();
-        if !installed {
-            let repository = git2::Repository::open(root.path()).unwrap();
-            repository
-                .reset(
-                    repository.find_commit(local).unwrap().as_object(),
-                    git2::ResetType::Hard,
-                    None,
-                )
-                .unwrap();
-            repository.cleanup_state().unwrap();
+        let repository = git2::Repository::open(root.path()).unwrap();
+        match crash {
+            Crash::Installed => {}
+            Crash::Edited => fs::write(root.path().join("docs/document.md"), "mine\n").unwrap(),
+            Crash::AbortedWithGit => {
+                repository
+                    .reset(
+                        repository.find_commit(local).unwrap().as_object(),
+                        git2::ResetType::Hard,
+                        None,
+                    )
+                    .unwrap();
+                repository.cleanup_state().unwrap();
+            }
         }
         let resolved = service.resolve_repository(root.path()).unwrap();
         let outcome = service
             .give_up_conflict(&resolved, operation, None, &OperationId::new().to_string())
             .unwrap();
-        if !installed {
-            assert!(matches!(
-                outcome,
-                ConflictGiveUpOutcome::Refused(ConflictGiveUpRefusal::NotAConflict)
-            ));
+        if matches!(crash, Crash::Edited) {
+            assert!(
+                matches!(
+                    outcome,
+                    ConflictGiveUpOutcome::Refused(ConflictGiveUpRefusal::WorktreeChanged(_))
+                        | ConflictGiveUpOutcome::Refused(ConflictGiveUpRefusal::Unproven)
+                ),
+                "{crash:?}: {outcome:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(root.path().join("docs/document.md")).unwrap(),
+                "mine\n"
+            );
             continue;
         }
         assert!(
             matches!(outcome, ConflictGiveUpOutcome::GivenUp(_)),
-            "{outcome:?}"
+            "{crash:?}: {outcome:?}"
         );
         let repository = git2::Repository::open(root.path()).unwrap();
         assert!(!repository.index().unwrap().has_conflicts());

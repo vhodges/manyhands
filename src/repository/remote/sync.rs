@@ -3098,7 +3098,7 @@ use artifacts::MergeMetadataDirectory;
 /// Digests of the merge metadata this operation's own `merge` just wrote.
 /// Called under the lease directly after that effect; None when the exact
 /// single recorded MERGE_HEAD cannot be shown, so nothing is ever claimed.
-fn own_merge_metadata_digests(
+pub(super) fn own_merge_metadata_digests(
     repository: &mut git2::Repository,
     incoming: git2::Oid,
 ) -> Option<[Option<[u8; 32]>; 3]> {

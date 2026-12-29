@@ -12,9 +12,10 @@
 //! index is changed: the index equals the merge recomputed from the recorded
 //! parents, the worktree file of each conflicted path has the digest the
 //! install recorded of it, and no other path is dirty. A conflict installed
-//! before those digests were recorded cannot be proven, and is refused as
-//! unproven; the person aborts the merge with Git, which the "already
-//! aborted" case then accepts.
+//! before those digests were recorded (or by a process lost before it
+//! recorded them) is proven by recomputing the merge in memory; where that
+//! cannot prove it, it is refused as unproven, and the person aborts the merge
+//! with Git, which the "already aborted" case then accepts.
 //!
 //! **Already aborted.** With no merge state, and a worktree and index that
 //! are clean, there is nothing to put back: the conflict is closed touching
@@ -439,9 +440,12 @@ impl RepositoryService {
             paths.dedup();
             paths
         };
-        // A step still `applying` is a conflict only once its merge is installed.
+        // A step still `applying` is a conflict only once its merge is
+        // installed with conflicts; with no merge state at all it is the
+        // already-aborted case below.
         if step.phase == IntegrationStepPhase::Applying
-            && !(merge_installed && repository.index().map_err(invalid)?.has_conflicts())
+            && merge_installed
+            && !repository.index().map_err(invalid)?.has_conflicts()
         {
             return Ok(Err(ConflictGiveUpRefusal::NotAConflict));
         }
@@ -500,8 +504,25 @@ impl RepositoryService {
             .map_err(invalid)?
             .map_err(invalid)?;
         let digests = digests.into_iter().collect::<BTreeMap<_, _>>();
-        let mut unproven = digests.is_empty() && !conflicted.is_empty();
+        // A conflict installed before the digests were recorded (or by a
+        // process lost between the install and the record) is proven by
+        // recomputing what the install wrote.
+        let recomputed = digests.is_empty() && !conflicted.is_empty();
+        let mut unproven = false;
         for path in &conflicted {
+            if recomputed {
+                let current = std::str::from_utf8(path)
+                    .ok()
+                    .and_then(|relative| std::fs::read(workdir.join(relative)).ok());
+                let expected = expected_conflict_bytes(
+                    &repository,
+                    step.intent.local_oid,
+                    step.intent.incoming_oid,
+                    path,
+                );
+                unproven |= current.is_none() || current != expected;
+                continue;
+            }
             let Some(recorded_digest) = digests.get(blake3::hash(path).as_bytes()) else {
                 unproven = true;
                 continue;
@@ -515,14 +536,18 @@ impl RepositoryService {
                 changed.push(path.clone());
             }
         }
-        // The merge's metadata is the one this operation recorded.
-        if !matches!(
-            merge_metadata_remnant(&repository, recorded.merge_metadata.as_ref())
-                .map_err(invalid)?,
-            MergeMetadataRemnant::Owned(_)
-        ) {
-            unproven = true;
-        }
+        // The merge's metadata is the one this operation recorded, or, when it
+        // recorded none, exactly the merge of the recorded incoming parent.
+        let owned = if recorded.merge_metadata.is_some() {
+            matches!(
+                merge_metadata_remnant(&repository, recorded.merge_metadata.as_ref())
+                    .map_err(invalid)?,
+                MergeMetadataRemnant::Owned(_)
+            )
+        } else {
+            sync::own_merge_metadata_digests(&mut repository, step.intent.incoming_oid).is_some()
+        };
+        unproven |= !owned;
         if !changed.is_empty() || dirty_outside {
             return Ok(Err(ConflictGiveUpRefusal::WorktreeChanged(display(
                 changed,
@@ -696,15 +721,61 @@ fn run_after_judged_hook(root: &std::path::Path) {
     }
 }
 
+/// The bytes the install wrote to a conflicted path, by merging the recorded
+/// parents again in memory. `None` when the conflict is not a plain
+/// two-sided content conflict, which is then unproven.
+fn expected_conflict_bytes(
+    repository: &git2::Repository,
+    local: git2::Oid,
+    incoming: git2::Oid,
+    path: &[u8],
+) -> Option<Vec<u8>> {
+    let merged = repository
+        .merge_commits(
+            &repository.find_commit(local).ok()?,
+            &repository.find_commit(incoming).ok()?,
+            None,
+        )
+        .ok()?;
+    let conflict = merged
+        .conflicts()
+        .ok()?
+        .filter_map(Result::ok)
+        .find(|conflict| {
+            conflict
+                .our
+                .as_ref()
+                .or(conflict.their.as_ref())
+                .is_some_and(|entry| entry.path == path)
+        })?;
+    let mut options = git2::MergeFileOptions::new();
+    options.our_label("HEAD").their_label(incoming.to_string());
+    let result = repository
+        .merge_file_from_index(
+            &conflict.ancestor?,
+            &conflict.our?,
+            &conflict.their?,
+            Some(&mut options),
+        )
+        .ok()?;
+    Some(result.content().to_vec())
+}
+
 /// Puts the worktree and the index back at the item's last commit and removes
 /// the merge's own metadata, each member only while it has the digest the
 /// operation recorded of it. Moves no reference.
 fn put_back(repository: &mut git2::Repository, found: &Found) -> Result<(), RepositoryError> {
     let recorded = &found.recorded;
-    let MergeMetadataRemnant::Owned(digests) =
-        merge_metadata_remnant(repository, recorded.merge_metadata.as_ref()).map_err(invalid)?
-    else {
-        return Err(state::recovery_required());
+    let digests = if recorded.merge_metadata.is_some() {
+        match merge_metadata_remnant(repository, recorded.merge_metadata.as_ref())
+            .map_err(invalid)?
+        {
+            MergeMetadataRemnant::Owned(digests) => digests,
+            _ => return Err(state::recovery_required()),
+        }
+    } else {
+        sync::own_merge_metadata_digests(repository, recorded.step.intent.incoming_oid)
+            .ok_or_else(state::recovery_required)?
     };
     let head = repository
         .head()
