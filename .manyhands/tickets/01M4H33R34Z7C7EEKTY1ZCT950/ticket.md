@@ -2,8 +2,6 @@
 slug: vh-kx76k
 queue: implementation
 priority: 10
-worker: Dijkstra <noreply@manyhands.invalid>
-worker_since: 2026-12-29T15:18:42Z
 id: 01M4H33R34Z7C7EEKTY1ZCT950
 title: Let the user abandon a pending synchronization conflict
 type: task
