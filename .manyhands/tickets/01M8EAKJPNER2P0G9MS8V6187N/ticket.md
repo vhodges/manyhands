@@ -4,6 +4,8 @@ deps:
 - 01M4H33R34Z7C7EEKTY1ZCT950
 queue: implementation
 priority: 10
+worker: Lovelace <noreply@manyhands.invalid>
+worker_since: 2026-12-29T22:20:02Z
 id: 01M8EAKJPNER2P0G9MS8V6187N
 title: A pending synchronization conflict is stranded for good once a changed configuration is registered
 type: defect
