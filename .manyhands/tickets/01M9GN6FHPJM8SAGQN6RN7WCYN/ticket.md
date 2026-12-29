@@ -5,6 +5,8 @@ priority: 10
 deps:
 - 01MAQ890A7ZFTC6DTD80T9N9CJ
 - 01MAW2NX66286JVG7SYFP0C3XT
+worker: Dijkstra <noreply@manyhands.invalid>
+worker_since: 2026-12-29T15:31:26Z
 id: 01M9GN6FHPJM8SAGQN6RN7WCYN
 title: A factory close stopped after its checkpoint cannot be abandoned
 type: bug
