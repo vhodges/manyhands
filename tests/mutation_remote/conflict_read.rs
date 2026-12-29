@@ -1089,8 +1089,8 @@ fn c4_conflict_read_repair_beside_a_lock() -> Result<(), FixtureError> {
 }
 
 /// An intact conflict whose configuration cannot be read: the inspection
-/// cannot be made, and the read says so as an error. It never judges the
-/// conflict a refused repair.
+/// cannot be made, so the read shows the recorded conflict as one to give up.
+/// It never judges the conflict a refused repair.
 fn c4_conflict_read_invalid_configuration() -> Result<(), FixtureError> {
     let w = world()?;
     let (operation, ..) = canonical_conflict(&w);
@@ -1098,10 +1098,9 @@ fn c4_conflict_read_invalid_configuration() -> Result<(), FixtureError> {
     let valid = std::fs::read(&config).unwrap();
     std::fs::write(&config, b"this is = = not a configuration\n").unwrap();
     assert!(w.repo().unwrap().index().unwrap().has_conflicts());
-    assert_eq!(
-        show(&w, operation).unwrap_err().code(),
-        ResultCode::RecoveryRequired
-    );
+    let shown = show(&w, operation).unwrap();
+    assert_eq!(shown.state, ConflictState::ConflictPending);
+    assert_eq!(shown.next_action, ConflictReadNextAction::Abandon);
     // With the configuration restored, the same conflict is read.
     std::fs::write(&config, valid).unwrap();
     assert_eq!(
