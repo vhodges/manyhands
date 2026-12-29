@@ -165,7 +165,7 @@ fn the_migration_upgrades_cycle_04s_store() {
             &store,
             "SELECT group_concat(name, ',') FROM (SELECT name FROM store_migrations ORDER BY name)"
         ),
-        "definition_approvals,dispatcher,harnesses,rails,runs"
+        "definition_approvals,dispatcher,harnesses,login_refusals,rails,runs"
     );
     let approval = store.approved(&source(), WORKFLOW_PATH).unwrap().unwrap();
     assert_eq!(approval.digest, digest);
@@ -191,7 +191,7 @@ fn the_migration_upgrades_cycle_04s_store() {
     assert_eq!(sequence_in_new_transaction(&store, true), 1);
     drop(store);
     let again = created(dir.path());
-    assert_eq!(number(&again, "SELECT COUNT(*) FROM store_migrations"), 5);
+    assert_eq!(number(&again, "SELECT COUNT(*) FROM store_migrations"), 6);
     assert_eq!(number(&again, "SELECT value FROM factory_sequence"), 1);
     assert_eq!(
         again
@@ -1751,7 +1751,7 @@ fn the_runs_migration_upgrades_cycle_06s_store() {
             &store,
             "SELECT group_concat(name, ',') FROM (SELECT name FROM store_migrations ORDER BY name)"
         ),
-        "definition_approvals,dispatcher,harnesses,rails,runs"
+        "definition_approvals,dispatcher,harnesses,login_refusals,rails,runs"
     );
     for table in ["run_progress", "run_owed"] {
         assert_eq!(
@@ -1800,7 +1800,7 @@ fn the_runs_migration_upgrades_cycle_06s_store() {
     // Opening again applies nothing twice and changes no row.
     drop(store);
     let again = created(dir.path());
-    assert_eq!(count(&again, "store_migrations"), 5);
+    assert_eq!(count(&again, "store_migrations"), 6);
     assert_eq!(count(&again, "runs"), 2);
     assert_eq!(count(&again, "run_progress"), 1);
 
@@ -2009,7 +2009,7 @@ fn the_rails_migration_upgrades_cycle_06bs_store() {
             &store,
             "SELECT group_concat(name, ',') FROM (SELECT name FROM store_migrations ORDER BY name)"
         ),
-        "definition_approvals,dispatcher,harnesses,rails,runs"
+        "definition_approvals,dispatcher,harnesses,login_refusals,rails,runs"
     );
     // Every row is kept, with the new columns null and `reached_host` as ruled.
     assert_eq!(count(&store, "run_progress"), 13);
@@ -2108,7 +2108,7 @@ fn the_rails_migration_upgrades_cycle_06bs_store() {
         .unwrap();
     drop(store);
     let again = created(dir.path());
-    assert_eq!(count(&again, "store_migrations"), 5);
+    assert_eq!(count(&again, "store_migrations"), 6);
     assert_eq!(count(&again, "run_progress"), 13);
     assert!(!again.run_progress(1).unwrap().unwrap().reached_host);
     assert!(again.run_progress(2).unwrap().unwrap().reached_host);

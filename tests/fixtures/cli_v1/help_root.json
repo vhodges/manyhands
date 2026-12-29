@@ -3155,6 +3155,21 @@
       },
       {
         "available": true,
+        "command": "factory resume",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--harness",
+            "required": true,
+            "summary": "The harness whose agents are paused for a refused login: a name as factory status shows it.",
+            "value": "name"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Lift the pause that a refused login put on the agents of a harness, without signing in again."
+      },
+      {
+        "available": true,
         "command": "factory follow",
         "delivered_by": "C5",
         "options": [

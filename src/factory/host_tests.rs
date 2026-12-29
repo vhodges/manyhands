@@ -349,6 +349,7 @@ impl Fixture {
                     environment: Vec::new(),
                     login: None,
                     rate_limit_patterns: Vec::new(),
+                    login_refused_patterns: Vec::new(),
                     error_event: None,
                     home_sources: Vec::new(),
                     rewrite: Vec::new(),
@@ -5948,6 +5949,8 @@ fn the_login_reaches_the_harness() {
 /// A Claude `result` event that is an error and carries a limit's message
 /// (K-2's error event; one of the built-in's patterns matches the message).
 const LIMIT_EVENT: &str = r#"{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached|1700000000"}"#;
+/// An error event of a refused login.
+const REFUSED_EVENT: &str = r#"{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Please run /login"}"#;
 /// The same event with a message no pattern matches.
 const OTHER_EVENT: &str =
     r#"{"type":"result","subtype":"success","is_error":true,"result":"The request failed"}"#;
@@ -5977,6 +5980,7 @@ fn claude_host(
     let spec = settings.harnesses.get_mut(HARNESS).expect("the harness");
     let claude = super::harness::built_in("claude").expect("the built-in");
     spec.rate_limit_patterns = claude.rate_limit_patterns;
+    spec.login_refused_patterns = claude.login_refused_patterns;
     spec.error_event = claude.error_event;
     adjust(spec);
     SandboxHost::new(settings)
@@ -6139,7 +6143,27 @@ fn a_rate_limit_ends_the_run() {
     let Some(kit) = sandbox_or_skip("factory::host_tests::a_rate_limit_ends_the_run") else {
         return;
     };
-    let rows: [RateRow; 16] = [
+    let rows: [RateRow; 18] = [
+        (
+            "a refused login's event and exit 1 end LoginRefused",
+            |tools| {
+                claude_run_ends(
+                    tools,
+                    &format!("{}exit 1\n", prints(REFUSED_EVENT)),
+                    RunEnd::LoginRefused,
+                )
+            },
+        ),
+        (
+            "a refused login's event and exit 0 end Exited(0)",
+            |tools| {
+                claude_run_ends(
+                    tools,
+                    &format!("{}exit 0\n", prints(REFUSED_EVENT)),
+                    RunEnd::Exited(0),
+                )
+            },
+        ),
         ("the event and exit 1 end RateLimited", |tools| {
             claude_run_ends(
                 tools,

@@ -779,6 +779,7 @@ fn spec(name: &str, command: &[&str], model_args: &[&str]) -> HarnessSpec {
         environment: Vec::new(),
         login: None,
         rate_limit_patterns: Vec::new(),
+        login_refused_patterns: Vec::new(),
         error_event: None,
         home_sources: Vec::new(),
         rewrite: Vec::new(),
@@ -1124,7 +1125,7 @@ fn harnesses_and_sandbox_paths() {
             "a custom harness with every new key",
             file(
                 "",
-                "[harness.tool]\ncommand = [\"tool\", \"{prompt}\"]\nenvironment = { TOOL_HOME = \"{home}/.tool\", _X9 = \"a{home}b{home}\" }\nrate_limit_patterns = [\"too many\\\\s+calls\", \"quota\"]\nhome_sources = [\"~/.tool/skills\", \"/opt/tool\"]\nrewrite = [\".tool/a.json\", \".tool/b.json\"]\nlogin = { command = [\"tool\", \"login\", \"--device\"], files = [\".tool/auth.json\", \".tool/other/token\"] }\n",
+                "[harness.tool]\ncommand = [\"tool\", \"{prompt}\"]\nenvironment = { TOOL_HOME = \"{home}/.tool\", _X9 = \"a{home}b{home}\" }\nrate_limit_patterns = [\"too many\\\\s+calls\", \"quota\"]\nlogin_refused_patterns = [\"not logged in\"]\nhome_sources = [\"~/.tool/skills\", \"/opt/tool\"]\nrewrite = [\".tool/a.json\", \".tool/b.json\"]\nlogin = { command = [\"tool\", \"login\", \"--device\"], files = [\".tool/auth.json\", \".tool/other/token\"] }\n",
             ),
             Keys((
                 with_built_ins(vec![HarnessSpec {
@@ -1133,6 +1134,7 @@ fn harnesses_and_sandbox_paths() {
                         ("_X9".to_owned(), "a{home}b{home}".to_owned()),
                     ],
                     rate_limit_patterns: own(&["too many\\s+calls", "quota"]),
+                    login_refused_patterns: own(&["not logged in"]),
                     home_sources: own(&["~/.tool/skills", "/opt/tool"]),
                     rewrite: vec![PathBuf::from(".tool/a.json"), PathBuf::from(".tool/b.json")],
                     login: Some(Login::Shared {
@@ -1246,6 +1248,18 @@ fn harnesses_and_sandbox_paths() {
                 ("harness.tool.rate_limit_patterns[4]", "invalid_pattern"),
                 ("harness.tool.rate_limit_patterns[5]", "invalid_pattern"),
                 ("harness.other.rate_limit_patterns", "wrong_type"),
+            ]),
+        ),
+        (
+            "login_refused_patterns are read as rate_limit_patterns are",
+            file(
+                "",
+                "[harness.tool]\ncommand = [\"tool\", \"{prompt}\"]\nlogin_refused_patterns = [\"(\", 3]\n\n[harness.other]\ncommand = [\"o\", \"{prompt}\"]\nlogin_refused_patterns = \"ok\"\n",
+            ),
+            Problems(vec![
+                ("harness.tool.login_refused_patterns[0]", "invalid_pattern"),
+                ("harness.tool.login_refused_patterns[1]", "wrong_type"),
+                ("harness.other.login_refused_patterns", "wrong_type"),
             ]),
         ),
         (

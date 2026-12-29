@@ -575,6 +575,9 @@ fn pause_sentence(reason: PauseReason) -> &'static str {
         PauseReason::AgentWaiting => "its definition is waiting for approval",
         PauseReason::AgentHidden => "its definition holds a hidden character",
         PauseReason::HarnessUnavailable => "its harness is not one this machine can run",
+        PauseReason::LoginRefused => {
+            "its harness's provider refused the login: run factory login or factory resume"
+        }
     }
 }
 
