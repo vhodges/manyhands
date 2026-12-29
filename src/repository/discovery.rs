@@ -6879,7 +6879,11 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                 &mut PrimaryActivityMap::default(),
             );
 
-            assert_eq!(observation.context.kind, DiscoveryContextKind::Invalid, "{row}");
+            assert_eq!(
+                observation.context.kind,
+                DiscoveryContextKind::Invalid,
+                "{row}"
+            );
             assert_eq!(
                 observation.invalid.map(|invalid| invalid.item_kind),
                 Some(item_kind),
