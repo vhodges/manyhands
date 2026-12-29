@@ -21560,3 +21560,6 @@ mod a_stop_after_a_local_merge_by_a_repeating_check {
 
 #[path = "give_up_tests.rs"]
 mod give_up_cases;
+
+#[path = "carry_tests.rs"]
+mod carry_cases;

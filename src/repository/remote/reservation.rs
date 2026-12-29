@@ -351,6 +351,21 @@ fn owned_for_acknowledgement(
     }
 }
 
+/// Whether the generation of `record` is the repository's, or the row is a
+/// conflict that is carried into the repository's newer generation: its own
+/// remote is still the configured one (`state::conflict_generation_accepted`).
+/// A fence ends every active row, so an active row of an older generation
+/// exists only where a person's resolve or resume took a carried conflict up.
+fn current_or_carried(
+    tx: &Transaction<'_>,
+    repository_id: i64,
+    record: &state::StoredRemoteOperation,
+) -> Result<bool, RepositoryError> {
+    Ok(record.generation == state::generation(tx, repository_id)?
+        || state::has_conflict_history(tx, record.id)?
+            && state::conflict_generation_accepted(tx, repository_id, record.generation)?)
+}
+
 // Only verifies the immutable reservation token. Source sealing and the STOP
 // adapter independently apply the complete A0 ownership predicate afterward.
 fn owned_record(
@@ -366,7 +381,7 @@ fn owned_record(
         .ok_or_else(state::recovery_required)?;
     if repository_id != owner.repository_id
         || record.generation != owner.generation
-        || state::generation(tx, repository_id)? != owner.generation
+        || !current_or_carried(tx, repository_id, &record)?
         || record.owner_epoch != owner.epoch
         || !active(record.phase)
     {
@@ -1233,12 +1248,19 @@ pub(super) fn commit_observation_batch_with_capture<T>(
                 tx,
                 id,
                 plan,
-                owner.generation,
+                state::generation(tx, id)?,
                 observations,
                 observed_at,
             )?
         } else {
-            state::complete_batch(tx, id, plan, owner.generation, observations, observed_at)?
+            state::complete_batch(
+                tx,
+                id,
+                plan,
+                state::generation(tx, id)?,
+                observations,
+                observed_at,
+            )?
         };
         if let Some(execution) = &owner.retirement {
             execution.capture_advertisement(service, tx, id, &record, batch)?;
@@ -2877,7 +2899,7 @@ impl RepositoryService {
                     record.phase,
                     RemoteOperationPhase::Interrupted | RemoteOperationPhase::Reconciling
                 )
-                || record.generation != state::generation(tx, id)?
+                || !current_or_carried(tx, id, &record)?
                 || record.cancel_requested
             {
                 return Err(state::recovery_required());
@@ -3409,7 +3431,7 @@ impl RepositoryService {
                 id,
                 &crate::repository::recovery::CallScope::of_remote(target),
             )?;
-            if record.generation != state::generation(tx, id)?
+            if !current_or_carried(tx, id, &record)?
                 || record.sync_checkpoint.is_none()
                     && record.completed_step == Some(RemoteOperationSafePoint::BeforeLocalMutation)
             {

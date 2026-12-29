@@ -2261,12 +2261,10 @@ fn c5_lifecycle_walk_retained_conflict_after_a_poll_plan_failure_close() -> Resu
     finished_by_the_route(&p, verb, &lines)
 }
 
-/// Task 13b's key variant, rerun: `key clear` then `key select` raise the
-/// generation over the retained conflict, and there is still no way out. The
-/// read says `resolve`, but the resolution is refused, `recovery_required`
-/// with nothing written, since the conflict can only be taken up again under
-/// the generation it was met in; the same close stays `recovery_required`.
-/// A Known Limit, kept (design, Known Limits).
+/// Task 13b's key variant: `key clear` then `key select` raise the generation
+/// over the retained conflict, and the conflict is carried into it, since a
+/// key change forgets nothing of the remote it came from: the read says
+/// `resolve`, the resolution publishes it and the same close finishes.
 fn c5_lifecycle_walk_retained_conflict_under_key_select_close() -> Result<(), FixtureError> {
     let verb = Verb::Close;
     let p = CliPair::new()?;
@@ -2275,54 +2273,21 @@ fn c5_lifecycle_walk_retained_conflict_under_key_select_close() -> Result<(), Fi
     let lines = conflict_route(a, &out);
     let keys = a.json(&["key", "list"], &[], "ok", 0);
     let key = keys["data"]["items"][0]["id"].as_str().unwrap().to_owned();
-    a.json(&["key", "clear", "--request-id", R5], &[], "ok", 0);
+    a.json(&["key", "clear", "--request-id", R6], &[], "ok", 0);
     a.json(
-        &["key", "select", "--key-id", &key, "--request-id", R6],
+        &[
+            "key",
+            "select",
+            "--key-id",
+            &key,
+            "--request-id",
+            "01ARZ3NDEKTSV4RRFFQ69G5FR7",
+        ],
         &[],
         "ok",
         0,
     );
-    let served = p.served(verb.branch())?;
     let shown = json_of(a, &lines[0], &[], "ok", 0);
     assert_eq!(shown["data"]["next_action"], "resolve", "{shown}");
-    let refused = {
-        let resolutions: Vec<(String, String)> = shown["data"]["paths"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|path| {
-                (
-                    path["token"].as_str().unwrap().to_owned(),
-                    path["local"].as_str().unwrap().to_owned(),
-                )
-            })
-            .collect();
-        let input = super::conflicts::resolve_input(
-            shown["data"]["observation"].as_str().unwrap(),
-            &resolutions,
-        );
-        a.json(
-            &[
-                "conflict",
-                "resolve",
-                "--repo",
-                a.root(),
-                "--operation-id",
-                lines[0][5].as_str(),
-                "--input",
-                "-",
-                "--request-id",
-                "01ARZ3NDEKTSV4RRFFQ69G5FR7",
-            ],
-            &input,
-            "recovery_required",
-            3,
-        )
-    };
-    assert_eq!(refused["effects"]["write"], "not_requested", "{refused}");
-    assert_eq!(p.served(verb.branch())?, served, "nothing pushed");
-    verb.send(a, R4, "recovery_required", 3);
-    assert_eq!(request_show(a, R4)["state"], "accepted");
-    assert_eq!(merges(&a.repo()?)?, 0);
-    Ok(())
+    finished_by_the_route(&p, verb, &lines)
 }
