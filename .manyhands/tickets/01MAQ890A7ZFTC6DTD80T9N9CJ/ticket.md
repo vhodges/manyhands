@@ -5,7 +5,7 @@ priority: 10
 id: 01MAQ890A7ZFTC6DTD80T9N9CJ
 title: 'Factory: a login its provider refuses marks each of its agent''s tickets stuck in turn'
 type: gap
-status: review_passed
+status: merge_approved
 project: manyhands
 manyhands_managed: true
 manyhands_kind: ticket
