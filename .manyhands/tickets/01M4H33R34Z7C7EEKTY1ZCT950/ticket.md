@@ -8,6 +8,8 @@ type: task
 status: done
 project: manyhands
 team: core
+closed_at: 2026-12-29T16:02:49Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
