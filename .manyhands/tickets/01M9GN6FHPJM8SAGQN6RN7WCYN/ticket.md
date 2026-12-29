@@ -10,7 +10,7 @@ worker_since: 2026-12-29T15:38:09Z
 id: 01M9GN6FHPJM8SAGQN6RN7WCYN
 title: A factory close stopped after its checkpoint cannot be abandoned
 type: bug
-status: implementing
+status: waiting
 project: manyhands
 team: core
 manyhands_managed: true
