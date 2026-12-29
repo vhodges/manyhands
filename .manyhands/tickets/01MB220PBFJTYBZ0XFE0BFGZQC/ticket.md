@@ -2,10 +2,12 @@
 slug: vh-5bqdq
 queue: implementation
 priority: 10
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2026-12-29T23:30:24Z
 id: 01MB220PBFJTYBZ0XFE0BFGZQC
 title: A new document reads as needing repair until its first save when the primary holds a nonconforming file
 type: defect
-status: open
+status: implementing
 manyhands_managed: true
 manyhands_kind: ticket
 ---
