@@ -86,6 +86,7 @@ const NO_INPUT: &[&str] = &[
     "conflict show",
     "operation resume",
     "operation abandon",
+    "conflict abandon",
     // C5's (R-2: the lifecycle verbs take none).
     "repo setup-cancel",
     "document promote",
@@ -279,6 +280,10 @@ const DATA: &[(&str, &[&str])] = &[
     ),
     ("conflict show", &["conflict"]),
     ("conflict resolve", &["conflict_resolution_mutation"]),
+    (
+        "conflict abandon",
+        &["conflict_abandon_preview", "operation_mutation"],
+    ),
     (
         "operation resume",
         &[
@@ -529,7 +534,7 @@ fn every_bound_mutation_is_a_catalogued_mutating_verb_less_the_two_exempt() {
     }
     let expected = set(bound.difference(&set(EXEMPT.iter().copied())).copied());
     assert_eq!(mutating, expected);
-    assert_eq!(mutating.len(), 52);
+    assert_eq!(mutating.len(), 53);
 }
 
 #[test]
@@ -547,7 +552,7 @@ fn the_catalog_and_the_rfc_taxonomies_name_the_same_verbs() {
         extra.is_empty(),
         "in an RFC table, not catalogued: {extra:?}"
     );
-    assert_eq!(catalogued.len(), 108);
+    assert_eq!(catalogued.len(), 109);
 }
 
 #[test]

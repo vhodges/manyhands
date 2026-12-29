@@ -724,6 +724,9 @@ fn recovery_actions_map_to_controls() {
         (Kind::RemoteHistory, RecoveryControl::Inspect),
         // The operation in the way is among the repository's details.
         (Kind::OperationShow, RecoveryControl::Inspect),
+        // A conflict in the way is shown; giving it up is confirmed first.
+        (Kind::ConflictShow, RecoveryControl::Inspect),
+        (Kind::ConflictAbandon, RecoveryControl::GiveUp),
     ];
     assert_eq!(expected.len(), Kind::ALL.len());
     for (kind, control) in expected {

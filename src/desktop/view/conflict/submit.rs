@@ -448,6 +448,32 @@ impl ResolveSheet {
         self.close(window, cx);
     }
 
+    /// Give up: the sheet closes, and the workspace opens the confirmation of
+    /// `conflict abandon` of the conflict, which shows the paths the merge
+    /// wrote and what Manyhands will do to the worktree. A local
+    /// synchronization's conflict is no such conflict, and has none.
+    pub(super) fn give_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.source == SheetSource::Local {
+            return;
+        }
+        let (root, operation, origin) = (
+            self.root.to_str().map(str::to_owned),
+            self.operation_id.to_string(),
+            self.origin.clone(),
+        );
+        let Some(root) = root else {
+            return;
+        };
+        if !self.close(window, cx) {
+            return;
+        }
+        if let Some(workspace) = window_workspace(window, cx) {
+            workspace.update(cx, |workspace, cx| {
+                workspace.give_up(root, &operation, origin, window, cx)
+            });
+        }
+    }
+
     /// Sends `operation resume` of the operation the conflict was read by.
     fn resume_operation(&self) {
         self.services.worker().submit(

@@ -87,6 +87,8 @@ const DESIGN: &[(&str, &[&str])] = &[
             "item republish",
             "conflict show",
             "conflict resolve",
+            // vh-kx76k: a pending conflict is given up.
+            "conflict abandon",
             "operation resume",
             "operation abandon",
         ],

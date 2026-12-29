@@ -142,7 +142,7 @@ pub fn operation_abandon(
 }
 
 /// The flags, the root and the operation of a verb that names one.
-fn operation(
+pub(crate) fn operation(
     session: &Session,
     spec: &'static CommandSpec,
     args: &ArgMatches,

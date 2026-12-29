@@ -634,7 +634,16 @@ fn remote_operation(
             key_id: None,
             worktree: None,
             updated_at: Some(stored_time(record.updated_at)?),
-            failure_code: record.outcome.and_then(remote_failure),
+            // A pending conflict is what the row stands at, whatever its own
+            // outcome says.
+            failure_code: if state::operation_has_pending_conflict(
+                connection,
+                &record.operation_id.to_string(),
+            )? {
+                Some(OperationFailureCode::ConflictPending)
+            } else {
+                record.outcome.and_then(remote_failure)
+            },
             failure_detail: remote_failure_detail(connection, repo, record)?,
             attribution: holders.remote(
                 connection,

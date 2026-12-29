@@ -144,7 +144,7 @@ A registration with publication off (`repo enable --local-only`) is not a reposi
 | `ticket_closed` (3), no `recovery` | The main branch holds the ticket's closure, so its branch is not published. | "Pull-request repositories" above. |
 | `recovery_required`, `partial` (4), `data.type` `pull_request_closure` | A close whose publication remote changed or was removed, once its commit was written (exit 3 if nothing was): the closure is on the local branch. | Once a publication remote is selected again, `item sync` of the ticket publishes it ([tickets](../manyhands-tickets/SKILL.md)). |
 | `host_approval_required`, `host_replacement_required`, `key_rejected` (3) | The host is not pinned, its key changed, or it refused the key. | The person decides: [keys and hosts](../manyhands-keys-and-hosts/SKILL.md). |
-| `busy` (5) | Another request holds the repository. On a build with the change `data.blocker` names the operation that holds it, with `live` true: a peer is working, and the CLI already waited for it, up to 5 seconds per attempt (a sync and a comment's publication wait so for a peer's sync too; a ticket save or create that sets `deps` or `parent` answers `busy` at once). Without a `data.blocker` it is the repository's file lease. | Retry the same request after a pause; never resume or abandon a live peer's operation. A sync that was blocked (`unlock_required`, a conflict, `remote_branch_deleted`) keeps the repository busy for later syncs until it is finished or cancelled: finish the blocked one first. A `comment add` whose publication was blocked (`unlock_required`, or held by a waiting conflict) counts as a blocked sync. Who cancels: you may cancel your own blocked request (`request cancel`, see "A deleted branch"); cancelling is final, and a new request redoes the work. Never cancel one that is not yours, and a request that waits for the person's passphrase is finished by the person at their terminal instead. |
+| `busy` (5) | Another request holds the repository. On a build with the change `data.blocker` names the operation that holds it, with `live` true: a peer is working, and the CLI already waited for it, up to 5 seconds per attempt (a sync and a comment's publication wait so for a peer's sync too; a ticket save or create that sets `deps` or `parent` answers `busy` at once). Without a `data.blocker` it is the repository's file lease. | Retry the same request after a pause; never resume or abandon a live peer's operation. A sync that was blocked (`unlock_required`, a conflict, `remote_branch_deleted`) keeps the repository busy for later syncs until it is finished or its conflict is given up (`conflict abandon`, "A conflict" below): finish the blocked one first, or show the person the way out. A `comment add` whose publication was blocked (`unlock_required`, or held by a waiting conflict) counts as a blocked sync. Who cancels: you may cancel your own blocked request (`request cancel`, see "A deleted branch"); cancelling is final, and a new request redoes the work. Never cancel one that is not yours, and a request that waits for the person's passphrase is finished by the person at their terminal instead. |
 | `item_not_found` (2) | This clone has no such item, or it is closed. | `poll once` for items from others; `ticket list`. |
 | `recovery_required` (3) or `busy` (5), `data.blocker` naming an operation that `operation list` shows as a `close` or `promote` with the attribution command `context cleanup` (the blocker itself carries no command) | A cleanup that has reserved the remote holds the repository. | "After a merge: cleanup" above, and [recovery](../manyhands-recovery/SKILL.md), "A stopped context cleanup". |
 
@@ -194,6 +194,33 @@ The answer is `ok` with `data.type` `conflict_resolution`, the resolution commit
 - A path with `content_available: false` has no readable sides (not run here): do not guess a `source`; tell the person.
 - A local-only conflict (`context sync-local`) has its own verbs, in [local context sync](references/local-context-sync.md); `conflict show` on its operation answers `invalid_input`.
 - Afterwards check the item (`ticket show`, `document show`, `comment list`) and say what the item says now.
+
+### Giving a conflict up
+
+The person may not want to resolve a conflict: the other side's change is wrong, they aborted the merge with Git, or the conflict is only in the way. `conflict abandon` gives it up. It is a confirmed verb that changes the person's worktree, so show, then wait: never run it alone ([autonomy](../manyhands-overview/references/autonomy.md)). A `busy` that a pending conflict causes names it: `data.blocker` is the conflict's synchronization with `live` false, and `recovery` offers `conflict.show` and `conflict.abandon` for it; `operation list` shows such a row with `failure_code` `conflict_pending`.
+
+```sh
+manyhands-cli --json --non-interactive conflict abandon --repo <repo-root> --operation-id <OPERATION_ID> --prepare
+```
+
+`--operation-id` takes what `conflict show` takes: the synchronization's ID, or the ID of the comment, `document promote` or `ticket close` whose child it is. The preview (`data.details`) lists each path the merge wrote with whether it is conflicted (`paths[]`), `worktree_restored` and the effects `worktree_restored`, `conflict_closed`, `parent_waiting` (a promote or close whose child it is) and `request_released`. Tell the person in plain words: Manyhands puts the worktree and the index back at the item's last commit, only when every path the merge wrote is exactly as the merge wrote it, removes the merge state, and ends the synchronization. It contacts no remote and moves no reference, so a changed configuration does not bar it. What stays: the item's commits, the shared copy, and a comment that waits to be published. The item's local and shared copies still differ, so its next sync meets the same conflict; a promote or close is not ended, it waits, and sending its request again continues it and meets the conflict again.
+
+```sh
+manyhands-cli --json --non-interactive conflict abandon --repo <repo-root> --operation-id <OPERATION_ID> --confirm <CONFIRMATION_ID> --request-id <REQUEST_ID>
+```
+
+The answer is `ok` with `data` of `operation_mutation`: `state` `cancelled`, `step` `conflict_given_up`, `paths` the paths put back. Repeating the request returns the stored answer. A refusal changes nothing:
+
+| Answer | Meaning | Do |
+| --- | --- | --- |
+| `worktree_not_clean` (3), `data.state` `worktree_changed`, `data.paths` | A path the merge wrote differs from what it wrote, or another path of the worktree or the index is changed. | Show the paths. The person finishes the resolution (`conflict resolve`) or puts the files back, then the preview is made again. Never reset or clean for them. |
+| `worktree_not_clean`, `data.state` `worktree_unproven` | The conflict was installed before Manyhands recorded what it wrote, or its merge metadata is not the recorded one, so nothing can be proved untouched. | The person runs `git merge --abort` in that worktree; `conflict abandon` then closes the conflict touching no file, once the worktree and the index are clean. |
+| `recovery_required` (3), `data.state` `resolution_in_progress` | A resolution was already written. | Send that `conflict resolve` again, or `operation resume`. |
+| `invalid_input` (2) | The ID reaches no pending conflict (it was given up, or finished). | `conflict show` or `operation list`. |
+| `busy` (5), `data.blocker` with `live` true | A process is working under the synchronization. | Retry after a pause. |
+| `external_change` (3) | The conflict or the worktree changed since the preview. | Prepare again and show it again. |
+
+A synchronization lost between installing the merge and recording it shows no conflict yet: `operation resume` records it, and then `conflict abandon` applies.
 
 ## A deleted branch: republish
 

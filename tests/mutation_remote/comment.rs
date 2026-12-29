@@ -616,13 +616,18 @@ fn c4_comment_another_item_s_conflict() -> Result<(), FixtureError> {
     assert_eq!(busy.outcome, Outcome::Partial);
     let checkpoint = checkpoint_of(&w, CONTEXT, COMMENT)?;
     assert_eq!(busy.effects, saved(checkpoint, PublicationEffect::Pending));
-    let data = data(&busy)?;
+    // The pending conflict that holds the repository is named, as the
+    // blocker a `busy` answer carries in place of the comment's data.
+    assert!(matches!(busy.data, Some(MutationDataDto::Blocked(_))));
     assert_eq!(
-        data.pending_reason,
-        Some(CommentPendingReason::Synchronization)
+        actions(&busy),
+        [
+            RecoveryActionKind::RequestRetry,
+            RecoveryActionKind::OperationShow,
+            RecoveryActionKind::ConflictShow,
+            RecoveryActionKind::ConflictAbandon
+        ]
     );
-    assert_eq!(data.conflict, None);
-    assert_eq!(actions(&busy), [RecoveryActionKind::RequestRetry]);
     assert_eq!(state(&w, REQUEST_1), Some(RequestState::Accepted));
     assert_eq!(accepted(&w.server), pushes);
     assert!(!served(&w, COMMENT)?);

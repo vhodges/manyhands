@@ -184,6 +184,7 @@ pub(crate) enum JobKind {
     HostReplace,
     OperationResume,
     OperationAbandon,
+    ConflictAbandon,
     DocumentSave,
     TicketSave,
     ContextPrepare,
