@@ -837,7 +837,12 @@ impl SyncBinding {
                        JOIN repositories repository ON repository.id = operation.repository_id
                       WHERE repository.root_path = ?1 AND operation.operation_ulid != ?2
                         AND step.phase IN ('conflict_pending', 'resolution_prepared',
-                                           'commit_prepared')",
+                                           'commit_prepared')
+                        AND NOT EXISTS (
+                            SELECT 1 FROM remote_conflict_give_ups given_up
+                             WHERE given_up.operation_ulid = operation.operation_ulid
+                               AND given_up.window_number = step.window_number
+                               AND given_up.ordinal = step.ordinal)",
                 )?;
                 let pending = statement
                     .query_map(

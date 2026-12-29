@@ -443,3 +443,185 @@ fn a_pending_conflict_is_named_until_it_is_given_up() {
         |(_, code)| code != Some(crate::results::OperationFailureCode::ConflictPending)
     ));
 }
+
+/// A given-up conflict is finished for every reader: another synchronization
+/// restarted after it, which the conflict held, is no longer refused on its
+/// account.
+#[test]
+fn a_restart_of_another_synchronization_passes_a_given_up_conflict() {
+    let files = files();
+    let (root, _data, service, operation, _local, _incoming) =
+        recorded_resolution_fixture(&borrowed(&files));
+    let resolved = service.resolve_repository(root.path()).unwrap();
+    let plan_remote = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    let target = RemoteOperationTarget::for_primary_synchronization(&plan_remote);
+    let other = OperationId::new();
+    let outcome = service
+        .give_up_conflict(&resolved, operation, None, &OperationId::new().to_string())
+        .unwrap();
+    assert!(matches!(outcome, ConflictGiveUpOutcome::GivenUp(_)));
+    assert!(matches!(
+        service
+            .reserve_remote_operation(root.path(), other, &target)
+            .unwrap(),
+        RemoteReservationOutcome::Reserved(_)
+    ));
+    assert!(matches!(
+        service
+            .restart_remote_synchronization(root.path(), other, &target)
+            .unwrap(),
+        RemoteReservationOutcome::Reserved(_)
+    ));
+}
+
+/// A resolution that was prepared and then aborted or committed with Git is
+/// given up as a conflict is, and the step then reads as finished.
+#[test]
+fn a_prepared_resolution_aborted_with_git_is_given_up() {
+    for phase in ["resolution_prepared", "commit_prepared"] {
+        let files = files();
+        let (root, data, service, operation, local, _incoming) =
+            recorded_resolution_fixture(&borrowed(&files));
+        let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+        db.execute(
+            "UPDATE remote_integration_steps SET phase=?1,candidate_oid=?2",
+            rusqlite::params![phase, local.to_string()],
+        )
+        .unwrap();
+        let repository = git2::Repository::open(root.path()).unwrap();
+        repository
+            .reset(
+                repository.find_commit(local).unwrap().as_object(),
+                git2::ResetType::Hard,
+                None,
+            )
+            .unwrap();
+        repository.cleanup_state().unwrap();
+        let resolved = service.resolve_repository(root.path()).unwrap();
+        let outcome = service
+            .give_up_conflict(&resolved, operation, None, &OperationId::new().to_string())
+            .unwrap();
+        assert!(
+            matches!(outcome, ConflictGiveUpOutcome::GivenUp(_)),
+            "{phase}"
+        );
+        let record = state::read_operation(&db, 1, operation).unwrap().unwrap();
+        assert_eq!(record.phase, RemoteOperationPhase::Cancelled, "{phase}");
+        assert!(
+            !reservation::retains_promotion_child(&db, &record).unwrap(),
+            "{phase}"
+        );
+        assert!(
+            !state::has_pending_context_conflict(&db, 1, "document", "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+                .unwrap()
+        );
+        assert!(matches!(
+            service.pending_conflict_operation(root.path().to_str().unwrap()),
+            None
+        ));
+    }
+}
+
+/// A process lost between installing the merge and recording the conflict
+/// leaves the step `applying`; that conflict is given up too. An `applying`
+/// step with no merge installed is not a conflict.
+#[test]
+fn an_installed_but_unrecorded_conflict_is_given_up() {
+    for installed in [true, false] {
+        let files = files();
+        let (root, data, service, operation, local, _incoming) =
+            recorded_resolution_fixture(&borrowed(&files));
+        let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+        db.execute(
+            "UPDATE remote_integration_steps SET phase='applying',conflict_digest=NULL",
+            [],
+        )
+        .unwrap();
+        if !installed {
+            let repository = git2::Repository::open(root.path()).unwrap();
+            repository
+                .reset(
+                    repository.find_commit(local).unwrap().as_object(),
+                    git2::ResetType::Hard,
+                    None,
+                )
+                .unwrap();
+            repository.cleanup_state().unwrap();
+        }
+        let resolved = service.resolve_repository(root.path()).unwrap();
+        let outcome = service
+            .give_up_conflict(&resolved, operation, None, &OperationId::new().to_string())
+            .unwrap();
+        if !installed {
+            assert!(matches!(
+                outcome,
+                ConflictGiveUpOutcome::Refused(ConflictGiveUpRefusal::NotAConflict)
+            ));
+            continue;
+        }
+        assert!(
+            matches!(outcome, ConflictGiveUpOutcome::GivenUp(_)),
+            "{outcome:?}"
+        );
+        let repository = git2::Repository::open(root.path()).unwrap();
+        assert!(!repository.index().unwrap().has_conflicts());
+        assert!(!sync::merge_metadata_present(&repository));
+        assert!(repository.statuses(None).unwrap().is_empty());
+        let record = state::read_operation(&db, 1, operation).unwrap().unwrap();
+        assert_eq!(record.phase, RemoteOperationPhase::Cancelled);
+        assert!(!reservation::retains_promotion_child(&db, &record).unwrap());
+    }
+}
+
+/// A restart that takes the row after the give-up judged the conflict and
+/// before it writes anything is met by a refusal that changed nothing in Git.
+#[test]
+fn a_row_taken_after_the_judgement_leaves_git_untouched() {
+    let files = files();
+    let (root, data, service, operation, _local, _incoming) =
+        recorded_resolution_fixture(&borrowed(&files));
+    let resolved = service.resolve_repository(root.path()).unwrap();
+    let image = |root: &std::path::Path| {
+        let repository = git2::Repository::open(root).unwrap();
+        (
+            repository.head().unwrap().target(),
+            fs::read(root.join("docs/document.md")).unwrap(),
+            fs::read(repository.path().join("MERGE_HEAD")).unwrap(),
+            fs::read(repository.path().join("index")).unwrap(),
+        )
+    };
+    let before = image(root.path());
+    let registry = data.path().join(REGISTRY_FILE);
+    super::super::give_up::AFTER_JUDGED_HOOK
+        .lock()
+        .unwrap()
+        .push((
+            resolved.root().to_owned(),
+            Box::new(move || {
+                rusqlite::Connection::open(registry)
+                    .unwrap()
+                    .execute(
+                        "UPDATE remote_operation_records SET owner_epoch=owner_epoch+1",
+                        [],
+                    )
+                    .unwrap();
+            }),
+        ));
+    let outcome = service
+        .give_up_conflict(&resolved, operation, None, &OperationId::new().to_string())
+        .unwrap();
+    assert!(
+        matches!(outcome, ConflictGiveUpOutcome::Changed),
+        "{outcome:?}"
+    );
+    assert_eq!(image(root.path()), before);
+    let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+    assert!(pending(&db));
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM remote_conflict_give_ups", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap(),
+        0
+    );
+}

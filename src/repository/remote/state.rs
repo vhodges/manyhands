@@ -3543,7 +3543,8 @@ pub(super) enum IntegrationStepPhase {
     CommitPrepared,
     Applied,
     RecoveryRequired,
-    /// A `conflict_pending` step its person gave up: the stored phase is
+    /// A step its person gave up (stored `applying` with its installed conflict
+    /// unrecorded, `conflict_pending`, `resolution_prepared` or `commit_prepared`): the stored phase is
     /// unchanged and `remote_conflict_give_ups` holds the record. Only the
     /// readers of a step produce it, and nothing writes it.
     GivenUp,
@@ -5455,8 +5456,13 @@ pub(super) fn integration_step_in_window(
         },
     ).optional().map_err(|_| recovery_required())?.map(|(intent, phase, candidate, result, tree, conflict)| {
         let mut phase = IntegrationStepPhase::parse(&phase)?;
-        if phase == IntegrationStepPhase::ConflictPending
-            && step_given_up(connection, &operation_ulid, window_number, ordinal)?
+        if matches!(
+            phase,
+            IntegrationStepPhase::Applying
+                | IntegrationStepPhase::ConflictPending
+                | IntegrationStepPhase::ResolutionPrepared
+                | IntegrationStepPhase::CommitPrepared
+        ) && step_given_up(connection, &operation_ulid, window_number, ordinal)?
         {
             phase = IntegrationStepPhase::GivenUp;
         }

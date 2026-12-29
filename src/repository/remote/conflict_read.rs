@@ -438,6 +438,18 @@ pub(super) fn lookup(
     repo: &ResolvedRepository,
     operation_id: OperationId,
 ) -> Result<Lookup, ReadError> {
+    lookup_in(db, repo, operation_id, false)
+}
+
+/// As `lookup`; with `unrecorded`, a step still `applying` that no outcome was
+/// recorded for reads as a pending conflict too, as a give-up must reach one
+/// whose process was lost between installing the merge and recording it.
+pub(super) fn lookup_in(
+    db: &Connection,
+    repo: &ResolvedRepository,
+    operation_id: OperationId,
+    unrecorded: bool,
+) -> Result<Lookup, ReadError> {
     if local_sync::record::owned_identity(db, &operation_id.to_string())? {
         return Ok(Lookup::LocalSync);
     }
@@ -482,14 +494,21 @@ pub(super) fn lookup(
             IntegrationStepPhase::ConflictPending
                 | IntegrationStepPhase::ResolutionPrepared
                 | IntegrationStepPhase::CommitPrepared
-        ) {
+        ) || unrecorded
+            && step.phase == IntegrationStepPhase::Applying
+            && step.candidate_oid.is_none()
+            && step.conflict_digest.is_none()
+        {
             if pending.is_some() {
                 return Err(state::recovery_required().into());
             }
             pending = Some(step);
         }
     }
-    let pending_phase = pending.as_ref().map(|step| step.phase);
+    let pending_phase = pending.as_ref().map(|step| match step.phase {
+        IntegrationStepPhase::Applying => IntegrationStepPhase::ConflictPending,
+        phase => phase,
+    });
     let step = match pending {
         Some(step) => step,
         None => match last_conflict(db, &record)? {

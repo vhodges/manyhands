@@ -285,7 +285,7 @@ impl RepositoryService {
             .to_owned();
         let found = self
             .read_session(RepositoryOperation::Read, |db| {
-                let looked = match conflict_read::lookup(db, repo, operation_id) {
+                let looked = match conflict_read::lookup_in(db, repo, operation_id, true) {
                     Ok(looked) => looked,
                     Err(error) => return Ok(Err(error)),
                 };
@@ -439,6 +439,12 @@ impl RepositoryService {
             paths.dedup();
             paths
         };
+        // A step still `applying` is a conflict only once its merge is installed.
+        if step.phase == IntegrationStepPhase::Applying
+            && !(merge_installed && repository.index().map_err(invalid)?.has_conflicts())
+        {
+            return Ok(Err(ConflictGiveUpRefusal::NotAConflict));
+        }
         if merge_installed && pending != IntegrationStepPhase::ConflictPending {
             return Ok(Err(ConflictGiveUpRefusal::ResolutionInProgress));
         }
@@ -603,9 +609,12 @@ impl RepositoryService {
         if expected.is_some_and(|expected| *expected != plan.standing) {
             return Ok(ConflictGiveUpOutcome::Changed);
         }
-        if plan.standing.worktree == GiveUpWorktree::Restore {
-            put_back(&mut repository, &found)?;
-        }
+        #[cfg(test)]
+        run_after_judged_hook(&root);
+        // The registry's write lock is taken before the first Git effect and
+        // kept to the commit: a restart that takes the row meanwhile either
+        // came first (the row no longer stands as judged, and nothing was
+        // touched) or waits and then finds it `cancelled`.
         let _cache_guard = cache_write_guard(&self.registry_path, &root, operation)?;
         let mut connection = self
             .open_migrated_registry(operation)
@@ -633,6 +642,9 @@ impl RepositoryService {
         if self.remote_holder_works(&host, holder, record.phase) {
             return Err(busy(&root, plan.operation_id));
         }
+        if plan.standing.worktree == GiveUpWorktree::Restore {
+            put_back(&mut repository, &found)?;
+        }
         let root_key = repo.root().to_str().ok_or_else(state::recovery_required)?;
         mutation::release_operation_holder(
             &transaction,
@@ -658,6 +670,29 @@ impl RepositoryService {
         reservation::close_abandoned(&transaction, repo.registration_id(), &record)?;
         transaction.commit().map_err(sqlite)?;
         Ok(ConflictGiveUpOutcome::GivenUp(Box::new(plan)))
+    }
+}
+
+#[cfg(test)]
+type AfterJudgedHook = (PathBuf, Box<dyn FnOnce() + Send>);
+
+/// Test seam: runs once, for the repository at the path, after a give-up
+/// judged the conflict and before it takes the registry's write lock.
+#[cfg(test)]
+pub(super) static AFTER_JUDGED_HOOK: std::sync::Mutex<Vec<AfterJudgedHook>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn run_after_judged_hook(root: &std::path::Path) {
+    let hook = {
+        let mut hooks = AFTER_JUDGED_HOOK.lock().expect("give-up hook");
+        hooks
+            .iter()
+            .position(|(hooked, _)| hooked == root)
+            .map(|position| hooks.remove(position).1)
+    };
+    if let Some(hook) = hook {
+        hook();
     }
 }
 
