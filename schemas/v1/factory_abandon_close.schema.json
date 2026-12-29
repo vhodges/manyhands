@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 factory abandon-close",
+  "description": "The answer of factory abandon-close: the stopped close of a ticket in the factory's store, the closure operation it left unfinished, and what the command ended or, without --confirm, would end. With no close left to abandon, or one whose closure reached the published primary, the answer is already_applied and every member but ticket is null or false.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "ticket",
+    "repository",
+    "run",
+    "operation_id",
+    "step",
+    "context_reset",
+    "primary_reset",
+    "cleanup_only",
+    "kept_commits",
+    "applied"
+  ],
+  "properties": {
+    "ticket": {
+      "description": "The ticket's canonical ID.",
+      "type": "string"
+    },
+    "repository": {
+      "description": "The repository's URL as the store keeps it, host and path; null when no stopped close was found.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "run": {
+      "description": "The run whose close stopped; null when none was found.",
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "operation_id": {
+      "description": "The closure operation the close left unfinished; null when none was found.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "step": {
+      "description": "The step that operation was left at: closing, integrating, integrated, publication_pending or, for a cleanup-only stop, published; null when none was found.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "context_reset": {
+      "description": "The clone's ticket branch was put back, or without --confirm would be, to the published tip the close was prepared against. False when it already stands there.",
+      "type": "boolean"
+    },
+    "primary_reset": {
+      "description": "The clone's primary was put back, or without --confirm would be, to the published tip the close was prepared against. False when it already stands at a published tip.",
+      "type": "boolean"
+    },
+    "cleanup_only": {
+      "description": "The close was stopped only at its cleanup after its primary was published (a person's push moved the published ticket branch): the ticket is closed on the published primary, nothing was put back, and the clone's local branch and worktree of the ticket stay. False otherwise.",
+      "type": "boolean"
+    },
+    "kept_commits": {
+      "description": "The commits on the published ticket branch, as the clone last saw it, that the clone's primary does not hold, newest first, at most 20; empty unless cleanup_only. Nothing deletes them.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["oid", "summary"],
+        "properties": {
+          "oid": { "description": "The commit's ID.", "type": "string" },
+          "summary": { "description": "The commit's first line.", "type": "string" }
+        }
+      }
+    },
+    "applied": {
+      "description": "Whether this answer ended the close. False for a preview, which changes nothing.",
+      "type": "boolean"
+    }
+  }
+}

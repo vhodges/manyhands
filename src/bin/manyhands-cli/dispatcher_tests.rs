@@ -4544,3 +4544,29 @@ fn login_answers_each_case_of_its_design() {
         b"{\"made\":\"up\"}"
     );
 }
+
+/// A cleanup-only abandon says the leftover local branch and worktree stay and
+/// that a person removes them, as `context retire` refuses them.
+#[test]
+fn abandon_close_guidance_for_a_cleanup_only_stop_says_the_leftovers_stay() {
+    let data = FactoryAbandonCloseDto {
+        ticket: TICKET.to_owned(),
+        repository: Some("example.com/org/hub".to_owned()),
+        run: Some(3),
+        operation_id: Some("01M9GN6FHPJM8SAGQN6RN7WCYN".to_owned()),
+        step: Some("published".to_owned()),
+        context_reset: false,
+        primary_reset: false,
+        cleanup_only: true,
+        kept_commits: Vec::new(),
+        applied: true,
+    };
+    let human = abandon_close_text(&data);
+    let note = human.notes.join("\n");
+    assert!(
+        note.contains("a person removes them in the factory's clone"),
+        "{note}"
+    );
+    assert!(note.contains("`context retire` refuses them"), "{note}");
+    assert!(!note.contains("until `context retire` removes"), "{note}");
+}
