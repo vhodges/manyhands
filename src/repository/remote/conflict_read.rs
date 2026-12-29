@@ -353,7 +353,7 @@ fn conflict(
 ) -> Result<ConflictDto, ReadError> {
     let mut shown = conflict_as_recorded(service, repo, operation_id)?;
     // A conflict a configuration change stranded (the remote it came from was
-    // forgotten) is neither resolved nor resumed: the way on is to give it up.
+    // forgotten, or the configuration cannot be read) is neither resolved nor resumed: the way on is to give it up.
     if matches!(
         shown.state,
         ConflictState::ConflictPending
@@ -361,16 +361,7 @@ fn conflict(
             | ConflictState::RepairRefused
             | ConflictState::Repaired
     ) && let Ok(synchronization) = OperationId::parse(&shown.operation_id)
-        && service
-            .read_session(RepositoryOperation::Read, |db| {
-                Ok(state::conflict_not_carried(
-                    db,
-                    repo.registration_id(),
-                    &synchronization.to_string(),
-                )
-                .unwrap_or(false))
-            })
-            .unwrap_or(false)
+        && service.conflict_stranded(repo, synchronization)
     {
         shown.next_action = ConflictReadNextAction::Abandon;
     }

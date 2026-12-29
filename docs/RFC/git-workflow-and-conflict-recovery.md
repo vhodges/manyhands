@@ -685,11 +685,17 @@ that forgets nothing.
   generation forgot anything. A fence forgets when the publication remote's
   name, the primary branch or an endpoint digest (a fetch or push URL) changed;
   a key change and a configuration that could not be read forget nothing. A
-  table of its own records, for each repository, the generation of its last
-  forgetting fence; a conflict row at or after it is accepted. A conflict that
-  was pending when the table was made has no record of the fences before it: the
-  record starts at the generation current then, and such a conflict can be given
-  up but not carried.
+  table of its own records each generation this build advanced with the
+  evidence carried; a conflict row is accepted only when every generation after
+  its own is recorded, so a gap fails closed: a forgetting fence, a generation
+  an older build advanced (it ignores the table, and a URL-only change by it
+  leaves no other trace) and every fence before the table was made. A conflict
+  pending when the table was made can be given up but not carried. The boundary
+  of `operation resume` and of a comment's publication applies the same rule
+  to a row that held a conflict, and the plain generation fence to every other.
+  A conflict is also refused, and offered `conflict.abandon`, while the
+  configuration read now names no publication remote it could be resolved
+  against.
 - A conflict that is not accepted is refused with `recovery_required` by
   `conflict resolve`, `operation resume`, `item sync` and `repo sync`, with a
   message that says the configuration changed, offering `conflict.show` and

@@ -1,5 +1,5 @@
 //! A pending conflict under a new configuration generation: carried and
-//! resolvable when no fence since its generation forgot anything, refused
+//! resolvable when every fence since its generation carried the evidence, refused
 //! with the way out when one did.
 
 use super::*;
@@ -368,6 +368,90 @@ mod over_a_world {
         assert_eq!(world.bare_tip(&branch()), world.clone_tip(&branch()));
     }
 
+    fn resume(
+        world: &RemoteWorld,
+        operation: OperationId,
+    ) -> crate::results::Envelope<crate::repository::mutation::MutationDataDto> {
+        world.execute(Mutation::OperationResume(
+            crate::repository::mutation::OperationResumeInput {
+                root: world.root.clone(),
+                operation_id: operation,
+            },
+        ))
+    }
+
+    #[test]
+    fn the_public_resume_of_a_carried_conflict_is_not_fenced_and_publishes() {
+        let (world, operation, _target) = conflicted();
+        let key = world.service.list_shared_keys().unwrap().remove(0);
+        world.service.clear_shared_key_selection().unwrap();
+        world.service.select_shared_key(key.id).unwrap();
+        let resolved = resolve(&world, operation);
+        assert!(
+            matches!(
+                resolved,
+                Ok(ResolveSynchronizationOutcome::LocalCheckpointComplete { .. })
+            ),
+            "{resolved:?}"
+        );
+        let resumed = resume(&world, operation);
+        assert_ne!(resumed.code, ResultCode::ExternalChange, "{resumed:?}");
+        assert_eq!(resumed.code, ResultCode::Ok, "{resumed:?}");
+        assert_eq!(world.bare_tip(&branch()), world.clone_tip(&branch()));
+    }
+
+    #[test]
+    fn an_unreadable_configuration_strands_the_conflict_and_offers_the_give_up() {
+        let (world, operation, _target) = conflicted();
+        let key = world.service.list_shared_keys().unwrap().remove(0);
+        world.service.clear_shared_key_selection().unwrap();
+        world.service.select_shared_key(key.id).unwrap();
+        let shown = |world: &RemoteWorld| {
+            let resolved = world.service.resolve_repository(&world.root).unwrap();
+            world
+                .service
+                .show_conflict(&resolved, operation)
+                .unwrap()
+                .next_action
+        };
+        assert_eq!(shown(&world), ConflictReadNextAction::Resolve);
+        // A configuration that names no publication remote.
+        fs::write(
+            world.root.join(".manyhands/config.toml"),
+            "format_version = 1\nprimary_branch = \"main\"\n",
+        )
+        .unwrap();
+        assert_eq!(shown(&world), ConflictReadNextAction::Abandon);
+        assert!(
+            world
+                .service
+                .conflict_needs_abandon(world.root.to_str().unwrap(), operation)
+        );
+        assert!(
+            !matches!(
+                resolve(&world, operation),
+                Ok(ResolveSynchronizationOutcome::LocalCheckpointComplete { .. })
+            ),
+            "refused"
+        );
+        let resumed = resume(&world, operation);
+        assert!(
+            resumed
+                .recovery
+                .iter()
+                .any(|action| action.action == crate::results::RecoveryActionKind::ConflictAbandon),
+            "{resumed:?}"
+        );
+        // A file that cannot be parsed: the repository answers `invalid_configuration`
+        // to its mutations, and the conflict is still known as stranded.
+        fs::write(world.root.join(".manyhands/config.toml"), "not = [valid\n").unwrap();
+        assert!(
+            world
+                .service
+                .conflict_needs_abandon(world.root.to_str().unwrap(), operation)
+        );
+    }
+
     #[test]
     fn a_changed_remote_name_strands_the_conflict_until_it_is_given_up() {
         let (world, operation, target) = conflicted();
@@ -456,7 +540,36 @@ mod over_a_world {
 }
 
 #[test]
-fn a_registry_made_before_the_record_starts_it_at_its_generation() {
+fn an_advance_without_a_record_fails_closed() {
+    let files = [(
+        "docs/document.md",
+        BASE,
+        BASE.replace("base", "local"),
+        BASE.replace("base", "incoming"),
+    )];
+    let (root, data, service, operation, _local, _incoming) =
+        recorded_resolution_fixture(&[(files[0].0, files[0].1, &files[0].2, &files[0].3)]);
+    let not_carried = || {
+        let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+        let id: i64 = db
+            .query_row("SELECT id FROM repositories", [], |row| row.get(0))
+            .unwrap();
+        state::conflict_not_carried(&db, id, &operation.to_string()).unwrap()
+    };
+    apply(&service, root.path(), Change::Key);
+    assert!(!not_carried(), "a key change is recorded as carried");
+    // An older build advances the generation (a URL-only change) and writes
+    // no record: this build cannot prove the remote is the same.
+    let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+    db.execute_batch(
+        "UPDATE remote_polling_state SET configuration_generation=configuration_generation+1",
+    )
+    .unwrap();
+    assert!(not_carried(), "an unrecorded advance is not carried");
+}
+
+#[test]
+fn a_registry_made_before_the_record_carries_nothing() {
     let files = [(
         "docs/document.md",
         BASE,
@@ -467,26 +580,23 @@ fn a_registry_made_before_the_record_starts_it_at_its_generation() {
         recorded_resolution_fixture(&[(files[0].0, files[0].1, &files[0].2, &files[0].3)]);
     apply(&service, root.path(), Change::Key);
     let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
-    let carried = |service: &RepositoryService| {
-        state::with_transaction(service, root.path(), |tx, id| {
-            state::conflict_not_carried(tx, id, &operation.to_string())
-        })
-        .unwrap()
-    };
-    assert!(!carried(&service), "no forgetting fence yet");
-    db.execute_batch("DROP TABLE remote_forgetting_fences")
+    let id: i64 = db
+        .query_row("SELECT id FROM repositories", [], |row| row.get(0))
+        .unwrap();
+    assert!(!state::conflict_not_carried(&db, id, &operation.to_string()).unwrap());
+    db.execute_batch("DROP TABLE remote_carried_generations")
         .unwrap();
     drop(db);
-    let reopened = RepositoryService::open_at(data.path()).unwrap();
-    // The fences before the migration are unknown: the conflict is not carried.
-    assert!(carried(&reopened));
+    drop(RepositoryService::open_at(data.path()).unwrap());
     let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
-    let (recorded, current): (i64, i64) = db
+    assert!(state::conflict_not_carried(&db, id, &operation.to_string()).unwrap());
+    let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+    let rows: i64 = db
         .query_row(
-            "SELECT f.generation, p.configuration_generation FROM remote_forgetting_fences f JOIN remote_polling_state p ON p.repository_id=f.repository_id",
+            "SELECT COUNT(*) FROM remote_carried_generations",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(recorded, current);
+    assert_eq!(rows, 0);
 }

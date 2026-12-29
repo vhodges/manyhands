@@ -352,13 +352,21 @@ impl RepositoryService {
     }
 
     /// Whether the pending conflict of the synchronization `operation_id`
-    /// can no longer be resolved or resumed, because a configuration change
-    /// since it was fetched forgot the remote it came from: `conflict
-    /// abandon` is the way out.
+    /// can no longer be resolved or resumed: a configuration change since it
+    /// was fetched forgot the remote it came from, or the configuration cannot
+    /// be read now. `conflict abandon` is the way out. Reads only.
     pub(crate) fn conflict_needs_abandon(&self, root: &str, operation_id: OperationId) -> bool {
         let Ok(repository) = self.resolve_repository(std::path::Path::new(root)) else {
             return false;
         };
+        self.conflict_stranded(&repository, operation_id)
+    }
+
+    pub(crate) fn conflict_stranded(
+        &self,
+        repository: &crate::repository::ResolvedRepository,
+        operation_id: OperationId,
+    ) -> bool {
         self.read_session(RepositoryOperation::Read, |db| {
             Ok(state::conflict_not_carried(
                 db,
@@ -368,6 +376,7 @@ impl RepositoryService {
             .unwrap_or(false))
         })
         .unwrap_or(false)
+            || configuration_cannot_resolve(repository.root())
     }
 
     /// Whether the operation stands at a pending conflict whose merge is no
@@ -828,5 +837,21 @@ impl ConflictGiveUpRefusal {
             Self::WorktreeChanged(_) | Self::Unproven => ResultCode::WorktreeNotClean,
             Self::ResolutionInProgress => ResultCode::RecoveryRequired,
         }
+    }
+}
+
+/// Whether the repository's configuration, read now, gives no publication
+/// remote to resolve a conflict against: missing, invalid or without a
+/// remote. A resolve or resume refuses it, whatever the conflict's own
+/// generation says.
+fn configuration_cannot_resolve(root: &std::path::Path) -> bool {
+    match crate::repository::read_configuration(root) {
+        Ok(crate::repository::ConfigurationInspection::Valid(config)) => {
+            config.publication_remote.as_deref().is_none_or(|remote| {
+                crate::repository::RemoteRefPlan::from_configuration(remote, &config.primary_branch)
+                    .is_err()
+            })
+        }
+        _ => true,
     }
 }

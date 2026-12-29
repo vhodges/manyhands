@@ -1381,7 +1381,7 @@ impl RepositoryService {
             return envelope;
         }
         let operation_id = conflict.to_string();
-        envelope.message = "The conflict can no longer be resolved: the remote's name, the primary branch or an endpoint changed after it was fetched. Give it up with conflict abandon."
+        envelope.message = "The conflict can no longer be resolved: the remote's name, the primary branch or an endpoint changed after it was fetched, or the configuration cannot be read. Give it up with conflict abandon."
             .into();
         for kind in [
             RecoveryActionKind::ConflictShow,

@@ -226,7 +226,7 @@ pub(in super::super) fn migrate(transaction: &Transaction<'_>) -> Result<(), Rep
     migrate_context_publication_index(transaction)?;
     migrate_resolution_owners(transaction)?;
     migrate_conflict_give_ups(transaction)?;
-    migrate_forgetting_fences(transaction)?;
+    migrate_carried_generations(transaction)?;
     migrate_history_per_context(transaction, history_unknown)?;
     Ok(())
 }
@@ -369,50 +369,36 @@ fn migrate_conflict_give_ups(tx: &Transaction<'_>) -> Result<(), RepositoryError
         .map_err(|_| recovery_required())
 }
 
-/// The generation of each repository's last fence that forgot evidence (a
-/// change of the remote's name, the primary branch or an endpoint: the
-/// evidence of an earlier generation is about another remote). A conflict row
-/// of a generation at or after it is still about the remote the repository is
-/// configured for and is carried into the newer generations; one before it is
-/// not. A table of its own, as the give-ups above, so that no table an older
-/// build validates changes. A repository with no row has had no such fence.
-const FORGETTING_FENCES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS remote_forgetting_fences (
-            repository_id INTEGER PRIMARY KEY REFERENCES repositories(id) ON DELETE CASCADE,
-            generation INTEGER NOT NULL CHECK(generation >= 0)
+/// The generations this build advanced with the evidence carried (a fence of
+/// the key or of an unreadable configuration: nothing about the remote
+/// changed). A conflict row of an older generation is carried into the current
+/// one only when every generation after its own is here. A fence that forgot
+/// (a change of the remote's name, the primary branch or an endpoint) writes
+/// no row, and neither does a build that does not know this table, so a gap
+/// reads as "the remote may have changed" and fails closed. A table of its
+/// own, as the give-ups above, so that no table an older build validates
+/// changes.
+const CARRIED_GENERATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS remote_carried_generations (
+            repository_id INTEGER NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+            generation INTEGER NOT NULL CHECK(generation >= 0),
+            PRIMARY KEY(repository_id, generation)
         )";
 
-/// The forgetting-fences table's own migration step. A registry made before it
-/// has no record of its earlier fences, so the record starts at the generation
-/// current when the table is made: a conflict pending then can be given up and
-/// not carried.
-fn migrate_forgetting_fences(tx: &Transaction<'_>) -> Result<(), RepositoryError> {
-    let exists: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_forgetting_fences')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|_| recovery_required())?;
-    if exists {
-        return Ok(());
-    }
-    tx.execute_batch(FORGETTING_FENCES_SCHEMA)
-        .map_err(|_| recovery_required())?;
-    tx.execute(
-        "INSERT INTO remote_forgetting_fences(repository_id,generation) SELECT repository_id,configuration_generation FROM remote_polling_state WHERE configuration_generation>0",
-        [],
-    )
-    .map_err(|_| recovery_required())?;
-    Ok(())
+/// The carried-generations table's own migration step. A registry made before
+/// it has no record of its earlier fences, so it starts empty: a conflict
+/// pending then can be given up and not carried.
+fn migrate_carried_generations(tx: &Transaction<'_>) -> Result<(), RepositoryError> {
+    tx.execute_batch(CARRIED_GENERATIONS_SCHEMA)
+        .map_err(|_| recovery_required())
 }
 
-fn record_forgetting_fence(
+fn record_carried_generation(
     tx: &Transaction<'_>,
     repository_id: i64,
     generation: i64,
 ) -> Result<(), RepositoryError> {
     tx.execute(
-        "INSERT INTO remote_forgetting_fences(repository_id,generation) VALUES(?1,?2) ON CONFLICT(repository_id) DO UPDATE SET generation=excluded.generation",
+        "INSERT OR IGNORE INTO remote_carried_generations(repository_id,generation) VALUES(?1,?2)",
         params![repository_id, generation],
     )
     .map_err(|_| recovery_required())?;
@@ -420,28 +406,31 @@ fn record_forgetting_fence(
 }
 
 /// Whether a conflict row of generation `row_generation` is accepted under the
-/// repository's current one: it is the current one, or no fence since forgot
-/// anything, so that the row's target is the configured one. Only the
-/// guards of a person's resolve or resume of a conflict ask this; every other
-/// reader of a generation keeps its equality.
+/// repository's current one: it is the current one, or every fence since
+/// carried the evidence (each later generation is recorded), so that the row's
+/// target is the configured one. Only the guards of a person's resolve or
+/// resume of a conflict ask this; every other reader of a generation keeps its
+/// equality.
 pub(in super::super) fn conflict_generation_accepted(
     connection: &Connection,
     repository_id: i64,
     row_generation: i64,
 ) -> Result<bool, RepositoryError> {
-    if row_generation == generation(connection, repository_id)? {
+    let current = generation(connection, repository_id)?;
+    if row_generation == current {
         return Ok(true);
     }
-    let forgotten: Option<i64> = connection
+    if row_generation > current {
+        return Ok(false);
+    }
+    let recorded: i64 = connection
         .query_row(
-            "SELECT generation FROM remote_forgetting_fences WHERE repository_id=?1",
-            [repository_id],
+            "SELECT COUNT(*) FROM remote_carried_generations WHERE repository_id=?1 AND generation>?2 AND generation<=?3",
+            params![repository_id, row_generation, current],
             |row| row.get(0),
         )
-        .optional()
         .map_err(|_| recovery_required())?;
-    Ok(row_generation < generation(connection, repository_id)?
-        && forgotten.is_none_or(|forgotten| row_generation >= forgotten))
+    Ok(recorded == current - row_generation)
 }
 
 /// Whether the conflict of the operation `operation_ulid` is under a
@@ -3283,10 +3272,10 @@ fn configure_known(
         let plan = plan.ok_or_else(recovery_required)?;
         insert_unknown_context_rows(transaction, repository_id, plan)?;
     }
-    // A fence that did not carry the evidence forgot it: conflicts of the
-    // generations before it are about another remote.
-    if !carry {
-        record_forgetting_fence(transaction, repository_id, generation)?;
+    // A fence that carried the evidence says so: a conflict of the
+    // generations before it is still about the configured remote.
+    if carry {
+        record_carried_generation(transaction, repository_id, generation)?;
     }
     transaction.execute("UPDATE remote_polling_state SET configuration_generation=?2,remote_name=?3,primary_branch=?4,automatic_backoff_seconds=NULL,latest_outcome=NULL WHERE repository_id=?1",
         params![repository_id,generation,plan.map(RemoteRefPlan::remote_name),plan.map(RemoteRefPlan::primary_branch)]).map_err(|_| recovery_required())?;
@@ -4162,18 +4151,29 @@ pub(in super::super) fn lookup_fenced(
     root_path: &str,
     operation_id: crate::repository::OperationId,
 ) -> Result<bool, ReadError> {
-    Ok(connection
+    let row: Option<(i64, i64, i64)> = connection
         .query_row(
-            "SELECT operation.configuration_generation != polling.configuration_generation
+            "SELECT operation.id, operation.repository_id, operation.configuration_generation
                FROM remote_operation_records operation
                JOIN repositories repository ON repository.id = operation.repository_id
-               JOIN remote_polling_state polling ON polling.repository_id = operation.repository_id
               WHERE repository.root_path = ?1 AND operation.operation_ulid = ?2",
             params![root_path, operation_id.to_string()],
-            |row| row.get::<_, bool>(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
-        .optional()?
-        .unwrap_or(false))
+        .optional()?;
+    let Some((record_id, repository_id, row_generation)) = row else {
+        return Ok(false);
+    };
+    // A conflict carried into the newer generation is not fenced: its own
+    // remote is still the configured one.
+    let carried = has_conflict_history(connection, record_id)
+        .and_then(|history| {
+            Ok(history && conflict_generation_accepted(connection, repository_id, row_generation)?)
+        })
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    Ok(!carried
+        && row_generation
+            != generation(connection, repository_id).map_err(|_| rusqlite::Error::InvalidQuery)?)
 }
 
 /// A closure record that is a branch record (Part D, R-3): any but the direct
