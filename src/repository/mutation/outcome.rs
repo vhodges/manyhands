@@ -1364,7 +1364,9 @@ impl RepositoryService {
     fn offering_stranded_conflict<T>(&self, mut envelope: Envelope<T>) -> Envelope<T> {
         if !matches!(
             envelope.code,
-            ResultCode::RecoveryRequired | ResultCode::ExternalChange
+            ResultCode::RecoveryRequired
+                | ResultCode::ExternalChange
+                | ResultCode::InvalidConfiguration
         ) || !matches!(
             envelope.command.as_str(),
             "conflict resolve" | "operation resume" | "item sync" | "repo sync"

@@ -351,7 +351,16 @@ fn conflict(
     repo: &ResolvedRepository,
     operation_id: OperationId,
 ) -> Result<ConflictDto, ReadError> {
-    let mut shown = conflict_as_recorded(service, repo, operation_id)?;
+    let mut shown = match conflict_as_recorded(service, repo, operation_id) {
+        Ok(shown) => shown,
+        // A configuration that cannot be read leaves nothing to inspect the
+        // conflict against, but the registry still holds it: show it as one
+        // to give up.
+        Err(error) => match unreadable_configuration_answer(service, repo, operation_id) {
+            Some(shown) => shown,
+            None => return Err(error),
+        },
+    };
     // A conflict a configuration change stranded (the remote it came from was
     // forgotten, or the configuration cannot be read) is neither resolved nor resumed: the way on is to give it up.
     if matches!(
@@ -366,6 +375,39 @@ fn conflict(
         shown.next_action = ConflictReadNextAction::Abandon;
     }
     Ok(shown)
+}
+
+/// The pending conflict of `operation_id` as the registry records it, when
+/// the repository's configuration cannot be read at all (missing or not
+/// valid), as one to give up. Reads only.
+fn unreadable_configuration_answer(
+    service: &RepositoryService,
+    repo: &ResolvedRepository,
+    operation_id: OperationId,
+) -> Option<ConflictDto> {
+    if !matches!(
+        read_configuration(repo.root()),
+        Ok(ConfigurationInspection::Valid(_))
+    ) {
+        let found = service
+            .read_session(RepositoryOperation::Read, |db| {
+                lookup(db, repo, operation_id)
+            })
+            .ok()?;
+        return match found {
+            Lookup::Found(recorded)
+                if recorded.pending == Some(IntegrationStepPhase::ConflictPending) =>
+            {
+                Some(settled(
+                    &recorded,
+                    ConflictState::ConflictPending,
+                    ConflictReadNextAction::Abandon,
+                ))
+            }
+            _ => None,
+        };
+    }
+    None
 }
 
 fn conflict_as_recorded(

@@ -442,14 +442,33 @@ mod over_a_world {
                 .any(|action| action.action == crate::results::RecoveryActionKind::ConflictAbandon),
             "{resumed:?}"
         );
-        // A file that cannot be parsed: the repository answers `invalid_configuration`
-        // to its mutations, and the conflict is still known as stranded.
-        fs::write(world.root.join(".manyhands/config.toml"), "not = [valid\n").unwrap();
-        assert!(
-            world
-                .service
-                .conflict_needs_abandon(world.root.to_str().unwrap(), operation)
-        );
+        // A file that cannot be parsed, then a missing one: the conflict is
+        // still shown, as one to give up, and resolve and resume say why they
+        // refuse and offer the way out.
+        let config = world.root.join(".manyhands/config.toml");
+        for contents in [Some("not = [valid\n"), None] {
+            match contents {
+                Some(contents) => fs::write(&config, contents).unwrap(),
+                None => fs::remove_file(&config).unwrap(),
+            }
+            assert!(
+                world
+                    .service
+                    .conflict_needs_abandon(world.root.to_str().unwrap(), operation)
+            );
+            let resolved = world.service.resolve_repository(&world.root).unwrap();
+            let shown = world.service.show_conflict(&resolved, operation).unwrap();
+            assert_eq!(shown.next_action, ConflictReadNextAction::Abandon);
+            assert_eq!(shown.operation_id, operation.to_string());
+            let resumed = resume(&world, operation);
+            assert!(resumed.message.contains("conflict abandon"), "{resumed:?}");
+            assert!(
+                resumed.recovery.iter().any(
+                    |action| action.action == crate::results::RecoveryActionKind::ConflictAbandon
+                ),
+                "{resumed:?}"
+            );
+        }
     }
 
     #[test]
