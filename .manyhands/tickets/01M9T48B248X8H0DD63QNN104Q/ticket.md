@@ -5,10 +5,12 @@ queue: implementation
 priority: 10
 deps:
 - 01M9GN6FHPJM8SAGQN6RN7WCYN
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-29T23:59:18Z
 id: 01M9T48B248X8H0DD63QNN104Q
 title: The factory clone keeps a worktree for every open item
 type: gap
-status: changes_requested
+status: implementing
 manyhands_managed: true
 manyhands_kind: ticket
 ---
