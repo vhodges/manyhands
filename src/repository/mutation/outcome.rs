@@ -1357,17 +1357,18 @@ impl RepositoryService {
         self.offering_stranded_conflict(self.offering_conflict(self.offering_abandon(envelope)))
     }
 
-    /// A `recovery_required` of the person's own resolve or resume of a
+    /// A `recovery_required` or `external_change` of the person's own resolve or resume of a
     /// pending conflict that a configuration change stranded (the remote it
     /// came from was forgotten) says so, and offers `conflict.abandon` of it:
     /// the way out the answer would otherwise leave out.
     fn offering_stranded_conflict<T>(&self, mut envelope: Envelope<T>) -> Envelope<T> {
-        if envelope.code != ResultCode::RecoveryRequired
-            || !matches!(
-                envelope.command.as_str(),
-                "conflict resolve" | "operation resume" | "item sync" | "repo sync"
-            )
-        {
+        if !matches!(
+            envelope.code,
+            ResultCode::RecoveryRequired | ResultCode::ExternalChange
+        ) || !matches!(
+            envelope.command.as_str(),
+            "conflict resolve" | "operation resume" | "item sync" | "repo sync"
+        ) {
             return envelope;
         }
         let Some(root) = envelope.scope.repository.clone() else {

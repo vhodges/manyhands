@@ -156,6 +156,7 @@ fn a_conflict_is_carried_into_a_new_generation_unless_a_fence_forgot() {
 /// conflict is given up.
 mod over_a_world {
     use super::*;
+    use crate::repository::ConflictReadNextAction;
     use crate::repository::{
         AuthoringKind, DocumentDraft, Mutation,
         mutation::{DocumentCreateInput, ItemSyncInput},
@@ -333,6 +334,15 @@ mod over_a_world {
         world.service.clear_shared_key_selection().unwrap();
         world.service.select_shared_key(key.id).unwrap();
         assert!(generation(&world) > before, "fenced");
+        let repository = world.service.resolve_repository(&world.root).unwrap();
+        assert_eq!(
+            world
+                .service
+                .show_conflict(&repository, operation)
+                .unwrap()
+                .next_action,
+            ConflictReadNextAction::Resolve
+        );
         let resolved = resolve(&world, operation);
         assert!(
             matches!(
@@ -361,9 +371,41 @@ mod over_a_world {
     #[test]
     fn a_changed_remote_name_strands_the_conflict_until_it_is_given_up() {
         let (world, operation, target) = conflicted();
+        let shown = |world: &RemoteWorld| {
+            let resolved = world.service.resolve_repository(&world.root).unwrap();
+            world
+                .service
+                .show_conflict(&resolved, operation)
+                .unwrap()
+                .next_action
+        };
+        assert_eq!(shown(&world), ConflictReadNextAction::Resolve);
         apply(&world.service, &world.root, Change::RemoteName);
         write_configuration(&world.root, Change::RemoteName);
+        assert_eq!(shown(&world), ConflictReadNextAction::Abandon);
         assert!(resolve(&world, operation).is_err());
+        // The refused resume says so and offers the way out.
+        let resumed = world.execute(Mutation::OperationResume(
+            crate::repository::mutation::OperationResumeInput {
+                root: world.root.clone(),
+                operation_id: operation,
+            },
+        ));
+        assert!(
+            matches!(
+                resumed.code,
+                ResultCode::RecoveryRequired | ResultCode::ExternalChange
+            ),
+            "{resumed:?}"
+        );
+        assert!(resumed.message.contains("conflict abandon"), "{resumed:?}");
+        assert!(
+            resumed
+                .recovery
+                .iter()
+                .any(|action| action.action == crate::results::RecoveryActionKind::ConflictAbandon),
+            "{resumed:?}"
+        );
         let resumed = world.service.synchronize_remote(
             ask(&world, operation, &target, true),
             &mut SessionCredentials::new(NoPrompt),
