@@ -183,7 +183,15 @@ pub fn abandon_close(
         return Err(AbandonRefusal::ItemNotFound);
     };
     match own.factory_abandon_close(&root, ticket, request, tips, apply) {
-        Ok(FactoryCloseAbandon::NothingUnfinished) => Err(AbandonRefusal::NothingToAbandon),
+        Ok(FactoryCloseAbandon::NothingUnfinished) => {
+            // An abandon whose notice withdrawal was lost after the registry
+            // commit finds nothing unfinished: the withdrawal is made again
+            // (it is idempotent), so that the notice is not listed for ever.
+            if apply {
+                store.withdraw_notice(&format!("close:{name}:{ticket}:{run}"))?;
+            }
+            Err(AbandonRefusal::NothingToAbandon)
+        }
         Ok(FactoryCloseAbandon::Abandoned {
             applied,
             operation_id,

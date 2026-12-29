@@ -29,7 +29,9 @@ use crate::{
         mutation::RequestId,
         promotion::{
             lifecycle::{LifecycleKind, RecordPath},
-            lifecycle_record as parent, observe as shared,
+            lifecycle_record as parent,
+            lifecycle_record::{ChildRole, ChildState},
+            observe as shared,
         },
         remote::{
             reservation,
@@ -258,6 +260,18 @@ impl RepositoryService {
                 | ClosureStep::Retired
         ) {
             return refuse(FactoryCloseAbandonError::Published);
+        }
+        // The primary child's own authority is the publication's truth: a
+        // child that completed and published may be unacknowledged by the
+        // parent (a process lost between them), and then the close is done
+        // whatever step the parent shows. A child that cannot be read fails closed.
+        if record.primary_sync_id.is_some() {
+            match record::child_state(tx, &record, ChildRole::Primary)? {
+                ChildState::Complete(child) if child.authority.is_some() => {
+                    return refuse(FactoryCloseAbandonError::Published);
+                }
+                _ => (),
+            }
         }
         // A live process under the operation or a child is never taken from.
         for op in [

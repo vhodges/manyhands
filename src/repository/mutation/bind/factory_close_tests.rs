@@ -1507,6 +1507,43 @@ fn an_interrupted_reset_is_finished() {
     scene.is_back_at_the_tips(label, operation);
 }
 
+/// A close whose primary child published but whose parent never acknowledged
+/// it (a process lost between): the close is done, whatever step the parent
+/// shows, and the abandon leaves refs and records alone.
+fn not_abandoned_a_publication_the_parent_never_acknowledged() {
+    let scene = Scene::new();
+    let request = RequestId::new();
+    let service = scene.failing(FailurePoint::AfterPublication);
+    let first = scene.close_on(&service, request, scene.tips);
+    // The parent's acknowledgment lost: it reads as integrated, the
+    // publication unrecorded, though its primary child completed with the publication.
+    rusqlite::Connection::open(&scene.world.service.registry_path)
+        .unwrap()
+        .execute(
+            "UPDATE ticket_closures SET step='integrated', publication_category=NULL, cleanup_category=NULL",
+            [],
+        )
+        .unwrap();
+    let Some(operation) = scene.unfinished() else {
+        panic!("the close finished: {:?}", scene.written());
+    };
+    let written = scene.written();
+    let ticket = scene.world.clone_tip(&ticket_ref());
+    let primary = scene.world.clone_tip("refs/heads/main");
+    for apply in [false, true] {
+        let refused = scene.abandon(request, apply);
+        assert!(
+            matches!(refused, Err(FactoryCloseAbandonError::Published)),
+            "apply {apply}: {refused:?} at {written:?}"
+        );
+    }
+    assert_eq!(scene.written(), written);
+    assert_eq!(scene.world.clone_tip(&ticket_ref()), ticket);
+    assert_eq!(scene.world.clone_tip("refs/heads/main"), primary);
+    assert_eq!(scene.unfinished(), Some(operation));
+    let _ = first;
+}
+
 /// A close that finished has nothing to abandon.
 fn nothing_to_abandon() {
     let scene = Scene::new();
@@ -1544,6 +1581,10 @@ fn a_factory_close_abandoned() {
         (
             "a reset interrupted between checkout and ref move",
             an_interrupted_reset_is_finished,
+        ),
+        (
+            "a publication the parent never acknowledged",
+            not_abandoned_a_publication_the_parent_never_acknowledged,
         ),
         ("nothing unfinished", nothing_to_abandon),
     ];
