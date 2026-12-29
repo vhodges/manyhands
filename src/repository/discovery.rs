@@ -1326,11 +1326,13 @@ fn read_item_context(
         item_id,
         &mut sources,
         &mut kept,
-        &GitIgnores::of(&repository),
-        &|path, source| {
-            fork_tree
-                .as_ref()
-                .is_some_and(|tree| file_unchanged_since_fork(&repository, tree, path, source))
+        &AuthoringScan {
+            ignores: GitIgnores::of(&repository),
+            inherited: &|path, source| {
+                fork_tree
+                    .as_ref()
+                    .is_some_and(|tree| file_unchanged_since_fork(&repository, tree, path, source))
+            },
         },
         recording,
     );
@@ -2116,16 +2118,24 @@ fn observe_head(
 /// item as of its branch point. Only the item its authoring branch identifies,
 /// and that item's comments, belong to the context; every other item is
 /// observed from the primary context.
+/// What an item context's source scan consults besides the files: the
+/// ignore rules, and whether a file is one the branch inherited unchanged
+/// (its path under the worktree, and its text).
+struct AuthoringScan<'a> {
+    ignores: GitIgnores<'a>,
+    inherited: &'a dyn Fn(&Path, &str) -> bool,
+}
+
 fn collect_authoring_item_sources(
     root: &Path,
     kind: crate::repository::AuthoringKind,
     item_id: &canonical::ItemId,
     sources: &mut Vec<(PathBuf, String)>,
     kept: &mut InvalidProblems,
-    ignores: &GitIgnores<'_>,
-    inherited: &dyn Fn(&Path, &str) -> bool,
+    scan: &AuthoringScan<'_>,
     recording: &mut Recording,
 ) {
+    let AuthoringScan { ignores, inherited } = scan;
     // The source problems found are `kept.source`; the unparsed documents'
     // are `kept.validation`.
     let unparsed = &mut kept.validation;
