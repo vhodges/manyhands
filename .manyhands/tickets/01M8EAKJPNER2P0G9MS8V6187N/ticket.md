@@ -9,7 +9,7 @@ worker_since: 2026-12-29T20:42:46Z
 id: 01M8EAKJPNER2P0G9MS8V6187N
 title: A pending synchronization conflict is stranded for good once a changed configuration is registered
 type: defect
-status: implementing
+status: review_ready
 project: manyhands
 team: core
 manyhands_managed: true
