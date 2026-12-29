@@ -7,7 +7,7 @@ worker_since: 2026-12-29T11:12:31Z
 id: 01M4H33R34Z7C7EEKTY1ZCT950
 title: Let the user abandon a pending synchronization conflict
 type: task
-status: review_ready
+status: changes_requested
 project: manyhands
 team: core
 manyhands_managed: true
