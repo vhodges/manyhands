@@ -51,7 +51,7 @@ const DEFAULT_RUN_TIMEOUT_MINUTES: u64 = 180;
 const DEFAULT_MAX_RUNS: u32 = 15;
 /// The rate-limit backoff, in minutes, when the file gives none.
 const DEFAULT_BACKOFF_MINUTES: u64 = 30;
-/// The most `rate_limit_patterns` a harness may have, and the longest one, in
+/// The most `rate_limit_patterns` (or `login_refused_patterns`) a harness may have, and the longest one, in
 /// bytes.
 const PATTERNS_LIMIT: usize = 32;
 const PATTERN_LIMIT: usize = 1024;
@@ -99,12 +99,13 @@ pub const CONFIG_TEMPLATE: &str = "\
 ##
 ## `command` is the program and its arguments, run with no shell: one argument holds `{prompt}`, any may hold `{worktree}`. `model_args` are put after the program (after `exec` or `run` for a built-in whose `command` you leave alone) when the agent names a model; `{model}` stands for it. Without `model_args` the model is not passed.
 ##
-## `environment` sets variables for this harness alone, with `{home}` for the run's home folder: no name the sandbox sets itself, no `TERM`, and none ending `_TOKEN`, `_KEY`, `_SECRET` or `_PASSWORD`. `rate_limit_patterns` are regular expressions (matched without regard to case) that tell a rate limit from other failures: in a built-in's error event, or in any line of your own harness's output. `home_sources` are files and folders of your home (`~/...`) copied into each run's home, read-only at the source: a built-in's must lie in its own folders (`~/.claude`, `~/.codex`, `~/.agents`, `~/.config/opencode`), and none of the harness's own credential files. `rewrite` names files of the run's home (relative paths) in which your home's path is changed to the run's. `login` (for your own harness only) is the command that signs in and the files, relative to the login's home, that it leaves.
+## `environment` sets variables for this harness alone, with `{home}` for the run's home folder: no name the sandbox sets itself, no `TERM`, and none ending `_TOKEN`, `_KEY`, `_SECRET` or `_PASSWORD`. `rate_limit_patterns` are regular expressions (matched without regard to case) that tell a rate limit from other failures: in a built-in's error event, or in any line of your own harness's output. `login_refused_patterns` are the same for a refused login (a 401, an expired token): a run that ends so counts for nothing and pauses every agent of the harness until `factory login` or `factory resume` lifts it. A worker can forge its harness's error event, which pauses its harness's agents and tells you. `home_sources` are files and folders of your home (`~/...`) copied into each run's home, read-only at the source: a built-in's must lie in its own folders (`~/.claude`, `~/.codex`, `~/.agents`, `~/.config/opencode`), and none of the harness's own credential files. `rewrite` names files of the run's home (relative paths) in which your home's path is changed to the run's. `login` (for your own harness only) is the command that signs in and the files, relative to the login's home, that it leaves.
 # [harness.my-tool]
 # command = [\"my-tool\", \"--dir\", \"{worktree}\", \"{prompt}\"]
 # model_args = [\"--model\", \"{model}\"]
 # environment = { MY_TOOL_HOME = \"{home}/.my-tool\" }
 # rate_limit_patterns = [\"rate limit\", \"too many requests\"]
+# login_refused_patterns = [\"not logged in\", \"401\"]
 # home_sources = [\"~/.my-tool/skills\"]
 # rewrite = [\".my-tool/config.json\"]
 # login = { command = [\"my-tool\", \"login\"], files = [\".my-tool/auth.json\"] }
@@ -203,6 +204,9 @@ pub struct HarnessSpec {
     pub login: Option<Login>,
     /// Rust `regex` patterns, matched without regard to case.
     pub rate_limit_patterns: Vec<String>,
+    /// Patterns, matched as `rate_limit_patterns` are, that tell that the
+    /// harness's provider refused its login.
+    pub login_refused_patterns: Vec<String>,
     /// Where they are matched: a built-in's error event, or `None` for raw
     /// lines.
     pub error_event: Option<ErrorEvent>,
@@ -1453,6 +1457,7 @@ impl Reader {
             environment: Vec::new(),
             login: None,
             rate_limit_patterns: Vec::new(),
+            login_refused_patterns: Vec::new(),
             error_event: None,
             home_sources: Vec::new(),
             rewrite: Vec::new(),
@@ -1486,6 +1491,11 @@ impl Reader {
                 "rate_limit_patterns" => {
                     if let Some(patterns) = self.rate_limit_patterns(&at, item) {
                         spec.rate_limit_patterns = patterns;
+                    }
+                }
+                "login_refused_patterns" => {
+                    if let Some(patterns) = self.rate_limit_patterns(&at, item) {
+                        spec.login_refused_patterns = patterns;
                     }
                 }
                 "home_sources" => {

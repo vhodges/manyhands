@@ -49,6 +49,14 @@ fn claude() -> HarnessSpec {
             "request rejected \\(429\\)",
             "server is temporarily limiting requests",
         ]),
+        login_refused_patterns: own(&[
+            "invalid api key",
+            "oauth token has expired",
+            "authentication_error",
+            "invalid authentication credentials",
+            "please run /login",
+            "\\b401\\b",
+        ]),
         error_event: Some(ErrorEvent::Claude),
         home_sources: Vec::new(),
         rewrite: paths(&[
@@ -93,6 +101,12 @@ fn codex() -> HarnessSpec {
             links: paths(&[".codex/auth.json", ".codex/auth.lock"]),
         }),
         rate_limit_patterns: own(&["you['’]ve hit your usage limit"]),
+        login_refused_patterns: own(&[
+            "\\b401\\b",
+            "unauthorized",
+            "(log|sign)[ -]?in again",
+            "refresh token",
+        ]),
         error_event: Some(ErrorEvent::Codex),
         home_sources: Vec::new(),
         rewrite: paths(&[".codex/config.toml"]),
@@ -127,6 +141,12 @@ fn opencode() -> HarnessSpec {
             "too many requests",
             "\\b429\\b",
             "you['’]ve hit your",
+        ]),
+        login_refused_patterns: own(&[
+            "\\b401\\b",
+            "unauthorized",
+            "invalid api key",
+            "^provider\\.auth$",
         ]),
         error_event: Some(ErrorEvent::OpenCode),
         home_sources: Vec::new(),
@@ -492,4 +512,61 @@ fn the_built_in_profiles() {
         wrong.push("an invalid pattern was accepted".to_owned());
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+/// The login-refused rule reads what the rate-limit rule does, over its own
+/// patterns: a built-in's error event, never its ordinary output.
+#[test]
+fn the_built_ins_tell_a_refused_login() {
+    let refused = |harness: &HarnessSpec, line: &str| {
+        RateLimit::login_refused(harness)
+            .unwrap()
+            .limited(&[line.to_owned()], &[])
+    };
+    let opencode_event = r#"{"type":"error","timestamp":1,"error":{"type":"provider.auth","message":"Request failed: 401"}}"#;
+    let claude_event =
+        r#"{"type":"result","is_error":true,"result":"Invalid API key · Please run /login"}"#;
+    let codex_event = r#"{"type":"error","message":"unexpected status 401 Unauthorized"}"#;
+    let rows = [
+        ("opencode's 401", opencode(), opencode_event, true),
+        ("claude's invalid key", claude(), claude_event, true),
+        ("codex's 401", codex(), codex_event, true),
+        (
+            "opencode's provider.auth type, whatever its message says",
+            opencode(),
+            r#"{"type":"error","error":{"type":"provider.auth","message":"Credentials expired"}}"#,
+            true,
+        ),
+        (
+            "another opencode error type with such a message is not one",
+            opencode(),
+            r#"{"type":"error","error":{"type":"provider.overloaded","message":"Credentials expired"}}"#,
+            false,
+        ),
+        (
+            "a rate limit is not a refused login",
+            opencode(),
+            r#"{"type":"error","error":{"message":"Request failed: 429"}}"#,
+            false,
+        ),
+        (
+            "ordinary output that says 401 is not an event",
+            opencode(),
+            "401 tests passed",
+            false,
+        ),
+        (
+            "another harness's event shape is not this one's",
+            claude(),
+            opencode_event,
+            false,
+        ),
+    ];
+    for (name, harness, line, want) in rows {
+        assert_eq!(refused(&harness, line), want, "{name}");
+    }
+    let mut custom = claude();
+    custom.error_event = None;
+    custom.login_refused_patterns = own(&["not logged in"]);
+    assert!(refused(&custom, "Error: Not logged in"), "a custom line");
 }

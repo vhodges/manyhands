@@ -1014,6 +1014,11 @@ pub(super) enum HostKind {
     /// The run is prepared, run and packed out as `Instant`'s is, and ends
     /// `RateLimited`.
     RateLimited,
+    /// The run is prepared, run and packed out as `Instant`'s is, and ends
+    /// `LoginRefused`.
+    LoginRefused,
+    /// As `LoginRefused`, but the host names another harness than the run's.
+    LoginRefusedByOpencode,
     /// The run is still being prepared, as under Cycle 07's host: it reports
     /// no end until it is asked to end, and then `Failed(PrepareFailed)`,
     /// holding nothing of the run (`pack_out` answers `NotThisRun`).
@@ -1208,6 +1213,10 @@ impl WorkerRun for HookedRun {
             hook();
         }
         end
+    }
+
+    fn refused_harness(&self) -> Option<String> {
+        self.inner.refused_harness()
     }
 
     fn end(&mut self, grace: Duration) {
@@ -1450,6 +1459,12 @@ pub(super) fn drive<R>(
             ))),
             HostKind::RateLimited => {
                 Box::new(TestHost::new(harness_of(opts.script)).rate_limited())
+            }
+            HostKind::LoginRefused => {
+                Box::new(TestHost::new(harness_of(opts.script)).login_refused())
+            }
+            HostKind::LoginRefusedByOpencode => {
+                Box::new(TestHost::new(harness_of(opts.script)).login_refused_by("opencode"))
             }
             HostKind::PatientPrepare => Box::new(UnpreparedHost),
             HostKind::FirstFails => Box::new(FirstFails {

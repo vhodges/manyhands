@@ -484,6 +484,7 @@ pub const CLI_CASES: &[&str] = &[
     "factory_clear",
     "factory_follow",
     "factory_login",
+    "factory_resume",
     "factory_run",
     "factory_run_sandbox_unavailable",
     "factory_setup",

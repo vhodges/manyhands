@@ -8,18 +8,19 @@
 //! Times are parameters: nothing here reads the system clock. A store whose
 //! `dispatcher` migration is not recorded reads as empty.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use git2::Oid;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 use super::RepositoryUrl;
 use super::approval::FactoryRecords;
 use super::guard::GuardPass;
 use super::store::{
-    DISPATCHER_MIGRATION, FactoryStore, FactoryStoreError, RAILS_MIGRATION, RUNS_MIGRATION,
-    migrated,
+    DISPATCHER_MIGRATION, FactoryStore, FactoryStoreError, HARNESSES_MIGRATION,
+    LOGIN_REFUSALS_MIGRATION, RAILS_MIGRATION, RUNS_MIGRATION, migrated,
 };
 use super::workflow::Action;
 use crate::canonical::ItemId;
@@ -212,7 +213,8 @@ impl RunStep {
 /// How a run ended. `Exited` carries the harness's exit status and `Failed`
 /// the host's reason, a code from a closed list. `TimedOut` and `Stopped` are
 /// the dispatcher's own ending of the run (Cycle 06c, K-8), and `RateLimited`
-/// the host's report that the harness's rate limit ended it.
+/// the host's report that the harness's rate limit ended it, as `LoginRefused`
+/// is its report that the provider refused the harness's login.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunEnded {
     Exited(i32),
@@ -222,6 +224,7 @@ pub enum RunEnded {
     TimedOut,
     Stopped,
     RateLimited,
+    LoginRefused,
 }
 
 impl RunEnded {
@@ -236,6 +239,7 @@ impl RunEnded {
             Self::TimedOut => "timed_out".to_owned(),
             Self::Stopped => "stopped".to_owned(),
             Self::RateLimited => "rate_limited".to_owned(),
+            Self::LoginRefused => "login_refused".to_owned(),
         }
     }
 
@@ -256,7 +260,8 @@ impl RunEnded {
             | Self::Interrupted
             | Self::TimedOut
             | Self::Stopped
-            | Self::RateLimited => true,
+            | Self::RateLimited
+            | Self::LoginRefused => true,
             Self::Failed(reason) => reason == "pack_failed",
             Self::NotStarted => false,
         }
@@ -280,6 +285,7 @@ impl RunEnded {
             "timed_out" => Ok(Self::TimedOut),
             "stopped" => Ok(Self::Stopped),
             "rate_limited" => Ok(Self::RateLimited),
+            "login_refused" => Ok(Self::LoginRefused),
             _ => {
                 if let Some(status) = text.strip_prefix("exited:") {
                     status.parse().map(Self::Exited).map_err(|_| corrupt())
@@ -719,6 +725,17 @@ pub struct Backoff {
     pub until: OffsetDateTime,
 }
 
+/// A harness whose login its provider refused: its agents are paused from the
+/// run `run` of `worker`, at `since`, until `factory login` or `factory resume`
+/// lifts it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedLogin {
+    pub harness: String,
+    pub worker: String,
+    pub run: i64,
+    pub since: OffsetDateTime,
+}
+
 /// What a ticket's counted runs come to (K-8, decision 5).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TicketCounts {
@@ -862,6 +879,9 @@ pub struct StepChange {
     pub notices: Vec<OwedNotice>,
     /// The worker's backoff, written once by the step that causes it.
     pub backoff: Option<Backoff>,
+    /// The harness whose login the run's end found refused: kept, once, until
+    /// it is lifted.
+    pub login_refusal: Option<RefusedLogin>,
     /// The number of an owed write of the run that this step pays, in its
     /// transaction (Cycle 06c, ruling 7-6): the close's answer, its result
     /// and the step after it are one change.
@@ -1272,6 +1292,20 @@ impl FactoryStore {
                     backoff.reason,
                     stamp(backoff.since)?,
                     stamp(backoff.until)?,
+                ],
+            )?;
+        }
+        if let Some(refusal) = &change.login_refusal {
+            // The first refusal is kept: a run in flight when it was written
+            // ends refused too, and is not a second pause.
+            transaction.execute(
+                "INSERT OR IGNORE INTO login_refusals (harness, worker, run, since)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    refusal.harness,
+                    refusal.worker,
+                    refusal.run,
+                    stamp(refusal.since)?,
                 ],
             )?;
         }
@@ -2689,7 +2723,7 @@ impl FactoryStore {
         let mut statement = self.connection.prepare(
             "SELECT p.ended, p.outcome FROM run_progress p JOIN runs r ON r.id = p.run
              WHERE r.source = ?1 AND r.ticket = ?2 AND p.kind = 'run' AND p.reached_host = 1
-               AND p.ended IS NOT NULL AND p.ended <> 'rate_limited' AND p.run > ?3
+               AND p.ended IS NOT NULL AND p.ended NOT IN ('rate_limited', 'login_refused') AND p.run > ?3
              ORDER BY p.run",
         )?;
         let rows: Vec<(String, Option<String>)> = statement
@@ -2723,6 +2757,63 @@ impl FactoryStore {
             });
         }
         Ok(counts)
+    }
+
+    /// The harnesses whose login was refused and not yet lifted, by harness.
+    /// A store without the migration holds none.
+    pub fn login_refusals(&self) -> Result<Vec<RefusedLogin>, FactoryStoreError> {
+        if !migrated(&self.connection, LOGIN_REFUSALS_MIGRATION)? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self
+            .connection
+            .prepare("SELECT harness, worker, run, since FROM login_refusals ORDER BY harness")?;
+        let rows: Vec<(String, String, i64, String)> = statement
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter()
+            .map(|(harness, worker, run, since)| {
+                Ok(RefusedLogin {
+                    harness,
+                    worker,
+                    run,
+                    since: unstamp(&since)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Lifts the pause of `harness`'s refused login, and forgets its notice,
+    /// told or owed, so that a later refusal is told again. It answers whether
+    /// the harness was paused. One transaction.
+    pub fn lift_login_refusal(&self, harness: &str) -> Result<bool, FactoryStoreError> {
+        if !migrated(&self.connection, LOGIN_REFUSALS_MIGRATION)? {
+            return Ok(false);
+        }
+        let subject = format!("harness:{harness}");
+        let transaction = self.write_transaction()?;
+        let lifted = transaction.execute(
+            "DELETE FROM login_refusals WHERE harness = ?1",
+            params![harness],
+        )? > 0;
+        if lifted {
+            transaction.execute(
+                "DELETE FROM notices_told WHERE subject = ?1",
+                params![subject],
+            )?;
+            transaction.execute(
+                "DELETE FROM notice_outbox WHERE subject = ?1",
+                params![subject],
+            )?;
+            transaction.execute(
+                "DELETE FROM notice_attempts WHERE subject = ?1",
+                params![subject],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(lifted)
     }
 
     /// The backoffs in force at `now`: each worker's, as its step wrote it,
@@ -2872,6 +2963,48 @@ impl FactoryStore {
         )?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Records the harnesses the dispatcher judged runnable when it started,
+    /// replacing the last one's; `None` (nothing was judged) clears the record.
+    pub fn record_runnable(
+        &self,
+        harnesses: Option<&BTreeSet<String>>,
+    ) -> Result<(), FactoryStoreError> {
+        let transaction = self.write_transaction()?;
+        transaction.execute("DELETE FROM dispatcher_harnesses", [])?;
+        if let Some(harnesses) = harnesses {
+            let names = harnesses.iter().map(String::as_str).collect::<Vec<_>>();
+            transaction.execute(
+                "INSERT INTO dispatcher_harnesses (id, names) VALUES (1, ?1)",
+                params![names.join("\n")],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The harnesses the dispatcher recorded as runnable; `None` when it
+    /// recorded none (an older store or dispatcher, or nothing was judged).
+    pub fn recorded_runnable(&self) -> Result<Option<BTreeSet<String>>, FactoryStoreError> {
+        if !migrated(&self.connection, HARNESSES_MIGRATION)? {
+            return Ok(None);
+        }
+        let names: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT names FROM dispatcher_harnesses WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(names.map(|names| {
+            names
+                .lines()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect()
+        }))
     }
 
     /// Writes the dispatcher's heartbeat; its row must exist.

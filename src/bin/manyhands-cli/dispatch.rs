@@ -700,6 +700,9 @@ pub fn dispatch(
                 &manyhands::repository::SystemProbe,
             );
         }
+        "factory resume" => {
+            return crate::dispatcher::factory_resume(service, session, args);
+        }
         "factory follow" => {
             return crate::dispatcher::factory_follow(
                 service,

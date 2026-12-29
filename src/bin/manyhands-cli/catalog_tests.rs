@@ -145,6 +145,8 @@ const DESIGN: &[(&str, &[&str])] = &[
             "factory login",
             // Wave 07 Cycle 07b: the following of a run's log.
             "factory follow",
+            // The lifting of the pause of a refused login.
+            "factory resume",
             // vh-0vtgn: the installation of the published skills.
             "skills list",
             "skills install",
@@ -206,6 +208,7 @@ fn catalog_repository_rules_and_planned_metadata_match_the_design() {
                                 | "abandon-close"
                                 | "login"
                                 | "follow"
+                                | "resume"
                         )
                 );
                 assert_eq!(

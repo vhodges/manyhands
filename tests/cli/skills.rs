@@ -459,6 +459,7 @@ const AUTONOMY: &[(&str, usize, &str)] = &[
     // are the person's.
     ("factory stop", 1, "`factory stop`"),
     ("factory clear", 1, "`factory clear`"),
+    ("factory resume", 1, "`factory resume`"),
     ("factory setup", 2, "`factory setup`"),
     ("factory login", 2, "`factory login`"),
     ("factory run", 2, "`factory run`"),
