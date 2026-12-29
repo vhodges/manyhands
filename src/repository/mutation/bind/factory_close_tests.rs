@@ -1217,6 +1217,158 @@ fn a_cleanup_stopped_after_the_primary_was_published() {
     );
 }
 
+/// The cleanup-only stop through the factory's own command: a close that
+/// published its primary and stopped at its cleanup is stored as the
+/// dispatcher stores it (a `closed` run with the stop's code in `cleanup`, its
+/// owed close carrying the request and the tips), and `factory::abandon_close`
+/// reads it from the store, finds the registered clone and the closure
+/// record, previews, ends it, withdraws the notice and answers again with
+/// nothing left to end. The layers' own tests each pass without this one.
+#[test]
+fn a_stored_published_cleanup_is_abandoned_through_the_factory_command() {
+    use crate::factory::{
+        AbandonRefusal, ActionResult, FactoryStore, OwedKind, RepositoryUrl, RunAction, RunKind,
+        RunStep, StepChange, abandon_close,
+    };
+    use crate::repository::{KeptCommit, ProcessProbe};
+
+    struct NoProcess;
+    impl ProcessProbe for NoProcess {
+        fn exists(&self, _pid: u32) -> bool {
+            false
+        }
+    }
+
+    let label = "the factory command";
+    let scene = Scene::new();
+    let request = RequestId::new();
+    let stopped = scene.send_cancelled_at(request, ProgressStage::Integrating);
+    assert_eq!(stopped.code, ResultCode::Cancelled, "{label}: {stopped:?}");
+    let pushed = scene.person_adds(&ticket_ref(), "peer.txt");
+    answers(
+        label,
+        scene.close(request, scene.tips),
+        ResultCode::RecoveryRequired,
+        true,
+    );
+    let operation = scene.unfinished().expect("the operation is unfinished");
+
+    // The factory's directory: its configuration, the clone where the
+    // configuration puts it, and a store holding the run the dispatcher kept.
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(
+        directory.path().join("factory.toml"),
+        "operator = \"Ada Lovelace <ada@example.com>\"\n\n[[repository]]\nname = \"hub\"\n\
+         url = \"git@example.com:org/hub.git\"\n",
+    )
+    .unwrap();
+    fs::create_dir(directory.path().join("clones")).unwrap();
+    std::os::unix::fs::symlink(scene.root(), directory.path().join("clones/hub")).unwrap();
+    let lock = directory.path().join("lock");
+    fs::write(&lock, "").unwrap();
+    let store = FactoryStore::open_or_create(directory.path()).unwrap();
+    let at =
+        |seconds: i64| time::OffsetDateTime::from_unix_timestamp(1_800_000_000 + seconds).unwrap();
+    let source = RepositoryUrl::parse("git@example.com:org/hub.git").unwrap();
+    let run = store
+        .start_run(&source, &id(), "agent", "Ada", RunKind::Run, at(1))
+        .unwrap();
+    let seq = store
+        .owe(
+            run,
+            OwedKind::Close,
+            &request.to_string(),
+            &serde_json::json!({
+                "ticket": ID,
+                "context": scene.tips.context.to_string(),
+                "published_primary": scene.tips.published_primary.to_string(),
+            }),
+        )
+        .unwrap();
+    store
+        .advance(
+            run,
+            RunStep::LettingGo,
+            at(2),
+            &StepChange {
+                action: Some(RunAction::Act {
+                    action: crate::factory::Action::Close,
+                    result: Some(ActionResult::Closed),
+                    reason: None,
+                    cleanup: Some("remote_context_changed".to_owned()),
+                }),
+                paid: Some(seq),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    let subject = format!("close:hub:{ID}:{run}");
+    store.tell(&subject, "recovery_required", at(3)).unwrap();
+
+    let refs = || {
+        (
+            scene.world.clone_tip(&ticket_ref()),
+            scene.world.clone_tip("refs/heads/main"),
+            scene.world.bare_tip(&ticket_ref()),
+            scene.world.bare_tip("refs/heads/main"),
+        )
+    };
+    let (before, written) = (refs(), scene.written());
+    let command = |apply: bool| {
+        abandon_close(
+            directory.path(),
+            Some(&lock),
+            &scene.world.service,
+            &id(),
+            apply,
+            &NoProcess,
+        )
+    };
+
+    // The preview names the operation and the person's commit, and ends and
+    // withdraws nothing.
+    let previewed = command(false).unwrap_or_else(|refusal| panic!("{label}: {refusal:?}"));
+    assert_eq!(previewed.run, run, "{label}");
+    assert_eq!(previewed.operation, operation, "{label}");
+    assert_eq!(previewed.step, "published", "{label}");
+    assert!(previewed.cleanup_only && !previewed.applied, "{label}");
+    assert!(
+        !previewed.context_reset && !previewed.primary_reset,
+        "{label}"
+    );
+    assert_eq!(
+        previewed.kept,
+        vec![KeptCommit {
+            oid: pushed,
+            summary: "A person's commit".into(),
+        }],
+        "{label}"
+    );
+    assert_eq!(scene.written(), written, "{label}: the preview wrote");
+    assert_eq!(scene.unfinished(), Some(operation.clone()), "{label}");
+    assert!(store.told(&subject).unwrap().is_some(), "{label}: notice");
+
+    // The apply ends that operation and withdraws that notice; no ref moves,
+    // and the worktree and the person's commit stay.
+    let applied = command(true).unwrap_or_else(|refusal| panic!("{label}: {refusal:?}"));
+    assert!(applied.applied && applied.cleanup_only, "{label}");
+    assert_eq!(applied.operation, operation, "{label}");
+    assert_eq!(applied.kept, previewed.kept, "{label}");
+    assert_eq!(scene.unfinished(), None, "{label}: the operation is ended");
+    assert_eq!(store.told(&subject).unwrap(), None, "{label}: withdrawn");
+    assert_eq!(refs(), before, "{label}: no ref moved");
+    assert!(scene.worktree().is_dir(), "{label}: the worktree stays");
+    assert_eq!(scene.world.bare_tip(&ticket_ref()), Some(pushed), "{label}");
+
+    // Again: nothing is left to end, and nothing changes.
+    let again = command(true);
+    assert!(
+        matches!(again, Err(AbandonRefusal::NothingToAbandon)),
+        "{label}: {again:?}"
+    );
+    assert_eq!(refs(), before, "{label}: still no ref moved");
+}
+
 /// K-1 row 5 (before the checkpoint, any other stop that is not transient)
 /// and ruling 2-3: a published branch a person deleted. The library ended the
 /// close, and the boundary answers with the stop's own code, not
