@@ -7,6 +7,8 @@ title: 'Factory: a login its provider refuses marks each of its agent''s tickets
 type: gap
 status: done
 project: manyhands
+closed_at: 2026-12-29T01:24:32Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
