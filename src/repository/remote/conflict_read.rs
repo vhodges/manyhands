@@ -72,6 +72,7 @@ contract_enum!(
         ExternalRepair => "external_repair",
         Resume => "resume",
         Synchronize => "synchronize",
+        Abandon => "abandon",
         None => "none",
     }
 );
@@ -346,6 +347,37 @@ pub(super) struct Recorded {
 }
 
 fn conflict(
+    service: &RepositoryService,
+    repo: &ResolvedRepository,
+    operation_id: OperationId,
+) -> Result<ConflictDto, ReadError> {
+    let mut shown = conflict_as_recorded(service, repo, operation_id)?;
+    // A conflict a configuration change stranded (the remote it came from was
+    // forgotten) is neither resolved nor resumed: the way on is to give it up.
+    if matches!(
+        shown.state,
+        ConflictState::ConflictPending
+            | ConflictState::ResolutionPrepared
+            | ConflictState::RepairRefused
+            | ConflictState::Repaired
+    ) && let Ok(synchronization) = OperationId::parse(&shown.operation_id)
+        && service
+            .read_session(RepositoryOperation::Read, |db| {
+                Ok(state::conflict_not_carried(
+                    db,
+                    repo.registration_id(),
+                    &synchronization.to_string(),
+                )
+                .unwrap_or(false))
+            })
+            .unwrap_or(false)
+    {
+        shown.next_action = ConflictReadNextAction::Abandon;
+    }
+    Ok(shown)
+}
+
+fn conflict_as_recorded(
     service: &RepositoryService,
     repo: &ResolvedRepository,
     operation_id: OperationId,

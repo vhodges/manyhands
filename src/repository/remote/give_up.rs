@@ -351,6 +351,25 @@ impl RepositoryService {
         .and_then(|id| OperationId::parse(&id).ok())
     }
 
+    /// Whether the pending conflict of the synchronization `operation_id`
+    /// can no longer be resolved or resumed, because a configuration change
+    /// since it was fetched forgot the remote it came from: `conflict
+    /// abandon` is the way out.
+    pub(crate) fn conflict_needs_abandon(&self, root: &str, operation_id: OperationId) -> bool {
+        let Ok(repository) = self.resolve_repository(std::path::Path::new(root)) else {
+            return false;
+        };
+        self.read_session(RepositoryOperation::Read, |db| {
+            Ok(state::conflict_not_carried(
+                db,
+                repository.registration_id(),
+                &operation_id.to_string(),
+            )
+            .unwrap_or(false))
+        })
+        .unwrap_or(false)
+    }
+
     /// Whether the operation stands at a pending conflict whose merge is no
     /// longer in its target: no merge state and no conflicted index entry, as
     /// after `git merge --abort`. A resume of it stops there.

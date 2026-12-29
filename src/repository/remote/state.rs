@@ -226,6 +226,7 @@ pub(in super::super) fn migrate(transaction: &Transaction<'_>) -> Result<(), Rep
     migrate_context_publication_index(transaction)?;
     migrate_resolution_owners(transaction)?;
     migrate_conflict_give_ups(transaction)?;
+    migrate_forgetting_fences(transaction)?;
     migrate_history_per_context(transaction, history_unknown)?;
     Ok(())
 }
@@ -365,6 +366,122 @@ const CONFLICT_GIVE_UPS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS remote_confli
 /// the table, empty, on open, and one that has it is left as it is.
 fn migrate_conflict_give_ups(tx: &Transaction<'_>) -> Result<(), RepositoryError> {
     tx.execute_batch(CONFLICT_GIVE_UPS_SCHEMA)
+        .map_err(|_| recovery_required())
+}
+
+/// The generation of each repository's last fence that forgot evidence (a
+/// change of the remote's name, the primary branch or an endpoint: the
+/// evidence of an earlier generation is about another remote). A conflict row
+/// of a generation at or after it is still about the remote the repository is
+/// configured for and is carried into the newer generations; one before it is
+/// not. A table of its own, as the give-ups above, so that no table an older
+/// build validates changes. A repository with no row has had no such fence.
+const FORGETTING_FENCES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS remote_forgetting_fences (
+            repository_id INTEGER PRIMARY KEY REFERENCES repositories(id) ON DELETE CASCADE,
+            generation INTEGER NOT NULL CHECK(generation >= 0)
+        )";
+
+/// The forgetting-fences table's own migration step. A registry made before it
+/// has no record of its earlier fences, so the record starts at the generation
+/// current when the table is made: a conflict pending then can be given up and
+/// not carried.
+fn migrate_forgetting_fences(tx: &Transaction<'_>) -> Result<(), RepositoryError> {
+    let exists: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_forgetting_fences')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| recovery_required())?;
+    if exists {
+        return Ok(());
+    }
+    tx.execute_batch(FORGETTING_FENCES_SCHEMA)
+        .map_err(|_| recovery_required())?;
+    tx.execute(
+        "INSERT INTO remote_forgetting_fences(repository_id,generation) SELECT repository_id,configuration_generation FROM remote_polling_state WHERE configuration_generation>0",
+        [],
+    )
+    .map_err(|_| recovery_required())?;
+    Ok(())
+}
+
+fn record_forgetting_fence(
+    tx: &Transaction<'_>,
+    repository_id: i64,
+    generation: i64,
+) -> Result<(), RepositoryError> {
+    tx.execute(
+        "INSERT INTO remote_forgetting_fences(repository_id,generation) VALUES(?1,?2) ON CONFLICT(repository_id) DO UPDATE SET generation=excluded.generation",
+        params![repository_id, generation],
+    )
+    .map_err(|_| recovery_required())?;
+    Ok(())
+}
+
+/// Whether a conflict row of generation `row_generation` is accepted under the
+/// repository's current one: it is the current one, or no fence since forgot
+/// anything, so that the row's target is the configured one. Only the
+/// guards of a person's resolve or resume of a conflict ask this; every other
+/// reader of a generation keeps its equality.
+pub(in super::super) fn conflict_generation_accepted(
+    connection: &Connection,
+    repository_id: i64,
+    row_generation: i64,
+) -> Result<bool, RepositoryError> {
+    if row_generation == generation(connection, repository_id)? {
+        return Ok(true);
+    }
+    let forgotten: Option<i64> = connection
+        .query_row(
+            "SELECT generation FROM remote_forgetting_fences WHERE repository_id=?1",
+            [repository_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| recovery_required())?;
+    Ok(row_generation < generation(connection, repository_id)?
+        && forgotten.is_none_or(|forgotten| row_generation >= forgotten))
+}
+
+/// Whether the conflict of the operation `operation_ulid` is under a
+/// generation that is not carried: a fence since forgot the remote it was
+/// fetched from, so that only `conflict abandon` takes it up. False for a
+/// row that is not found.
+pub(in super::super) fn conflict_not_carried(
+    connection: &Connection,
+    repository_id: i64,
+    operation_ulid: &str,
+) -> Result<bool, RepositoryError> {
+    let row: Option<i64> = connection
+        .query_row(
+            "SELECT configuration_generation FROM remote_operation_records WHERE repository_id=?1 AND operation_ulid=?2",
+            params![repository_id, operation_ulid],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| recovery_required())?;
+    match row {
+        Some(generation) => Ok(!conflict_generation_accepted(
+            connection,
+            repository_id,
+            generation,
+        )?),
+        None => Ok(false),
+    }
+}
+
+/// Whether the operation row `record_id` ever held a conflict.
+pub(in super::super) fn has_conflict_history(
+    connection: &Connection,
+    record_id: i64,
+) -> Result<bool, RepositoryError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM remote_integration_steps WHERE operation_record_id=?1 AND conflict_digest IS NOT NULL)",
+            [record_id],
+            |row| row.get(0),
+        )
         .map_err(|_| recovery_required())
 }
 
@@ -3165,6 +3282,11 @@ fn configure_known(
         // fire without one are unreachable here, so this is fail-closed only.
         let plan = plan.ok_or_else(recovery_required)?;
         insert_unknown_context_rows(transaction, repository_id, plan)?;
+    }
+    // A fence that did not carry the evidence forgot it: conflicts of the
+    // generations before it are about another remote.
+    if !carry {
+        record_forgetting_fence(transaction, repository_id, generation)?;
     }
     transaction.execute("UPDATE remote_polling_state SET configuration_generation=?2,remote_name=?3,primary_branch=?4,automatic_backoff_seconds=NULL,latest_outcome=NULL WHERE repository_id=?1",
         params![repository_id,generation,plan.map(RemoteRefPlan::remote_name),plan.map(RemoteRefPlan::primary_branch)]).map_err(|_| recovery_required())?;
