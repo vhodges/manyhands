@@ -225,6 +225,7 @@ pub(in super::super) fn migrate(transaction: &Transaction<'_>) -> Result<(), Rep
     migrate_retired_contexts(transaction)?;
     migrate_context_publication_index(transaction)?;
     migrate_resolution_owners(transaction)?;
+    migrate_conflict_give_ups(transaction)?;
     migrate_history_per_context(transaction, history_unknown)?;
     Ok(())
 }
@@ -335,6 +336,147 @@ const RESOLUTION_OWNERS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS remote_resolu
             request_ulid TEXT NOT NULL,
             input_digest BLOB NOT NULL CHECK(typeof(input_digest)='blob' AND length(input_digest)=32)
         )";
+
+/// Which conflict steps their person gave up (`conflict abandon`), and by which
+/// request and when. The step keeps its `conflict_pending` phase: its phases are
+/// a CHECK constraint of a table an older build validates exactly, so the
+/// give-up is a row of a table of its own, keyed by the operation, window and
+/// step ordinal the step is addressed by, with no foreign key, as the
+/// resolution owners above. A step that has a row here reads as
+/// `IntegrationStepPhase::GivenUp`, and the repository-wide queries leave it out.
+const CONFLICT_GIVE_UPS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS remote_conflict_give_ups (
+            operation_ulid TEXT NOT NULL,
+            window_number INTEGER NOT NULL CHECK(window_number BETWEEN 0 AND 4294967295),
+            ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 1),
+            request_ulid TEXT NOT NULL,
+            given_up_at INTEGER NOT NULL,
+            PRIMARY KEY(operation_ulid, window_number, ordinal)
+        );
+        CREATE TABLE IF NOT EXISTS remote_conflict_written_paths (
+            operation_ulid TEXT NOT NULL,
+            window_number INTEGER NOT NULL CHECK(window_number BETWEEN 0 AND 4294967295),
+            ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 1),
+            path_digest BLOB NOT NULL CHECK(typeof(path_digest)='blob' AND length(path_digest)=32),
+            worktree_digest BLOB NOT NULL CHECK(typeof(worktree_digest)='blob' AND length(worktree_digest)=32),
+            PRIMARY KEY(operation_ulid, window_number, ordinal, path_digest)
+        )";
+
+/// The give-up table's own migration step: a registry made before it gains
+/// the table, empty, on open, and one that has it is left as it is.
+fn migrate_conflict_give_ups(tx: &Transaction<'_>) -> Result<(), RepositoryError> {
+    tx.execute_batch(CONFLICT_GIVE_UPS_SCHEMA)
+        .map_err(|_| recovery_required())
+}
+
+/// Whether the step `ordinal` of window `window_number` of the operation
+/// `operation_ulid` was given up.
+pub(in super::super) fn step_given_up(
+    connection: &Connection,
+    operation_ulid: &str,
+    window_number: u32,
+    ordinal: u8,
+) -> Result<bool, RepositoryError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM remote_conflict_give_ups WHERE operation_ulid=?1 AND window_number=?2 AND ordinal=?3)",
+            params![operation_ulid, i64::from(window_number), i64::from(ordinal)],
+            |row| row.get(0),
+        )
+        .map_err(|_| recovery_required())
+}
+
+/// The recorded worktree digests, by the digest of each path.
+pub(super) type WrittenDigests = Vec<([u8; 32], [u8; 32])>;
+
+/// The digest of a conflicted path's worktree file, by the path's bytes.
+pub(super) type WrittenPaths = Vec<(Vec<u8>, [u8; 32])>;
+
+/// Records the digest of each conflicted path's worktree file as the install
+/// of the merge wrote it, so that a give-up can prove the file is untouched.
+/// One record per step: a step that has one keeps it.
+pub(super) fn record_conflict_written_paths(
+    tx: &Transaction<'_>,
+    record: &StoredRemoteOperation,
+    window_number: u32,
+    ordinal: u8,
+    paths: &[(Vec<u8>, [u8; 32])],
+) -> Result<(), RepositoryError> {
+    let step = integration_step_in_window(tx, record.id, window_number, ordinal)?
+        .ok_or_else(recovery_required)?;
+    if step.phase != IntegrationStepPhase::Applying {
+        return Err(recovery_required());
+    }
+    let operation = record.operation_id.to_string();
+    for (path, digest) in paths {
+        tx.execute(
+            "INSERT OR IGNORE INTO remote_conflict_written_paths(operation_ulid,window_number,ordinal,path_digest,worktree_digest) VALUES(?1,?2,?3,?4,?5)",
+            params![operation, i64::from(window_number), i64::from(ordinal), blake3::hash(path).as_bytes().as_slice(), digest.as_slice()],
+        )
+        .map_err(|_| recovery_required())?;
+    }
+    Ok(())
+}
+
+/// The worktree digests the install recorded of a step's conflicted paths,
+/// by the digest of the path; empty for a conflict installed before they were recorded.
+pub(super) fn conflict_written_paths(
+    connection: &Connection,
+    operation_ulid: &str,
+    window_number: u32,
+    ordinal: u8,
+) -> Result<WrittenDigests, RepositoryError> {
+    connection
+        .prepare("SELECT path_digest,worktree_digest FROM remote_conflict_written_paths WHERE operation_ulid=?1 AND window_number=?2 AND ordinal=?3 ORDER BY path_digest")
+        .and_then(|mut statement| {
+            statement
+                .query_map(
+                    params![operation_ulid, i64::from(window_number), i64::from(ordinal)],
+                    |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
+                )?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|_| recovery_required())?
+        .into_iter()
+        .map(|(path, digest)| Ok((
+                path.try_into().map_err(|_| recovery_required())?,
+                digest.try_into().map_err(|_| recovery_required())?,
+            )))
+        .collect()
+}
+
+/// The step's recorded merge metadata is retired: its members were removed
+/// by the give-up, each with the digest the operation recorded of it.
+pub(super) fn retire_integration_merge_metadata(
+    tx: &Transaction<'_>,
+    operation_ulid: &str,
+    window_number: u32,
+    ordinal: u8,
+) -> Result<(), RepositoryError> {
+    tx.execute(
+        "UPDATE remote_integration_merge_metadata SET phase='retired' WHERE phase!='retired' AND integration_step_id=(SELECT step.id FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.operation_ulid=?1 AND step.window_number=?2 AND step.ordinal=?3)",
+        params![operation_ulid, i64::from(window_number), i64::from(ordinal)],
+    )
+    .map_err(|_| recovery_required())?;
+    Ok(())
+}
+
+/// Records that the conflict step was given up by `request_ulid` at `at`.
+/// Idempotent: a step already given up keeps its first record.
+pub(in super::super) fn record_conflict_give_up(
+    tx: &Transaction<'_>,
+    operation_ulid: &str,
+    window_number: u32,
+    ordinal: u8,
+    request_ulid: &str,
+    at: i64,
+) -> Result<(), RepositoryError> {
+    tx.execute(
+        "INSERT OR IGNORE INTO remote_conflict_give_ups(operation_ulid,window_number,ordinal,request_ulid,given_up_at) VALUES(?1,?2,?3,?4,?5)",
+        params![operation_ulid, i64::from(window_number), i64::from(ordinal), request_ulid, at],
+    )
+    .map_err(|_| recovery_required())?;
+    Ok(())
+}
 
 /// The association's own migration step: a registry made before it gains
 /// the table, empty, on open, and one that has it is left as it is.
@@ -3401,6 +3543,11 @@ pub(super) enum IntegrationStepPhase {
     CommitPrepared,
     Applied,
     RecoveryRequired,
+    /// A step its person gave up (stored `applying` with its installed conflict
+    /// unrecorded, `conflict_pending`, `resolution_prepared` or `commit_prepared`): the stored phase is
+    /// unchanged and `remote_conflict_give_ups` holds the record. Only the
+    /// readers of a step produce it, and nothing writes it.
+    GivenUp,
 }
 
 impl IntegrationStepPhase {
@@ -5272,6 +5419,15 @@ pub(super) fn integration_step_in_window(
     window_number: u32,
     ordinal: u8,
 ) -> Result<Option<IntegrationStepEvidence>, RepositoryError> {
+    let operation_ulid: String = connection
+        .query_row(
+            "SELECT operation_ulid FROM remote_operation_records WHERE id=?1",
+            [operation_record_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| recovery_required())?
+        .unwrap_or_default();
     connection.query_row(
         "SELECT ordinal,stage,local_oid,incoming_oid,baseline_tree_oid,baseline_index_digest,phase,candidate_oid,result_oid,observed_tree_oid,conflict_digest FROM remote_integration_steps WHERE operation_record_id=?1 AND ordinal=?2 AND window_number=?3",
         params![operation_record_id,i64::from(ordinal),i64::from(window_number)],
@@ -5299,7 +5455,17 @@ pub(super) fn integration_step_in_window(
             ))
         },
     ).optional().map_err(|_| recovery_required())?.map(|(intent, phase, candidate, result, tree, conflict)| {
-        let phase = IntegrationStepPhase::parse(&phase)?;
+        let mut phase = IntegrationStepPhase::parse(&phase)?;
+        if matches!(
+            phase,
+            IntegrationStepPhase::Applying
+                | IntegrationStepPhase::ConflictPending
+                | IntegrationStepPhase::ResolutionPrepared
+                | IntegrationStepPhase::CommitPrepared
+        ) && step_given_up(connection, &operation_ulid, window_number, ordinal)?
+        {
+            phase = IntegrationStepPhase::GivenUp;
+        }
         let candidate_oid = oid(candidate)?;
         let result_oid = oid(result)?;
         let observed_tree_oid = oid(tree)?;
@@ -5456,12 +5622,25 @@ fn audit_merge_evidence(
     Ok(())
 }
 
+/// Whether the operation `operation_ulid` stands at a conflict that is
+/// pending and not given up: the row `operation list` shows as a conflict.
+pub(in super::super) fn operation_has_pending_conflict(
+    connection: &Connection,
+    operation_ulid: &str,
+) -> Result<bool, RepositoryError> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.operation_ulid=?1 AND step.phase='conflict_pending' AND NOT EXISTS(SELECT 1 FROM remote_conflict_give_ups given_up WHERE given_up.operation_ulid=operation.operation_ulid AND given_up.window_number=step.window_number AND given_up.ordinal=step.ordinal))",
+        [operation_ulid],
+        |row| row.get(0),
+    ).map_err(|_| recovery_required())
+}
+
 pub(in super::super) fn has_pending_conflict(
     connection: &Connection,
     repository_id: i64,
 ) -> Result<bool, RepositoryError> {
     connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.repository_id=?1 AND step.phase='conflict_pending')",
+        "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.repository_id=?1 AND step.phase='conflict_pending' AND NOT EXISTS(SELECT 1 FROM remote_conflict_give_ups given_up WHERE given_up.operation_ulid=operation.operation_ulid AND given_up.window_number=step.window_number AND given_up.ordinal=step.ordinal))",
         [repository_id],
         |row| row.get(0),
     ).map_err(|_| recovery_required())
@@ -5477,7 +5656,7 @@ pub(in super::super) fn has_pending_context_conflict(
     item_id: &str,
 ) -> Result<bool, RepositoryError> {
     connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.repository_id=?1 AND operation.action='synchronize_context' AND operation.kind=?2 AND operation.item_id=?3 AND step.phase IN ('conflict_pending','resolution_prepared','commit_prepared'))",
+        "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.repository_id=?1 AND operation.action='synchronize_context' AND operation.kind=?2 AND operation.item_id=?3 AND step.phase IN ('conflict_pending','resolution_prepared','commit_prepared') AND NOT EXISTS(SELECT 1 FROM remote_conflict_give_ups given_up WHERE given_up.operation_ulid=operation.operation_ulid AND given_up.window_number=step.window_number AND given_up.ordinal=step.ordinal))",
         rusqlite::params![repository_id, kind, item_id],
         |row| row.get(0),
     ).map_err(|_| recovery_required())
@@ -5914,7 +6093,8 @@ fn conflict_step_state(phase: IntegrationStepPhase) -> ConflictStepState {
         IntegrationStepPhase::Applied => ConflictStepState::Applied,
         IntegrationStepPhase::Prepared
         | IntegrationStepPhase::Applying
-        | IntegrationStepPhase::RecoveryRequired => ConflictStepState::Other,
+        | IntegrationStepPhase::RecoveryRequired
+        | IntegrationStepPhase::GivenUp => ConflictStepState::Other,
     }
 }
 

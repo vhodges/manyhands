@@ -239,6 +239,12 @@ pub(crate) enum Intent {
         root: PathBuf,
         operation_id: OperationId,
     },
+    /// A pending synchronization conflict given up (`conflict abandon`): its
+    /// worktree put back at the item's last commit, the conflict closed.
+    ConflictAbandon {
+        root: PathBuf,
+        operation_id: OperationId,
+    },
     /// A draft's revision saved as the document, from the observation
     /// of the draft's base. It holds the body.
     DocumentSave {
@@ -453,6 +459,7 @@ impl Intent {
             | Self::HostApprove { .. }
             | Self::HostReplace { .. }
             | Self::OperationAbandon { .. }
+            | Self::ConflictAbandon { .. }
             | Self::DocumentRepair { .. }
             | Self::TicketRepair { .. }
             | Self::ItemRepublish { .. }
@@ -532,6 +539,7 @@ impl Intent {
             Self::HostReplace { .. } => "Replace host key",
             Self::OperationResume { .. } => "Resume operation",
             Self::OperationAbandon { .. } => "Abandon operation",
+            Self::ConflictAbandon { .. } => "Give up conflict",
             Self::DocumentSave { .. } => "Save document",
             Self::TicketSave { .. } => "Save ticket",
             Self::ContextPrepare { .. } => "Prepare to edit",
@@ -578,6 +586,7 @@ impl Intent {
             | Self::HostReplace { root, .. }
             | Self::OperationResume { root, .. }
             | Self::OperationAbandon { root, .. }
+            | Self::ConflictAbandon { root, .. }
             | Self::DocumentSave { root, .. }
             | Self::TicketSave { root, .. }
             | Self::ContextPrepare { root, .. }
@@ -667,6 +676,7 @@ impl Intent {
             | Self::PollOnce { .. }
             | Self::OperationResume { .. }
             | Self::OperationAbandon { .. }
+            | Self::ConflictAbandon { .. }
             | Self::RepoCreate { .. }
             | Self::RepoEnable { .. }
             | Self::DocumentSave { .. }
@@ -766,6 +776,7 @@ impl Intent {
             | Self::HostApprove { .. }
             | Self::HostReplace { .. }
             | Self::OperationAbandon { .. }
+            | Self::ConflictAbandon { .. }
             | Self::DocumentSave { .. }
             | Self::TicketSave { .. }
             | Self::ContextPrepare { .. }
@@ -878,6 +889,7 @@ impl Intent {
             Self::HostReplace { .. } => JobKind::HostReplace,
             Self::OperationResume { .. } => JobKind::OperationResume,
             Self::OperationAbandon { .. } => JobKind::OperationAbandon,
+            Self::ConflictAbandon { .. } => JobKind::ConflictAbandon,
             Self::DocumentSave { .. } => JobKind::DocumentSave,
             Self::TicketSave { .. } => JobKind::TicketSave,
             Self::ContextPrepare { .. } => JobKind::ContextPrepare,

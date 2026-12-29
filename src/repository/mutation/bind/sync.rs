@@ -837,7 +837,12 @@ impl SyncBinding {
                        JOIN repositories repository ON repository.id = operation.repository_id
                       WHERE repository.root_path = ?1 AND operation.operation_ulid != ?2
                         AND step.phase IN ('conflict_pending', 'resolution_prepared',
-                                           'commit_prepared')",
+                                           'commit_prepared')
+                        AND NOT EXISTS (
+                            SELECT 1 FROM remote_conflict_give_ups given_up
+                             WHERE given_up.operation_ulid = operation.operation_ulid
+                               AND given_up.window_number = step.window_number
+                               AND given_up.ordinal = step.ordinal)",
                 )?;
                 let pending = statement
                     .query_map(
@@ -1468,11 +1473,32 @@ impl SyncBinding {
         // The operation the synchronization was refused for: the local
         // row the reservation found in its way, or, for a reservation
         // another remote operation holds, that operation.
-        let blocker = error.blocker().cloned().or_else(|| {
-            matches!(error, SynchronizationError::Busy)
-                .then(|| service.reservation_holder(&accepted.root(), accepted.operation_id))
-                .flatten()
-        });
+        let blocker = error
+            .blocker()
+            .cloned()
+            .or_else(|| {
+                matches!(error, SynchronizationError::Busy)
+                    .then(|| service.reservation_holder(&accepted.root(), accepted.operation_id))
+                    .flatten()
+            })
+            // No operation holds the reservation, so the repository is held
+            // by a pending conflict: named as a stale holder, with `live`
+            // false.
+            .or_else(|| {
+                ((matches!(error, SynchronizationError::Busy) || beside_a_pending_merge)
+                    && !cancelled)
+                    .then(|| {
+                        crate::results::absolute_path_string(&accepted.root())
+                            .and_then(|root| service.pending_conflict_operation(&root))
+                    })
+                    .flatten()
+                    .map(|operation_id| crate::repository::Blocker {
+                        family: OperationFamily::Remote,
+                        operation_id,
+                        live: Some(false),
+                        seen: None,
+                    })
+            });
         let recovery = if unresolved {
             crate::results::absolute_path_string(&accepted.root())
                 .map(|root| {

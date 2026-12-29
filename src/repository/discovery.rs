@@ -20,7 +20,7 @@ use super::{
     MAX_DOCUMENT_DIRECTORY_ENTRIES, MAX_MANAGED_DIRECTORY_ENTRIES, REGISTRY_BUSY_TIMEOUT,
     RegistryConnectionPhase, RepositoryError,
     activity::{PrimaryActivityMap, item_commit_activity},
-    basis::{Basis, BasisCheck, Checkout, Entry, Listing, Recording, check, settles},
+    basis::{Basis, BasisCheck, Checkout, Entry, EntryKind, Listing, Recording, check, settles},
     setup::record as setup_record,
 };
 
@@ -626,7 +626,7 @@ pub(super) fn observe_listed_contexts(
     scan_checkpoint(root);
     let primary = ListedContext::primary(root);
     let mut problems = Vec::new();
-    let items = list_item_contexts(root, &mut problems);
+    let items = list_item_contexts(repository, root, &mut problems);
     let mut observed = Vec::new();
     if changed(&primary) || !problems.is_empty() {
         observed.push((
@@ -672,10 +672,14 @@ pub(super) fn observe_listed_contexts(
 /// `observe_listed_contexts` listed them (the item contexts while `valid`),
 /// with what the listing met, as that function's `listing` gives it. Nothing
 /// is read.
-pub(super) fn list_again(root: &Path, valid: bool) -> (Vec<ListedContext>, String) {
+pub(super) fn list_again(
+    repository: &Repository,
+    root: &Path,
+    valid: bool,
+) -> (Vec<ListedContext>, String) {
     let mut problems = Vec::new();
     let items = if valid {
-        list_item_contexts(root, &mut problems)
+        list_item_contexts(repository, root, &mut problems)
     } else {
         Vec::new()
     };
@@ -687,10 +691,12 @@ pub(super) fn list_again(root: &Path, valid: bool) -> (Vec<ListedContext>, Strin
     )
 }
 
-/// The contexts of the repository at `root`: the primary, then each
-/// directory under `.manyhands/worktrees/` named by an item's ULID, in name
-/// order, whether or not it holds a valid item context. A directory named
-/// otherwise is not a context.
+/// The contexts of the repository at `root`: the primary, then each entry
+/// under `.manyhands/worktrees/` named by an item's ULID (a link or a file
+/// too, which reads as `not_a_folder`) and each local `manyhands/ticket/<ULID>`
+/// or `manyhands/document/<ULID>` branch no entry is named for (which reads
+/// as `no_worktree`), in name order, whether or not it holds a valid item
+/// context. An entry named otherwise is not a context.
 ///
 /// `Err` when the worktree base cannot be listed whole: it is a link or not
 /// a directory, it cannot be read, it holds more entries than a listing
@@ -698,14 +704,15 @@ pub(super) fn list_again(root: &Path, valid: bool) -> (Vec<ListedContext>, Strin
 /// incomplete, no context can be taken to have gone. The problem is the
 /// first the root's observation reports for the listing.
 ///
-/// Git is not asked: a context is listed by its directory, so a worktree
-/// removed outside Manyhands is not listed, whatever Git still registers.
+/// Git is asked only for the local authoring branches: a worktree folder
+/// removed outside Manyhands is not listed for what Git still registers, and
+/// is listed only when its branch remains.
 pub(super) fn list_contexts(
-    _repository: &Repository,
+    repository: &Repository,
     root: &Path,
 ) -> Result<Vec<ListedContext>, RootObservationProblem> {
     let mut problems = Vec::new();
-    let items = list_item_contexts(root, &mut problems);
+    let items = list_item_contexts(repository, root, &mut problems);
     match problems.into_iter().next() {
         Some(problem) => Err(problem),
         None => Ok(std::iter::once(ListedContext::primary(root))
@@ -736,7 +743,14 @@ pub(super) fn listed_context(root: &Path, key: &ContextKey) -> Option<ListedCont
 
 /// The item contexts `list_contexts` lists, with the problems listing them
 /// meets reported as the root's observation reports them.
+///
+/// An entry under the worktree base named by an item's ULID is listed
+/// whatever it is: a link or a file is read as a context that is not a
+/// folder. When the base was listed whole, so is each local authoring branch
+/// of the root that no entry is named for: it is read as a branch with no
+/// worktree. They are listed in name order.
 fn list_item_contexts(
+    repository: &Repository,
     root: &Path,
     problems: &mut Vec<RootObservationProblem>,
 ) -> Vec<ListedContext> {
@@ -744,36 +758,76 @@ fn list_item_contexts(
     // The base is no context's own source, so what listing it stats is not
     // kept.
     let recording = &mut Recording::stat_only(root, None);
-    if !directory_exists(&base, problems, recording) {
-        return Vec::new();
-    }
-    let mut entries = 0;
+    let problems_before = problems.len();
     let mut contexts = Vec::new();
-    for entry in read_managed_directory(&base, &mut entries, problems, recording) {
-        let path = entry.path();
-        let Some(file_type) = entry.file_type() else {
-            problems.push(context_problem(
-                path,
-                format!("the worktree entry type {CANNOT_BE_READ}"),
-            ));
-            continue;
-        };
-        if file_type.is_symlink() || !file_type.is_dir() {
-            continue;
+    if directory_exists(&base, problems, recording) {
+        let mut entries = 0;
+        for entry in read_managed_directory(&base, &mut entries, problems, recording) {
+            let path = entry.path();
+            if entry.file_type().is_none() {
+                problems.push(context_problem(
+                    path,
+                    format!("the worktree entry type {CANNOT_BE_READ}"),
+                ));
+                continue;
+            }
+            let Some(item_id) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<canonical::ItemId>().ok())
+            else {
+                continue;
+            };
+            contexts.push(ListedContext {
+                key: ContextKey::Item(item_id),
+                worktree: path,
+            });
         }
-        let Some(item_id) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<canonical::ItemId>().ok())
-        else {
-            continue;
-        };
-        contexts.push(ListedContext {
-            key: ContextKey::Item(item_id),
-            worktree: path,
-        });
+    }
+    if problems.len() == problems_before {
+        let named: BTreeSet<_> = contexts.iter().map(|listed| listed.key.clone()).collect();
+        for item_id in local_authoring_branch_ids(repository) {
+            let key = ContextKey::Item(item_id.clone());
+            if !named.contains(&key) {
+                contexts.push(ListedContext {
+                    key,
+                    worktree: base.join(item_id.to_string()),
+                });
+            }
+        }
+        contexts.sort_by(|left, right| left.worktree.cmp(&right.worktree));
     }
     contexts
+}
+
+/// The names of the local authoring branches of the repository, in name
+/// order: every branch `manyhands/ticket/<ULID>` and
+/// `manyhands/document/<ULID>`.
+pub(super) fn local_authoring_branch_names(repository: &Repository) -> Vec<String> {
+    let mut names = Vec::new();
+    for kind in [AuthoringKind::Ticket, AuthoringKind::Document] {
+        let pattern = format!(
+            "refs/heads/manyhands/{}/*",
+            super::authoring_kind_name(kind)
+        );
+        let Ok(references) = repository.references_glob(&pattern) else {
+            continue;
+        };
+        names.extend(references.flatten().filter_map(|reference| {
+            let name = reference.name()?.strip_prefix("refs/heads/")?.to_owned();
+            parse_authoring_branch(&name).map(|_| name)
+        }));
+    }
+    names.sort();
+    names
+}
+
+/// The item of each local authoring branch of the repository, once.
+fn local_authoring_branch_ids(repository: &Repository) -> BTreeSet<canonical::ItemId> {
+    local_authoring_branch_names(repository)
+        .iter()
+        .filter_map(|name| parse_authoring_branch(name).map(|(_, id)| id))
+        .collect()
 }
 
 /// The basis of a context as it is now, taken by stat alone: the walk its
@@ -940,7 +994,10 @@ fn recorded_root(listed: &ListedContext) -> PathBuf {
 
 /// The Git half of a context's basis.
 fn context_checkout(repository: &Repository, root: &Path, listed: &ListedContext) -> Checkout {
-    let checkout = |repository: &Repository, worktree: PathBuf, item_branches: Vec<String>| {
+    let checkout = |repository: &Repository,
+                    worktree: PathBuf,
+                    item_branches: Vec<String>,
+                    entry: Option<EntryKind>| {
         let head = observe_head(repository, &mut Vec::new());
         Checkout {
             head: head.oid,
@@ -948,10 +1005,11 @@ fn context_checkout(repository: &Repository, root: &Path, listed: &ListedContext
             worktree,
             config_blob: head_configuration_blob(repository),
             item_branches,
+            entry,
         }
     };
     match &listed.key {
-        ContextKey::Primary => checkout(repository, root.to_owned(), Vec::new()),
+        ContextKey::Primary => checkout(repository, root.to_owned(), Vec::new(), None),
         ContextKey::Item(item_id) => {
             let worktree = repository
                 .find_worktree(&item_id.to_string())
@@ -961,14 +1019,24 @@ fn context_checkout(repository: &Repository, root: &Path, listed: &ListedContext
                 .into_iter()
                 .map(|(_, name)| name)
                 .collect();
-            match Repository::open(&listed.worktree) {
-                Ok(item) => checkout(&item, worktree, item_branches),
-                Err(_) => Checkout {
+            let entry = fs::symlink_metadata(&listed.worktree)
+                .ok()
+                .map(|metadata| EntryKind::of_type(metadata.file_type()));
+            // A link or a file is no folder: nothing is opened through it.
+            let opened = if entry.is_none_or(EntryKind::is_dir) {
+                Repository::open(&listed.worktree).ok()
+            } else {
+                None
+            };
+            match opened {
+                Some(item) => checkout(&item, worktree, item_branches, entry),
+                None => Checkout {
                     head: None,
                     branch: None,
                     worktree,
                     config_blob: None,
                     item_branches,
+                    entry,
                 },
             }
         }
@@ -1159,6 +1227,26 @@ fn read_item_context(
         branch: None,
         oid: None,
     };
+    match fs::symlink_metadata(worktree) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            return invalid(
+                unobserved(),
+                ContextProblemReason::NotAFolder,
+                "the worktree path is a link or not a folder",
+                InvalidProblems::default(),
+            );
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return invalid(
+                unobserved(),
+                ContextProblemReason::NoWorktree,
+                "the authoring branch has no worktree",
+                InvalidProblems::default(),
+            );
+        }
+        Err(_) => {}
+    }
     let Ok(expected_path) = worktree.canonicalize() else {
         return invalid(
             unobserved(),
@@ -6515,7 +6603,7 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
             ContextProblemReason,
             Option<AuthoringKind>,
         );
-        let rows: [Row; 4] = [
+        let rows: [Row; 6] = [
             (
                 "a nonconforming branch",
                 |repository, root| {
@@ -6567,6 +6655,28 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                 // context made for an item not saved yet has none.
                 None,
             ),
+            (
+                "an entry that is a file",
+                |_, root| {
+                    fs::write(root.join(".manyhands/worktrees").join(DOCUMENT_ID), "").unwrap();
+                },
+                "the worktree path is a link or not a folder",
+                ContextProblemReason::NotAFolder,
+                None,
+            ),
+            (
+                "a branch with no worktree",
+                |repository, root| {
+                    let _ = root;
+                    let head = repository.head().unwrap().peel_to_commit().unwrap();
+                    repository
+                        .branch(&format!("manyhands/document/{DOCUMENT_ID}"), &head, false)
+                        .unwrap();
+                },
+                "the authoring branch has no worktree",
+                ContextProblemReason::NoWorktree,
+                Some(AuthoringKind::Document),
+            ),
         ];
 
         for (row, invalidate, message, reason, item_kind) in rows {
@@ -6586,7 +6696,7 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
 
             let listed = list_contexts(&repository, root).unwrap();
             assert_eq!(
-                listed,
+                listed[..2],
                 [
                     ListedContext::primary(root),
                     ListedContext {
@@ -6594,6 +6704,14 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                         worktree: worktree.clone(),
                     },
                 ],
+                "{row}"
+            );
+            // The one other context a row has is the other item's branch,
+            // checked out at this item's path: it has no worktree of its own.
+            assert!(
+                listed[2..]
+                    .iter()
+                    .all(|other| !other.worktree.exists() && other.worktree > worktree),
                 "{row}"
             );
             let observation = observe_context(
@@ -6639,6 +6757,84 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                 "{row}"
             );
         }
+    }
+
+    #[test]
+    fn an_authoring_branch_made_or_deleted_changes_the_listing() {
+        const ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let (directory, repository) = repository_on_main();
+        let root = directory.path();
+        write_config(root, "format_version = 1\nprimary_branch = \"main\"\n");
+        let head = repository.head().unwrap().peel_to_commit().unwrap();
+        // A branch of another kind of name is no authoring branch.
+        repository
+            .branch("manyhands/other/01ARZ3NDEKTSV4RRFFQ69G5FAV", &head, false)
+            .unwrap();
+        assert_eq!(list_contexts(&repository, root).unwrap().len(), 1);
+
+        let mut branch = repository
+            .branch(&format!("manyhands/ticket/{ID}"), &head, false)
+            .unwrap();
+        let listed = list_contexts(&repository, root).unwrap();
+        assert_eq!(
+            listed[1..],
+            [ListedContext {
+                key: ContextKey::Item(ID.parse().unwrap()),
+                worktree: root.join(".manyhands/worktrees").join(ID),
+            }]
+        );
+        // The primary's basis does not depend on the branches: a context
+        // made would otherwise have the primary observed again.
+        let primary = ListedContext::primary(root);
+        let before = stat_basis(&repository, root, &primary, None, now_ns());
+        branch.delete().unwrap();
+        assert!(!before.differs(&stat_basis(&repository, root, &primary, None, now_ns())));
+        assert_eq!(list_contexts(&repository, root).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_worktree_entry_made_or_replaced_moves_the_basis_of_its_context() {
+        const ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let (directory, repository) = repository_on_main();
+        let root = directory.path();
+        write_config(root, "format_version = 1\nprimary_branch = \"main\"\n");
+        let worktrees = root.join(".manyhands/worktrees");
+        fs::create_dir_all(&worktrees).unwrap();
+        let listed = ListedContext {
+            key: ContextKey::Item(ID.parse().unwrap()),
+            worktree: worktrees.join(ID),
+        };
+        let basis = || stat_basis(&repository, root, &listed, None, now_ns());
+        fs::write(&listed.worktree, "").unwrap();
+        let file = basis();
+        assert_eq!(file.entry, Some(EntryKind::File));
+        fs::remove_file(&listed.worktree).unwrap();
+        fs::create_dir(&listed.worktree).unwrap();
+        assert!(file.differs(&basis()));
+        // The basis reads back as it was written.
+        assert_eq!(Basis::decode(&file.encode()).unwrap().entry, file.entry);
+    }
+
+    #[test]
+    fn a_branch_with_no_worktree_is_listed_whether_or_not_the_base_exists() {
+        const ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let (directory, repository) = repository_on_main();
+        let root = directory.path();
+        write_config(root, "format_version = 1\nprimary_branch = \"main\"\n");
+        let head = repository.head().unwrap().peel_to_commit().unwrap();
+        repository
+            .branch(&format!("manyhands/ticket/{ID}"), &head, false)
+            .unwrap();
+        let item = |listed: &[ListedContext]| listed.len() == 2 && listed[1].worktree.ends_with(ID);
+        // No worktree base at all.
+        assert!(item(&list_contexts(&repository, root).unwrap()));
+        // A base that holds an entry for the item lists it once, as the entry.
+        fs::create_dir_all(root.join(".manyhands/worktrees").join(ID)).unwrap();
+        assert!(item(&list_contexts(&repository, root).unwrap()));
+        // A base that cannot be listed whole lists no branch as having none.
+        fs::remove_dir_all(root.join(".manyhands/worktrees")).unwrap();
+        fs::write(root.join(".manyhands/worktrees"), "").unwrap();
+        assert!(list_contexts(&repository, root).is_err());
     }
 
     #[test]
@@ -6751,6 +6947,10 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
             );
             assert!(!observation.left_dirty);
             observation.started_at_ns = 0;
+            // What the primary's basis records of the root's authoring
+            // branches is the root's, not an active context's: a context
+            // made adds its branch.
+            observation.basis.item_branches.clear();
             observation
         };
         let alone = observe();

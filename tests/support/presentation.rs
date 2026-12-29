@@ -755,6 +755,22 @@ pub fn removed_outside() -> World {
     let world = finish(fixture, enabled);
     store_edited_primary_copy(&world);
     fs::remove_dir_all(world.worktree(EDITED)).unwrap();
+    // As `git worktree remove` and `git branch -D` leave it: a branch left
+    // behind is a context with no worktree, which reads as needing repair.
+    let repository = git2::Repository::open(&world.root).unwrap();
+    repository
+        .find_worktree(EDITED)
+        .unwrap()
+        .prune(None)
+        .unwrap();
+    repository
+        .find_branch(
+            &format!("manyhands/ticket/{EDITED}"),
+            git2::BranchType::Local,
+        )
+        .unwrap()
+        .delete()
+        .unwrap();
     refresh_completely(world.service(), &world.root);
     world
 }

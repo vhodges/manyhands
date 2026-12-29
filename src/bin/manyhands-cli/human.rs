@@ -11,7 +11,7 @@ use manyhands::repository::{
     RepositoryInspectionDto, RepositoryListDto, RepositorySetupDto, TakeAlternativeDto,
     UnreadableRegistrationDto,
 };
-use manyhands::results::{ProblemCode, ResultCode};
+use manyhands::results::{OperationFailureCode, ProblemCode, ResultCode};
 
 fn text(stdout: String) -> Human {
     Human {
@@ -318,8 +318,14 @@ pub fn polling_status(data: &PollingStatusDto) -> Human {
 }
 
 fn operation_line(data: &OperationDto) -> String {
+    // A conflict is listed as one, with the commands that deal with it.
+    let conflict = if data.failure_code == Some(OperationFailureCode::ConflictPending) {
+        "  conflict: conflict show, then conflict resolve or conflict abandon"
+    } else {
+        ""
+    };
     format!(
-        "{}  {}  {}  {}  next={}\n",
+        "{}  {}  {}  {}  next={}{conflict}\n",
         optional(data.operation_id.as_deref()),
         data.family.as_str(),
         data.action.as_str(),

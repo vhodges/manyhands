@@ -120,6 +120,7 @@
         "protocol_rejected",
         "cancelled",
         "repository_unavailable",
+        "conflict_pending",
         "unknown_failure",
         null
       ]

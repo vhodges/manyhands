@@ -1,0 +1,40 @@
+{
+  "code": "ok",
+  "command": "conflict abandon",
+  "data": {
+    "action": "synchronize_primary",
+    "committed": false,
+    "item_id": null,
+    "operation_id": "<synchronization>",
+    "paths": [
+      "conflict"
+    ],
+    "paths_complete": true,
+    "released_request_id": "01ARZ3NDEKTSV4RRFFQ69G5FX1",
+    "state": "cancelled",
+    "step": "conflict_given_up",
+    "worktree": "."
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "not_requested",
+    "commit_oid": null,
+    "discovery": "not_requested",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "written"
+  },
+  "message": "The request completed.",
+  "operation_id": null,
+  "outcome": "success",
+  "recovery": [],
+  "request_id": "01ARZ3NDEKTSV4RRFFQ69G5FZ2",
+  "schema_version": 1,
+  "scope": {
+    "branch": null,
+    "item_id": null,
+    "remote": null,
+    "repository": "<root>",
+    "worktree": null
+  }
+}

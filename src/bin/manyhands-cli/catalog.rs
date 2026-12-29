@@ -190,6 +190,12 @@ const HARNESS: OptionSpec = option(
     true,
     "The harness to sign in: a built-in's name or a [harness.<name>] table of factory.toml that has a login.",
 );
+const RESUME_HARNESS: OptionSpec = option(
+    "--harness",
+    Some("name"),
+    true,
+    "The harness whose agents are paused for a refused login: a name as factory status shows it.",
+);
 const WORKER: OptionSpec = option(
     "--worker",
     Some("name"),
@@ -1239,6 +1245,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        resource: "conflict",
+        verb: "abandon",
+        summary: "Give up a conflict.",
+        availability: Availability::Available("C4"),
+        repo: Some(Required),
+        options: &[REPO, OPERATION_ID, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
         resource: "operation",
         verb: "resume",
         summary: "Resume an operation.",
@@ -1630,6 +1648,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         availability: Availability::Available("C5"),
         repo: Some(Refused),
         options: &[CLEAR_TICKET],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "resume",
+        summary: "Lift the pause that a refused login put on the agents of a harness, without signing in again.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[RESUME_HARNESS],
         kind: Kind::Read,
     },
     CommandSpec {

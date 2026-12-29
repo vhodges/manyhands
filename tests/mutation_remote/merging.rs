@@ -642,8 +642,22 @@ fn assert_busy(w: &World, id: &str, envelope: &Envelope<MutationDataDto>) {
     assert_eq!(envelope.code, ResultCode::Busy);
     assert_eq!(envelope.failure_class(), Some(FailureClass::Transient));
     assert_eq!(envelope.effects, Effects::not_requested());
-    assert!(envelope.data.is_none());
-    assert_eq!(actions(envelope), [RecoveryActionKind::RequestRetry]);
+    // The pending conflict that holds the repository is the blocker.
+    assert!(
+        matches!(envelope.data, Some(MutationDataDto::Blocked(_))),
+        "{id}: {:?}",
+        envelope.data
+    );
+    // The conflict that holds the repository is named, to show or give up.
+    assert_eq!(
+        actions(envelope),
+        [
+            RecoveryActionKind::RequestRetry,
+            RecoveryActionKind::OperationShow,
+            RecoveryActionKind::ConflictShow,
+            RecoveryActionKind::ConflictAbandon
+        ]
+    );
     assert!(record(w, id).is_none());
 }
 

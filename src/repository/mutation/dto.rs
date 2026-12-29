@@ -198,6 +198,9 @@ contract_enum!(
         PublicKeyFileDeleted => "public_key_file_deleted",
         KeyUnregistered => "key_unregistered",
         OperationClosed => "operation_closed",
+        WorktreeRestored => "worktree_restored",
+        ConflictClosed => "conflict_closed",
+        ParentWaiting => "parent_waiting",
         PushMarkedRejected => "push_marked_rejected",
         RequestReleased => "request_released",
         HostPinned => "host_pinned",
@@ -328,6 +331,7 @@ pub enum PreviewDetailsDto {
     RepositoryRemoval(RepositoryRemovalPreviewDto),
     KeyDeletion(KeyDeletionPreviewDto),
     OperationAbandon(OperationAbandonPreviewDto),
+    ConflictAbandon(ConflictAbandonPreviewDto),
     Identity(IdentityPreviewDto),
     Host(HostPreviewDto),
     Repair(RepairPreviewDto),
@@ -996,6 +1000,56 @@ pub struct OperationAbandonPreviewDto {
     /// for the person to decide with. Null for an operation of the local
     /// journal.
     pub evidence: Option<OperationAbandonEvidenceDto>,
+}
+
+/// What a preview of `conflict abandon` shows: the pending conflict that will
+/// be given up, the paths its merge wrote, and what the command does to the
+/// worktree. It holds names and paths and no content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ConflictAbandonPreviewDto {
+    /// The repository's root.
+    pub root: String,
+    /// The synchronization whose conflict it is, whichever ID was asked for.
+    pub operation_id: String,
+    /// The comment's operation, when the synchronization publishes a comment.
+    pub comment_operation_id: Option<String>,
+    /// The promotion or closure the synchronization is the child of, which
+    /// waits once the conflict is given up. Null for none.
+    pub parent_operation_id: Option<String>,
+    /// The item whose context is synchronized. Null for primary's.
+    pub item_id: Option<String>,
+    /// The merge of the synchronization the conflict is in: `context` or
+    /// `primary`.
+    pub stage: String,
+    /// The worktree the conflict is in, relative to `root` with forward
+    /// slashes: an item's own, or `.` for the primary worktree.
+    pub worktree: String,
+    /// The paths the merge wrote, ordered by raw path bytes. Empty when
+    /// nothing of the merge remains in the worktree.
+    pub paths: Vec<ConflictAbandonPathDto>,
+    /// Whether the worktree and the index are put back at the item's last
+    /// commit. False when the merge was aborted already and the worktree is
+    /// clean.
+    pub worktree_restored: bool,
+    /// The unfinished request that began the synchronization, whose record
+    /// the command releases. Null when no such request is recorded.
+    pub request_id: Option<String>,
+    /// Whether the command changes any file under the root: it puts back the
+    /// paths the merge wrote, and no other.
+    pub files_changed: bool,
+    /// Whether the command changes anything Git holds: the index and the
+    /// merge state of the worktree. It moves no reference and contacts no
+    /// remote.
+    pub git_state_changed: bool,
+}
+
+/// One path the merge of a conflict wrote.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ConflictAbandonPathDto {
+    /// The path, escaped as `conflict show` escapes it.
+    pub path: String,
+    /// Whether the merge left it conflicted.
+    pub conflicted: bool,
 }
 
 /// What the preview of the abandon of a synchronization shows of the push
@@ -3862,7 +3916,7 @@ impl MutationDataDto {
             | Command::KeyClear
             | Command::KeyRemove
             | Command::KeyDelete => KeyMutationDto::from_stored(stored).map(Self::Key),
-            Command::OperationAbandon => {
+            Command::OperationAbandon | Command::ConflictAbandon => {
                 OperationMutationDto::from_stored(stored).map(Self::Operation)
             }
             Command::RepoIdentitySet => {

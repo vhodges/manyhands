@@ -20,8 +20,8 @@ use time::OffsetDateTime;
 use super::dispatcher::{END_GRACE, EventKind, StopReason};
 use super::run::{Report, RunEnv, Voiced};
 use super::{
-    Audience, Backoff, Ending, FactoryStore, FactoryStoreError, OwedNotice, Rails, RepositoryUrl,
-    RunEnded, RunKind, RunProgress, RunStep, StepChange,
+    Audience, Backoff, Ending, FactoryStore, FactoryStoreError, OwedNotice, Rails, RefusedLogin,
+    RepositoryUrl, RunEnded, RunKind, RunProgress, RunStep, StepChange,
 };
 use crate::canonical::ItemId;
 
@@ -91,7 +91,7 @@ pub(super) fn ended_at_restart(run: &RunProgress) -> RunEnded {
 /// any failure to start does.
 pub(super) fn recorded_end(run: &RunProgress, reported: RunEnded) -> RunEnded {
     match (run.ending, &reported) {
-        (_, RunEnded::RateLimited) | (None, _) => reported,
+        (_, RunEnded::RateLimited | RunEnded::LoginRefused) | (None, _) => reported,
         (Some(_), _) if !reported.reached_host() => reported,
         (Some(ending), _) => ended_by(ending),
     }
@@ -228,6 +228,7 @@ pub(super) fn ends(
     run: &RunProgress,
     end: RunEnded,
     start_failed: bool,
+    refused: Option<&str>,
     now: OffsetDateTime,
 ) -> Result<Ended, FactoryStoreError> {
     let mut change = ended_as(end.clone());
@@ -239,6 +240,34 @@ pub(super) fn ends(
     if run.kind == RunKind::Run {
         if change.reached_host == Some(true) {
             forgets = Some(format!("worker:{}", run.worker));
+        }
+        // `refused` is the harness the host started the run with, not one
+        // read from today's definitions, which may have changed since.
+        if end == RunEnded::LoginRefused
+            && let Some(harness) = refused
+        {
+            // The pause is the harness's, not the worker's: no backoff, and
+            // one notice, owed again as one only after a lift.
+            change.login_refusal = Some(RefusedLogin {
+                harness: harness.to_owned(),
+                worker: run.worker.clone(),
+                run: run.run,
+                since: now,
+            });
+            change.notices.push(OwedNotice {
+                subject: format!("harness:{harness}"),
+                source: run.source.clone(),
+                ticket: run.ticket.clone(),
+                audience: Audience::Operator,
+                reason: "login_refused".to_owned(),
+                detail: Some(format!(
+                    "the provider refused the login of {harness} in run {} of {}: its agents are \
+                     paused; sign in again with `factory login --harness {harness}`, or lift the \
+                     pause with `factory resume --harness {harness}`",
+                    run.run, run.worker
+                )),
+                created_at: now,
+            });
         }
         let host_failed = end.start_failure(change.reached_host == Some(true));
         let reason = if end == RunEnded::RateLimited {

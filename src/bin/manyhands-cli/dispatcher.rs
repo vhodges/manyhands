@@ -35,14 +35,14 @@ use manyhands::{
         Candidate, CheckInput, CheckReport, ClearListing, ClearRefusal, ConfigProblem,
         ConfigProblemCode, Consent as SetupConsent, ConsentRequest, Dispatcher, DispatcherOptions,
         Event, FOLLOW_IDLE, FactoryConfig, FactoryLock, FactoryStatus, FactoryStore, FollowEnd,
-        FollowFault, FollowSession, HarnessCheck, HarnessCheckInput, INBOUND_MILLIS, LOCK_PATH,
-        LockError, MarkStatus, NIX_DAEMON_SOCKET, NixTrust, Part, PromptGate, RefusedRoots,
-        ServicePolls, ServiceSteps, SetupCheck, SetupFacts, SetupOptions, SetupReport, SetupStop,
-        StopKind, StopReason, TicketDetail, Until, Unused, WorkerHost, WorkerProgram,
-        a_harness_is_usable, check, check_directory, choose_run, follow, gather_setup_facts,
-        machine_harness_checks, nix_trust, quote_text, read_factory_config, refuse_home_sources,
-        refuse_sandbox_paths, request_clear, runnable_harnesses, running, setup, setup_checks,
-        setup_ready, status_of, tools_found,
+        FollowFault, FollowSession, HarnessCheck, HarnessCheckInput, HarnessJudge, INBOUND_MILLIS,
+        LOCK_PATH, LockError, MarkStatus, NIX_DAEMON_SOCKET, NixTrust, Part, PromptGate,
+        RefusedRoots, ServicePolls, ServiceSteps, SetupCheck, SetupFacts, SetupOptions,
+        SetupReport, SetupStop, StopKind, StopReason, TicketDetail, Until, Unused, WorkerHost,
+        WorkerProgram, a_harness_is_usable, check, check_directory, choose_run, follow,
+        gather_setup_facts, machine_harness_checks, nix_trust, quote_text, read_factory_config,
+        refuse_home_sources, refuse_sandbox_paths, request_clear, runnable_harnesses, running,
+        setup, setup_checks, setup_ready, status_of, tools_found,
     },
     repository::{
         CancellationToken, ProcessProbe, REGISTRY_FILE, ReadError, RepositoryService, SystemClock,
@@ -1216,6 +1216,7 @@ pub struct FactoryStatusDto {
     pub set_up: bool,
     pub modes_ok: bool,
     pub running: bool,
+    pub harnesses_judged_by: Option<&'static str>,
     pub stopped_cleanly: Option<bool>,
     pub started_at: Option<String>,
     pub lock_held_elsewhere: bool,
@@ -1252,6 +1253,7 @@ pub fn status_data(status: &FactoryStatus) -> FactoryStatusDto {
         set_up: status.set_up,
         modes_ok: status.modes_ok,
         running: status.running,
+        harnesses_judged_by: status.harnesses_judged_by.map(HarnessJudge::as_str),
         stopped_cleanly: status.stopped_cleanly,
         started_at: status.started_at.clone(),
         lock_held_elsewhere: status.lock_held_elsewhere,
@@ -1518,8 +1520,11 @@ pub fn status_text(status: &FactoryStatus) -> Human {
         status.modes_ok
     );
     out.push_str(&format!(
-        "dispatcher running={} stopped_cleanly={} started_at={} lock_held_elsewhere={} lock_invalid={}\n",
+        "dispatcher running={} harnesses_judged_by={} stopped_cleanly={} started_at={} lock_held_elsewhere={} lock_invalid={}\n",
         status.running,
+        status
+            .harnesses_judged_by
+            .map_or_else(|| "null".to_owned(), |judge| judge.as_str().to_owned()),
         flag(status.stopped_cleanly),
         quoted_or_null(status.started_at.as_deref()),
         status.lock_held_elsewhere,
@@ -2018,6 +2023,81 @@ pub fn factory_clear(
     ) {
         Ok(envelope) => envelope_output(session.json, &envelope, clear_text),
         Err(error) => failure_output(session.json, &error.to_envelope("factory clear"), None),
+    }
+}
+
+/// The data of `factory resume`: the harness and whether a pause was lifted.
+#[derive(Debug, Serialize)]
+pub struct FactoryResumeDto {
+    pub harness: String,
+    pub lifted: bool,
+}
+
+/// The answer of `factory resume` for the factory at `directory`: `ok` when it
+/// lifted the pause of the harness's refused login, `already_applied` when the
+/// harness was not paused for one, which includes a directory with no store.
+fn resume_answer(
+    directory: Option<&Path>,
+    harness: &str,
+) -> Result<Envelope<FactoryResumeDto>, ReadError> {
+    let directory = directory.ok_or_else(|| ReadError::new(ResultCode::InvalidPath))?;
+    let lifted = match FactoryStore::open_existing(directory)
+        .map_err(|_| ReadError::new(ResultCode::InternalError))?
+    {
+        Some(store) => store
+            .lift_login_refusal(harness)
+            .map_err(|_| ReadError::new(ResultCode::InternalError))?,
+        None => false,
+    };
+    let data = FactoryResumeDto {
+        harness: harness.to_owned(),
+        lifted,
+    };
+    Ok(if lifted {
+        Envelope::read_success("factory resume", Scope::default(), data)
+    } else {
+        Envelope::read_answer(
+            "factory resume",
+            Scope::default(),
+            ResultCode::AlreadyApplied,
+            data,
+        )
+    })
+}
+
+/// `factory resume` in words: one line, as `factory status` writes its facts.
+fn resume_text(data: &FactoryResumeDto) -> Human {
+    let notes = if data.lifted {
+        vec!["The agents of this harness are served again at the next tick.".to_owned()]
+    } else {
+        vec!["This harness is not paused for a refused login.".to_owned()]
+    };
+    Human {
+        stdout: format!(
+            "resume harness={} lifted={}\n",
+            quote_text(&data.harness),
+            data.lifted
+        ),
+        notes,
+    }
+}
+
+/// `factory resume --harness <name>`: lifts the pause that a refusal of the
+/// harness's login by its provider put on its agents, without a new sign-in:
+/// for a refusal that was false, or that an outage of the provider caused. It
+/// takes no lock and reads no key; the store is the only thing it writes. A
+/// pause is also lifted by the next `factory login` of the harness.
+pub fn factory_resume(service: &RepositoryService, session: &Session, args: &ArgMatches) -> Output {
+    let Some(harness) = args.get_one::<String>("harness") else {
+        return failure_output(
+            session.json,
+            &internal().to_envelope("factory resume"),
+            None,
+        );
+    };
+    match resume_answer(service.factory_directory(), harness) {
+        Ok(envelope) => envelope_output(session.json, &envelope, resume_text),
+        Err(error) => failure_output(session.json, &error.to_envelope("factory resume"), None),
     }
 }
 
@@ -2901,6 +2981,13 @@ fn answer_login(
     let token_bytes = token.as_ref().map(|answer| pasted_token(answer).as_bytes());
     match keep(&input, harness, &signed_in, token_bytes) {
         Ok(()) => {
+            // A new login ends the pause its provider's refusal of the old
+            // one began; a store that is absent or unreadable has none to end.
+            let _ = FactoryStore::open_existing(directory).and_then(|store| {
+                store
+                    .map(|store| store.lift_login_refusal(&harness.name))
+                    .transpose()
+            });
             let envelope = Envelope::read_success(command, Scope::default(), data(true));
             envelope_output(json, &envelope, login_text)
         }

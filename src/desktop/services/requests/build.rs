@@ -1,18 +1,18 @@
 //! How an intent becomes a library command, one attempt at a time.
 
 use manyhands::repository::{
-    CommentAddInput, CommitIdentity, ConflictResolutionInput, ConflictResolveInput,
-    ContextCleanupInput, ContextPrepareInput, ContextReleaseInput, ContextRetireInput,
-    DocumentCreateInput, DocumentDraft, DocumentMoveInput, DocumentPromoteInput,
-    DocumentRepairInput, DocumentSaveInput, FolderCreateInput, HostApproveInput, HostReplaceInput,
-    IndexRebuildInput, IndexRefreshInput, ItemRepublishInput, ItemSyncInput, KeyClearInput,
-    KeyDeleteInput, KeyGenerateInput, KeyImportInput, KeyRemoveInput, KeySelectInput,
-    LocalConflictResolutionInput, LocalContextResolveInput, LocalContextSyncInput, Mutation,
-    OperationAbandonInput, OperationResumeInput, PollConfigureInput, PollOnceInput, PollPauseInput,
-    PollResumeInput, RemoteAddInput, RemoteRemoveInput, RemoteSelectInput, RepoCreateInput,
-    RepoEnableInput, RepoIdentitySetInput, RepoRemoveInput, RepoSetupCancelInput, RepoSyncInput,
-    TicketCloseInput, TicketCreateInput, TicketDraft, TicketRepairInput, TicketSaveInput,
-    TicketWithdrawClosureInput,
+    CommentAddInput, CommitIdentity, ConflictAbandonInput, ConflictResolutionInput,
+    ConflictResolveInput, ContextCleanupInput, ContextPrepareInput, ContextReleaseInput,
+    ContextRetireInput, DocumentCreateInput, DocumentDraft, DocumentMoveInput,
+    DocumentPromoteInput, DocumentRepairInput, DocumentSaveInput, FolderCreateInput,
+    HostApproveInput, HostReplaceInput, IndexRebuildInput, IndexRefreshInput, ItemRepublishInput,
+    ItemSyncInput, KeyClearInput, KeyDeleteInput, KeyGenerateInput, KeyImportInput, KeyRemoveInput,
+    KeySelectInput, LocalConflictResolutionInput, LocalContextResolveInput, LocalContextSyncInput,
+    Mutation, OperationAbandonInput, OperationResumeInput, PollConfigureInput, PollOnceInput,
+    PollPauseInput, PollResumeInput, RemoteAddInput, RemoteRemoveInput, RemoteSelectInput,
+    RepoCreateInput, RepoEnableInput, RepoIdentitySetInput, RepoRemoveInput, RepoSetupCancelInput,
+    RepoSyncInput, TicketCloseInput, TicketCreateInput, TicketDraft, TicketRepairInput,
+    TicketSaveInput, TicketWithdrawClosureInput,
     keys::{KeyProtection, KeyStore, SecretPassphrase},
 };
 
@@ -192,6 +192,12 @@ impl Intent {
             }
             Self::OperationAbandon { root, operation_id } => {
                 Mutation::OperationAbandon(OperationAbandonInput {
+                    root: root.clone(),
+                    operation_id: *operation_id,
+                })
+            }
+            Self::ConflictAbandon { root, operation_id } => {
+                Mutation::ConflictAbandon(ConflictAbandonInput {
                     root: root.clone(),
                     operation_id: *operation_id,
                 })

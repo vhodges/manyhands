@@ -2318,7 +2318,15 @@ fn once_conflict_pending() -> Result<(), FixtureError> {
     let envelope = execute_once(&w, FIRST);
     assert_eq!(envelope.code, ResultCode::RecoveryRequired);
     assert_eq!(envelope.data, None);
-    assert_eq!(actions(&envelope), [RecoveryActionKind::RepoInspect]);
+    // The conflict that holds the repository is named, to show or give up.
+    assert_eq!(
+        actions(&envelope),
+        [
+            RecoveryActionKind::RepoInspect,
+            RecoveryActionKind::ConflictShow,
+            RecoveryActionKind::ConflictAbandon
+        ]
+    );
     assert!(record(&w, FIRST).is_none());
     assert_eq!(connections(&w), opened);
     Ok(())

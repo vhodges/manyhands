@@ -2194,6 +2194,45 @@
       },
       {
         "available": true,
+        "command": "conflict abandon",
+        "delivered_by": "C4",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--operation-id",
+            "required": true,
+            "summary": "Canonical operation ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Give up a conflict."
+      },
+      {
+        "available": true,
         "command": "operation resume",
         "delivered_by": "C4",
         "options": [
@@ -3152,6 +3191,21 @@
         ],
         "repository": "refused",
         "summary": "List what can be cleared of a ticket in the factory's store and record a request for the running dispatcher to clear it."
+      },
+      {
+        "available": true,
+        "command": "factory resume",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--harness",
+            "required": true,
+            "summary": "The harness whose agents are paused for a refused login: a name as factory status shows it.",
+            "value": "name"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Lift the pause that a refused login put on the agents of a harness, without signing in again."
       },
       {
         "available": true,

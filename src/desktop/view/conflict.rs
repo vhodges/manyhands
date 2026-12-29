@@ -79,7 +79,7 @@ pub(crate) const SAVE_RESOLUTION: &str = "Save resolution";
 /// part's Chosen and Edited and the Keep mine of its choices (R-16).
 pub(crate) use crate::desktop::model::activity::copy::{CHOSEN, EDITED, KEEP_MINE, REVIEW_CHANGES};
 pub(crate) const RETRY: &str = "Retry";
-pub(crate) use crate::desktop::model::activity::copy::RESUME;
+pub(crate) use crate::desktop::model::activity::copy::{GIVE_UP_CONFLICT, RESUME};
 pub(crate) const CANCEL: &str = "Cancel";
 pub(crate) const READ_AGAIN: &str = "Read again";
 pub(crate) const READING: &str = "Reading the conflict\u{2026}";
