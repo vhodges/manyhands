@@ -122,6 +122,8 @@ const NO_INPUT: &[&str] = &[
     "factory login",
     // Wave 07 Cycle 07b: the following of a run's log.
     "factory follow",
+    // The lifting of the pause of a harness whose login was refused.
+    "factory resume",
     // vh-0vtgn: the installation of the published skills.
     "skills list",
     "skills install",
@@ -408,6 +410,8 @@ const DATA: &[(&str, &[&str])] = &[
     // Wave 07 Cycle 07b: the following of a run's log; a worker the file does
     // not name or a file that does not read carries no data or factory run's.
     ("factory follow", &["factory_follow", "factory_run"]),
+    // A harness's pause for a refused login, lifted; no data on a refusal.
+    ("factory resume", &["factory_resume"]),
     // vh-0vtgn: one schema for the three verbs of the published skills.
     ("skills list", &["skills"]),
     ("skills install", &["skills"]),
@@ -545,7 +549,7 @@ fn the_catalog_and_the_rfc_taxonomies_name_the_same_verbs() {
         extra.is_empty(),
         "in an RFC table, not catalogued: {extra:?}"
     );
-    assert_eq!(catalogued.len(), 107);
+    assert_eq!(catalogued.len(), 108);
 }
 
 #[test]

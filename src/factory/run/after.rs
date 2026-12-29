@@ -95,9 +95,14 @@ pub(super) fn running(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repo
     // The handle stays until the step is written: a failed write must not
     // lose the host's end (it answers the same at every asking).
     let now = env.clock.now();
+    let mut refused = None;
     let (reported, packed) = match end {
         RunEnd::Exited(status) => (RunEnded::Exited(status), Ok(())),
         RunEnd::RateLimited => (RunEnded::RateLimited, Ok(())),
+        RunEnd::LoginRefused => {
+            refused = env.live[at].1.refused_harness();
+            (RunEnded::LoginRefused, Ok(()))
+        }
         RunEnd::Failed(failure) => {
             let request = request_of(env, run, repo);
             (
@@ -110,7 +115,10 @@ pub(super) fn running(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repo
     // reports, unless the host reports the rate limit or an end that did not
     // reach the host, which is kept (R-17, `recorded_end`).
     let ended = rails::recorded_end(run, reported);
-    let Some(written) = store_failed(report, rails::ends(env, run, ended, false, now)) else {
+    let Some(written) = store_failed(
+        report,
+        rails::ends(env, run, ended, false, refused.as_deref(), now),
+    ) else {
         return;
     };
     let change = StepChange {
@@ -187,7 +195,7 @@ pub(super) fn interrupted(
     // that reached the host forgets the `worker:` subject as any does (K-8).
     let Some(written) = store_failed(
         report,
-        rails::ends(env, run, rails::ended_at_restart(run), false, now),
+        rails::ends(env, run, rails::ended_at_restart(run), false, None, now),
     ) else {
         return;
     };
@@ -394,7 +402,7 @@ pub(super) fn returned(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, rep
                     let end = rails::ended_at_restart(run);
                     let now = env.clock.now();
                     let Some(written) =
-                        store_failed(report, rails::ends(env, run, end, false, now))
+                        store_failed(report, rails::ends(env, run, end, false, None, now))
                     else {
                         return;
                     };
