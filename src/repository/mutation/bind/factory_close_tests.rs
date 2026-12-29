@@ -1544,6 +1544,56 @@ fn not_abandoned_a_publication_the_parent_never_acknowledged() {
     let _ = first;
 }
 
+fn not_abandoned_a_push_that_went_out_unverified() {
+    let scene = Scene::new();
+    let request = RequestId::new();
+    let service = scene.failing(FailurePoint::AfterPublication);
+    let first = scene.close_on(&service, request, scene.tips);
+    // The parent's acknowledgment lost: it reads as integrated, the
+    // publication unrecorded, though its primary child completed with the publication.
+    rusqlite::Connection::open(&scene.world.service.registry_path)
+        .unwrap()
+        .execute(
+            "UPDATE ticket_closures SET step='integrated', publication_category=NULL, cleanup_category=NULL",
+            [],
+        )
+        .unwrap();
+    // The primary child's push returned and its verification failed: no
+    // authority, the push intent left at `push_returned`.
+    let connection = rusqlite::Connection::open(&scene.world.service.registry_path).unwrap();
+    connection
+        .execute(
+            "UPDATE remote_operation_records SET authoritative_kind=NULL, authoritative_oid=NULL, index_pending=0, phase='failed', outcome='transport_unavailable', sync_checkpoint='push_returned', push_oid=COALESCE(push_oid, local_oid) WHERE operation_ulid=(SELECT primary_sync_id FROM ticket_closures WHERE step='integrated')",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE remote_publication_attempts SET phase='returned' WHERE phase='verified'",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+    let Some(operation) = scene.unfinished() else {
+        panic!("the close finished: {:?}", scene.written());
+    };
+    let written = scene.written();
+    let ticket = scene.world.clone_tip(&ticket_ref());
+    let primary = scene.world.clone_tip("refs/heads/main");
+    for apply in [false, true] {
+        let refused = scene.abandon(request, apply);
+        assert!(
+            matches!(refused, Err(FactoryCloseAbandonError::Published)),
+            "apply {apply}: {refused:?} at {written:?}"
+        );
+    }
+    assert_eq!(scene.written(), written);
+    assert_eq!(scene.world.clone_tip(&ticket_ref()), ticket);
+    assert_eq!(scene.world.clone_tip("refs/heads/main"), primary);
+    assert_eq!(scene.unfinished(), Some(operation));
+    let _ = first;
+}
+
 /// A close that finished has nothing to abandon.
 fn nothing_to_abandon() {
     let scene = Scene::new();
@@ -1585,6 +1635,10 @@ fn a_factory_close_abandoned() {
         (
             "a publication the parent never acknowledged",
             not_abandoned_a_publication_the_parent_never_acknowledged,
+        ),
+        (
+            "a push that went out and was not verified",
+            not_abandoned_a_push_that_went_out_unverified,
         ),
         ("nothing unfinished", nothing_to_abandon),
     ];

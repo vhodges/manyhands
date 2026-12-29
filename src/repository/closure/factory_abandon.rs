@@ -34,7 +34,7 @@ use crate::{
             observe as shared,
         },
         remote::{
-            reservation,
+            RemoteOperationPhase, RemoteOutcomeCategory, reservation,
             state::{self, StoredRemoteOperation},
         },
         repository_lease,
@@ -261,16 +261,32 @@ impl RepositoryService {
         ) {
             return refuse(FactoryCloseAbandonError::Published);
         }
-        // The primary child's own authority is the publication's truth: a
-        // child that completed and published may be unacknowledged by the
-        // parent (a process lost between them), and then the close is done
-        // whatever step the parent shows. A child that cannot be read fails closed.
+        // The primary child's own record is the publication's truth, not the
+        // parent's step: a child that completed and published may be
+        // unacknowledged by the parent (a process lost between them), and a
+        // child whose push went out but was never verified may have
+        // published with no authority. Any push the child recorded that the
+        // remote did not refuse is possibly published, so the close is left
+        // for `operation resume`, which observes the remote. A child that
+        // cannot be read fails closed.
         if record.primary_sync_id.is_some() {
-            match record::child_state(tx, &record, ChildRole::Primary)? {
-                ChildState::Complete(child) if child.authority.is_some() => {
+            let child = match record::child_state(tx, &record, ChildRole::Primary)? {
+                ChildState::Absent => None,
+                ChildState::Complete(child)
+                | ChildState::Retained(child)
+                | ChildState::Unowned(child) => Some(child),
+            };
+            if let Some(child) = child {
+                let refused = child.phase == RemoteOperationPhase::Cancelled
+                    && child.outcome == Some(RemoteOutcomeCategory::ProtocolRejected);
+                if child.authority.is_some()
+                    || !refused
+                        && reservation::abandon_evidence(tx, &child)?
+                            .push_oid
+                            .is_some()
+                {
                     return refuse(FactoryCloseAbandonError::Published);
                 }
-                _ => (),
             }
         }
         // A live process under the operation or a child is never taken from.
