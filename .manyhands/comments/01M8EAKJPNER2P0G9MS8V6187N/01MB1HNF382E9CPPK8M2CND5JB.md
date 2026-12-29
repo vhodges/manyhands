@@ -1,0 +1,21 @@
+---
+id: 01MB1HNF382E9CPPK8M2CND5JB
+item_id: 01M8EAKJPNER2P0G9MS8V6187N
+created_at: 2026-12-29T18:41:36.478445639Z
+created_by: Dijkstra <noreply@manyhands.invalid>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Review of bb937ad88683c5b682bbf357c3441aa745542759 against main and the approved design's “Carrying a conflict into a new generation”. Read the full diff, the ticket and implementer's evidence; no implementation file changed.
+
+Important R1 — The public operation resume boundary still rejects a carried conflict. src/repository/remote/reservation.rs:364 accepts it, but src/repository/mutation/bind/resume.rs:442–451 still calls state::lookup_fenced, whose query at state.rs:4167 treats every generation mismatch as fenced. With an unbound synchronization this becomes Named::Fenced / external_change (resume.rs:1026); comment publication repeats the same check at :653. Thus after a key change, resolving or externally repairing a plain conflict still cannot use its advertised operation resume route to publish, despite the lower-level restart accepting it. Apply the carry predicate to the boundary's conflict-specific fence judgement while retaining the ordinary fence for non-conflicts. Add a public Mutation::OperationResume regression after key change and local resolution/outside repair, including the comment route where appropriate.
+
+Important R2 — Mixed-version use can carry a conflict across a real endpoint change. state.rs:443 accepts every later generation when the last recorded forgetting fence is not newer than the row. An older build ignores the new table: after a conflict is created with this build, an older desktop can register URL A → B, advancing remote_polling_state and storing B's endpoint digest but leaving remote_forgetting_fences unchanged. Returning to this build sees B already registered, records no new forgetting fence, and current_or_carried accepts the conflict fetched from A (same remote name and branch). The implementer notes this limitation, but it contradicts the approved anti-goal “a conflict fetched from one server is never resolved and pushed to another” and the explicit mixed-version constraint. Fail closed for generation advances whose non-forgetting provenance this build cannot prove, using new state without altering validated old tables; cover an old-writer URL-only fence in a regression.
+
+Important R3 — The unreadable-configuration refusal has no new way-out guidance. conflict_not_carried (state.rs:453–478) tests generation/fence state only; an Unavailable fence intentionally forgets nothing. With an actually invalid/missing configuration, conflict resolve refuses at sync.rs:5802–5806, but offering_stranded_conflict returns early because conflict_needs_abandon is false, and conflict show still advertises resolve rather than abandon. The approved design :122 explicitly requires the configuration reason and conflict abandon guidance when configuration cannot be read, as well as after a forgetting fence. Check current local configuration availability separately from historical carry eligibility (without making show write/register anything), and test an actually unreadable configuration, not just apply(Unavailable) while the file remains valid.
+
+Verification: devenv shell -- env MANYHANDS_REQUIRE_SANDBOX=0 cargo test --all-features --locked --lib repository::remote::sync::tests::carry_cases::over_a_world::a_key_change_leaves_the_conflict_resolvable_and_its_resume_publishes -- --exact: PASS, 1 test, no skips. This confirms the lower-level path only; R1–R3 are source-traced findings, not newly executed reproductions. Initial compilation hit the 120-second tool timeout; it completed on retry. An initial exact filter using sync_tests instead of sync::tests selected zero tests; the correctly named run above selected one. No broad suite rerun: reviewed the implementer's recorded gate and area-test evidence instead.
+
+Next: address R1–R3 with targeted regressions and re-review. Status: changes_requested.
+
+— reviewer, Dijkstra
