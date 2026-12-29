@@ -45,7 +45,7 @@ use crate::desktop::{
         drafts::row_id,
         editor::host::EditorHost,
         harness::{Shell, key},
-        item::ChipField,
+        item::{ChipField, RECOVERY},
         settings::Shown,
     },
 };
@@ -1262,10 +1262,11 @@ fn ticket_context(root: &Path, id: &str) -> (bool, bool) {
 }
 
 /// M3: once the tab's read has found the new item, the draft never
-/// stands in for it again: a later read that does not find it shows D1's
-/// not-found status, as any tab does, while the session lives.
+/// stands in for it again: a later read that no longer finds its file shows
+/// the recovery view, since the item's branch held it, while the session
+/// lives.
 #[gpui_kit::test]
-async fn a_new_item_read_then_missing_shows_not_found(cx: &mut TestAppContext) {
+async fn a_new_item_read_then_missing_shows_recovery(cx: &mut TestAppContext) {
     let (shell, root) = shell(cx, |_, _| {});
     new_document(&shell, "Plans", "plans.md", cx).await;
     shell.click("create-ok", cx);
@@ -1300,9 +1301,9 @@ async fn a_new_item_read_then_missing_shows_not_found(cx: &mut TestAppContext) {
         })
         .await;
     assert_eq!(
-        shell.label("item-failure", cx).as_deref(),
-        Some(ResultCode::ItemNotFound.message()),
-        "D1's not-found status"
+        shell.label("item-recovery", cx).as_deref(),
+        Some(RECOVERY),
+        "the context needs repair"
     );
     assert!(
         !shell.present("item-title", cx),

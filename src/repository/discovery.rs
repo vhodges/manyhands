@@ -1319,6 +1319,7 @@ fn read_item_context(
     }
     let mut sources = Vec::new();
     let mut kept = InvalidProblems::default();
+    let fork_tree = fork_point_tree(root_repository, &repository, head.oid);
     collect_authoring_item_sources(
         &expected_path,
         kind,
@@ -1326,6 +1327,11 @@ fn read_item_context(
         &mut sources,
         &mut kept,
         &GitIgnores::of(&repository),
+        &|path, source| {
+            fork_tree
+                .as_ref()
+                .is_some_and(|tree| file_unchanged_since_fork(&repository, tree, path, source))
+        },
         recording,
     );
     let source_problems = std::mem::take(&mut kept.source);
@@ -1756,6 +1762,38 @@ fn invalid_item_kind(
     }
 }
 
+/// The tree of the commit where the branch at `head` left the repository
+/// root's checked-out history, if it can be found.
+fn fork_point_tree<'a>(
+    root_repository: &Repository,
+    repository: &'a Repository,
+    head: Option<git2::Oid>,
+) -> Option<git2::Tree<'a>> {
+    let primary = root_repository.head().ok()?.target()?;
+    let base = repository.merge_base(head?, primary).ok()?;
+    repository.find_commit(base).ok()?.tree().ok()
+}
+
+/// Whether the file at `relative` (a path under the worktree) holds `source` in `tree`: the context
+/// inherited it from where its branch was cut and has not touched it.
+fn file_unchanged_since_fork(
+    repository: &Repository,
+    tree: &git2::Tree<'_>,
+    relative: &Path,
+    source: &str,
+) -> bool {
+    let relative: PathBuf = relative.components().collect();
+    let relative = relative
+        .iter()
+        .map(|part| part.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
+    tree.get_path(Path::new(&relative))
+        .ok()
+        .and_then(|entry| repository.find_blob(entry.id()).ok())
+        .is_some_and(|blob| blob.content() == source.as_bytes())
+}
+
 /// Whether the item `item_id` was ever held by the branch of its worktree:
 /// by its commit `head` or by a commit the branch added since it left the
 /// repository root's checked-out history. A saved item that a commit then
@@ -2085,6 +2123,7 @@ fn collect_authoring_item_sources(
     sources: &mut Vec<(PathBuf, String)>,
     kept: &mut InvalidProblems,
     ignores: &GitIgnores<'_>,
+    inherited: &dyn Fn(&Path, &str) -> bool,
     recording: &mut Recording,
 ) {
     // The source problems found are `kept.source`; the unparsed documents'
@@ -2125,11 +2164,15 @@ fn collect_authoring_item_sources(
             );
             // A document that does not parse is left out here, since its ID
             // cannot be told; its problem is kept for the context to show
-            // should it be rejected for lacking its item.
+            // should it be rejected for lacking its item. A file the branch
+            // inherited unchanged is not the item's: the primary's copy has
+            // the same problem, which the primary context reports.
             documents.retain(|(path, source)| match canonical::parse_item(path, source) {
                 Ok(item) => canonical_item_id(&item) == item_id,
                 Err(problem) => {
-                    unparsed.push(problem);
+                    if !inherited(path, source) {
+                        unparsed.push(problem);
+                    }
                     false
                 }
             });
@@ -6756,6 +6799,104 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
                 root_observation.problems.iter().any(is_its_problem),
                 "{row}"
             );
+        }
+    }
+
+    #[test]
+    fn a_context_made_for_an_item_not_saved_yet_reads_as_no_entry_whatever_the_primary_holds() {
+        const ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        const PLAIN: &str = "Plain Markdown, no front matter.\n";
+        const NO_FIELD: &str = "---\nmanyhands_managed: true\n---\nA marker only.\n";
+        const NO_TITLE: &str = "---\nmanyhands_managed: true\nmanyhands_kind: document\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\n---\n";
+        /// A row's name, the files its primary holds, how the worktree then
+        /// changes, and the kind of item its read presents (none: no entry).
+        type Row = (
+            &'static str,
+            &'static [(&'static str, &'static str)],
+            fn(&Path, &Repository),
+            Option<AuthoringKind>,
+        );
+        let rows: [Row; 7] = [
+            ("no other file", &[], |_, _| {}, None),
+            ("a plain file", &[("docs/plain.md", PLAIN)], |_, _| {}, None),
+            (
+                "a plain file and a managed file with a missing field",
+                &[("docs/plain.md", PLAIN), ("docs/marker.md", NO_FIELD)],
+                |_, _| {},
+                None,
+            ),
+            (
+                "the item's own file, broken",
+                &[("docs/plain.md", PLAIN)],
+                |worktree, _| fs::write(worktree.join("docs/own.md"), NO_TITLE).unwrap(),
+                Some(AuthoringKind::Document),
+            ),
+            (
+                "two files with the item's ID",
+                &[("docs/plain.md", PLAIN)],
+                |worktree, _| {
+                    fs::write(worktree.join("docs/one.md"), document_source()).unwrap();
+                    fs::write(worktree.join("docs/two.md"), document_source()).unwrap();
+                },
+                Some(AuthoringKind::Document),
+            ),
+            (
+                "a new file that does not parse",
+                &[("docs/plain.md", PLAIN)],
+                |worktree, _| fs::write(worktree.join("docs/new.md"), NO_FIELD).unwrap(),
+                Some(AuthoringKind::Document),
+            ),
+            (
+                "a context that once held the item",
+                &[("docs/plain.md", PLAIN)],
+                |worktree, linked| {
+                    fs::write(worktree.join("docs/item.md"), document_source()).unwrap();
+                    checkpoint(linked, Path::new("docs/item.md"), 10);
+                    fs::remove_file(worktree.join("docs/item.md")).unwrap();
+                },
+                Some(AuthoringKind::Document),
+            ),
+        ];
+
+        for (row, primary, change, item_kind) in rows {
+            let (directory, repository) = repository_on_main();
+            let root = directory.path();
+            write_config(root, "format_version = 1\nprimary_branch = \"main\"\n");
+            for (path, source) in primary {
+                fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+                fs::write(root.join(path), source).unwrap();
+                checkpoint(&repository, Path::new(path), 5);
+            }
+            let worktree = active_worktree(&repository, root, "document", ID);
+            fs::create_dir_all(worktree.join("docs")).unwrap();
+            change(&worktree, &Repository::open(&worktree).unwrap());
+
+            let listed = list_contexts(&repository, root).unwrap();
+            let observation = observe_context(
+                &repository,
+                root,
+                &listed[1],
+                &mut PrimaryActivityMap::default(),
+            );
+
+            assert_eq!(observation.context.kind, DiscoveryContextKind::Invalid, "{row}");
+            assert_eq!(
+                observation.invalid.map(|invalid| invalid.item_kind),
+                Some(item_kind),
+                "{row}"
+            );
+            // Nothing but its own problem when it has no kind: a file of the
+            // primary's is the primary's to report.
+            if item_kind.is_none() {
+                assert!(
+                    matches!(observation.problems.as_slice(), [problem] if matches!(
+                        problem,
+                        RootObservationProblem::Context { .. }
+                    )),
+                    "{row}: {:?}",
+                    observation.problems
+                );
+            }
         }
     }
 
