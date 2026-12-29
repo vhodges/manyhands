@@ -463,9 +463,11 @@ mod over_a_world {
             let resumed = resume(&world, operation);
             assert!(resumed.message.contains("conflict abandon"), "{resumed:?}");
             assert!(
-                resumed.recovery.iter().any(
-                    |action| action.action == crate::results::RecoveryActionKind::ConflictAbandon
-                ),
+                resumed
+                    .recovery
+                    .iter()
+                    .any(|action| action.action
+                        == crate::results::RecoveryActionKind::ConflictAbandon),
                 "{resumed:?}"
             );
         }
