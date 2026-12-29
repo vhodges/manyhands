@@ -1054,6 +1054,34 @@ fn a_cleanup_stopped_after_the_primary_was_published() {
         true,
     );
     assert_eq!(scene.written(), written, "{label}: nothing more is written");
+    // The operator's way out: the operation is resumed.
+    let operation = scene.unfinished().expect("the operation is unfinished");
+    let resumed = scene
+        .world
+        .execute(Mutation::OperationResume(OperationResumeInput {
+            root: scene.root(),
+            operation_id: OperationId::parse(&operation).unwrap(),
+        }));
+    // It stops again on the same moved branch: the closure is published and
+    // nothing is left to merge, but the guarded removal of the ticket's
+    // branch still finds a person's commit on it. The person's commit is
+    // kept and the operation stays unfinished.
+    assert_eq!(
+        resumed.code,
+        ResultCode::RecoveryRequired,
+        "{label}: operation resume: {resumed:?}"
+    );
+    assert_eq!(
+        scene.unfinished(),
+        Some(operation),
+        "{label}: the resume did not end the operation"
+    );
+    let bare = git2::Repository::open_bare(&scene.world.bare).unwrap();
+    assert_eq!(
+        bare.refname_to_id(&ticket_ref()).unwrap(),
+        pushed,
+        "{label}: the person's commit is kept"
+    );
 }
 
 /// K-1 row 5 (before the checkpoint, any other stop that is not transient)

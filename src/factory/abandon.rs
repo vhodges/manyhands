@@ -11,7 +11,7 @@
 //! beside a dispatcher, and reads which close it ends from the store: the
 //! ticket's newest run whose close stopped, with the tips its owed close
 //! carries. It writes no ticket: the clone's ticket stays at the status the
-//! close was sent at, which no worker takes, and a person's new
+//! close was sent at, which no worker takes when no agent's `take` names that status, and a person's new
 //! `merge_approved` on the published branch is the approval again. The
 //! notice the stopped close told is withdrawn, and the next close of the
 //! ticket, being another run, tells its own.
