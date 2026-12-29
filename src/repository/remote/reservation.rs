@@ -351,6 +351,21 @@ fn owned_for_acknowledgement(
     }
 }
 
+/// Whether the generation of `record` is the repository's, or the row is a
+/// conflict that is carried into the repository's newer generation: its own
+/// remote is still the configured one (`state::conflict_generation_accepted`).
+/// A fence ends every active row, so an active row of an older generation
+/// exists only where a person's resolve or resume took a carried conflict up.
+fn current_or_carried(
+    tx: &Transaction<'_>,
+    repository_id: i64,
+    record: &state::StoredRemoteOperation,
+) -> Result<bool, RepositoryError> {
+    Ok(record.generation == state::generation(tx, repository_id)?
+        || state::has_conflict_history(tx, record.id)?
+            && state::conflict_generation_accepted(tx, repository_id, record.generation)?)
+}
+
 // Only verifies the immutable reservation token. Source sealing and the STOP
 // adapter independently apply the complete A0 ownership predicate afterward.
 fn owned_record(
@@ -366,7 +381,7 @@ fn owned_record(
         .ok_or_else(state::recovery_required)?;
     if repository_id != owner.repository_id
         || record.generation != owner.generation
-        || state::generation(tx, repository_id)? != owner.generation
+        || !current_or_carried(tx, repository_id, &record)?
         || record.owner_epoch != owner.epoch
         || !active(record.phase)
     {
@@ -609,6 +624,7 @@ pub(in super::super) fn retains_promotion_child(
     for ordinal in 0..=1 {
         if let Some(step) =
             state::integration_step_in_window(db, record.id, window.number, ordinal)?
+            && step.phase != state::IntegrationStepPhase::GivenUp
             && (step.phase != state::IntegrationStepPhase::Applied
                 || state::integration_has_resolution_attempt(db, record, &step)?
                     && !state::integration_resolution_released(db, record, &step)?)
@@ -1232,12 +1248,19 @@ pub(super) fn commit_observation_batch_with_capture<T>(
                 tx,
                 id,
                 plan,
-                owner.generation,
+                state::generation(tx, id)?,
                 observations,
                 observed_at,
             )?
         } else {
-            state::complete_batch(tx, id, plan, owner.generation, observations, observed_at)?
+            state::complete_batch(
+                tx,
+                id,
+                plan,
+                state::generation(tx, id)?,
+                observations,
+                observed_at,
+            )?
         };
         if let Some(execution) = &owner.retirement {
             execution.capture_advertisement(service, tx, id, &record, batch)?;
@@ -2876,7 +2899,7 @@ impl RepositoryService {
                     record.phase,
                     RemoteOperationPhase::Interrupted | RemoteOperationPhase::Reconciling
                 )
-                || record.generation != state::generation(tx, id)?
+                || !current_or_carried(tx, id, &record)?
                 || record.cancel_requested
             {
                 return Err(state::recovery_required());
@@ -3397,7 +3420,7 @@ impl RepositoryService {
                 return Ok(RemoteReservationOutcome::Busy);
             }
             let foreign_conflict: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.repository_id=?1 AND operation.id!=?2 AND step.phase IN ('conflict_pending','resolution_prepared','commit_prepared'))",
+                "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.repository_id=?1 AND operation.id!=?2 AND step.phase IN ('conflict_pending','resolution_prepared','commit_prepared') AND NOT EXISTS(SELECT 1 FROM remote_conflict_give_ups given_up WHERE given_up.operation_ulid=operation.operation_ulid AND given_up.window_number=step.window_number AND given_up.ordinal=step.ordinal))",
                 params![id, record.id], |row| row.get(0),
             ).map_err(|_| state::recovery_required())?;
             if foreign_conflict {
@@ -3408,7 +3431,7 @@ impl RepositoryService {
                 id,
                 &crate::repository::recovery::CallScope::of_remote(target),
             )?;
-            if record.generation != state::generation(tx, id)?
+            if !current_or_carried(tx, id, &record)?
                 || record.sync_checkpoint.is_none()
                     && record.completed_step == Some(RemoteOperationSafePoint::BeforeLocalMutation)
             {
@@ -3820,6 +3843,22 @@ impl RepositoryService {
         state::with_transaction(self, root, |tx, id| {
             let record = owned(self, tx, id, owner)?;
             state::record_integration_merge_metadata(tx, &record, window_number, ordinal, digests)
+        })
+    }
+
+    /// Record the digest of each conflicted path's worktree file as the merge
+    /// just installed it, in the step that installed it.
+    pub(super) fn record_synchronization_written_paths(
+        &self,
+        root: &Path,
+        owner: &RemoteReservation,
+        window_number: u32,
+        ordinal: u8,
+        paths: &[(Vec<u8>, [u8; 32])],
+    ) -> Result<(), RepositoryError> {
+        state::with_transaction(self, root, |tx, id| {
+            let record = owned(self, tx, id, owner)?;
+            state::record_conflict_written_paths(tx, &record, window_number, ordinal, paths)
         })
     }
 

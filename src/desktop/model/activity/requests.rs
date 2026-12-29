@@ -400,7 +400,8 @@ impl<'a> Row<'a> {
             .operation_of(self.request)
             .or_else(|| match &self.request.intent {
                 Intent::OperationResume { operation_id, .. }
-                | Intent::OperationAbandon { operation_id, .. } => Some(operation_id.to_string()),
+                | Intent::OperationAbandon { operation_id, .. }
+                | Intent::ConflictAbandon { operation_id, .. } => Some(operation_id.to_string()),
                 _ => None,
             })
     }
@@ -486,6 +487,7 @@ fn target_of(intent: &Intent) -> Option<String> {
         Intent::RemoteSelect { name, .. } => name.clone(),
         Intent::OperationResume { operation_id, .. }
         | Intent::OperationAbandon { operation_id, .. }
+        | Intent::ConflictAbandon { operation_id, .. }
         | Intent::ConflictResolve { operation_id, .. }
         | Intent::LocalContextResolve { operation_id, .. } => Some(operation_id.to_string()),
         _ => None,

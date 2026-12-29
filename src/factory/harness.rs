@@ -57,6 +57,14 @@ pub(super) fn built_in_harnesses() -> [HarnessSpec; 3] {
                 "request rejected \\(429\\)",
                 "server is temporarily limiting requests",
             ]),
+            login_refused_patterns: own(&[
+                "invalid api key",
+                "oauth token has expired",
+                "authentication_error",
+                "invalid authentication credentials",
+                "please run /login",
+                "\\b401\\b",
+            ]),
             error_event: Some(ErrorEvent::Claude),
             home_sources: Vec::new(),
             rewrite: paths(&[
@@ -98,6 +106,12 @@ pub(super) fn built_in_harnesses() -> [HarnessSpec; 3] {
                 links: paths(&[".codex/auth.json", ".codex/auth.lock"]),
             }),
             rate_limit_patterns: own(&["you['’]ve hit your usage limit"]),
+            login_refused_patterns: own(&[
+                "\\b401\\b",
+                "unauthorized",
+                "(log|sign)[ -]?in again",
+                "refresh token",
+            ]),
             error_event: Some(ErrorEvent::Codex),
             home_sources: Vec::new(),
             rewrite: paths(&[".codex/config.toml"]),
@@ -129,6 +143,12 @@ pub(super) fn built_in_harnesses() -> [HarnessSpec; 3] {
                 "too many requests",
                 "\\b429\\b",
                 "you['’]ve hit your",
+            ]),
+            login_refused_patterns: own(&[
+                "\\b401\\b",
+                "unauthorized",
+                "invalid api key",
+                "^provider\\.auth$",
             ]),
             error_event: Some(ErrorEvent::OpenCode),
             home_sources: Vec::new(),
@@ -189,6 +209,25 @@ impl ErrorEvent {
         }?;
         text.as_str().map(str::to_owned)
     }
+
+    /// The type OpenCode's error event gives its error (`provider.auth` for
+    /// a refused login), whatever its message says; `None` for any other
+    /// line, event or harness.
+    #[cfg_attr(
+        all(not(target_os = "linux"), not(test)),
+        expect(dead_code, reason = "only the Linux host judges a run")
+    )]
+    pub(super) fn error_type(self, line: &str) -> Option<String> {
+        let Value::Object(object) = serde_json::from_str(line).ok()? else {
+            return None;
+        };
+        match (self, object.get("type")?.as_str()?) {
+            (ErrorEvent::OpenCode, "error") => {
+                Some(object.get("error")?.get("type")?.as_str()?.to_owned())
+            }
+            _ => None,
+        }
+    }
 }
 
 /// A harness's rate-limit rule (K-6): its patterns, matched without regard
@@ -200,6 +239,9 @@ impl ErrorEvent {
 pub(super) struct RateLimit {
     patterns: RegexSet,
     event: Option<ErrorEvent>,
+    /// Whether the error event's own type counts too, beside its message
+    /// (a refused login's rule only).
+    by_type: bool,
 }
 
 #[cfg_attr(
@@ -213,6 +255,20 @@ impl RateLimit {
         Ok(RateLimit {
             patterns: compile_patterns(&harness.rate_limit_patterns)?,
             event: harness.error_event,
+            by_type: false,
+        })
+    }
+
+    /// The rule that tells a refused login (`login_refused_patterns`): the
+    /// same matching as a rate limit's, over other patterns. What it reads is
+    /// a worker's output, which the worker can forge: a forged refusal pauses
+    /// the agents of the worker's own harness and tells the operator, which
+    /// is all it can do.
+    pub(super) fn login_refused(harness: &HarnessSpec) -> Result<RateLimit, regex::Error> {
+        Ok(RateLimit {
+            patterns: compile_patterns(&harness.login_refused_patterns)?,
+            event: harness.error_event,
+            by_type: true,
         })
     }
 
@@ -235,9 +291,15 @@ impl RateLimit {
     /// pattern matches; for one without, a line a pattern matches.
     pub(super) fn matches(&self, line: &str) -> bool {
         match self.event {
-            Some(event) => event
-                .message(line)
-                .is_some_and(|message| self.patterns.is_match(&message)),
+            Some(event) => {
+                event
+                    .message(line)
+                    .is_some_and(|message| self.patterns.is_match(&message))
+                    || (self.by_type
+                        && event
+                            .error_type(line)
+                            .is_some_and(|kind| self.patterns.is_match(&kind)))
+            }
             None => self.patterns.is_match(line),
         }
     }

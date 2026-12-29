@@ -691,6 +691,18 @@ pub fn dispatch(
                 &manyhands::repository::SystemProbe,
             );
         }
+        "factory abandon-close" => {
+            return crate::dispatcher::factory_abandon_close(
+                service,
+                session,
+                args,
+                crate::dispatcher::lock_path(),
+                &manyhands::repository::SystemProbe,
+            );
+        }
+        "factory resume" => {
+            return crate::dispatcher::factory_resume(service, session, args);
+        }
         "factory follow" => {
             return crate::dispatcher::factory_follow(
                 service,
@@ -739,6 +751,7 @@ pub fn dispatch(
         }
         "conflict show" => return crate::conflict::show(service, session, command, args),
         "conflict resolve" => return crate::conflict::resolve(service, session, command, args),
+        "conflict abandon" => return crate::conflict::abandon(service, session, command, args),
         "operation resume" => {
             return crate::collaboration::operation_resume(service, session, command, args);
         }

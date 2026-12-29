@@ -2650,7 +2650,8 @@ fn factory_setup_and_run_off_linux() {
 use manyhands::{
     canonical::ItemId,
     factory::{
-        ClearPart, RunEnded, RunKind, RunOutcome, RunStep, StepChange, TicketChange, TicketStuck,
+        ClearPart, RefusedLogin, RunEnded, RunKind, RunOutcome, RunStep, StepChange, TicketChange,
+        TicketStuck,
     },
 };
 
@@ -3062,6 +3063,73 @@ fn factory_worker_nonsense_exits_2() {
     }
 }
 
+// -- factory abandon-close ----------------------------------------------------
+
+/// `factory abandon-close` in JSON mode.
+fn factory_abandon_cli(env: &CliEnv, extra: &[&str], status: i32, code: &str) -> Value {
+    factory_verb_cli(
+        env,
+        "abandon-close",
+        extra,
+        status,
+        code,
+        "factory_abandon_close.schema.json",
+    )
+}
+
+/// The command reads the factory directory and no repository: `--repo` is a
+/// usage error, and a ticket the store does not hold is not found, with
+/// nothing created. Neither reaches the machine's lock.
+#[test]
+fn factory_abandon_close_refuses_repo_and_finds_no_ticket() {
+    let (factory, _own, env) = clear_world();
+    let repository = env.home.path().join("repository");
+    let refused = factory_abandon_cli(
+        &env,
+        &["--id", CLEAR_TICKET, "--repo", repository.to_str().unwrap()],
+        2,
+        "usage_error",
+    );
+    assert_eq!(refused["command"], "factory abandon-close", "{refused}");
+
+    let refused = factory_abandon_cli(&env, &["--id", CLEAR_TICKET], 2, "item_not_found");
+    assert_eq!(refused["data"], Value::Null, "{refused}");
+    assert_eq!(refused["scope"]["item_id"], CLEAR_TICKET, "{refused}");
+    assert!(fs::read_dir(factory.path()).unwrap().next().is_none());
+}
+
+/// A ticket the store holds whose runs show no close that stopped has nothing
+/// to abandon: `already_applied`, with the ticket and nothing else, and the
+/// store is left as it was. The answer is the golden.
+#[test]
+fn factory_abandon_close_of_a_ticket_with_no_stopped_close_is_already_applied() {
+    let (factory, _own, env) = clear_world();
+    fs::write(factory.path().join("factory.toml"), CLEAR_CONFIGURATION).unwrap();
+    let store = FactoryStore::open_or_create(factory.path()).unwrap();
+    stuck_run(&store, "git@example.com:org/hub.git", CLEAR_TICKET);
+    // The registry the command opens is there, as a set-up factory's is.
+    fs::create_dir_all(factory.path().join("data")).unwrap();
+    manyhands::repository::RepositoryService::open_at(&factory.path().join("data")).unwrap();
+    let answered = factory_abandon_cli(&env, &["--id", CLEAR_TICKET], 0, "already_applied");
+    assert_eq!(
+        answered["data"],
+        json!({
+            "ticket": CLEAR_TICKET,
+            "repository": null,
+            "run": null,
+            "operation_id": null,
+            "step": null,
+            "context_reset": false,
+            "primary_reset": false,
+            "cleanup_only": false,
+            "kept_commits": [],
+            "applied": false,
+        }),
+        "{answered}"
+    );
+    cli::assert_cli_golden("factory_abandon_close", &answered, &[]);
+}
+
 // -- factory follow -----------------------------------------------------------
 
 /// `factory follow` with no factory directory, or one with no store, answers
@@ -3165,4 +3233,95 @@ fn factory_follow_prints_an_ended_runs_log() {
 
 fn run_cli(env: &CliEnv, args: &[&str]) -> cli::CliRun {
     run(args, env, b"")
+}
+
+// -- factory resume -----------------------------------------------------------
+
+/// `factory resume` lifts the pause of a harness whose login its provider
+/// refused, once: a second one, and one with no store, answer
+/// `already_applied`. The store's other harnesses stay paused.
+#[test]
+fn factory_resume_lifts_a_refused_logins_pause() {
+    let (factory, _own, env) = clear_world();
+    let absent = factory_verb_cli(
+        &env,
+        "resume",
+        &["--harness", "claude"],
+        0,
+        "already_applied",
+        "factory_resume.schema.json",
+    );
+    assert_eq!(
+        absent["data"],
+        json!({"harness": "claude", "lifted": false}),
+        "{absent}"
+    );
+    cli::assert_cli_golden("factory_resume", &absent, &[]);
+    assert!(fs::read_dir(factory.path()).unwrap().next().is_none());
+
+    let store = FactoryStore::open_or_create(factory.path()).unwrap();
+    let at = time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    let run = store
+        .start_run(
+            &RepositoryUrl::parse("git@example.com:org/hub.git").unwrap(),
+            &CLEAR_TICKET.parse::<ItemId>().unwrap(),
+            "agent",
+            "Ada",
+            RunKind::Run,
+            at,
+        )
+        .unwrap();
+    store
+        .advance(
+            run,
+            RunStep::Ended,
+            at,
+            &StepChange {
+                ended: Some(RunEnded::LoginRefused),
+                login_refusal: Some(RefusedLogin {
+                    harness: "claude".to_owned(),
+                    worker: "Ada".to_owned(),
+                    run,
+                    since: at,
+                }),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(store.login_refusals().unwrap().len(), 1);
+    drop(store);
+
+    let other = factory_verb_cli(
+        &env,
+        "resume",
+        &["--harness", "codex"],
+        0,
+        "already_applied",
+        "factory_resume.schema.json",
+    );
+    assert_eq!(other["data"]["lifted"], false, "{other}");
+    let lifted = factory_verb_cli(
+        &env,
+        "resume",
+        &["--harness", "claude"],
+        0,
+        "ok",
+        "factory_resume.schema.json",
+    );
+    assert_eq!(
+        lifted["data"],
+        json!({"harness": "claude", "lifted": true}),
+        "{lifted}"
+    );
+    let store = FactoryStore::open_or_create(factory.path()).unwrap();
+    assert!(store.login_refusals().unwrap().is_empty());
+    let again = factory_verb_cli(
+        &env,
+        "resume",
+        &["--harness", "claude"],
+        0,
+        "already_applied",
+        "factory_resume.schema.json",
+    );
+    assert_eq!(again["data"]["lifted"], false, "{again}");
 }

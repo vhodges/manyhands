@@ -68,6 +68,18 @@ pub(crate) const CASES: &[ssh_harness::Case] = &[
         c4_conflict_read_merge_aborted,
     ),
     ("c4_conflict_read_cancelled", c4_conflict_read_cancelled),
+    (
+        "c4_conflict_abandon_a_comment_stays_saved_and_nothing_stale_is_listed",
+        c4_conflict_abandon_a_comment_stays_saved_and_nothing_stale_is_listed,
+    ),
+    (
+        "c4_conflict_abandon_conformance",
+        c4_conflict_abandon_conformance,
+    ),
+    (
+        "c4_conflict_abandon_frees_the_repository_and_the_divergence_remains",
+        c4_conflict_abandon_frees_the_repository_and_the_divergence_remains,
+    ),
     ("c4_conflict_read_complete", c4_conflict_read_complete),
     ("c4_conflict_read_busy", c4_conflict_read_busy),
     (
@@ -1077,8 +1089,8 @@ fn c4_conflict_read_repair_beside_a_lock() -> Result<(), FixtureError> {
 }
 
 /// An intact conflict whose configuration cannot be read: the inspection
-/// cannot be made, and the read says so as an error. It never judges the
-/// conflict a refused repair.
+/// cannot be made, so the read shows the recorded conflict as one to give up.
+/// It never judges the conflict a refused repair.
 fn c4_conflict_read_invalid_configuration() -> Result<(), FixtureError> {
     let w = world()?;
     let (operation, ..) = canonical_conflict(&w);
@@ -1086,10 +1098,9 @@ fn c4_conflict_read_invalid_configuration() -> Result<(), FixtureError> {
     let valid = std::fs::read(&config).unwrap();
     std::fs::write(&config, b"this is = = not a configuration\n").unwrap();
     assert!(w.repo().unwrap().index().unwrap().has_conflicts());
-    assert_eq!(
-        show(&w, operation).unwrap_err().code(),
-        ResultCode::RecoveryRequired
-    );
+    let shown = show(&w, operation).unwrap();
+    assert_eq!(shown.state, ConflictState::ConflictPending);
+    assert_eq!(shown.next_action, ConflictReadNextAction::Abandon);
     // With the configuration restored, the same conflict is read.
     std::fs::write(&config, valid).unwrap();
     assert_eq!(
@@ -1149,6 +1160,312 @@ fn c4_conflict_read_cancelled() -> Result<(), FixtureError> {
             ConflictReadNextAction::Synchronize
         )
     );
+    Ok(())
+}
+
+/// The one end-to-end check that the pieces of `conflict abandon` connect, over
+/// a conflict a real synchronization installed: while it is pending every other
+/// synchronization is `busy` and names it; the verb previews what it will put
+/// back, gives the conflict up, and the repository is free; the item's own
+/// divergence remains, so the next synchronization of the same target meets the
+/// same conflict again.
+fn c4_conflict_abandon_frees_the_repository_and_the_divergence_remains() -> Result<(), FixtureError>
+{
+    let w = world()?;
+    let (operation, local, _incoming) = plain_conflict(&w);
+    let input = || {
+        Mutation::ConflictAbandon(ConflictAbandonInput {
+            root: w.root.clone(),
+            operation_id: operation,
+        })
+    };
+    let run = |request: &str, confirmation, mutation| {
+        w.service.execute(
+            MutationCall {
+                request_id: RequestId::parse(request).unwrap(),
+                confirmation,
+                mutation,
+            },
+            &mut SessionCredentials::new(Provider),
+            &mut NoProgress,
+            &CancellationToken::new(),
+        )
+    };
+    // Held: another synchronization is `busy`, and says which conflict holds
+    // the repository and how to deal with it.
+    let held = run(
+        "01ARZ3NDEKTSV4RRFFQ69G5FZ1",
+        None,
+        Mutation::RepoSync(RepoSyncInput {
+            root: w.root.clone(),
+        }),
+    );
+    assert_eq!(held.code, ResultCode::Busy, "{held:?}");
+    for kind in [
+        RecoveryActionKind::ConflictShow,
+        RecoveryActionKind::ConflictAbandon,
+    ] {
+        assert!(
+            held.recovery.iter().any(|action| action.action == kind
+                && action.operation_id.as_deref() == Some(&operation.to_string())),
+            "{kind:?}: {:?}",
+            held.recovery
+        );
+    }
+    // The preview names the path the merge wrote and what will be put back.
+    let prepared = w.service.prepare(&input());
+    assert_eq!(prepared.code, ResultCode::Ok, "{prepared:?}");
+    let preview = prepared
+        .data
+        .as_ref()
+        .and_then(PrepareDataDto::preview)
+        .unwrap();
+    let PreviewDetailsDto::ConflictAbandon(details) = &preview.details else {
+        panic!("{:?}", preview.details)
+    };
+    assert_eq!(
+        details
+            .paths
+            .iter()
+            .map(|path| (path.path.as_str(), path.conflicted))
+            .collect::<Vec<_>>(),
+        vec![(PLAIN, true)]
+    );
+    assert!(details.worktree_restored);
+    let root = w.root.canonicalize().unwrap();
+    let confirmation_id = preview.confirmation_id.clone();
+    let expires = preview.expires_at.clone();
+    mutation_golden::assert_contract_at(
+        "conflict_abandon_preview",
+        root.to_str().unwrap(),
+        Some("conflict_abandon_preview.schema.json"),
+        &[
+            (confirmation_id.as_str(), "<confirmation>"),
+            (operation.to_string().as_str(), "<synchronization>"),
+            (expires.as_str(), "<expires>"),
+        ],
+        &prepared,
+    );
+    let confirmation = ConfirmationId::parse(&preview.confirmation_id).unwrap();
+    let done = run("01ARZ3NDEKTSV4RRFFQ69G5FZ2", Some(confirmation), input());
+    assert_eq!(done.code, ResultCode::Ok, "{done:?}");
+    mutation_golden::assert_contract_at(
+        "conflict_abandon",
+        root.to_str().unwrap(),
+        Some("operation_mutation.schema.json"),
+        &[(operation.to_string().as_str(), "<synchronization>")],
+        &done,
+    );
+    let repo = w.repo().unwrap();
+    assert_eq!(repo.refname_to_id(MAIN).unwrap(), local);
+    assert!(!repo.path().join("MERGE_HEAD").exists());
+    assert!(!repo.index().unwrap().has_conflicts());
+    assert!(repo.statuses(None).unwrap().is_empty());
+    assert_eq!(phase(&w, operation)?, "cancelled");
+    // Free: the repository is no longer held, and the same target meets the
+    // same divergence, so the same conflict, again.
+    let again = w.sync(w.primary());
+    assert!(
+        matches!(again, Err(SynchronizationError::ConflictPending { .. })),
+        "{again:?}"
+    );
+    assert_ne!(
+        w.db()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM remote_operation_records WHERE action='synchronize_primary'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1,
+        "a new synchronization began"
+    );
+    Ok(())
+}
+
+/// The row of `conflict abandon` in the conformance table: a primary conflict
+/// a real synchronization left, given up under the request. Another actor
+/// outdates the preview by taking the row up again (a new owner epoch).
+pub(super) fn conforming_abandon(
+    rule: &mut dyn FnMut(&conformance::Subject<'_>),
+) -> Result<(), String> {
+    use conformance::{Ask, NO_SUCH_CONFIRMATION, Recorded as Held, Subject};
+    use std::cell::OnceCell;
+    let w = world().map_err(|_| "a world with a server".to_owned())?;
+    let (operation, ..) = plain_conflict(&w);
+    let abandon = |operation_id| {
+        Mutation::ConflictAbandon(ConflictAbandonInput {
+            root: w.root.clone(),
+            operation_id,
+        })
+    };
+    let preview = OnceCell::new();
+    let confirmation = || -> String {
+        preview
+            .get_or_init(|| {
+                let prepared = w.service.prepare(&abandon(operation));
+                assert_eq!(prepared.code, ResultCode::Ok, "{}", prepared.message);
+                prepared
+                    .data
+                    .as_ref()
+                    .and_then(PrepareDataDto::preview)
+                    .expect("a preview")
+                    .confirmation_id
+                    .clone()
+            })
+            .clone()
+    };
+    rule(&Subject {
+        outdate: Some(&|| {
+            confirmation();
+            w.db()
+                .expect("the database")
+                .execute(
+                    "UPDATE remote_operation_records SET owner_epoch=owner_epoch+1 WHERE operation_ulid=?1",
+                    [operation.to_string()],
+                )
+                .expect("another owner takes the row up");
+        }),
+        call: &|id, ask| {
+            let presented = match ask {
+                Ask::Same | Ask::Changed => Some(confirmation()),
+                Ask::Refused => Some(NO_SUCH_CONFIRMATION.to_owned()),
+                Ask::Unconsented => None,
+            };
+            let mutation = match ask {
+                // Another conflict: a changed input under a finished
+                // request's ID.
+                Ask::Changed => abandon(OperationId::new()),
+                Ask::Same | Ask::Refused | Ask::Unconsented => abandon(operation),
+            };
+            let envelope = presenting(&w, id, presented.as_deref(), mutation);
+            serde_json::to_vec(&envelope).expect("an envelope serializes")
+        },
+        record: &|id| {
+            record(&w, id).map(|record| Held {
+                finished: record.state == RequestState::Finished,
+                image: format!("{record:?}"),
+            })
+        },
+        request_rows: &|| {
+            w.db()
+                .expect("the database")
+                .query_row("SELECT COUNT(*) FROM request_records", [], |row| row.get(0))
+                .expect("the request records")
+        },
+    });
+    Ok(())
+}
+
+/// The row of `conflict abandon`. The rows of the other commands of this
+/// target are driven by their own cases.
+fn c4_conflict_abandon_conformance() -> Result<(), FixtureError> {
+    conformance_row("conflict abandon")
+}
+
+/// A comment whose publication met a conflict: giving the conflict up, by the
+/// comment's operation, leaves the comment saved on the item's branch and the
+/// worktree at its commit, and `operation list` shows no row that waits on the
+/// conflict. The item's next `item sync` meets the divergence again.
+fn c4_conflict_abandon_a_comment_stays_saved_and_nothing_stale_is_listed()
+-> Result<(), FixtureError> {
+    let mut w = world()?;
+    let context = w.context()?;
+    assert_eq!(execute(&w, SETUP, item_sync(&w)).code, ResultCode::Ok);
+    let path = merging::ticket_path(ITEM);
+    commit_in(
+        &context.worktree,
+        CONTEXT,
+        &path,
+        merging::ticket_source(ITEM, "Local").as_bytes(),
+    )?;
+    merging::fetch_into_peer(&w, CONTEXT)?;
+    let parent = w.peer.refname_to_id(CONTEXT).unwrap();
+    let incoming = commit_path(
+        &w.peer,
+        parent,
+        &path,
+        merging::ticket_source(ITEM, "Incoming").as_bytes(),
+    )?;
+    w.peer
+        .reference(CONTEXT, incoming, true, "fixture")
+        .unwrap();
+    push_peer(&w.peer, &w.server, CONTEXT)?;
+    let stopped = execute(
+        &w,
+        REQUEST_1,
+        Mutation::CommentAdd(CommentAddInput {
+            root: w.root.clone(),
+            kind: AuthoringKind::Ticket,
+            id: ITEM.parse().unwrap(),
+            comment_id: COMMENT.parse().unwrap(),
+            parent_id: None,
+            body: "A comment on a conflicted item.\n".into(),
+            created_by: None,
+            metadata: Default::default(),
+        }),
+    );
+    assert_eq!(stopped.code, ResultCode::RecoveryRequired);
+    let comment = OperationId::parse(stopped.operation_id.as_deref().unwrap()).unwrap();
+    let before = git2::Repository::open(&context.worktree)
+        .unwrap()
+        .head()
+        .unwrap()
+        .target()
+        .unwrap();
+    let abandon = Mutation::ConflictAbandon(ConflictAbandonInput {
+        root: w.root.clone(),
+        operation_id: comment,
+    });
+    let prepared = w.service.prepare(&abandon);
+    assert_eq!(prepared.code, ResultCode::Ok, "{prepared:?}");
+    let preview = prepared
+        .data
+        .as_ref()
+        .and_then(PrepareDataDto::preview)
+        .unwrap();
+    let PreviewDetailsDto::ConflictAbandon(details) = &preview.details else {
+        panic!("{:?}", preview.details)
+    };
+    assert_eq!(details.comment_operation_id, Some(comment.to_string()));
+    assert_eq!(details.item_id.as_deref(), Some(ITEM));
+    assert_eq!(details.stage, "context");
+    let confirmation = preview.confirmation_id.clone();
+    let done = presenting(
+        &w,
+        "01ARZ3NDEKTSV4RRFFQ69G5FZ3",
+        Some(&confirmation),
+        abandon,
+    );
+    assert_eq!(done.code, ResultCode::Ok, "{done:?}");
+    let repository = git2::Repository::open(&context.worktree).unwrap();
+    assert_eq!(repository.head().unwrap().target(), Some(before));
+    assert!(!repository.index().unwrap().has_conflicts());
+    assert!(repository.statuses(None).unwrap().is_empty());
+    // The comment is still saved on the item's branch.
+    let listed = w
+        .service
+        .list_operations(&w.service.resolve_repository(&w.root).unwrap())
+        .unwrap();
+    assert!(
+        listed
+            .items
+            .iter()
+            .all(|row| row.failure_code
+                != Some(crate::results::OperationFailureCode::ConflictPending)),
+        "{listed:?}"
+    );
+    let stale: Vec<_> = listed
+        .items
+        .iter()
+        .filter(|row| row.item_id.as_deref() == Some(ITEM))
+        .map(|row| (row.operation_id.clone(), row.state.clone(), row.next_action))
+        .collect();
+    assert!(stale.is_empty(), "stale rows: {stale:?}");
+    // The item's next sync meets the divergence again.
+    let again = execute(&w, REQUEST_2, item_sync(&w));
+    assert_eq!(again.code, ResultCode::RecoveryRequired, "{again:?}");
     Ok(())
 }
 

@@ -797,6 +797,25 @@ pub(crate) fn detail_fields(details: &PreviewDetailsDto) -> Vec<(&'static str, S
             put("Private key file", Some(key.private_key_path.clone()));
             put("Public key file", key.public_key_path.clone());
         }
+        PreviewDetailsDto::ConflictAbandon(conflict) => {
+            put("Root", Some(conflict.root.clone()));
+            put("Conflict", Some(conflict.operation_id.clone()));
+            put("Item", conflict.item_id.clone());
+            put("Worktree", Some(conflict.worktree.clone()));
+            for path in &conflict.paths {
+                put(
+                    if path.conflicted {
+                        "Conflicted"
+                    } else {
+                        "Merged"
+                    },
+                    Some(path.path.clone()),
+                );
+            }
+            put("Parent waits", conflict.parent_operation_id.clone());
+            put("Files changed", Some(flag(conflict.files_changed)));
+            put("Git changed", Some(flag(conflict.git_state_changed)));
+        }
         PreviewDetailsDto::OperationAbandon(operation) => {
             put("Root", Some(operation.root.clone()));
             put("Operation", Some(operation.operation_id.clone()));

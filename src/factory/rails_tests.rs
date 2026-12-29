@@ -260,6 +260,14 @@ fn the_rails() {
             a_rate_limited_run,
         ),
         (
+            "a login its provider refused: the run is not counted and no backoff or stuck mark is written, every agent of the harness is paused, the operator is told once, and a lift serves them again",
+            a_refused_login,
+        ),
+        (
+            "a refusal pauses the harness the host ran the run with, not one read from the definitions serving now",
+            a_refusal_names_the_harness_the_host_ran,
+        ),
+        (
             "a backoff with the clock stepped back between ticks ends at its written until",
             a_backoff_and_a_clock_stepped_back,
         ),
@@ -885,6 +893,118 @@ fn a_rate_limited_run(checks: &mut Checks) {
         "and nothing is printed about a backoff again",
         backing_offs(&events_of(&later)),
         Vec::new(),
+    );
+}
+
+fn a_refused_login(checks: &mut Checks) {
+    let (rw, ticket) = world(&["Ada"]);
+    let made = MadeHandle::default();
+    let skew = Arc::new(SkewClock::default());
+    let config = with_rails(&rw, rails(180, 15));
+    let opts = |host| {
+        Opts::new()
+            .host(host)
+            .harness(first(commenting(&made)))
+            .config(config.clone())
+            .skew(&skew)
+    };
+    drive(&rw, opts(HostKind::LoginRefused), |dispatcher| {
+        (0..4).map(|_| dispatcher.tick()).collect::<Vec<_>>()
+    });
+    let progress = rw.run(1);
+    checks.equal(
+        "the run ended login_refused, having reached the host",
+        (progress.ended.clone(), progress.reached_host),
+        (Some(RunEnded::LoginRefused), true),
+    );
+    checks.equal(
+        "it is not counted, writes no backoff and leaves no stuck mark",
+        (
+            counts(&rw, &ticket).runs,
+            backoffs(&rw, skew_now(&skew)).len(),
+            stuck_of(&rw, &ticket),
+        ),
+        (0, 0, None),
+    );
+    checks.equal(
+        "the harness is paused, from this worker's run",
+        rw.world
+            .store
+            .login_refusals()
+            .unwrap()
+            .iter()
+            .map(|refusal| (refusal.harness.clone(), refusal.worker.clone(), refusal.run))
+            .collect::<Vec<_>>(),
+        vec![("claude".to_owned(), "Ada".to_owned(), 1)],
+    );
+    checks.equal(
+        "no run began in the three ticks after it, and the operator was told once, under the harness",
+        (
+            rw.runs().len(),
+            rw.notices_of("login_refused"),
+            rw.told("harness:claude"),
+        ),
+        (1, 1, Some("login_refused".to_owned())),
+    );
+    checks.equal(
+        "a lift answers that it lifted, once",
+        (
+            rw.world.store.lift_login_refusal("claude").unwrap(),
+            rw.world.store.lift_login_refusal("claude").unwrap(),
+        ),
+        (true, false),
+    );
+    checks.equal(
+        "and forgets what the operator was told",
+        rw.told("harness:claude"),
+        None,
+    );
+    drive(&rw, opts(HostKind::Instant), |dispatcher| {
+        dispatcher.tick();
+    });
+    checks.equal(
+        "the agent is served again: its ticket runs in a new run",
+        rw.runs().len(),
+        2,
+    );
+}
+
+/// The harness a refusal pauses is the one the host reports the run started
+/// with, not one read from the definitions serving at the tick: a definition
+/// that changed while the run was in flight, or a repository's that is no
+/// longer served, cannot move the pause to another harness.
+fn a_refusal_names_the_harness_the_host_ran(checks: &mut Checks) {
+    let (rw, _ticket) = world(&["Ada"]);
+    let made = MadeHandle::default();
+    let config = with_rails(&rw, rails(180, 15));
+    drive(
+        &rw,
+        Opts::new()
+            .host(HostKind::LoginRefusedByOpencode)
+            .harness(first(commenting(&made)))
+            .config(config),
+        |dispatcher| {
+            (0..3).for_each(|_| {
+                dispatcher.tick();
+            })
+        },
+    );
+    checks.equal(
+        "the host's harness is paused, though the agent is served on claude",
+        (
+            rw.world
+                .store
+                .login_refusals()
+                .unwrap()
+                .iter()
+                .map(|refusal| refusal.harness.clone())
+                .collect::<Vec<_>>(),
+            rw.told("harness:opencode"),
+        ),
+        (
+            vec!["opencode".to_owned()],
+            Some("login_refused".to_owned()),
+        ),
     );
 }
 

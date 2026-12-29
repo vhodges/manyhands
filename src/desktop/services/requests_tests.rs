@@ -113,6 +113,10 @@ fn every_intent(root: &Path) -> Vec<Intent> {
             root: root.clone(),
             operation_id: OperationId::new(),
         },
+        Intent::ConflictAbandon {
+            root: root.clone(),
+            operation_id: OperationId::new(),
+        },
         Intent::DocumentSave {
             root: root.clone(),
             id: ITEM.parse().unwrap(),
@@ -257,7 +261,7 @@ fn every_intent(root: &Path) -> Vec<Intent> {
         },
     ];
     let listed: HashSet<usize> = intents.iter().map(variant).collect();
-    assert_eq!(listed.len(), 46, "one intent of every variant");
+    assert_eq!(listed.len(), 47, "one intent of every variant");
     intents
 }
 
@@ -309,6 +313,7 @@ fn variant(intent: &Intent) -> usize {
         Intent::RepoSetupCancel { .. } => 43,
         Intent::TicketWithdrawClosure { .. } => 44,
         Intent::ContextCleanup { .. } => 45,
+        Intent::ConflictAbandon { .. } => 46,
     }
 }
 
@@ -412,6 +417,7 @@ fn every_intent_builds_its_own_command() {
         "host replace",
         "operation resume",
         "operation abandon",
+        "conflict abandon",
         "document save",
         "ticket save",
         "context prepare",
@@ -499,7 +505,8 @@ fn changes_items_names_the_intents_that_can_change_items() {
             // the republish, Check now (`PollOnce`) and the retirement.
             // The withdraw (44) and the cleanup (45) change items as the two
             // lifecycles do (LP10).
-            0 | 1 | 7 | 8 | 17..=38 | 42 | 44 | 45 => true,
+            // The give-up (46) puts a conflicted item's worktree back.
+            0 | 1 | 7 | 8 | 17..=38 | 42 | 44 | 45 | 46 => true,
             // RepoRemove closes the tabs instead; the rest change
             // settings, keys, hosts or polling policy, never an item, and a
             // setup's cancel (43) changes the repository's setup only.
@@ -592,7 +599,7 @@ fn syncs_comments_and_resume_stop_at_safe_points_and_saves_do_not() {
             17 | 29..=38 | 42 | 44 | 45 => true,
             // Every local command, the saves among them, and the three
             // poll policy verbs.
-            0..=16 | 18..=28 | 39..=41 | 43 => false,
+            0..=16 | 18..=28 | 39..=41 | 43 | 46 => false,
             other => unreachable!("variant {other}"),
         };
         assert_eq!(

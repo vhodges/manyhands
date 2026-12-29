@@ -20,7 +20,7 @@ use super::rows::Derived;
 use crate::desktop::model::{
     item::SHARE,
     list_view::RETRY,
-    operations::{ANOTHER_SHARE_HOLDS, HISTORY_UNRESOLVED_GUIDANCE, stopped_text},
+    operations::{ANOTHER_SHARE_HOLDS, CONFLICT_HOLDS, HISTORY_UNRESOLVED_GUIDANCE, stopped_text},
     polling::entry::short_code,
     publication::{ShareTarget, SyncOffer, SyncOutcome},
 };
@@ -61,6 +61,8 @@ pub(crate) const OPEN_SHARING_AND_KEYS: &str = "Open Sharing & keys\u{2026}";
 pub(crate) const CHECK_HOST: &str = "Check host\u{2026}";
 pub(crate) const SET_IDENTITY: &str = "Set identity";
 pub(crate) const SHOW_IT: &str = "Show it";
+/// The conflict that holds the repository, opened.
+pub(crate) const SHOW_CONFLICT: &str = "Show the conflict";
 pub(crate) const SET_UP_SHARING: &str = "Set up sharing";
 pub(crate) const REPUBLISH: &str = "Republish\u{2026}";
 pub(crate) const STOP_AND_REPUBLISH: &str = "Stop and republish\u{2026}";
@@ -186,6 +188,7 @@ pub(crate) fn offer_label(offer: SyncOffer) -> &'static str {
         SyncOffer::CheckHost => CHECK_HOST,
         SyncOffer::SetIdentity => SET_IDENTITY,
         SyncOffer::ShowHolder => SHOW_IT,
+        SyncOffer::ShowConflict => SHOW_CONFLICT,
         SyncOffer::SetUpSharing => SET_UP_SHARING,
         SyncOffer::Republish => REPUBLISH,
         SyncOffer::StopAndRepublish => STOP_AND_REPUBLISH,
@@ -381,6 +384,11 @@ pub(crate) fn share_words(
             Failure,
             format!("Couldn't {share} {subject} yet"),
             Some(sentence(holder.unwrap_or(ANOTHER_SHARE_HOLDS))),
+        ),
+        SyncOutcome::HeldByConflict { .. } => (
+            Failure,
+            format!("Couldn't {share} {subject} yet"),
+            Some(sentence(CONFLICT_HOLDS)),
         ),
         SyncOutcome::NoRemote => (
             Info,

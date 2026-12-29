@@ -1685,7 +1685,8 @@ fn started(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Re
         // backoff (K-8).
         Err(failure) => {
             let end = RunEnded::Failed(failure.code().to_owned());
-            let Some(written) = store_failed(report, rails::ends(env, &run, end, true, now)) else {
+            let Some(written) = store_failed(report, rails::ends(env, &run, end, true, None, now))
+            else {
                 return;
             };
             let advanced = env.store.advance(

@@ -86,6 +86,7 @@ const NO_INPUT: &[&str] = &[
     "conflict show",
     "operation resume",
     "operation abandon",
+    "conflict abandon",
     // C5's (R-2: the lifecycle verbs take none).
     "repo setup-cancel",
     "document promote",
@@ -117,10 +118,13 @@ const NO_INPUT: &[&str] = &[
     "factory check",
     // Wave 07 Cycle 06c: the clearing of what a ticket's runs left.
     "factory clear",
+    "factory abandon-close",
     // Wave 07 Cycle 07b: the sign-in of a harness.
     "factory login",
     // Wave 07 Cycle 07b: the following of a run's log.
     "factory follow",
+    // The lifting of the pause of a harness whose login was refused.
+    "factory resume",
     // vh-0vtgn: the installation of the published skills.
     "skills list",
     "skills install",
@@ -277,6 +281,10 @@ const DATA: &[(&str, &[&str])] = &[
     ("conflict show", &["conflict"]),
     ("conflict resolve", &["conflict_resolution_mutation"]),
     (
+        "conflict abandon",
+        &["conflict_abandon_preview", "operation_mutation"],
+    ),
+    (
         "operation resume",
         &[
             "blocked",
@@ -397,12 +405,16 @@ const DATA: &[(&str, &[&str])] = &[
     ("factory check", &["factory_check", "factory_run"]),
     // Wave 07 Cycle 06c: the request to clear what a ticket's runs left.
     ("factory clear", &["factory_clear"]),
+    // The end of a close the dispatcher stopped after its checkpoint.
+    ("factory abandon-close", &["factory_abandon_close"]),
     // Wave 07 Cycle 07b: the sign-in of a harness; a refusal before it starts
     // carries factory run's data, as factory check's do.
     ("factory login", &["factory_login", "factory_run"]),
     // Wave 07 Cycle 07b: the following of a run's log; a worker the file does
     // not name or a file that does not read carries no data or factory run's.
     ("factory follow", &["factory_follow", "factory_run"]),
+    // A harness's pause for a refused login, lifted; no data on a refusal.
+    ("factory resume", &["factory_resume"]),
     // vh-0vtgn: one schema for the three verbs of the published skills.
     ("skills list", &["skills"]),
     ("skills install", &["skills"]),
@@ -522,7 +534,7 @@ fn every_bound_mutation_is_a_catalogued_mutating_verb_less_the_two_exempt() {
     }
     let expected = set(bound.difference(&set(EXEMPT.iter().copied())).copied());
     assert_eq!(mutating, expected);
-    assert_eq!(mutating.len(), 52);
+    assert_eq!(mutating.len(), 53);
 }
 
 #[test]
@@ -540,7 +552,7 @@ fn the_catalog_and_the_rfc_taxonomies_name_the_same_verbs() {
         extra.is_empty(),
         "in an RFC table, not catalogued: {extra:?}"
     );
-    assert_eq!(catalogued.len(), 106);
+    assert_eq!(catalogued.len(), 109);
 }
 
 #[test]

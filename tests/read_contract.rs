@@ -1656,6 +1656,13 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             "details.action",
             abandoned_actions(),
         ),
+        // The two merges a synchronization makes, which a conflict's give-up
+        // names: the stages `conflict show` reads.
+        (
+            "conflict_abandon_preview.schema.json",
+            "details.stage",
+            vec!["context", "primary"],
+        ),
         (
             "operation_mutation.schema.json",
             "action",

@@ -22,6 +22,9 @@ pub(crate) const OPEN: &str = "Open";
 pub(crate) const RESUME: &str = "Resume";
 /// A pending local operation's Abandon: today's label (R-44).
 pub(crate) const ABANDON: &str = "Abandon";
+/// A pending synchronization conflict given up: the worktree is put back at
+/// the item's last commit, and the conflict is closed.
+pub(crate) const GIVE_UP_CONFLICT: &str = "Give up conflict";
 /// The recovered-drafts row's Review: today's (R-44).
 pub(crate) const REVIEW: &str = "Review";
 /// Share or Share main while a share of the same target runs.

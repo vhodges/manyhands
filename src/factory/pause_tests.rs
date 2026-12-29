@@ -166,6 +166,27 @@ fn served_with(
     waiting: &Waiting,
     harnesses: Option<&BTreeSet<String>>,
 ) -> Serving {
+    served_refused(
+        config,
+        repositories,
+        sets,
+        approved,
+        waiting,
+        harnesses,
+        &BTreeSet::new(),
+    )
+}
+
+/// [`served_with`] with the harnesses whose login the provider refused.
+fn served_refused(
+    config: &FactoryConfig,
+    repositories: &[RepositoryFacts],
+    sets: &[RegisteredSet],
+    approved: &ApprovedCoverage,
+    waiting: &Waiting,
+    harnesses: Option<&BTreeSet<String>>,
+    refused: &BTreeSet<String>,
+) -> Serving {
     let governed = governance(sets, Some(approved));
     serving(&PauseInput {
         config,
@@ -174,6 +195,7 @@ fn served_with(
         governance: &governed,
         waiting,
         harnesses,
+        refused,
     })
 }
 
@@ -872,6 +894,57 @@ fn skips_and_pauses() {
         ),
         want: expect(&[("alpha", SkipReason::NotRegistered)], &[], &[]),
     });
+    // A refused login pauses every agent of its harness, after the agent's own
+    // reasons and a harness this machine cannot run.
+    let refusing = |refused: &[&str], runnable: Option<&BTreeSet<String>>, waiting: &Waiting| {
+        served_refused(
+            &config(&["alpha"]),
+            &[facts("alpha")],
+            &[registered("alpha", Ok(Some(full_set(&[]))))],
+            &none,
+            waiting,
+            runnable,
+            &harnesses(refused),
+        )
+    };
+    rows.push(Row {
+        label: "a refused login pauses both agents of its harness",
+        got: refusing(&["claude"], None, &unwaiting),
+        want: expect(&[], &both("alpha", PauseReason::LoginRefused), &[]),
+    });
+    rows.push(Row {
+        label: "another harness's refused login pauses nothing",
+        got: refusing(&["codex"], None, &unwaiting),
+        want: expect(
+            &[],
+            &[],
+            &[("implementer", &["alpha"]), ("reviewer", &["alpha"])],
+        ),
+    });
+    rows.push(Row {
+        label: "an unavailable harness is paused as such, though its login was refused",
+        got: refusing(&["claude"], Some(&harnesses(&[])), &unwaiting),
+        want: expect(&[], &both("alpha", PauseReason::HarnessUnavailable), &[]),
+    });
+    rows.push(Row {
+        label: "the agent's own reasons come before a refused login",
+        got: refusing(
+            &["claude"],
+            None,
+            &Waiting::from([(
+                url("alpha"),
+                vec![waiting_file("alpha", &agent_path("implementer"))],
+            )]),
+        ),
+        want: expect(
+            &[],
+            &[
+                ("implementer", "alpha", PauseReason::AgentWaiting),
+                ("reviewer", "alpha", PauseReason::LoginRefused),
+            ],
+            &[],
+        ),
+    });
     // A program that is not on this machine leaves its harness out of the set.
     #[cfg(unix)]
     {
@@ -886,6 +959,7 @@ fn skips_and_pauses() {
                 environment: Vec::new(),
                 login: None,
                 rate_limit_patterns: Vec::new(),
+                login_refused_patterns: Vec::new(),
                 error_event: None,
                 home_sources: Vec::new(),
                 rewrite: Vec::new(),

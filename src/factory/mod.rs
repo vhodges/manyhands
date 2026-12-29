@@ -14,6 +14,7 @@
 //!
 //! Nothing here depends on GPUI.
 
+mod abandon;
 mod agent;
 mod approval;
 mod check;
@@ -63,6 +64,7 @@ mod worker;
 mod workflow;
 mod write;
 
+pub use abandon::{AbandonRefusal, CloseAbandoned, abandon_close};
 pub use agent::{AgentDefinition, AgentEntry, agent_body, parse_agent};
 pub use approval::{
     ApprovalHolds, ApprovalInput, ApprovalReason, ApprovalVoid, FactoryRecords, approval_check,
@@ -130,9 +132,10 @@ pub use read::{
 pub use records::{
     ActionResult, Audience, Backoff, ClearListing, ClearPart, ClearRequest, DispatcherStateRecord,
     Ending, FlagSubject, ListedRepository, OwedKind, OwedNotice, OwedWrite, PassRecords,
-    RecordsSnapshot, RepositoryRecord, RunAction, RunEnded, RunKind, RunOutcome, RunProgress,
-    RunRecord, RunStep, StepChange, StopKind, TicketChange, TicketCounts, TicketEventKind,
-    TicketFlag, TicketPark, TicketStateRecord, TicketStuck, next_sequence, running,
+    RecordsSnapshot, RefusedLogin, RepositoryRecord, RunAction, RunEnded, RunKind, RunOutcome,
+    RunProgress, RunRecord, RunStep, StepChange, StopKind, TicketChange, TicketCounts,
+    TicketEventKind, TicketFlag, TicketPark, TicketStateRecord, TicketStuck, next_sequence,
+    running,
 };
 #[cfg(target_os = "linux")]
 pub use sandbox::{MissingTool, Tools};
@@ -145,8 +148,8 @@ pub use setup::{
 pub use stage::{ProbeReport, ProbeResult, ProbeTargets, probe, run_stage};
 pub use status::{
     BackoffStatus, ClearStatus, DETAIL_RUNS, FactoryStatus, FlagDetail, FlagSubjectStatus,
-    MarkStatus, RepositoryStatus, RunDetail, RunStatus, TicketDetail, TicketStatus, WorkerStatus,
-    status, status_of, status_with_harnesses,
+    HarnessJudge, MarkStatus, RepositoryStatus, RunDetail, RunStatus, TicketDetail, TicketStatus,
+    WorkerStatus, status, status_of, status_with_harnesses,
 };
 pub use store::{
     Approval, ApprovalEntry, ApprovedBy, FactoryStore, FactoryStoreError, PriorState, UnreadReason,
@@ -177,6 +180,8 @@ pub fn default_factory_directory() -> Option<std::path::PathBuf> {
     )
 }
 
+#[cfg(test)]
+mod abandon_tests;
 #[cfg(test)]
 mod act_tests;
 #[cfg(test)]

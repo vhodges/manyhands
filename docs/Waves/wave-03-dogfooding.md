@@ -815,7 +815,9 @@ lists each:
   not `host.approve` or `host.replace`. Its way out is
   `host observe --repo <root>`, which names the host and the key it
   presents, then `host approve` or `host replace`, then the same
-  `comment add` request again.
+  `comment add` request again. Amended 2026-12-27 by vh-rbqz2: fixed; the
+  answer offers `host.approve` or `host.replace` for that host, before
+  `request.retry`.
 - Amended 2026-10-30 by C4 (the final review's rulings). Two requests
   resolving one conflict at once can leave an attempt with no owner: a
   later re-entry of the first after a stop is treated as a new request,

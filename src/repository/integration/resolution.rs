@@ -183,6 +183,11 @@ pub(in super::super) fn conflict_worktree_digest(
     Ok(prewrite_image_digest(bytes.as_deref()))
 }
 
+/// The digest `conflict_worktree_digest` gives a regular file holding `bytes`.
+pub(in super::super) fn worktree_image_digest(bytes: &[u8]) -> [u8; 32] {
+    prewrite_image_digest(Some(bytes))
+}
+
 /// The immutable preimage wire format: domain, presence, length and bytes.
 /// Kept separate from the raw content digest used for an intended output.
 fn prewrite_image_digest(bytes: Option<&[u8]>) -> [u8; 32] {

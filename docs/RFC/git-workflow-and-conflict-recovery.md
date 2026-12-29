@@ -313,6 +313,8 @@ Amended 2026-12-09 by Wave 07 Cycle 06b (vh-ydygm; the Cycle document's K-2 and 
 
 Amended 2026-12-10 by Wave 07 Cycle 06c (vh-0z35y; the Cycle document's K-1, K-2 and decision 4, and the Cycle's design D-3). The amendments above stand with one more exception, beside the factory's synchronization: the factory's close, which is `ticket close` of an approved ticket made by the dispatcher alone. The close is given the two commits that the approval check ran against, T, the ticket's branch tip, and P, the published primary's tip (the remote-tracking primary when the registration has a publication remote, the local primary when it has none), and the tips are members of its request's digest. Both of its synchronizations, the ticket's branch and the primary's publication, never merge: each is made with the setting of the amendment of 2026-12-09 above that stops where a merge would begin and answers `merge_required`, and the synchronization of the ticket's branch also refuses any update of the clone's ticket branch, a fast-forward included, answering `external_change` before anything of the update is recorded or pushed, since what such an update brings in is what the approval check did not see. Before the checkpoint the close ends, with nothing merged into the ticket's branch or the primary and nothing pushed, in each of these cases. At its start the clone's ticket branch is not T or the published primary is not P (`external_change`; for the ticket's branch nothing is written and no request is accepted, and for the primary the close is begun and ended with its answered record). A synchronization finds that the ticket's branch or the primary moved on the remote (`external_change` or `merge_required`). After the synchronization of the ticket's branch the clone's branch is not T or the published primary is not P, checked again before the checkpoint is written (`external_change`). A person closed the ticket (`external_change`, `merge_required` or `ticket_closed`) or deleted the published branch (`remote_branch_deleted`). A close that ends so leaves no reservation held and no operation unfinished, so that the next poll is not answered `busy` because of it. A stop that is transient, before or after the checkpoint (`busy`, `poll_yielding`, `transport_unavailable`, `cancelled`, a key the session cannot use, a host to approve), leaves the close unfinished, and the same request with the same tips continues it under all these rules. After the checkpoint the close still merges T into P as `ticket close` does and nothing that moved: a published primary that moved after the checkpoint stops the close for the operator (its publication stops with `recovery_required`), with nothing merged with what moved and nothing pushed, and so does any other stop that is not transient, such as `push_rejected`, or the stop of the cleanup after the primary was published that a person's push to the ticket's branch causes, which leaves the primary's closure published. In each of these the closure operation is left unfinished for Manyhands' recovery with no reservation held, and the dispatcher does not send the close again. A close that nothing moved under closes with the dispatcher's identity as `closed_by` and in the closure's commits, publishes the primary and removes the published ticket branch. `ticket close` from every front end, which carries no tips, is unchanged, and `operation resume` of an operation that the dispatcher left unfinished sends the close again as a close with no tips, which merges without the approval check, since the tips are in the request and not in the operation's journal. `operation abandon` refuses a close's operation, so no command abandons it yet; the operator resumes it only after checking what moved.
 
+Amended 2026-12-28 by vh-2twr9: the operation a factory close leaves unfinished after its checkpoint is ended by `factory abandon-close` (see `implementation-queues.md`), not by `operation abandon`, which still refuses a closure operation. The verb marks the record `abandoned` as a refused closure is, and moves the clone's refs back only from what the close wrote (the checkpoint on the ticket's branch, the merge on the primary) to the tips it was prepared against, so the clone holds nothing of what moved and no commit is deleted. Amended 2026-12-29 by vh-2twr9: a close stopped only at its cleanup after its primary was published (a person's push moved the published ticket branch) is also ended by the verb, which then ends only the record and moves no ref; its answer names the commits on the published branch that the primary lacks.
+
 Amended 2026-12-15 by vh-zt1hj (owner decision, 2026-12-14, Option 1): `item sync` and `comment add` (and an `operation resume` of either) no longer stop on a conflict between the primary and a ticket or document branch. When the Primary stage of the ordered pass, the merge of the primary into the context's branch, conflicts, the synchronization passes it over: the stage is recorded as applied with no change, as for an incoming commit already integrated, no conflict is installed, recorded or listed, and the branch's own commits, with the Context stage's merge commit if that stage made one, are published as they stand. The answer is the ordinary one of a publication (`ok`, `effects.publication` `published`, or `current` with `already_applied`), and carries the warning `primary_merge_conflict` listing the conflicted paths, sorted, never their contents; the merge is left to whoever works the branch next (for a factory ticket the closer, or the implementer after `changes_requested`). Nothing remembers the conflict: each later `item sync` or `comment add` tries the merge again, and warns again while it conflicts. A conflict of the Context stage, with the remote's copy of the branch, still stops as before, since pushing past it would not fast-forward; so does any conflict of `repo sync`, and of a synchronization that is a lifecycle's child (`document promote`, `ticket close`). The factory's synchronization (`refuse_divergence`) and the factory's close are unchanged: they stop with `merge_required` before any merge is tried. A branch never published is published the same way. The warning also carries the pull request link the answer would have given (`pull_request`, null when none). A retry or resume that finishes a verified push without integrating again reads the warning back from the recorded Primary step (applied with no change, its incoming commit not in the head) and gives it, so an interrupted synchronization answers as an uninterrupted one. The ticket-closure rule of the primary's closure (R-30) still applies: a branch that lacks a closure the primary holds is not pushed (`ticket_closed`).
 
 ### Publication off
@@ -632,9 +634,76 @@ Amended 2026-10-30 by C4 (its design's fact 85 and ruling R-40, decision 6): the
 same limit holds on remote. A ticket that two clones closed differently
 makes a remote synchronization's conflict external-only
 (`incompatible_closures`), and an outside repair that chooses one closure is
-not promised to be accepted. Abandoning a pending remote conflict stays on
-`01M4H33R34Z7C7EEKTY1ZCT950`, so until it lands such a conflict may have no
-in-product way out.
+not promised to be accepted. Amended 2026-12-28 by `01M4H33R34Z7C7EEKTY1ZCT950`:
+a pending remote conflict has an in-product way out, `conflict abandon`, which
+supersedes the earlier sentence that it might have none.
+
+Amended 2026-12-28 by `01M4H33R34Z7C7EEKTY1ZCT950` (design
+`docs/plans/2026-12-28-giving-up-a-pending-conflict-design.md`): a pending
+conflict can be given up. This is a transition of the conflict's lifecycle,
+beside resolving it and repairing it outside:
+- It is the person's choice, prepared and confirmed (`conflict abandon`). Under
+  the target's lease and the row's liveness check it proves again that every
+  path the merge wrote is exactly as the merge wrote it (the index equals the
+  merge recomputed from the recorded parents, the worktree file of each
+  conflicted path has the digest the install recorded of it, and no other path
+  of the worktree or the index is changed), and refuses naming the paths when it
+  is not. It then puts the worktree and the index back at the item's last commit,
+  removes the merge metadata the operation recorded of its own merge, and moves
+  no reference. A conflict installed before the install recorded those digests,
+  or one whose merge metadata is not the recorded one, cannot be proven and is
+  refused; once the person has aborted the merge with Git and the worktree and
+  index are clean, there is nothing to put back and the conflict is closed
+  touching no file, whatever HEAD is.
+- It records the step as given up in a table of its own and leaves the step's
+  phase `conflict_pending`, so that no table an older build validates changes: an
+  older build sharing the data directory reads the step as pending and holds that
+  one repository until it is upgraded. Every reader of a pending conflict treats
+  a step with a give-up record as finished. The synchronization's row ends
+  `cancelled` and its request is released, so the repository is no longer held.
+- It never contacts the remote and does not depend on the configuration
+  generation, so it works after a configuration change that leaves a conflict
+  unable to be resolved or resumed.
+- The item's local and shared copies still differ, so its next synchronization
+  meets the same conflict. A promote or a close whose child it is is not ended:
+  its record stays, the child is replaced by a new one when it is continued, and
+  nothing already merged into local main is undone. A comment stays saved on the
+  item's branch, and the item's next synchronization publishes it.
+- A resume of a conflict whose merge was aborted with Git no longer leaves the
+  row `reconciling` with no next action: it leaves it `interrupted`, with a
+  stored detail that says to give the conflict up. A `busy` that a pending
+  conflict causes names it (`data.blocker`, `live` false) and offers
+  `conflict.show` and `conflict.abandon`; `operation list` shows the row with
+  failure code `conflict_pending`.
+
+Amended 2026-12-29 by `01M8EAKJPNER2P0G9MS8V6187N` (vh-zn1fd; the same design,
+"Carrying a conflict into a new generation"): a pending conflict is carried
+into a newer configuration generation, and the earlier limit that a changed
+configuration strands it (Wave 06 Cycle 04's K-16) no longer holds for a change
+that forgets nothing.
+- The conflict row keeps its own generation and all its evidence; the row is
+  never rewritten. Its own `conflict resolve`, its resume and its resolution's
+  continuation accept it under a newer generation when no fence since its
+  generation forgot anything. A fence forgets when the publication remote's
+  name, the primary branch or an endpoint digest (a fetch or push URL) changed;
+  a key change and a configuration that could not be read forget nothing. A
+  table of its own records each generation this build advanced with the
+  evidence carried; a conflict row is accepted only when every generation after
+  its own is recorded, so a gap fails closed: a forgetting fence, a generation
+  an older build advanced (it ignores the table, and a URL-only change by it
+  leaves no other trace) and every fence before the table was made. A conflict
+  pending when the table was made can be given up but not carried. The boundary
+  of `operation resume` and of a comment's publication applies the same rule
+  to a row that held a conflict, and the plain generation fence to every other.
+  A conflict is also refused, and offered `conflict.abandon`, while the
+  configuration read now names no publication remote it could be resolved
+  against.
+- A conflict that is not accepted is refused with `recovery_required` by
+  `conflict resolve`, `operation resume`, `item sync` and `repo sync`, with a
+  message that says the configuration changed, offering `conflict.show` and
+  `conflict.abandon`; `conflict show` stays a pure read and reports it with
+  `next_action` `abandon`. A poll or a synchronization that registers a change
+  neither refuses nor warns while a conflict is pending.
 
 Amended 2026-11-25 by Wave 06 Cycle 03 (vh-gy8gz): for a provisional closure, one that the ticket's branch holds and the primary does not (see the [Pull-Request Mode RFC](pull-request-mode.md), decision 20), the two limits above change in a remote synchronization of a ticket's context, and in no other. Immutability: a resolution of that synchronization, and an external integration of its conflict, are checked across the three sides and the primary it fetched, at the pinned window's primary (the Context stage) or the stage's incoming commit (the Primary stage). The result's closure must be the fetched primary's closure when the primary holds one, and otherwise none, the local side's closure or the incoming side's closure, never one that only the base holds. A primary-target synchronization, a local synchronization and a window with no pinned primary keep the rule above, that each side's closure must be kept. The fetched primary's closure is also given to a clean merge result that lacks it, and a head that lacks it is not published: a fast-forward, or a head the remote already holds, answers `ticket_closed` and ends the operation, whatever the forge's merge style; a forge merge after the fetch is not seen until the next synchronization. The conflict that settles itself (this changes Wave 02 Cycle 10's C11 for provisional closures only): in the Context stage of that synchronization, when the only conflicted path is the ticket's own file, both copies parse and hold two different closures, the stage's fetched primary holds no closure of the ticket, and the merge is clean once the local copy takes the remote copy's closure, the synchronization keeps the remote branch's closure, the one published first, and drops its own without notice, and publishes. Two different closures with any other conflicting content, or a fetched primary that holds one of them, stay `incompatible_closures` and external repair only: an outside repair that keeps either side's closure is accepted where the synchronization's window is pinned, and one that does not keep the closure the fetched primary holds is not.
 

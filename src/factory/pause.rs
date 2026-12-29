@@ -65,10 +65,13 @@ pub enum PauseReason {
     AgentHidden,
     /// The agent's harness is not one this machine can run.
     HarnessUnavailable,
+    /// The provider refused the harness's login in a run: every agent of the
+    /// harness is paused until `factory login` or `factory resume` lifts it.
+    LoginRefused,
 }
 
 impl PauseReason {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Conflict,
         Self::Unreadable,
         Self::Incomplete,
@@ -81,6 +84,7 @@ impl PauseReason {
         Self::AgentWaiting,
         Self::AgentHidden,
         Self::HarnessUnavailable,
+        Self::LoginRefused,
     ];
 
     /// The snake-case text `factory status` and the events show.
@@ -98,6 +102,7 @@ impl PauseReason {
             Self::AgentWaiting => "agent_waiting",
             Self::AgentHidden => "agent_hidden",
             Self::HarnessUnavailable => "harness_unavailable",
+            Self::LoginRefused => "login_refused",
         }
     }
 }
@@ -142,6 +147,9 @@ pub struct PauseInput<'a> {
     /// The harnesses this machine can run. `None` checks nothing; with a set,
     /// an agent whose harness is not in it is paused.
     pub harnesses: Option<&'a BTreeSet<String>>,
+    /// The harnesses whose login the provider refused and nobody lifted: an
+    /// agent on one is paused.
+    pub refused: &'a BTreeSet<String>,
 }
 
 /// What the factory serves.
@@ -165,7 +173,8 @@ pub struct Serving {
 /// source's set decides for the whole repository (a hub in pull-request mode, a
 /// missing, invalid, waiting or hidden workflow) and then, agent by agent, the
 /// agent's own file and then its harness, when the input names the harnesses
-/// this machine can run (`harness_unavailable`). An agent of `factory.toml`
+/// this machine can run (`harness_unavailable`) and then its harness's login,
+/// when the provider refused it (`login_refused`). An agent of `factory.toml`
 /// that the set does not define neither serves the repository nor is paused
 /// for it.
 pub fn serving(input: &PauseInput<'_>) -> Serving {
@@ -278,6 +287,8 @@ pub fn serving(input: &PauseInput<'_>) -> Serving {
                 .is_some_and(|runnable| !runnable.contains(&definition.harness))
             {
                 serving.paused.insert(key, PauseReason::HarnessUnavailable);
+            } else if input.refused.contains(&definition.harness) {
+                serving.paused.insert(key, PauseReason::LoginRefused);
             } else {
                 serving
                     .serves
