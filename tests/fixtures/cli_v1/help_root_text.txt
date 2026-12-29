@@ -99,6 +99,7 @@ Command catalog:
   remote resolve-history  Clear the repository's lost-history flag once no context reads unknown. Available now.
   conflict show  Show a conflict. Available now.
   conflict resolve  Resolve a conflict. Available now.
+  conflict abandon  Give up a conflict. Available now.
   operation resume  Resume an operation. Available now.
   operation abandon  Abandon an operation. Available now.
   document promote  Promote a document. Available now.

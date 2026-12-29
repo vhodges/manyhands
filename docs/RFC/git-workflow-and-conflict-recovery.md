@@ -632,9 +632,47 @@ Amended 2026-10-30 by C4 (its design's fact 85 and ruling R-40, decision 6): the
 same limit holds on remote. A ticket that two clones closed differently
 makes a remote synchronization's conflict external-only
 (`incompatible_closures`), and an outside repair that chooses one closure is
-not promised to be accepted. Abandoning a pending remote conflict stays on
-`01M4H33R34Z7C7EEKTY1ZCT950`, so until it lands such a conflict may have no
-in-product way out.
+not promised to be accepted. Amended 2026-12-28 by `01M4H33R34Z7C7EEKTY1ZCT950`:
+a pending remote conflict has an in-product way out, `conflict abandon`, which
+supersedes the earlier sentence that it might have none.
+
+Amended 2026-12-28 by `01M4H33R34Z7C7EEKTY1ZCT950` (design
+`docs/plans/2026-12-28-giving-up-a-pending-conflict-design.md`): a pending
+conflict can be given up. This is a transition of the conflict's lifecycle,
+beside resolving it and repairing it outside:
+- It is the person's choice, prepared and confirmed (`conflict abandon`). Under
+  the target's lease and the row's liveness check it proves again that every
+  path the merge wrote is exactly as the merge wrote it (the index equals the
+  merge recomputed from the recorded parents, the worktree file of each
+  conflicted path has the digest the install recorded of it, and no other path
+  of the worktree or the index is changed), and refuses naming the paths when it
+  is not. It then puts the worktree and the index back at the item's last commit,
+  removes the merge metadata the operation recorded of its own merge, and moves
+  no reference. A conflict installed before the install recorded those digests,
+  or one whose merge metadata is not the recorded one, cannot be proven and is
+  refused; once the person has aborted the merge with Git and the worktree and
+  index are clean, there is nothing to put back and the conflict is closed
+  touching no file, whatever HEAD is.
+- It records the step as given up in a table of its own and leaves the step's
+  phase `conflict_pending`, so that no table an older build validates changes: an
+  older build sharing the data directory reads the step as pending and holds that
+  one repository until it is upgraded. Every reader of a pending conflict treats
+  a step with a give-up record as finished. The synchronization's row ends
+  `cancelled` and its request is released, so the repository is no longer held.
+- It never contacts the remote and does not depend on the configuration
+  generation, so it works after a configuration change that leaves a conflict
+  unable to be resolved or resumed.
+- The item's local and shared copies still differ, so its next synchronization
+  meets the same conflict. A promote or a close whose child it is is not ended:
+  its record stays, the child is replaced by a new one when it is continued, and
+  nothing already merged into local main is undone. A comment stays saved on the
+  item's branch, and the item's next synchronization publishes it.
+- A resume of a conflict whose merge was aborted with Git no longer leaves the
+  row `reconciling` with no next action: it leaves it `interrupted`, with a
+  stored detail that says to give the conflict up. A `busy` that a pending
+  conflict causes names it (`data.blocker`, `live` false) and offers
+  `conflict.show` and `conflict.abandon`; `operation list` shows the row with
+  failure code `conflict_pending`.
 
 Amended 2026-11-25 by Wave 06 Cycle 03 (vh-gy8gz): for a provisional closure, one that the ticket's branch holds and the primary does not (see the [Pull-Request Mode RFC](pull-request-mode.md), decision 20), the two limits above change in a remote synchronization of a ticket's context, and in no other. Immutability: a resolution of that synchronization, and an external integration of its conflict, are checked across the three sides and the primary it fetched, at the pinned window's primary (the Context stage) or the stage's incoming commit (the Primary stage). The result's closure must be the fetched primary's closure when the primary holds one, and otherwise none, the local side's closure or the incoming side's closure, never one that only the base holds. A primary-target synchronization, a local synchronization and a window with no pinned primary keep the rule above, that each side's closure must be kept. The fetched primary's closure is also given to a clean merge result that lacks it, and a head that lacks it is not published: a fast-forward, or a head the remote already holds, answers `ticket_closed` and ends the operation, whatever the forge's merge style; a forge merge after the fetch is not seen until the next synchronization. The conflict that settles itself (this changes Wave 02 Cycle 10's C11 for provisional closures only): in the Context stage of that synchronization, when the only conflicted path is the ticket's own file, both copies parse and hold two different closures, the stage's fetched primary holds no closure of the ticket, and the merge is clean once the local copy takes the remote copy's closure, the synchronization keeps the remote branch's closure, the one published first, and drops its own without notice, and publishes. Two different closures with any other conflicting content, or a fetched primary that holds one of them, stay `incompatible_closures` and external repair only: an outside repair that keeps either side's closure is accepted where the synchronization's window is pinned, and one that does not keep the closure the fetched primary holds is not.
 

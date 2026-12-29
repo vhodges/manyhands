@@ -221,6 +221,11 @@ pub(super) fn intent_words(intent: &Intent, names: &Names) -> Words {
             &format!("Abandoned an operation in {repo}"),
             &format!("abandon the operation in {repo}"),
         ),
+        Intent::ConflictAbandon { .. } => both(
+            &format!("Giving up a conflict in {repo}"),
+            &format!("Gave up a conflict in {repo}"),
+            &format!("give up the conflict in {repo}"),
+        ),
         Intent::ConflictResolve { .. } => both(
             &format!("Saving your choices in {repo}"),
             &format!("Resolved a conflict in {repo}"),

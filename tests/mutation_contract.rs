@@ -1758,7 +1758,7 @@ fn every_bound_command_has_a_golden() {
 /// The schemas that describe the `data` of an answer: a read's, a
 /// command's, a preview's. With the envelope and the progress event they are
 /// the roots the contract publishes; every other schema is a part of one.
-const DATA_ROOTS: [&str; 100] = [
+const DATA_ROOTS: [&str; 101] = [
     "skills.schema.json",
     "agent_check.schema.json",
     "agent_list.schema.json",
@@ -1820,6 +1820,7 @@ const DATA_ROOTS: [&str; 100] = [
     "lifecycle_preview.schema.json",
     "new_id.schema.json",
     "operation.schema.json",
+    "conflict_abandon_preview.schema.json",
     "operation_abandon_preview.schema.json",
     "operation_list.schema.json",
     "operation_mutation.schema.json",

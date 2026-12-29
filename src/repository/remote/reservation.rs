@@ -609,6 +609,7 @@ pub(in super::super) fn retains_promotion_child(
     for ordinal in 0..=1 {
         if let Some(step) =
             state::integration_step_in_window(db, record.id, window.number, ordinal)?
+            && step.phase != state::IntegrationStepPhase::GivenUp
             && (step.phase != state::IntegrationStepPhase::Applied
                 || state::integration_has_resolution_attempt(db, record, &step)?
                     && !state::integration_resolution_released(db, record, &step)?)
@@ -3397,7 +3398,7 @@ impl RepositoryService {
                 return Ok(RemoteReservationOutcome::Busy);
             }
             let foreign_conflict: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.repository_id=?1 AND operation.id!=?2 AND step.phase IN ('conflict_pending','resolution_prepared','commit_prepared'))",
+                "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.repository_id=?1 AND operation.id!=?2 AND step.phase IN ('conflict_pending','resolution_prepared','commit_prepared') AND NOT EXISTS(SELECT 1 FROM remote_conflict_give_ups given_up WHERE given_up.operation_ulid=operation.operation_ulid AND given_up.window_number=step.window_number AND given_up.ordinal=step.ordinal))",
                 params![id, record.id], |row| row.get(0),
             ).map_err(|_| state::recovery_required())?;
             if foreign_conflict {
@@ -3820,6 +3821,22 @@ impl RepositoryService {
         state::with_transaction(self, root, |tx, id| {
             let record = owned(self, tx, id, owner)?;
             state::record_integration_merge_metadata(tx, &record, window_number, ordinal, digests)
+        })
+    }
+
+    /// Record the digest of each conflicted path's worktree file as the merge
+    /// just installed it, in the step that installed it.
+    pub(super) fn record_synchronization_written_paths(
+        &self,
+        root: &Path,
+        owner: &RemoteReservation,
+        window_number: u32,
+        ordinal: u8,
+        paths: &[(Vec<u8>, [u8; 32])],
+    ) -> Result<(), RepositoryError> {
+        state::with_transaction(self, root, |tx, id| {
+            let record = owned(self, tx, id, owner)?;
+            state::record_conflict_written_paths(tx, &record, window_number, ordinal, paths)
         })
     }
 

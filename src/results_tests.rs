@@ -1247,6 +1247,7 @@ fn operation_failure_codes_have_unique_snake_case_strings() {
             "protocol_rejected",
             "cancelled",
             "repository_unavailable",
+            "conflict_pending",
             "unknown_failure",
         ]
     );
@@ -1633,7 +1634,7 @@ fn a_host_with_an_empty_port_is_not_a_host() {
 }
 
 /// Every recovery action, with the keys of its arguments.
-const RECOVERY_ACTIONS: [(&str, &[&str]); 13] = [
+const RECOVERY_ACTIONS: [(&str, &[&str]); 15] = [
     ("index.rebuild", &["root"]),
     ("index.refresh", &["root"]),
     ("repo.inspect", &["root"]),
@@ -1643,6 +1644,8 @@ const RECOVERY_ACTIONS: [(&str, &[&str]); 13] = [
     ("request.prepare", &[]),
     ("request.cancel", &["request_id"]),
     ("operation.abandon", &["root"]),
+    ("conflict.show", &["root"]),
+    ("conflict.abandon", &["root"]),
     ("repo.identity_set", &["root"]),
     ("host.approve", &["authority", "root"]),
     ("host.replace", &["authority", "root"]),

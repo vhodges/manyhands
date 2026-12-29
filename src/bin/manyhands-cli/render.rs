@@ -319,7 +319,14 @@ pub fn action_line(action: &RecoveryAction, root: Option<&str>, runnable: bool) 
     {
         return resend_hint(request);
     }
-    if runnable {
+    // The conflict's actions are runnable commands wherever they are offered:
+    // the way on from a pending conflict is the same whatever it refused.
+    if runnable
+        || matches!(
+            action.action,
+            RecoveryActionKind::ConflictShow | RecoveryActionKind::ConflictAbandon
+        )
+    {
         let request = action.arguments.get("request_id").and_then(|v| v.as_str());
         let mut cancel_then_resend = None;
         let command = match (action.action, action.operation_id.as_deref(), request) {
@@ -330,6 +337,20 @@ pub fn action_line(action: &RecoveryAction, root: Option<&str>, runnable: bool) 
             (RecoveryActionKind::OperationShow, Some(operation), _) if root.is_some() => {
                 Some(format!(
                     "operation show --repo {} --operation-id {}",
+                    quoted(root.unwrap_or_default()),
+                    field(operation)
+                ))
+            }
+            (RecoveryActionKind::ConflictShow, Some(operation), _) if root.is_some() => {
+                Some(format!(
+                    "conflict show --repo {} --operation-id {}",
+                    quoted(root.unwrap_or_default()),
+                    field(operation)
+                ))
+            }
+            (RecoveryActionKind::ConflictAbandon, Some(operation), _) if root.is_some() => {
+                Some(format!(
+                    "conflict abandon --repo {} --operation-id {} --prepare",
                     quoted(root.unwrap_or_default()),
                     field(operation)
                 ))

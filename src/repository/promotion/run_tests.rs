@@ -1959,6 +1959,76 @@ impl run::PromotionIo for ConflictIo {
             .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
+/// A conflict the promotion's context child met is given up by the promotion's
+/// ID: the worktree is put back, the child ends, and the promotion is not
+/// ended. It waits: running it again starts a new child, which meets the same
+/// conflict.
+#[test]
+fn giving_up_a_context_conflict_leaves_the_promotion_waiting() {
+    use crate::repository::remote::give_up::{ConflictGiveUpOutcome, ConflictGiveUpPreview};
+    let f = Fixture::new();
+    f.remote();
+    let base = f.context.head().unwrap().target().unwrap();
+    let base_bytes = fs::read(f.context.workdir().unwrap().join(DOC)).unwrap();
+    let edit = |with: &str| {
+        String::from_utf8(base_bytes.clone())
+            .unwrap()
+            .replace("private body sentinel", with)
+            .into_bytes()
+    };
+    write(&f.context, DOC, edit("local body"));
+    let local = commit(&f.context);
+    let incoming = commit_on(&f.repo, base, DOC, &edit("remote body"));
+    let req = f.request();
+    let mut io = ConflictIo {
+        inner: FakeIo::default(),
+        incoming,
+        role_primary: false,
+    };
+    let error = f.run_io(req.clone(), &mut io).unwrap_err();
+    assert!(
+        matches!(error, DocumentPromotionError::ContextSynchronization(ref e) if matches!(**e, SynchronizationError::ConflictPending { .. })),
+        "{error:?}"
+    );
+    let child = f.stored(req.operation_id).context_sync_id.unwrap();
+    let resolved = f.service.resolve_repository(f.root.path()).unwrap();
+    let plan = match f
+        .service
+        .preview_conflict_give_up(&resolved, req.operation_id)
+        .unwrap()
+    {
+        ConflictGiveUpPreview::Ready(plan) => plan,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(plan.operation_id, child);
+    assert_eq!(plan.parent, Some(req.operation_id));
+    let outcome = f
+        .service
+        .give_up_conflict(
+            &resolved,
+            req.operation_id,
+            Some(&plan.standing),
+            &OperationId::new().to_string(),
+        )
+        .unwrap();
+    assert!(
+        matches!(outcome, ConflictGiveUpOutcome::GivenUp(_)),
+        "{outcome:?}"
+    );
+    let context = git2::Repository::open(f.context.workdir().unwrap()).unwrap();
+    assert!(!context.index().unwrap().has_conflicts());
+    assert_eq!(context.head().unwrap().target(), Some(local));
+    // The promotion keeps its record, and its child is the one that ended.
+    assert_eq!(f.stored(req.operation_id).context_sync_id, Some(child));
+    let again = f.run_io(req.clone(), &mut io).unwrap_err();
+    assert!(
+        matches!(again, DocumentPromotionError::ContextSynchronization(ref e) if matches!(**e, SynchronizationError::ConflictPending { .. })),
+        "{again:?}"
+    );
+    assert_ne!(f.stored(req.operation_id).context_sync_id, Some(child));
+    let context = git2::Repository::open(f.context.workdir().unwrap()).unwrap();
+    assert!(context.index().unwrap().has_conflicts());
+}
 #[test]
 fn genuine_context_conflict_resolves_canonical_and_external_and_reuses_owned_resolution() {
     for mode in [
