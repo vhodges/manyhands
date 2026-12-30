@@ -47,7 +47,7 @@ use manyhands::{
     results::{Outcome, ResultCode},
 };
 
-use super::{Form, RepositoriesPage, text};
+use super::{RepositoriesPage, text};
 use crate::desktop::{
     model::{
         list_state::LABEL_BUSY,
@@ -69,6 +69,7 @@ pub(crate) const MANAGING: &str = "Managing";
 pub(crate) const IDENTITY_HEADING: &str = "Identity";
 pub(crate) const READING_IDENTITY: &str = "Reading the identity";
 pub(crate) const NO_IDENTITY: &str = "Git finds no name and email for this repository.";
+pub(crate) const NO_EMAIL: &str = "No email is set";
 pub(crate) const NO_INITIALS: &str = "No initials to compose a short code with";
 pub(crate) const INITIALS: &str = "Initials";
 pub(crate) const INITIALS_FIELD: &str = "Initials (two or three letters or digits)";
@@ -106,6 +107,8 @@ pub(crate) enum RepositoriesEvent {
     /// The chosen repository was let go: removed, or no longer listed
     /// (R-56).
     Forgot(PathBuf),
+    /// Add or create a repository…: the Add repository sheet opens (AW-3).
+    AddRepository,
 }
 
 impl EventEmitter<RepositoriesEvent> for RepositoriesPage {}
@@ -181,6 +184,7 @@ fn concerns(intent: &Intent) -> bool {
         Intent::RepoCreate { .. }
             | Intent::RepoEnable { .. }
             | Intent::RepoRemove { .. }
+            | Intent::RepoSetupCancel { .. }
             | Intent::RepoIdentitySet { .. }
     )
 }
@@ -389,12 +393,6 @@ impl RepositoriesPage {
         self.inputs[NAME_FIELD].read(cx).focus_handle(cx)
     }
 
-    /// The Add folder field's focus, where the Add and Inspect routes land
-    /// (design Part D; R-24): always drawn.
-    pub(crate) fn add_path_focus(&self, cx: &App) -> FocusHandle {
-        self.inputs[Form::Add.path()].read(cx).focus_handle(cx)
-    }
-
     fn choose_initials(&mut self, initials: Initials, cx: &mut Context<Self>) {
         self.managed.initials = initials;
         cx.notify();
@@ -496,6 +494,14 @@ impl RepositoriesPage {
     }
 }
 
+/// The identity's email line, or that no email is set.
+pub(crate) fn email_line(identity: &IdentityDto) -> String {
+    match &identity.email {
+        Some(email) => format!("Email: {email}"),
+        None => NO_EMAIL.to_owned(),
+    }
+}
+
 /// The identity's name line, or that there is none.
 fn name_line(identity: &IdentityDto) -> String {
     match &identity.name {
@@ -541,8 +547,22 @@ impl RepositoriesPage {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(text(("managed-row", ix), root))
-                    .children(managing.then(|| text(("managed-managing", ix), MANAGING)))
+                    // The path shrinks and loses its start, so the Manage
+                    // button beside it stays on screen (F-10, R-12).
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_start()
+                            .child(text(("managed-row", ix), root)),
+                    )
+                    .children(managing.then(|| {
+                        div()
+                            .flex_none()
+                            .child(text(("managed-managing", ix), MANAGING))
+                    }))
                     .child(wrapped(
                         ("managed-choose", ix),
                         MANAGE,
@@ -570,15 +590,12 @@ impl RepositoriesPage {
             ),
             Read::Ready(identity) => {
                 let body = body.child(text("identity-current-name", name_line(identity)));
-                let body = match &identity.email {
-                    Some(email) => body
-                        .child(text("identity-current-email", format!("Email: {email}")))
-                        .child(text(
-                            "identity-current-source",
-                            format!("From: {}", identity.source.as_str()),
-                        )),
-                    None => body,
-                };
+                let body = body
+                    .child(text("identity-current-email", email_line(identity)))
+                    .child(text(
+                        "identity-current-source",
+                        format!("From: {}", identity.source.as_str()),
+                    ));
                 body.child(text(
                     "identity-current-initials",
                     match &identity.initials {

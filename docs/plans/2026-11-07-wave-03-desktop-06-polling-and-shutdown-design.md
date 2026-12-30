@@ -1744,10 +1744,7 @@ checked again: 1 to 5 and 7 to 10. Amendment 6 waits for D6's merge.
   what finishes it. Until then other remote work on that repository answers
   busy or yielding. Follow-up ticket `01M70CF1VBHJAX6MK39FY5W2RY`
   (`vh-xmhsj`) can remove this.
-- **K-23.** The library caches one passphrase. With two protected keys, a
-  job using one key evicts the other's, whose attention returns at its next
-  poll (decision 25, Fact 35). Follow-up ticket `01M70CF14M3YC6SR8T9JJ6XQBG`
-  (`vh-ype2f`) can add a per-key cache.
+- **K-23.** Removed by `vh-ype2f`: the library caches a passphrase per key.
 - **K-24.** The second-process evidence runs in the same test process
   (decision 26); the cross-process run is G1's.
 - **K-25.** A second instance of the app never takes over stale rows, writes

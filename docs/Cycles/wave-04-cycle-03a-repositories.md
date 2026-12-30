@@ -398,7 +398,8 @@ These are visible to users; the design's Known Limits give the detail.
   while it is paused or off. The owner accepted this on 2026-11-13.
 - After a relaunch a stored outcome stands until this app checks (K-2).
 - An unshared item is named by its ID until its title is read, for the
-  session after three failed tries, and when a local conflict resolution
+  session after three failed tries (the second at least 5 s after the
+  first, the third at least 30 s after the second), and when a local conflict resolution
   added it (K-3); a row names at most five items, then "and {n} more"
   (K-11).
 - After a relaunch a locked key is offered Check now rather than

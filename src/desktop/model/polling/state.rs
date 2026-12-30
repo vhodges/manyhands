@@ -9,6 +9,7 @@ use super::{
     attempt::{AttemptSummary, AttemptTarget, Authority, KeyId, Root},
     clock::Now,
 };
+use crate::desktop::services::setup_poll::Inspected;
 
 /// The last `polling_status` read. The library owns the arithmetic; the
 /// model only follows it.
@@ -138,6 +139,13 @@ pub(crate) struct RepoSchedule {
     /// The retirements since the latest attempt, for its entry (E3). A
     /// newer recorded attempt replaces them with itself.
     pub retirements: Vec<super::entry::RetireLine>,
+    /// What the last `repo inspect` read showed that the row needs: the
+    /// pending setup's link (Wave 06 Cycle 06, R-8). `None` before a read
+    /// landed.
+    pub inspected: Option<Inspected>,
+    /// The sequence of the read `inspected` came from, so an older read
+    /// never replaces a newer one (R-44).
+    pub(super) inspected_at: u64,
 }
 
 impl RepoSchedule {
@@ -154,6 +162,8 @@ impl RepoSchedule {
             stale: false,
             conflict_pending: false,
             retirements: Vec::new(),
+            inspected: None,
+            inspected_at: 0,
         }
     }
 

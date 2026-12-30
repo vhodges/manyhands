@@ -50,6 +50,9 @@ fn a_ticket_exports_its_named_fields_without_an_id_then_its_body() {
             status: "open".to_owned(),
             project: Some("p".to_owned()),
             team: None,
+            queue: Some("implementation".to_owned()),
+            priority: Some("2".to_owned()),
+            assignee: None,
             deps: vec!["01M5B0Z6PNP7X4WH4JV3N0VQJ6".to_owned()],
             parent: None,
             body: "Line one\n---\nLine two\n".to_owned(),
@@ -70,10 +73,42 @@ fn a_ticket_exports_its_named_fields_without_an_id_then_its_body() {
         key(&front, "deps"),
         serde_yaml::Value::Sequence(vec!["01M5B0Z6PNP7X4WH4JV3N0VQJ6".into()])
     );
-    assert_eq!(front.len(), 7, "no other key: {text}");
+    assert_eq!(
+        key(&front, "queue"),
+        serde_yaml::Value::from("implementation")
+    );
+    assert_eq!(key(&front, "priority"), serde_yaml::Value::from(2));
+    assert_eq!(key(&front, "assignee"), serde_yaml::Value::Null);
+    assert_eq!(front.len(), 10, "no other key: {text}");
     for absent in ["id", "manyhands_managed", "manyhands_kind", "body"] {
         assert!(front.get(absent).is_none(), "{absent} is not exported");
     }
+}
+
+#[test]
+fn export_writes_a_valid_priority_as_a_number_and_an_invalid_one_as_text() {
+    let priority = |text: Option<&str>| {
+        let text = markdown(&draft(
+            ItemKind::Ticket,
+            DraftFields::Ticket {
+                title: "T".to_owned(),
+                ticket_type: "task".to_owned(),
+                status: "open".to_owned(),
+                project: None,
+                team: None,
+                queue: None,
+                priority: text.map(str::to_owned),
+                assignee: None,
+                deps: Vec::new(),
+                parent: None,
+                body: String::new(),
+            },
+        ));
+        key(&split(&text).0, "priority")
+    };
+    assert_eq!(priority(Some("2")), serde_yaml::Value::from(2));
+    assert_eq!(priority(Some("01")), serde_yaml::Value::from("01"));
+    assert_eq!(priority(None), serde_yaml::Value::Null);
 }
 
 #[test]

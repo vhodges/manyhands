@@ -50,6 +50,7 @@ pub(super) fn problem(code: ProblemCode) -> ProblemDto {
         code,
         path: None,
         target_id: None,
+        reason: None,
     }
 }
 
@@ -135,6 +136,7 @@ impl Scene {
         Self {
             entry: RepositoryEntry {
                 summary: RepositorySummaryDto {
+                    setup: None,
                     root: ROOT.to_owned(),
                     enabled_at: None,
                     accessibility: Accessibility::Accessible,
@@ -143,12 +145,15 @@ impl Scene {
                         primary_branch: Some("main".to_owned()),
                         publication_remote: Some("origin".to_owned()),
                         problems: Vec::new(),
+                        integration: Some("direct".to_owned()),
+                        forge: None,
                     },
                     index: IndexStateDto {
                         state: IndexState::Current,
                         refreshed_at: None,
                     },
                     problem_count: 0,
+                    publication: manyhands::repository::Publication::On,
                 },
                 resolution: Resolution::Unknown,
             },

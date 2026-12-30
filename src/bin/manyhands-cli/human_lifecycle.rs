@@ -26,6 +26,10 @@
 //!   the resume. Only when the blockers name the item's own context conflicted
 //!   as well as `conflict_pending`, which alone is repository-wide: the answer
 //!   holds no field that says the conflict is this operation's child's;
+//! - for a pull-request promote's answer: `publication: <state>` when its child
+//!   completed, then the link's line, or the sentence that the primary branch
+//!   already holds the document, which a prepare's `already_applied` says too;
+//!   its way out is worded with `document promote`;
 //! - for a child's `remote_branch_deleted`, the route out of decision 18:
 //!   cancel, the same request, the republish, the same request. Under a
 //!   resume, decision 19's: the republish, then the resume, since the resume
@@ -40,7 +44,8 @@ use manyhands::{
     repository::{
         ItemDtoKind, LifecycleBlocker, LifecycleMadeReadyState, LifecycleMutationDto,
         LifecyclePublicationPendingReason, LifecycleWayOut, MutationDataDto, PrepareDataDto,
-        lifecycle_prepare_way_out, lifecycle_way_out,
+        PullRequestClosureAction, PullRequestClosureMutationDto, PullRequestClosureRecording,
+        PullRequestPromotionMutationDto, lifecycle_prepare_way_out, lifecycle_way_out,
     },
     results::{Envelope, RecoveryActionKind, ResultCode},
 };
@@ -267,8 +272,11 @@ fn route_of(envelope: &Envelope<MutationDataDto>, data: &LifecycleMutationDto) -
                 route.next.push(resume_line(root, &operation_id));
             }
             // C2's actions say these, or (`RepairOutside`) nothing does; the
-            // rest are a prepare's.
+            // rest are a prepare's. A branch record's new request is worded
+            // with its verb (Task 11).
             LifecycleWayOut::SendAgain
+            | LifecycleWayOut::PrepareAgain
+            | LifecycleWayOut::SyncItem { .. }
             | LifecycleWayOut::Inspect
             | LifecycleWayOut::RepairOutside
             | LifecycleWayOut::RetryRequest { .. }
@@ -340,6 +348,8 @@ fn way_out_lines(kind: ItemDtoKind, way_out: &[LifecycleWayOut], root: &str) -> 
             | LifecycleWayOut::ResumeOperation { .. }
             | LifecycleWayOut::ResolveChildConflict { .. }
             | LifecycleWayOut::Republish { .. }
+            | LifecycleWayOut::PrepareAgain
+            | LifecycleWayOut::SyncItem { .. }
             | LifecycleWayOut::RepairOutside => {}
         }
     }
@@ -348,8 +358,13 @@ fn way_out_lines(kind: ItemDtoKind, way_out: &[LifecycleWayOut], root: &str) -> 
 
 /// A prepare refused because an unfinished request, or an operation no request
 /// holds, has the item (decision 33): the command that goes on with it, in
-/// place of the action's own line.
-fn held(envelope: &Envelope<PrepareDataDto>, way_out: &[LifecycleWayOut]) -> Option<Output> {
+/// place of the action's own line. `holder` gives the command of the request
+/// that holds it, when the request store names one.
+fn held(
+    envelope: &Envelope<PrepareDataDto>,
+    way_out: &[LifecycleWayOut],
+    holder: &dyn Fn(&str) -> Option<String>,
+) -> Option<Output> {
     let (Some(root), Some(item)) = (
         envelope.scope.repository.as_deref(),
         envelope.scope.item_id.as_deref(),
@@ -358,7 +373,11 @@ fn held(envelope: &Envelope<PrepareDataDto>, way_out: &[LifecycleWayOut]) -> Opt
     };
     let (line, note) = match way_out {
         [LifecycleWayOut::RetryRequest { request_id }] => {
-            (again(&envelope.command, root, item, request_id), HELD_NOTE)
+            // A request ID is only sent again under its own command, and the
+            // two closure verbs share one record: the holder may be the
+            // other verb's request.
+            let command = holder(request_id).unwrap_or_else(|| envelope.command.clone());
+            (again(&command, root, item, request_id), HELD_NOTE)
         }
         [LifecycleWayOut::ResumeOperation { operation_id }] => {
             (resume_line(root, operation_id), HELD_RESUME_NOTE)
@@ -373,9 +392,23 @@ fn held(envelope: &Envelope<PrepareDataDto>, way_out: &[LifecycleWayOut]) -> Opt
 
 /// The human output of a prepare of these verbs: C2's, with a blocked prepare's
 /// way out.
-pub fn prepare(kind: ItemDtoKind, envelope: &Envelope<PrepareDataDto>) -> Output {
+pub fn prepare(
+    kind: ItemDtoKind,
+    envelope: &Envelope<PrepareDataDto>,
+    holder: &dyn Fn(&str) -> Option<String>,
+) -> Output {
+    // A promote's prepare answers `already_applied` only in a pull-request
+    // repository, for a document the primary already holds (R-4).
+    if kind == ItemDtoKind::Document
+        && envelope.code == ResultCode::AlreadyApplied
+        && envelope.data.is_none()
+    {
+        let mut output = render::prepare_output(false, envelope);
+        output.stdout = format!("{PRIMARY_HOLDS}\n").into_bytes();
+        return output;
+    }
     let way_out = lifecycle_prepare_way_out(kind, envelope);
-    if let Some(output) = held(envelope, &way_out) {
+    if let Some(output) = held(envelope, &way_out, holder) {
         return output;
     }
 
@@ -411,8 +444,284 @@ pub fn prepare(kind: ItemDtoKind, envelope: &Envelope<PrepareDataDto>) -> Output
     output
 }
 
+/// What a record whose publication remote changed or went leaves to do (R-35).
+const SYNC_NOTE: &str = "this record's commit stays on the local branch; once a publication remote is selected, item sync publishes it.";
+
+/// A branch record's answer (Part H): what it did to the closure, how its
+/// branch was published, and the link to open, in that order, then the rest of
+/// its data and its way out, worded with this verb.
+fn branch_output(
+    envelope: &Envelope<MutationDataDto>,
+    data: &PullRequestClosureMutationDto,
+    supplied: bool,
+) -> Output {
+    let mut body = String::new();
+    match data.closure.recording {
+        PullRequestClosureRecording::Recorded => {
+            let at = data.closure.closed_at.as_deref().unwrap_or_default();
+            body.push_str(&format!("closure: recorded {}\n", field(at)));
+        }
+        PullRequestClosureRecording::Existing => body.push_str("closure: already recorded\n"),
+        PullRequestClosureRecording::Withdrawn => body.push_str("closure: withdrawn\n"),
+        PullRequestClosureRecording::Nothing => {}
+    }
+    if let Some(publication) = data.publication {
+        body.push_str(&format!("publication: {}\n", publication.as_str()));
+    }
+    if let Some(link) = &data.pull_request {
+        let link = manyhands::forge::PullRequestLink {
+            source: link.source.clone(),
+            target: link.target.clone(),
+            forge: None,
+            url: link.url.clone(),
+        };
+        body.push_str(&format!("{}\n", field(&link.human_line())));
+    }
+    body.push_str(&blockers_line(&data.blockers));
+    body.push_str(&human_admin::fields_without(
+        data,
+        &["type", "closure", "publication", "pull_request", "blockers"],
+    ));
+    let mut notes = Vec::new();
+    if let (Some(root), Some(item)) = (
+        envelope.scope.repository.as_deref(),
+        envelope.scope.item_id.as_deref(),
+    ) {
+        for step in lifecycle_way_out(envelope) {
+            match step {
+                LifecycleWayOut::Republish { item_id } => {
+                    body.push_str(&format!("next: {}\n", republish(root, &item_id)));
+                }
+                // The record's own verb: a resume that continued it has the
+                // resume's command, which is no verb to prepare again.
+                LifecycleWayOut::PrepareAgain => body.push_str(&format!(
+                    "next: manyhands-cli {} --repo {} --id {} --prepare\n",
+                    match data.action {
+                        PullRequestClosureAction::Withdraw => "ticket withdraw-closure",
+                        PullRequestClosureAction::Close | PullRequestClosureAction::NewBranch => {
+                            "ticket close"
+                        }
+                    },
+                    quoted(root),
+                    field(item)
+                )),
+                LifecycleWayOut::SyncItem { item_id } => {
+                    body.push_str(&format!(
+                        "next: manyhands-cli item sync --repo {} --id {}\n",
+                        quoted(root),
+                        field(&item_id)
+                    ));
+                    notes.push(SYNC_NOTE.to_owned());
+                }
+                LifecycleWayOut::ResolveChildConflict { operation_id } => {
+                    for line in child_conflict(root, &operation_id) {
+                        body.push_str(&format!("next: {line}\n"));
+                    }
+                    notes.push(CONFLICT_NOTE.to_owned());
+                }
+                LifecycleWayOut::SendAgain
+                | LifecycleWayOut::Inspect
+                | LifecycleWayOut::RetryRequest { .. }
+                | LifecycleWayOut::CancelThenSendAgain { .. }
+                | LifecycleWayOut::ResumeOperation { .. }
+                | LifecycleWayOut::RepairLocally { .. }
+                | LifecycleWayOut::SharePrimary
+                | LifecycleWayOut::PollOnce
+                | LifecycleWayOut::ResolveHistory
+                | LifecycleWayOut::SaveItem { .. }
+                | LifecycleWayOut::RepairOutside => {}
+            }
+        }
+    }
+    let mut shown = envelope.clone();
+    shown.data = None;
+    render::compact(
+        &shown,
+        supplied,
+        &body,
+        "",
+        envelope.recovery.clone(),
+        &note_lines(&notes),
+    )
+}
+
+/// What a pull-request promote's answer says when the primary already holds
+/// the document, and what a prepare says of the same (R-4).
+pub(crate) const PRIMARY_HOLDS: &str = "the primary branch already holds this document";
+
+/// A pull-request promote's answer (design Part D): how its branch was
+/// published, then the link to open or, when the primary holds the document,
+/// that it does; the rest of its data and its way out, worded with this
+/// verb.
+fn promotion_output(
+    envelope: &Envelope<MutationDataDto>,
+    data: &PullRequestPromotionMutationDto,
+    supplied: bool,
+) -> Output {
+    let mut body = String::new();
+    if let Some(publication) = data.publication {
+        body.push_str(&format!("publication: {}\n", publication.as_str()));
+    }
+    if data.primary_holds {
+        body.push_str(&format!("{PRIMARY_HOLDS}\n"));
+    } else if let Some(link) = &data.pull_request {
+        body.push_str(&format!("{}\n", field(&human_admin::link_line(link))));
+    }
+    body.push_str(&blockers_line(&data.blockers));
+    body.push_str(&human_admin::fields_without(
+        data,
+        &[
+            "type",
+            "publication",
+            "primary_holds",
+            "pull_request",
+            "blockers",
+        ],
+    ));
+    let mut notes = Vec::new();
+    if let Some(root) = envelope.scope.repository.as_deref() {
+        for step in lifecycle_way_out(envelope) {
+            match step {
+                LifecycleWayOut::Republish { item_id } => {
+                    body.push_str(&format!("next: {}\n", republish(root, &item_id)));
+                }
+                LifecycleWayOut::PrepareAgain => body.push_str(&format!(
+                    "next: manyhands-cli document promote --repo {} --id {} --prepare\n",
+                    quoted(root),
+                    field(&data.item_id)
+                )),
+                LifecycleWayOut::ResolveHistory => {
+                    body.push_str(&format!(
+                        "next: manyhands-cli remote history --repo {}\n",
+                        quoted(root)
+                    ));
+                    notes.push(HISTORY_NOTE.to_owned());
+                }
+                LifecycleWayOut::SendAgain
+                | LifecycleWayOut::Inspect
+                | LifecycleWayOut::RetryRequest { .. }
+                | LifecycleWayOut::CancelThenSendAgain { .. }
+                | LifecycleWayOut::ResumeOperation { .. }
+                | LifecycleWayOut::RepairLocally { .. }
+                | LifecycleWayOut::ResolveChildConflict { .. }
+                | LifecycleWayOut::SyncItem { .. }
+                | LifecycleWayOut::SharePrimary
+                | LifecycleWayOut::PollOnce
+                | LifecycleWayOut::SaveItem { .. }
+                | LifecycleWayOut::RepairOutside => {}
+            }
+        }
+    }
+    let mut shown = envelope.clone();
+    shown.data = None;
+    render::compact(
+        &shown,
+        supplied,
+        &body,
+        "",
+        envelope.recovery.clone(),
+        &note_lines(&notes),
+    )
+}
+
+/// What a cleanup's prepare says when the item's kind is no verb's: the
+/// held prepare's, and a blocked prepare's blockers with the way out of the
+/// poll's, not a save, since a cleanup retires a context and makes none.
+pub fn cleanup_prepare(
+    envelope: &Envelope<PrepareDataDto>,
+    holder: &dyn Fn(&str) -> Option<String>,
+) -> Output {
+    let way_out: Vec<LifecycleWayOut> = lifecycle_prepare_way_out(ItemDtoKind::Ticket, envelope)
+        .into_iter()
+        .filter(|step| !matches!(step, LifecycleWayOut::SaveItem { .. }))
+        .collect();
+    if let Some(output) = held(envelope, &way_out, holder) {
+        return output;
+    }
+    let (Some(PrepareDataDto::LifecycleBlocked(data)), Some(root)) =
+        (&envelope.data, envelope.scope.repository.as_deref())
+    else {
+        return render::prepare_output(false, envelope);
+    };
+    let next = way_out_lines(ItemDtoKind::Ticket, &way_out, root);
+    let refusal = refusal_of(envelope, envelope.recovery.clone());
+    let mut extra = blockers_line(&data.blockers);
+    for line in &next {
+        extra.push_str(&format!("next: {line}\n"));
+    }
+    let mut output = render::failure_output(false, &refusal, Some(extra));
+    if data.blockers.contains(&LifecycleBlocker::NotDoneOnPrimary) {
+        output
+            .stderr
+            .extend(render::note_line(NOT_DONE_NOTE).into_bytes());
+    }
+    output
+}
+
+/// What `not_done_on_primary` says.
+const NOT_DONE_NOTE: &str = "the primary branch in this repository does not hold this item as done: a ticket with its closure, or a document by its ID. A merge reaches it once a poll fast-forwards it, with the root on a clean primary.";
+
+/// A cleanup's answer (CC17): what became of the remote's branch, and that the
+/// context is retired, or why it is not yet; the rest of its data and its way
+/// out.
+pub fn cleanup_output(envelope: &Envelope<MutationDataDto>, supplied: bool) -> Output {
+    let Some(MutationDataDto::ContextCleanup(data)) = &envelope.data else {
+        return render::mutation_output(false, envelope, supplied);
+    };
+    let mut body = String::new();
+    if let Some(state) = data.remote_branch {
+        body.push_str(&format!("remote branch: {}\n", state.as_str()));
+    }
+    let mut notes = Vec::new();
+    match (data.pending, &data.configuration) {
+        // No reason pending, with the remote's branch settled, is a finished
+        // cleanup, which answers `ok`, or `discovery_pending` with its index
+        // step owed: the context is retired either way.
+        (None, _) if data.remote_branch.is_some() => body.push_str("context: retired\n"),
+        (None, _) => {}
+        (Some(reason), configuration) => {
+            body.push_str(&format!("cleanup pending: {}\n", reason.as_str()));
+            if let Some(began) = configuration {
+                let with = match (&began.remote, &began.primary_branch) {
+                    (Some(remote), Some(primary)) => {
+                        format!("{}/{}", field(remote), field(primary))
+                    }
+                    _ => "no publication remote".to_owned(),
+                };
+                notes.push(format!(
+                    "the publication remote or primary branch changed since this cleanup began with {with}; restore it, then send the same request."
+                ));
+            }
+        }
+    }
+    body.push_str(&human_admin::fields_without(
+        data,
+        &["type", "remote_branch", "pending", "configuration"],
+    ));
+    let mut shown = envelope.clone();
+    shown.data = None;
+    render::compact(
+        &shown,
+        supplied,
+        &body,
+        "",
+        envelope.recovery.clone(),
+        &note_lines(&notes),
+    )
+}
+
 /// The human output of a result of these verbs.
 pub fn output(envelope: &Envelope<MutationDataDto>, supplied: bool) -> Output {
+    // An `operation resume` that finished a cleanup answers as it would.
+    if let Some(MutationDataDto::ContextCleanup(_)) = &envelope.data {
+        return cleanup_output(envelope, supplied);
+    }
+    if let Some(MutationDataDto::PullRequestClosure(data)) = &envelope.data {
+        return branch_output(envelope, data, supplied);
+    }
+    if let Some(MutationDataDto::PullRequestPromotion(data)) = &envelope.data {
+        return promotion_output(envelope, data, supplied);
+    }
     let Some(MutationDataDto::Lifecycle(data)) = &envelope.data else {
         return render::mutation_output(false, envelope, supplied);
     };

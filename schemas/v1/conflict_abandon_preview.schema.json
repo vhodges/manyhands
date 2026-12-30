@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 conflict abandon preview",
+  "description": "The data of a prepare envelope that gives a preview of conflict abandon: the pending synchronization conflict that will be given up, the paths its merge wrote, what the command does to the worktree, and the confirmation an execute of the same command, repository and operation presents to give it up. Giving up puts the worktree and the index back at the item's last commit, only when every path the merge wrote is as the merge wrote it and nothing else of the worktree or the index is changed (worktree_restored); with no merge state left and a clean worktree it touches no file. It then ends the synchronization's row cancelled, releases its unfinished request and records the step as given up (conflict_closed). It contacts no remote and moves no reference, so the configuration does not bar it. A promote or a close whose conflict is given up is not ended: it waits (parent_waiting). A prepare that gives no preview carries no preview data: invalid_input for an ID that reaches no pending conflict, worktree_not_clean for a worktree that holds changes the merge did not write (naming the paths) or one whose merge cannot be proven untouched, recovery_required for a resolution already written, and busy for a synchronization another process of this host still works under, naming it. The confirmation binds the row's phase and owner epoch, the step and its conflict digest, whether the worktree is put back, and each path the merge wrote; a changed snapshot is external_change.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "confirmation_id",
+    "expires_at",
+    "command",
+    "scope",
+    "effects",
+    "details"
+  ],
+  "properties": {
+    "confirmation_id": {
+      "description": "What an execute presents as its consent. It is accepted by one request.",
+      "type": "string"
+    },
+    "expires_at": {
+      "description": "When the confirmation stops being accepted by a new request: ten minutes after the preview. A request that has accepted it is honored afterwards.",
+      "type": "string"
+    },
+    "command": {
+      "description": "The command the confirmation is for, as an envelope names it.",
+      "type": "string"
+    },
+    "scope": {
+      "$ref": "scope.schema.json"
+    },
+    "effects": {
+      "description": "What the command will do, in the order it does it.",
+      "type": "array",
+      "items": {
+        "$ref": "preview_effect.schema.json"
+      }
+    },
+    "details": {
+      "description": "The conflict that will be given up, and what it does to the worktree.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "root",
+        "operation_id",
+        "comment_operation_id",
+        "parent_operation_id",
+        "item_id",
+        "stage",
+        "worktree",
+        "paths",
+        "worktree_restored",
+        "request_id",
+        "files_changed",
+        "git_state_changed"
+      ],
+      "properties": {
+        "root": {
+          "description": "The repository's root.",
+          "type": "string"
+        },
+        "operation_id": {
+          "description": "The synchronization whose conflict it is, whichever ID was asked for: its own, a comment's, a promotion's or a closure's.",
+          "type": "string"
+        },
+        "comment_operation_id": {
+          "description": "The comment's operation, when the synchronization publishes a comment. The comment stays saved on the item's branch, and the item's next sync publishes it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_operation_id": {
+          "description": "The promotion or closure the synchronization is the child of. It is not ended: it waits, and submitting its request again continues it. Null for none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "item_id": {
+          "description": "The item whose context is synchronized. Null for primary's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stage": {
+          "description": "The merge of the synchronization the conflict is in: the item's own remote branch (context) or primary (primary).",
+          "type": "string",
+          "enum": [
+            "context",
+            "primary"
+          ]
+        },
+        "worktree": {
+          "description": "The worktree the conflict is in, relative to the repository's root with forward slashes: an item's own, or . for the primary worktree.",
+          "type": "string"
+        },
+        "paths": {
+          "description": "The paths the merge wrote, ordered by raw path bytes, escaped as conflict show escapes them. Empty when nothing of the merge remains in the worktree. No content is given.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "conflicted"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "conflicted": {
+                "description": "Whether the merge left the path conflicted.",
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "worktree_restored": {
+          "description": "Whether the worktree and the index are put back at the item's last commit.",
+          "type": "boolean"
+        },
+        "request_id": {
+          "description": "The unfinished request that began the synchronization, whose record the command releases. Null when no such request is recorded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "files_changed": {
+          "description": "Whether the command changes any file under the root: it puts back the paths the merge wrote, and no other.",
+          "type": "boolean"
+        },
+        "git_state_changed": {
+          "description": "Whether the command changes anything Git holds: the index and the merge state of the worktree. It moves no reference and no commit.",
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

@@ -97,7 +97,7 @@ async fn check_now_failure_becomes_attention(cx: &mut TestAppContext) {
         world.backend.polled_roots().len() == 2
     })
     .await;
-    World::quiet(cx).await;
+    world.rest(&[&a, &b], cx).await;
     assert!(entries(&world, cx).is_empty());
 
     // Unreachable: a backoff, not an entry.
@@ -325,6 +325,7 @@ async fn a_failed_check_now_is_recorded_when_its_answer_applies(cx: &mut TestApp
         completed_at: "2026-11-10T12:00:00Z".to_owned(),
         next_eligible_at: None,
         targets: Vec::new(),
+        merged: Vec::new(),
     }));
     checked_with(&world, &b, completed, cx).await;
     assert!(superseded(unreachable, cx), "a later check completed");

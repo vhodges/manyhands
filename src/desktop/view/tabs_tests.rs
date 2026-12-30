@@ -13,6 +13,8 @@ use manyhands::{
 use zorite_editor::EditorState;
 
 use super::{TabInfo, active_line, tab_info, tooltip_text};
+#[cfg(unix)]
+use crate::desktop::view::item::NOT_SAVED;
 use crate::desktop::{
     model::{
         layout::Side,
@@ -34,7 +36,7 @@ use crate::desktop::{
         confirm::CANCEL,
         editor::host::EditorHost,
         harness::{Shell, WAIT, key},
-        item::{NOT_REFRESHED, NOT_SAVED, PublicationRemote, tokens::colors},
+        item::{NOT_REFRESHED, PublicationRemote, tokens::colors},
         operations::ABANDON,
         sidebar::SELECTED,
         workspace::{REGIONS, Region},

@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use manyhands::repository::{DocumentFolderListDto, ItemDto, ItemListDto};
+use manyhands::repository::{DocumentFolderListDto, ItemContextKind, ItemDto, ItemListDto};
 
 use super::{
     doc_rows::Expansion,
@@ -36,6 +36,11 @@ pub(crate) enum TreeNode {
     },
     /// A document or a nonconforming entry, as the read gave it.
     Document(ItemDto),
+    /// A document only its branch holds, whose worktree needs repair, as the
+    /// read gave it: the "Needs repair" group, at the end of the top level
+    /// and outside every folder, by ID. It opens by its ID to the recovery
+    /// view.
+    NeedsRepair(ItemDto),
     /// A file the library could not read (Part I). It selects but does not
     /// open (R-38).
     Unreadable(UnreadableFile),
@@ -47,7 +52,7 @@ pub(crate) fn document_count(nodes: &[TreeNode]) -> usize {
         .iter()
         .map(|node| match node {
             TreeNode::Folder { children, .. } => document_count(children),
-            TreeNode::Document(_) => 1,
+            TreeNode::Document(_) | TreeNode::NeedsRepair(_) => 1,
             TreeNode::Unreadable(_) => 1,
         })
         .sum()
@@ -60,7 +65,7 @@ pub(crate) fn node_count(nodes: &[TreeNode]) -> usize {
         .iter()
         .map(|node| match node {
             TreeNode::Folder { children, .. } => 1 + node_count(children),
-            TreeNode::Document(_) => 1,
+            TreeNode::Document(_) | TreeNode::NeedsRepair(_) => 1,
             TreeNode::Unreadable(_) => 1,
         })
         .sum()
@@ -82,6 +87,11 @@ pub(crate) fn build_tree(
         .iter()
         .map(|folder| folder.path.as_str())
         .collect();
+    // Each listed path's first index, so that a holder is found by lookup.
+    let mut listed: HashMap<&str, usize> = HashMap::with_capacity(paths.len());
+    for (index, path) in paths.iter().enumerate() {
+        listed.entry(path).or_insert(index);
+    }
     // The nearest listed folder that holds `path`, by index.
     let holder = |path: &str| {
         let mut at = parent(path);
@@ -89,17 +99,28 @@ pub(crate) fn build_tree(
             if folder == DOCUMENTS_ROOT {
                 return None;
             }
-            if let Some(index) = paths.iter().position(|listed| *listed == folder) {
-                return Some(index);
+            if let Some(index) = listed.get(folder) {
+                return Some(*index);
             }
             at = parent(folder);
         }
         None
     };
-    let folder_parents: Vec<Option<usize>> = paths.iter().map(|path| holder(path)).collect();
+    // The folders each folder, or the top, holds, in the read's order.
+    let mut folders_in: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
+    for (index, path) in paths.iter().enumerate() {
+        folders_in.entry(holder(path)).or_default().push(index);
+    }
     let mut documents_in: Vec<Vec<&ItemDto>> = vec![Vec::new(); paths.len()];
     let mut top_documents = Vec::new();
+    let mut needs_repair: Vec<&ItemDto> = Vec::new();
     for item in &documents.items {
+        // An entry the library holds for its branch alone sits at its broken
+        // folder, which is no folder of `docs/`: it is its own group.
+        if item.context.kind == ItemContextKind::Invalid && item.id.is_some() {
+            needs_repair.push(item);
+            continue;
+        }
         match holder(&item.path) {
             Some(index) => documents_in[index].push(item),
             None => top_documents.push(item),
@@ -109,22 +130,21 @@ pub(crate) fn build_tree(
     fn level(
         holder: Option<usize>,
         folders: &DocumentFolderListDto,
-        folder_parents: &[Option<usize>],
+        folders_in: &HashMap<Option<usize>, Vec<usize>>,
         documents_in: &[Vec<&ItemDto>],
         documents: &[&ItemDto],
     ) -> Vec<TreeNode> {
-        let mut nodes: Vec<TreeNode> = folders
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| folder_parents[*index] == holder)
-            .map(|(index, folder)| TreeNode::Folder {
-                path: folder.path.clone(),
-                empty: folder.empty,
+        let mut nodes: Vec<TreeNode> = folders_in
+            .get(&holder)
+            .into_iter()
+            .flatten()
+            .map(|&index| TreeNode::Folder {
+                path: folders.items[index].path.clone(),
+                empty: folders.items[index].empty,
                 children: level(
                     Some(index),
                     folders,
-                    folder_parents,
+                    folders_in,
                     documents_in,
                     &documents_in[index],
                 ),
@@ -138,13 +158,14 @@ pub(crate) fn build_tree(
         nodes
     }
 
-    level(
-        None,
-        folders,
-        &folder_parents,
-        &documents_in,
-        &top_documents,
-    )
+    needs_repair.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut nodes = level(None, folders, &folders_in, &documents_in, &top_documents);
+    nodes.extend(
+        needs_repair
+            .into_iter()
+            .map(|item| TreeNode::NeedsRepair(item.clone())),
+    );
+    nodes
 }
 
 /// `file` put in `nodes`: under the deepest listed folder above its path,
@@ -171,6 +192,8 @@ fn insert_unreadable(nodes: &mut Vec<TreeNode>, file: &UnreadableFile) {
             TreeNode::Folder { .. } => false,
             TreeNode::Document(item) => item.path > file.path,
             TreeNode::Unreadable(other) => other.path > file.path,
+            // The group is last.
+            TreeNode::NeedsRepair(_) => true,
         })
         .unwrap_or(nodes.len());
     nodes.insert(at, TreeNode::Unreadable(file.clone()));

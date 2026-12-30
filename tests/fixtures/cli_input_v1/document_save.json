@@ -1,4 +1,5 @@
 {
   "observation": "v1:caller-observation",
-  "body": "Updated document body.\n"
+  "body": "Updated document body.\n",
+  "metadata": { "wave": "06" }
 }

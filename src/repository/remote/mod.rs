@@ -1,9 +1,10 @@
 pub(super) mod conflict_read;
+pub(crate) mod give_up;
 mod history;
 mod merge;
 pub(super) mod observation;
 mod poll;
-pub(super) use poll::OriginalWrapper;
+pub(super) use poll::{OriginalWrapper, conforming_context_tree};
 #[cfg(test)]
 pub(crate) use poll::{synthetic_fetch, synthetic_fetch_error};
 mod refs;
@@ -28,7 +29,7 @@ pub use poll::POLL_PROGRESS_THROTTLE;
 pub use poll::{
     AutomaticPollEligibility, PollCompletion, PollDisposition, PollIneligibility,
     PollPublicationRemoteRequest, PollTargetReport, RemotePollError, RemotePollOutcome,
-    RemotePollReport, RemotePollResult,
+    RemotePollReport, RemotePollResult, RootCheckout, root_checkout,
 };
 pub use sync::{
     EphemeralSynchronizationConflictSides, PublishPendingReason, SafePointRequest,

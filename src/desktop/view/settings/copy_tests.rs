@@ -20,7 +20,7 @@ use crate::desktop::{
         stamp::SettingsPage,
     },
     services::KEY_STORE_UNAVAILABLE,
-    view::{confirm::PINNED_KEY, settings},
+    view::{add_repository, confirm::PINNED_KEY, settings},
 };
 
 /// The words `06` replaces: a Settings string uses none of them as a whole
@@ -150,6 +150,14 @@ fn table() -> Vec<(&'static str, &'static str, String)> {
         c!(keys, IMPORT),
         c!(keys, IMPORT_NOTE),
         c!(keys, NEED_PRIVATE),
+        c!(keys, BROWSE),
+        c!(keys, BROWSE_PRIVATE),
+        c!(keys, BROWSE_PUBLIC),
+        c!(keys, BROWSE_PROMPT),
+        c!(keys, CHOOSING),
+        c!(keys, BROWSE_UNAVAILABLE),
+        c!(keys, BROWSE_NOT_TEXT),
+        c!(keys, KEYS_LOCATION),
         // remotes.rs
         c!(remotes, REPOSITORY_HEADING),
         c!(remotes, SHARING_HEADING),
@@ -184,28 +192,24 @@ fn table() -> Vec<(&'static str, &'static str, String)> {
         c!(polling, AUTOMATIC),
         c!(polling, INTERVAL),
         // repositories.rs
-        c!(repositories, ADD_HEADING),
-        c!(repositories, CREATE_HEADING),
-        c!(repositories, FOLDER),
-        c!(repositories, CREATE_FOLDER),
-        c!(repositories, BROWSE),
-        c!(repositories, PRIMARY_BRANCH),
-        c!(repositories, PREFIX),
         c!(repositories, NAME),
         c!(repositories, EMAIL),
-        c!(repositories, CREATE_IDENTITY),
-        c!(repositories, ADD),
-        c!(repositories, CREATE),
-        c!(repositories, CHECKING),
-        c!(repositories, ALREADY_ADDED),
-        c!(repositories, NOT_ADDED),
-        c!(repositories, CHECKED_OUT),
-        c!(repositories, IDENTITY_REQUIRED),
-        c!(repositories, NEED_FOLDER),
-        c!(repositories, NEED_BRANCH),
-        c!(repositories, BROWSE_PROMPT),
-        c!(repositories, BROWSE_UNAVAILABLE),
-        c!(repositories, BROWSE_NOT_TEXT),
+        // view/add_repository.rs: the Add forms Settings › Repositories
+        // draws (Wave 04 Cycle 05a B4). The scan below reads only
+        // `view/settings/`, so it does not check these against their source.
+        c!(add_repository, FOLDER),
+        c!(add_repository, BROWSE),
+        c!(add_repository, MAIN_BRANCH),
+        c!(add_repository, PREFIX),
+        c!(add_repository, CREATE_IDENTITY),
+        c!(add_repository, ADD),
+        c!(add_repository, CREATE),
+        c!(add_repository, CHECKING),
+        c!(add_repository, ALREADY_ADDED),
+        c!(add_repository, IDENTITY_REQUIRED),
+        c!(add_repository, BROWSE_PROMPT),
+        c!(add_repository, BROWSE_UNAVAILABLE),
+        c!(add_repository, BROWSE_NOT_TEXT),
         // repositories/manage.rs
         c!(manage, MANAGED_HEADING),
         c!(manage, NO_REGISTRATIONS),
@@ -215,6 +219,7 @@ fn table() -> Vec<(&'static str, &'static str, String)> {
         c!(manage, IDENTITY_HEADING),
         c!(manage, READING_IDENTITY),
         c!(manage, NO_IDENTITY),
+        c!(manage, NO_EMAIL),
         c!(manage, NO_INITIALS),
         c!(manage, INITIALS),
         c!(manage, INITIALS_FIELD),
@@ -238,6 +243,17 @@ fn table() -> Vec<(&'static str, &'static str, String)> {
         ("keys", "selection_line", keys::selection_line("k")),
         ("keys", "retrying_line", keys::retrying_line("k")),
         ("manage", "chosen", manage::chosen("c")),
+        (
+            "manage",
+            "email_line",
+            manage::email_line(&manyhands::repository::IdentityDto {
+                name: None,
+                email: Some("e".to_owned()),
+                source: manyhands::repository::IdentitySource::None,
+                initials: None,
+                initials_source: manyhands::repository::InitialsSource::None,
+            }),
+        ),
     ];
     rows.extend(plain);
     for page in [

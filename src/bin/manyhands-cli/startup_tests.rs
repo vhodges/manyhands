@@ -157,6 +157,30 @@ fn directory_unset_empty_absolute_and_relative() {
     );
 }
 
+/// `MANYHANDS_FACTORY_DIR` is resolved as `MANYHANDS_DATA_DIR` is (design
+/// Part C): absent is `None`, empty is `invalid_path`, a relative path joins
+/// the working directory and an absolute one is kept as it is.
+#[test]
+fn factory_directory_resolves_like_the_data_directory() {
+    let cwd = std::env::current_dir().unwrap();
+    assert_eq!(factory_directory(None, &cwd).unwrap(), None);
+    assert_eq!(
+        factory_directory(Some(OsString::new()), &cwd)
+            .unwrap_err()
+            .code(),
+        ResultCode::InvalidPath
+    );
+    let absolute = cwd.join("factory/../unchanged");
+    assert_eq!(
+        factory_directory(Some(absolute.clone().into_os_string()), &cwd).unwrap(),
+        Some(absolute)
+    );
+    assert_eq!(
+        factory_directory(Some("relative factory".into()), &cwd).unwrap(),
+        Some(cwd.join("relative factory"))
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn directory_preserves_non_utf8_os_paths() {
@@ -667,5 +691,37 @@ fn unlocking_reads_decide_mode_without_mutation_arguments() {
         let output = run(prompting_invocation(&UNLOCKING, &[], false), &mut startup);
         assert_eq!(startup.calls, ["terminal", "transport", "service"]);
         assert_eq!(output.status, 5);
+    }
+}
+
+/// `factory setup` and `factory run` ask on the terminal device even with
+/// `--json`, since their prompts never go to standard output; only
+/// `--non-interactive` turns the prompts off (decision 11). No other verb
+/// changes: the other tests here keep `--json` from opening a terminal.
+#[test]
+fn factory_setup_and_run_open_the_terminal_with_json_unless_non_interactive() {
+    for verb in ["setup", "run", "login"] {
+        let command = catalog::find("factory", verb).unwrap();
+        for (json, args, opens) in [
+            (false, vec![], true),
+            (true, vec![], true),
+            (false, vec!["--non-interactive"], false),
+            (true, vec!["--non-interactive"], false),
+        ] {
+            let mut startup = FakeStartup {
+                terminal_present: true,
+                ..FakeStartup::default()
+            };
+            run(prompting_invocation(command, &args, json), &mut startup);
+            let expected: &[&str] = if opens {
+                &["terminal", "transport", "service"]
+            } else {
+                &["transport", "service"]
+            };
+            assert_eq!(
+                startup.calls, expected,
+                "factory {verb}, json {json}, {args:?}"
+            );
+        }
     }
 }

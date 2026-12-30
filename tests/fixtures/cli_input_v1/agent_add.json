@@ -1,0 +1,1 @@
+{"name":"reviewer","harness":"claude","model":"opus","may_set":["review"],"take":[{"queue":["build"],"status":["open"],"no_assignee":true,"priority":[0,1],"readiness":"ready","metadata":[{"key":"wave","value":"07"},{"key":"urgent","value":true}]}],"body":"Review the ticket and set it to review.\n"}

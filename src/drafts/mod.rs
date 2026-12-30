@@ -1,12 +1,12 @@
 //! Recoverable drafts: a headless store of unsaved edits, kept outside every
 //! repository so a crash or a failed save never loses typed text.
 //!
-//! This module holds the version 1 file format, the drafts folder's owner
-//! protection, the store of claims and atomic revisions, the pure
-//! comparison of a draft with its item and its restore policy, and the
-//! Markdown export. Nothing here calls a repository mutation. Types that hold
-//! draft text derive no `Debug`, so text cannot reach a log or an error by
-//! accident.
+//! This module holds the version 2 file format (version 1 is still read),
+//! the drafts folder's owner protection, the store of claims and atomic
+//! revisions, the pure comparison of a draft with its item and its restore
+//! policy, and the Markdown export. Nothing here calls a repository
+//! mutation. Types that hold draft text derive no `Debug`, so text cannot
+//! reach a log or an error by accident.
 
 mod compare;
 #[cfg(test)]
@@ -28,7 +28,7 @@ mod store_tests;
 
 pub use compare::{
     Change, Comparison, Field, RefusalReason, Restore, TargetState, classify, classify_comment,
-    compare, is_new_item_base, restore_policy,
+    compare, is_new_item_base, priority_of, restore_policy,
 };
 pub use export::markdown;
 pub use protect::{DraftError, DraftErrorKind};

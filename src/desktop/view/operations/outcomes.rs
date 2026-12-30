@@ -114,11 +114,13 @@ pub(crate) fn shown_offers(
 /// What Activity's row of the finished share `id` is told of what only the
 /// Workspace knows (R-9): that a republish of its deleted branch is queued
 /// or running, or the words naming the request that may hold a busy
-/// repository. Any `Some` for a deleted branch means "republish running".
+/// repository, as `label_of` calls its command. Any `Some` for a deleted
+/// branch means "republish running".
 pub(in crate::desktop::view) fn facts_words(
     services: &Services,
     id: DesktopRequestId,
     result: &SyncResult,
+    label_of: &dyn Fn(&Intent) -> String,
     cx: &App,
 ) -> Option<String> {
     match result.outcome {
@@ -127,7 +129,7 @@ pub(in crate::desktop::view) fn facts_words(
         }
         SyncOutcome::Busy => busy_holder(services, id, cx)
             .and_then(|holder| services.operations().read(cx).request(holder))
-            .map(|holder| may_be_waiting_for(holder.intent.label())),
+            .map(|holder| may_be_waiting_for(&label_of(&holder.intent))),
         _ => None,
     }
 }
@@ -136,12 +138,14 @@ pub(in crate::desktop::view) fn facts_words(
 /// failure, whose message and code the entry shows. A deleted branch
 /// whose republish is queued or running says so, on the entry and the
 /// item's pill. A share of the primary branch names it `primary`, when
-/// known (R-35).
+/// known (R-35). A busy repository's possible holder is named as `label_of`
+/// calls its command.
 pub(crate) fn share_words(
     services: &Services,
     id: DesktopRequestId,
     result: &SyncResult,
     primary: Option<&str>,
+    label_of: &dyn Fn(&Intent) -> String,
     cx: &App,
 ) -> Option<String> {
     if result.outcome == SyncOutcome::BranchDeleted && republishing(services, id, false, cx) {
@@ -151,8 +155,13 @@ pub(crate) fn share_words(
         .then(|| busy_holder(services, id, cx))
         .flatten()
         .and_then(|holder| services.operations().read(cx).request(holder))
-        .map(|holder| holder.intent.label());
-    share_text(&result.outcome, result.attempt.target, holder, primary)
+        .map(|holder| label_of(&holder.intent));
+    share_text(
+        &result.outcome,
+        result.attempt.target,
+        holder.as_deref(),
+        primary,
+    )
 }
 
 /// Where the offer `offer` of the finished share `id` goes in the
@@ -191,6 +200,7 @@ pub(crate) fn share_route(
             request: busy_holder(services, id, cx),
         },
         SyncOffer::Share
+        | SyncOffer::ShowConflict
         | SyncOffer::Retry
         | SyncOffer::GiveUp
         | SyncOffer::Unlock
@@ -268,6 +278,23 @@ impl Workspace {
                     self.republish(target, origin, window, cx);
                 } else {
                     self.stop_and_republish(id, target, origin, None, cx);
+                }
+            }
+            // The conflict that holds the repository, as Review changes opens
+            // a pending row's.
+            SyncOffer::ShowConflict => {
+                let SyncOutcome::HeldByConflict { operation } = &result.outcome else {
+                    return;
+                };
+                let root = self
+                    .services()
+                    .operations()
+                    .read(cx)
+                    .request(id)
+                    .and_then(|request| request.intent.root().and_then(|root| root.to_str()))
+                    .map(str::to_owned);
+                if let Some(root) = root {
+                    self.review_pending(&root, operation, origin, window, cx);
                 }
             }
             _ => {

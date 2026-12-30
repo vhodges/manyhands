@@ -11,15 +11,16 @@ use manyhands::repository::{ClosureFilter, ReadinessFilter, ReadinessState};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::{
-    tickets::{Lifecycle, SortColumn, TicketQuery, TicketRow},
+    tickets::{FieldChoice, Lifecycle, SortColumn, TicketQuery, TicketRow},
     unreadable::unreadable_tooltip,
 };
 
 pub(crate) const NO_SHORT_CODE: &str = "No short code";
-/// The tooltip's lines: `ID {ULID}`, `Type {type}`, `Closed`.
+/// The tooltip's lines: `ID {ULID}`, `Type {type}`, `Closing` or `Closed`.
 pub(crate) const ID_PREFIX: &str = "ID ";
 pub(crate) const TYPE_PREFIX: &str = "Type ";
 pub(crate) const CLOSED_LINE: &str = "Closed";
+pub(crate) const CLOSING_LINE: &str = "Closing";
 /// A nonconforming entry: `Needs fixing: {guidance} Open it to fix.`
 pub(crate) const NEEDS_FIXING_PREFIX: &str = "Needs fixing: ";
 pub(crate) const OPEN_IT_TO_FIX: &str = " Open it to fix.";
@@ -29,14 +30,23 @@ pub(crate) const NEEDS_FIXING_NO_GUIDANCE: &str = "Needs fixing. Open it to fix.
 /// A nonconforming entry's status pill and the name of its type cell.
 pub(crate) const NEEDS_FIXING_PILL: &str = "needs fixing";
 pub(crate) const NEEDS_FIXING_TYPE: &str = "Needs fixing";
+/// A ticket only its branch holds, whose worktree needs repair: its status
+/// pill and the name of its type cell, and the tooltip's line.
+pub(crate) const NEEDS_REPAIR_PILL: &str = "needs repair";
+pub(crate) const NEEDS_REPAIR_TYPE: &str = "Needs repair";
+pub(crate) const NEEDS_REPAIR_PREFIX: &str = "Needs repair: ";
+pub(crate) const OPEN_IT_TO_REPAIR: &str = " Open it for what to do.";
 /// An unreadable file's status pill and the name of its type cell.
 pub(crate) const CANT_BE_READ_PILL: &str = "can't be read";
 pub(crate) const CANT_BE_READ_TYPE: &str = "Can't be read";
 /// The markers' tooltips, which are also their accessible names. The
-/// Closed marker's is `CLOSED_LINE`.
+/// Closed marker's is `CLOSED_LINE`, the Closing marker's `CLOSING_LINE`.
 pub(crate) const UNSAVED_MARKER: &str = "You have unsaved work on this.";
 pub(crate) const CONFLICT_MARKER: &str =
     "This has a conflict to resolve. Open it to choose what to keep.";
+/// The prefix of the line, and the name of the marker, that says a factory
+/// worker has the ticket: `Being worked: {worker}, since {HH:MM} UTC`.
+pub(crate) const WORKED_PREFIX: &str = "Being worked: ";
 /// The accessible name of a row's age: `Updated {relative time}`.
 pub(crate) const UPDATED_PREFIX: &str = "Updated ";
 /// The hint above the rows, for one ticket and for `{k}`.
@@ -58,13 +68,13 @@ pub(crate) struct SegmentCounts {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct TicketView {
     /// Every row the panel draws, in order: the conforming ones sorted,
-    /// then the nonconforming ones and then the unreadable files, each in
-    /// read order.
+    /// then the nonconforming ones, then the unreadable files, each in
+    /// read order, and last the ones that need repair, by ID.
     pub rows: Vec<TicketRow>,
     /// `None` with nothing to count: no rows read, or none kept.
     pub counts: Option<SegmentCounts>,
-    /// Conforming tickets the text matches that the lifecycle and
-    /// readiness choices leave out.
+    /// Conforming tickets the text matches that the lifecycle, readiness
+    /// and field choices leave out.
     pub elsewhere: usize,
     /// Rows drawn.
     pub listed: usize,
@@ -72,8 +82,12 @@ pub(crate) struct TicketView {
     pub shown: usize,
     pub needs_fixing: usize,
     pub unreadable: usize,
+    /// The tickets only their branch holds whose worktree needs repair:
+    /// the group after the rest, by ID.
+    pub needs_repair: usize,
 }
 
+/// Whether the row counts as open: a closing ticket does (R-12).
 fn open(row: &TicketRow) -> bool {
     row.lifecycle != Some(Lifecycle::Closed)
 }
@@ -102,7 +116,9 @@ fn matches(row: &TicketRow, text: &str) -> bool {
 fn listed_under(row: &TicketRow, query: &TicketQuery) -> bool {
     let lifecycle = match query.closure {
         ClosureFilter::All => true,
-        ClosureFilter::Open => open(row),
+        // A closing ticket counts as open, as the library has it (R-12); the
+        // desktop never selects the library's Closing filter.
+        ClosureFilter::Open | ClosureFilter::Closing => open(row),
         ClosureFilter::Closed => !open(row),
     };
     let readiness = query.readiness.is_none_or(|wanted| {
@@ -112,7 +128,10 @@ fn listed_under(row: &TicketRow, query: &TicketQuery) -> bool {
                 ReadinessFilter::Blocked => ReadinessState::Blocked,
             })
     });
-    lifecycle && readiness
+    lifecycle
+        && readiness
+        && query.queue.admits(row.queue.as_deref())
+        && query.assignee.admits(row.assignee.as_deref())
 }
 
 /// The text a column sorts by; nothing for a value that is not there.
@@ -166,6 +185,7 @@ pub(crate) fn derive(rows: Option<&[TicketRow]>, query: &TicketQuery) -> TicketV
     let mut counts = SegmentCounts::default();
     let (mut elsewhere, mut conforming, mut nonconforming, mut unreadable) =
         (0, Vec::new(), Vec::new(), Vec::new());
+    let mut needs_repair: Vec<&TicketRow> = Vec::new();
     for row in rows {
         // R-9: a nonconforming entry and a file that cannot be read pass
         // every filter, the text too.
@@ -175,6 +195,11 @@ pub(crate) fn derive(rows: Option<&[TicketRow]>, query: &TicketQuery) -> TicketV
         }
         if row.id.is_none() {
             nonconforming.push(row);
+            continue;
+        }
+        // Likewise one that needs repair: it has no fields to filter by.
+        if row.needs_repair() {
+            needs_repair.push(row);
             continue;
         }
         if !matches(row, text) {
@@ -194,9 +219,12 @@ pub(crate) fn derive(rows: Option<&[TicketRow]>, query: &TicketQuery) -> TicketV
     counts.all = counts.open + counts.closed;
     let shown = conforming.len();
     let (needs_fixing, unreadable_count) = (nonconforming.len(), unreadable.len());
+    let repair_count = needs_repair.len();
+    needs_repair.sort_by(|left, right| left.id.cmp(&right.id));
     let mut rows = sort(conforming, query);
     rows.extend(nonconforming.into_iter().cloned());
     rows.extend(unreadable.into_iter().cloned());
+    rows.extend(needs_repair.into_iter().cloned());
     TicketView {
         listed: rows.len(),
         rows,
@@ -205,7 +233,31 @@ pub(crate) fn derive(rows: Option<&[TicketRow]>, query: &TicketQuery) -> TicketV
         shown,
         needs_fixing,
         unreadable: unreadable_count,
+        needs_repair: repair_count,
     }
+}
+
+/// The values a menu offers: the distinct values of the conforming rows,
+/// whatever their lifecycle, sorted, and the chosen one when no row has it,
+/// so it can be unchosen (R-9). A nonconforming entry and an unreadable
+/// file offer nothing: they have no fields.
+pub(crate) fn filter_values(
+    rows: Option<&[TicketRow]>,
+    value: fn(&TicketRow) -> Option<&str>,
+    chosen: &FieldChoice,
+) -> Vec<String> {
+    let mut values: Vec<String> = rows
+        .unwrap_or_default()
+        .iter()
+        .filter(|row| row.id.is_some() && row.unreadable.is_none() && !row.needs_repair())
+        .filter_map(|row| value(row).map(str::to_owned))
+        .collect();
+    if let FieldChoice::Value(chosen) = chosen {
+        values.push(chosen.clone());
+    }
+    values.sort();
+    values.dedup();
+    values
 }
 
 /// The one conforming ticket the text matches under any lifecycle and
@@ -217,7 +269,7 @@ pub(crate) fn sole_match<'a>(rows: &'a [TicketRow], text: &str) -> Option<&'a Ti
     }
     let mut found = rows
         .iter()
-        .filter(|row| row.id.is_some() && matches(row, text));
+        .filter(|row| row.id.is_some() && !row.needs_repair() && matches(row, text));
     let sole = found.next()?;
     found.next().is_none().then_some(sole)
 }
@@ -230,6 +282,7 @@ pub(crate) fn footnote(view: &TicketView, query: &TicketQuery, repo: &str) -> St
         (Some(ReadinessFilter::Blocked), _) => "blocked ",
         (None, ClosureFilter::Open) => "open ",
         (None, ClosureFilter::Closed) => "closed ",
+        (None, ClosureFilter::Closing) => "closing ",
         (None, ClosureFilter::All) => "",
     };
     let n = view.shown;
@@ -250,6 +303,14 @@ pub(crate) fn footnote(view: &TicketView, query: &TicketQuery, repo: &str) -> St
     }
     if view.unreadable > 0 {
         line.push_str(&format!(" \u{b7} {} can't be read", view.unreadable));
+    }
+    if view.needs_repair > 0 {
+        let verb = if view.needs_repair == 1 {
+            "needs"
+        } else {
+            "need"
+        };
+        line.push_str(&format!(" \u{b7} {} {verb} repair", view.needs_repair));
     }
     line
 }
@@ -278,11 +339,45 @@ pub(crate) fn age_label(changed_at: Option<&str>, now: OffsetDateTime) -> String
     }
 }
 
+/// Who holds a ticket and since when, for a row that has a worker record:
+/// `Hopper, since 15:13 UTC`. The worker is the name of its identity, without
+/// the address; a time that cannot be read is left out.
+pub(crate) fn worker_label(row: &TicketRow) -> Option<String> {
+    let worker = row.worker.as_deref()?;
+    let name = worker.split('<').next().unwrap_or(worker).trim();
+    let name = if name.is_empty() { worker } else { name };
+    let since = row
+        .worker_since
+        .as_deref()
+        .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
+        .map(|at| at.to_offset(time::UtcOffset::UTC));
+    Some(match since {
+        Some(at) => format!("{name}, since {:02}:{:02} UTC", at.hour(), at.minute()),
+        None => name.to_owned(),
+    })
+}
+
+/// The marker line of a ticket a worker holds: `Being worked: {label}`.
+pub(crate) fn worked_line(row: &TicketRow) -> Option<String> {
+    worker_label(row).map(|label| format!("{WORKED_PREFIX}{label}"))
+}
+
 /// A row's tooltip, line by line, each only where it applies (R-14); its
 /// description is the lines joined by "; ".
 pub(crate) fn ticket_tooltip(row: &TicketRow, repo: &str) -> Vec<String> {
     if let Some(file) = &row.unreadable {
         return unreadable_tooltip(file);
+    }
+    if row.needs_repair() {
+        // The broken folder is the row's path; the guidance is the item's
+        // own, which opening it shows.
+        return vec![
+            format!("{NEEDS_REPAIR_PREFIX}{}{OPEN_IT_TO_REPAIR}", row.path),
+            format!(
+                "{ID_PREFIX}{}",
+                row.id.as_ref().map(ToString::to_string).unwrap_or_default()
+            ),
+        ];
     }
     if row.id.is_none() {
         let guidance = row.nonconforming.map(|problem| problem.guidance());
@@ -304,8 +399,11 @@ pub(crate) fn ticket_tooltip(row: &TicketRow, repo: &str) -> Vec<String> {
     lines.push(row.context.label().to_owned());
     lines.push(row.context.git_line());
     lines.extend(row.reasons.iter().cloned());
-    if row.lifecycle == Some(Lifecycle::Closed) {
-        lines.push(CLOSED_LINE.to_owned());
+    lines.extend(worked_line(row));
+    match row.lifecycle {
+        Some(Lifecycle::Closed) => lines.push(CLOSED_LINE.to_owned()),
+        Some(Lifecycle::Closing) => lines.push(CLOSING_LINE.to_owned()),
+        Some(Lifecycle::Open) | None => {}
     }
     lines
 }

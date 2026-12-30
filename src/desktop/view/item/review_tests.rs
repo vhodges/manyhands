@@ -23,8 +23,8 @@ const CHANGED_WORDS: &str = "Someone changed this file outside Manyhands. Your e
 const CANCEL_TO_REVIEW: &str = "Someone changed this file outside Manyhands. Your edits are kept. \
      Cancel to review the changes.";
 const DONE_IN_REVIEW: &str = "Use these choices or Cancel first";
-const TAKING_THEIRS: &str = "Taking theirs";
-const KEEPING_MINE: &str = "Keeping mine";
+const CHOSEN_THEIRS: &str = "Chosen: theirs";
+const CHOSEN_MINE: &str = "Chosen: mine";
 const CHOOSE_ONE: &str = "Choose one";
 const REPLACE_YOUR_EDITS: &str = "Replace your edits?";
 const THEIR_BODY: &str = "Their body.\n";
@@ -344,7 +344,7 @@ async fn cancel_after_taking_theirs_on_the_body_leaves_the_draft_file_byte_ident
 
     stale_save(&shell, cx).await;
     take_theirs(&shell, "Body", cx);
-    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(TAKING_THEIRS));
+    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(CHOSEN_THEIRS));
     assert!(result_text(&shell, cx) == THEIR_BODY);
     idle(&shell, cx);
     assert!(draft_bytes(&shell, id) == bytes, "nothing is written");
@@ -423,12 +423,12 @@ async fn switching_the_body_choice_after_an_edit_asks_first(cx: &mut TestAppCont
         result_text(&shell, cx) == format!("{THEIR_BODY}z"),
         "No keeps the edits"
     );
-    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(TAKING_THEIRS));
+    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(CHOSEN_THEIRS));
 
     keep_mine(&shell, "Body", cx);
     shell.click("review-replace-yes-button", cx);
     assert!(result_text(&shell, cx) == mine, "Replace takes mine");
-    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(KEEPING_MINE));
+    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(CHOSEN_MINE));
 }
 
 /// Row 5: the body changed only by them, the title only by me; Use, Save.
@@ -446,11 +446,11 @@ async fn a_body_changed_only_by_them_defaults_to_theirs(cx: &mut TestAppContext)
     assert_eq!(value(&shell, "review-before", "Title", cx), "One");
     assert_eq!(value(&shell, "review-theirs", "Title", cx), "One");
     assert_eq!(value(&shell, "review-mine", "Title", cx), "My title");
-    assert_eq!(state(&shell, "Title", cx).as_deref(), Some(KEEPING_MINE));
+    assert_eq!(state(&shell, "Title", cx).as_deref(), Some(CHOSEN_MINE));
     assert!(value(&shell, "review-before", "Body", cx) == DOCUMENT_BODY);
     assert!(value(&shell, "review-theirs", "Body", cx) == THEIR_BODY);
     assert!(value(&shell, "review-mine", "Body", cx) == DOCUMENT_BODY);
-    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(TAKING_THEIRS));
+    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(CHOSEN_THEIRS));
     assert!(result_text(&shell, cx) == THEIR_BODY);
 
     shell.click("review-use", cx);
@@ -502,15 +502,15 @@ async fn one_sided_changes_default_and_both_changed_fields_must_be_chosen(cx: &m
 
     stale_save(&shell, cx).await;
     assert_eq!(state(&shell, "Title", cx).as_deref(), Some(CHOOSE_ONE));
-    assert_eq!(state(&shell, "Status", cx).as_deref(), Some(TAKING_THEIRS));
-    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(KEEPING_MINE));
+    assert_eq!(state(&shell, "Status", cx).as_deref(), Some(CHOSEN_THEIRS));
+    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(CHOSEN_MINE));
     assert!(shell.inert_button("review-use", cx), "Use is disabled");
     shell.click("review-use", cx);
     assert_eq!(phase(&shell, cx), Phase::Review, "Use did nothing");
     assert!(shell.present("review-use-note", cx), "it says why");
 
     keep_mine(&shell, "Title", cx);
-    assert_eq!(state(&shell, "Title", cx).as_deref(), Some(KEEPING_MINE));
+    assert_eq!(state(&shell, "Title", cx).as_deref(), Some(CHOSEN_MINE));
     assert!(!shell.present("review-use-note", cx));
     shell.click("review-use", cx);
     assert_eq!(phase(&shell, cx), Phase::Editing);
@@ -588,11 +588,11 @@ async fn an_unverified_base_opens_the_review_before_any_save(cx: &mut TestAppCon
         "Someone else's title"
     );
     assert_eq!(value(&shell, "review-mine", "Title", cx), "Mine");
-    assert_eq!(state(&shell, "Title", cx).as_deref(), Some(TAKING_THEIRS));
+    assert_eq!(state(&shell, "Title", cx).as_deref(), Some(CHOSEN_THEIRS));
     assert!(value(&shell, "review-before", "Body", cx) == saved);
     assert!(value(&shell, "review-theirs", "Body", cx) == saved);
     assert!(value(&shell, "review-mine", "Body", cx) == format!("{saved}yz"));
-    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(KEEPING_MINE));
+    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(CHOSEN_MINE));
     idle(&shell, cx);
     assert!(
         draft_bytes(&shell, id) == bytes,
@@ -704,7 +704,7 @@ async fn a_refresh_shows_the_change_banner_and_compare_opens_the_review(cx: &mut
     assert_eq!(phase(&shell, cx), Phase::Review);
     until_review(&shell, cx).await;
     assert_eq!(value(&shell, "review-theirs", "Title", cx), "Theirs");
-    assert_eq!(state(&shell, "Title", cx).as_deref(), Some(TAKING_THEIRS));
+    assert_eq!(state(&shell, "Title", cx).as_deref(), Some(CHOSEN_THEIRS));
     assert!(value(&shell, "review-mine", "Body", cx) == mine);
 }
 
@@ -773,9 +773,9 @@ async fn a_ticket_change_by_the_second_actor_is_reviewed(cx: &mut TestAppContext
     assert_eq!(value(&shell, "review-before", "Status", cx), "open");
     assert_eq!(value(&shell, "review-theirs", "Status", cx), "in progress");
     assert_eq!(value(&shell, "review-mine", "Status", cx), "open");
-    assert_eq!(state(&shell, "Status", cx).as_deref(), Some(TAKING_THEIRS));
-    assert_eq!(state(&shell, "Title", cx).as_deref(), Some(TAKING_THEIRS));
-    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(KEEPING_MINE));
+    assert_eq!(state(&shell, "Status", cx).as_deref(), Some(CHOSEN_THEIRS));
+    assert_eq!(state(&shell, "Title", cx).as_deref(), Some(CHOSEN_THEIRS));
+    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(CHOSEN_MINE));
     shell.click("review-use", cx);
     let request = save(&shell, cx).await;
     assert_eq!(code(&shell, request, cx), Some(ResultCode::Ok));
@@ -917,7 +917,7 @@ async fn using_the_choices_puts_the_result_in_exactly(cx: &mut TestAppContext) {
     shell.fixture.save_ticket(&root, TICKET, "Theirs");
     stale_save(&shell, cx).await;
 
-    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(KEEPING_MINE));
+    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(CHOSEN_MINE));
     assert!(
         result_text(&shell, cx) == mine,
         "the review's editor: exactly"
@@ -978,7 +978,7 @@ async fn a_body_reloaded_after_a_save_reads_clean_and_the_next_save_reviews(
     shell.click("item-save", cx);
     assert_eq!(saves(&shell, cx).len(), sent, "nothing is sent");
     until_review(&shell, cx).await;
-    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(KEEPING_MINE));
+    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(CHOSEN_MINE));
     shell.click("review-use", cx);
     let request = save(&shell, cx).await;
     assert_eq!(code(&shell, request, cx), Some(ResultCode::Ok));
@@ -1027,8 +1027,8 @@ async fn a_late_body_on_an_unverified_base_reads_clean_and_the_next_save_reviews
     type_at_end(&shell, &host, "y", cx);
     shell.click("item-save", cx);
     until_review(&shell, cx).await;
-    assert_eq!(state(&shell, "Title", cx).as_deref(), Some(TAKING_THEIRS));
-    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(KEEPING_MINE));
+    assert_eq!(state(&shell, "Title", cx).as_deref(), Some(CHOSEN_THEIRS));
+    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(CHOSEN_MINE));
     shell.click("review-use", cx);
     let request = save(&shell, cx).await;
     assert_eq!(code(&shell, request, cx), Some(ResultCode::Ok));
@@ -1328,8 +1328,8 @@ async fn a_restored_drafts_unnormalized_base_body_is_no_change_of_theirs(cx: &mu
 
     shell.click("draft-banner-continue-button", cx);
     until_review(&shell, cx).await;
-    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(KEEPING_MINE));
-    assert_eq!(state(&shell, "Title", cx).as_deref(), Some(TAKING_THEIRS));
+    assert_eq!(state(&shell, "Body", cx).as_deref(), Some(CHOSEN_MINE));
+    assert_eq!(state(&shell, "Title", cx).as_deref(), Some(CHOSEN_THEIRS));
     shell.click("review-use", cx);
     assert_eq!(phase(&shell, cx), Phase::Editing, "no choice was needed");
     let host = pane(&shell, cx)
@@ -1369,10 +1369,10 @@ async fn a_fact_81_body_saved_in_the_session_is_no_change_of_theirs(cx: &mut Tes
     let mine = edit_text(&host, cx);
     stale_save(&shell, cx).await;
     let body = state(&shell, "Body", cx);
-    assert_ne!(body.as_deref(), Some(TAKING_THEIRS));
+    assert_ne!(body.as_deref(), Some(CHOSEN_THEIRS));
     assert_ne!(body.as_deref(), Some(CHOOSE_ONE));
-    assert_eq!(body.as_deref(), Some(KEEPING_MINE));
-    assert_eq!(state(&shell, "Title", cx).as_deref(), Some(TAKING_THEIRS));
+    assert_eq!(body.as_deref(), Some(CHOSEN_MINE));
+    assert_eq!(state(&shell, "Title", cx).as_deref(), Some(CHOSEN_THEIRS));
     shell.click("review-use", cx);
     assert_eq!(phase(&shell, cx), Phase::Editing);
     assert!(edit_text(&host, cx) == mine, "byte for byte");

@@ -10,7 +10,10 @@ use manyhands::{
 
 use super::Operations;
 use crate::desktop::{
-    model::list_state::ListState,
+    model::{
+        activity::copy::{GIVE_UP_CONFLICT, RESUME},
+        list_state::ListState,
+    },
     services::requests::{DesktopRequestId, Intent, Refusals, RequestState},
 };
 
@@ -226,6 +229,10 @@ impl Operations {
                 root: root()?,
                 operation_id: operation()?,
             }),
+            RecoveryControl::GiveUp => RecoveryStep::Confirm(Intent::ConflictAbandon {
+                root: root()?,
+                operation_id: operation()?,
+            }),
             RecoveryControl::Inspect => RecoveryStep::Inspect(root()?),
             RecoveryControl::IdentitySet => RecoveryStep::IdentitySet(root()?),
             RecoveryControl::CheckHost => RecoveryStep::CheckHost {
@@ -246,6 +253,8 @@ pub(crate) enum RecoveryControl {
     Cancel,
     Resume,
     Abandon,
+    /// Give up the conflict the action names, after its confirmation.
+    GiveUp,
     /// Open the Repositories page with the root checked.
     Inspect,
     /// Open the identity form of the root.
@@ -266,9 +275,12 @@ pub(crate) fn recovery_control(kind: RecoveryActionKind) -> RecoveryControl {
         // `remote.history` has no button: repair runs in `manyhands-cli
         // remote history` until the repair sheet (vh-ez4y9). Inspect opens
         // the repository's details; the guidance text names the command.
-        RecoveryActionKind::RepoInspect | RecoveryActionKind::RemoteHistory => {
-            RecoveryControl::Inspect
-        }
+        // The operation in a result's way is among those details.
+        RecoveryActionKind::RepoInspect
+        | RecoveryActionKind::RemoteHistory
+        | RecoveryActionKind::OperationShow
+        | RecoveryActionKind::ConflictShow => RecoveryControl::Inspect,
+        RecoveryActionKind::ConflictAbandon => RecoveryControl::GiveUp,
         RecoveryActionKind::RepoIdentitySet => RecoveryControl::IdentitySet,
         // The action names the host but not the key to pin: the Hosts
         // page checks the host, and offers Approve or Replace for the key
@@ -290,11 +302,14 @@ pub(crate) fn recovery_label(kind: RecoveryActionKind) -> &'static str {
         RecoveryActionKind::RequestRetry => "Retry",
         RecoveryActionKind::RequestPrepare => "Prepare again",
         RecoveryActionKind::RequestCancel => "Cancel",
-        RecoveryActionKind::OperationResume => "Resume",
+        RecoveryActionKind::OperationResume => RESUME,
         RecoveryActionKind::OperationAbandon => "Abandon",
         RecoveryActionKind::RepoIdentitySet => "Set identity",
         RecoveryActionKind::HostApprove => "Approve host",
         RecoveryActionKind::HostReplace => "Replace host key",
         RecoveryActionKind::RepoInspect | RecoveryActionKind::RemoteHistory => "Inspect repository",
+        RecoveryActionKind::OperationShow => "Show operation",
+        RecoveryActionKind::ConflictShow => "Show conflict",
+        RecoveryActionKind::ConflictAbandon => GIVE_UP_CONFLICT,
     }
 }

@@ -11,8 +11,10 @@ use crate::{
         RemoteReservation, RemoteSafePointOutcome, RepositoryError, RepositoryOperation,
         RepositoryService, canonical_repository_root,
         cleanup::{BranchDeletion, ContextCleanup},
+        discovery::ContextKey,
         item_context,
         keys::*,
+        mark_registered_contexts_dirty, path_identity,
         remote::{
             observation::{observation_plan, transport_category},
             reservation, state,
@@ -480,8 +482,7 @@ impl RepositoryService {
             if branch_only(&git, &request)? != Some(tip) {
                 return Err(recovery_required());
             }
-            let (primary, proof) =
-                local_proof(&git, &request, tip, execution.plan().primary_branch())?;
+            let (primary, proof) = local_proof(&git, &request, tx, id, tip, execution.plan())?;
             if prior_proof.is_some_and(|prior| prior != (primary, proof)) {
                 return Err(recovery_required());
             }
@@ -534,8 +535,10 @@ impl RepositoryService {
                 || local_proof(
                     &git,
                     &request,
+                    tx,
+                    id,
                     tip,
-                    owner.retirement_execution()?.plan().primary_branch(),
+                    owner.retirement_execution()?.plan(),
                 )? != (primary, proof)
             {
                 return Err(recovery_required());
@@ -579,11 +582,9 @@ impl RepositoryService {
             require_materialization(tx, request.operation_id, true)?;
             if tx.execute("UPDATE context_retirement_records SET phase='index_pending',absence_basis='owned_intent',materialization_settled=1,branch_removal=?2 WHERE operation_ulid=?1 AND phase='branch_deleting' AND owner_epoch=?3 AND materialization_settled=0",params![request.operation_id.to_string(),flag,owner.retirement_execution()?.epoch()]).map_err(RepositoryError::sqlite)?!=1{return Err(recovery_required());}
             if tx.execute("UPDATE operation_records SET state='authoritative_observed',completed_step='context_branch_released' WHERE operation_ulid=?1 AND action='retire_context' AND state IN ('created','context_worktree_released')",[request.operation_id.to_string()]).map_err(RepositoryError::sqlite)?!=1{return Err(recovery_required());}
-            tx.execute(
-                "UPDATE repositories SET refresh_required=1 WHERE id=?1",
-                [id],
-            )
-            .map_err(RepositoryError::sqlite)?;
+            // The removed context's rows stay marked until the index step
+            // deletes them.
+            mark_registered_contexts_dirty(tx, id, &[ContextKey::Item(request.item_id.clone())])?;
             record::audit_connection(tx)
         });
         drop(cleanup);
@@ -637,7 +638,7 @@ fn prune_present(
         let execution = owner.retirement_execution()?;
         let receipt = execution.receipt(service, tx, id, request.kind, &request.item_id)?;
         verified.verify(git, request, cleanup)?;
-        let (primary, proof) = local_proof(git, request, tip, execution.plan().primary_branch())?;
+        let (primary, proof) = local_proof(git, request, tx, id, tip, execution.plan())?;
         require_materialization(tx, request.operation_id, false)?;
         tx.execute("UPDATE context_retirement_records SET initial_primary_oid=?2 WHERE operation_ulid=?1 AND owner_epoch=?3 AND initial_primary_oid IS NULL",params![request.operation_id.to_string(),primary.to_string(),execution.epoch()]).map_err(RepositoryError::sqlite)?;
         if tx.execute("UPDATE context_retirement_records SET phase='worktree_removing',worktree_removal='possible' WHERE operation_ulid=?1 AND owner_epoch=?2 AND instance_verified=1 AND (phase='selected' OR (phase='worktree_removing' AND EXISTS(SELECT 1 FROM context_retirement_worktree_resumptions w WHERE w.operation_ulid=context_retirement_records.operation_ulid AND w.owner_epoch=?2)))",params![request.operation_id.to_string(),execution.epoch()]).map_err(RepositoryError::sqlite)?!=1{return Err(recovery_required());}
@@ -674,8 +675,10 @@ fn prune_present(
         if local_proof(
             git,
             request,
+            tx,
+            id,
             tip,
-            owner.retirement_execution()?.plan().primary_branch(),
+            owner.retirement_execution()?.plan(),
         )? != (primary, proof)
         {
             return Err(recovery_required());
@@ -863,12 +866,13 @@ pub(super) fn branch_only(
 ) -> Result<Option<git2::Oid>, RepositoryError> {
     let context = item_context(&request.root, request.kind, request.item_id.clone());
     // Validate storage and all checkout registrations, not just deterministic A/W.
-    plain_registration_path(&git.path().join("HEAD"), false).map_err(|_| recovery_required())?;
-    ref_file_absent(&request.root, &git.commondir().join("packed-refs"))?;
-    ref_file_absent(
+    plain_registration_path(&common_path(git, &request.root, Path::new("HEAD"))?, false)
+        .map_err(|_| recovery_required())?;
+    common_ref_file_absent(git, &request.root, Path::new("packed-refs"))?;
+    common_ref_file_absent(
+        git,
         &request.root,
-        &git.commondir()
-            .join(format!("refs/heads/{}", context.branch)),
+        Path::new(&format!("refs/heads/{}", context.branch)),
     )?;
     let tip = match git.find_reference(&format!("refs/heads/{}", context.branch)) {
         Ok(reference) if reference.symbolic_target().is_none() => {
@@ -877,18 +881,14 @@ pub(super) fn branch_only(
         Err(error) if error.code() == git2::ErrorCode::NotFound => return Ok(None),
         _ => return Ok(None),
     };
-    for path in [
-        context.worktree,
-        git.commondir()
-            .join("worktrees")
-            .join(request.item_id.to_string()),
-        git.commondir()
-            .join(format!("refs/heads/{}.lock", context.branch)),
-        git.commondir().join("packed-refs.lock"),
-    ] {
-        if !absent_path(&request.root, &path)? {
-            return Ok(None);
-        }
+    let item = request.item_id.to_string();
+    let branch_lock = format!("refs/heads/{}.lock", context.branch);
+    if !absent_path(&request.root, &context.worktree)?
+        || !common_absent(git, &request.root, &Path::new("worktrees").join(item))?
+        || !common_absent(git, &request.root, Path::new(&branch_lock))?
+        || !common_absent(git, &request.root, Path::new("packed-refs.lock"))?
+    {
+        return Ok(None);
     }
     instance::require_checkout_inventory(git, request, None)?;
     Ok(tip)
@@ -905,13 +905,36 @@ pub(super) fn require_absent(
     }
 }
 
+/// The stale remote tip `R` a retirement of a branch observed deleted would
+/// leave unreferenced: the tracking ref's, while it stands (R-43).
+fn deleted_remote_tip(
+    git: &git2::Repository,
+    request: &RetireContextRequest,
+    tx: &rusqlite::Connection,
+    id: i64,
+    plan: &crate::repository::RemoteRefPlan,
+) -> Result<Option<git2::Oid>, RepositoryError> {
+    if !state::read_snapshot(tx, id)?.context_deletion_observed(request.kind, &request.item_id) {
+        return Ok(None);
+    }
+    let tracking = plan.context(request.kind, &request.item_id);
+    match git.refname_to_id(tracking.tracking_ref()) {
+        Ok(oid) => Ok(Some(oid)),
+        Err(error) if error.code() == git2::ErrorCode::NotFound => Ok(None),
+        Err(_) => Err(recovery_required()),
+    }
+}
+
 pub(super) fn local_proof(
     git: &git2::Repository,
     request: &RetireContextRequest,
+    tx: &rusqlite::Connection,
+    id: i64,
     tip: git2::Oid,
-    primary: &str,
+    plan: &crate::repository::RemoteRefPlan,
 ) -> Result<(git2::Oid, proof::PreservationProof), RepositoryError> {
-    match compare_local_proof(git, request, tip, primary)? {
+    let stale = deleted_remote_tip(git, request, tx, id, plan)?;
+    match compare_local_proof(git, request, tip, stale, plan.primary_branch())? {
         LocalProofComparison::Preserved(primary, proof) => Ok((primary, proof)),
         LocalProofComparison::Changed => Err(recovery_required()),
     }
@@ -928,35 +951,39 @@ pub(super) fn compare_local_proof(
     git: &git2::Repository,
     request: &RetireContextRequest,
     tip: git2::Oid,
+    stale: Option<git2::Oid>,
     primary: &str,
 ) -> Result<LocalProofComparison, RepositoryError> {
     // libgit2 follows loose-ref symlinks (including ancestors). Trust the
     // configured primary's actual storage, not just HEAD's resolved name/OID or
     // matching item bytes. Repeat on each proof, including immediately before
     // the effect; an absent loose slot may legitimately resolve from packed-refs.
-    plain_registration_path(&git.path().join("HEAD"), false).map_err(|_| recovery_required())?;
+    plain_registration_path(&common_path(git, &request.root, Path::new("HEAD"))?, false)
+        .map_err(|_| recovery_required())?;
     let primary_ref = format!("refs/heads/{primary}");
-    let primary_slot = git.commondir().join(&primary_ref);
-    ref_file_absent(&request.root, &primary_slot)?;
-    ref_file_absent(&request.root, &git.commondir().join("packed-refs"))?;
+    common_ref_file_absent(git, &request.root, Path::new(&primary_ref))?;
+    common_ref_file_absent(git, &request.root, Path::new("packed-refs"))?;
     for lock in [
-        git.commondir().join(format!("{primary_ref}.lock")),
-        git.commondir().join("packed-refs.lock"),
-        git.path().join("HEAD.lock"),
+        format!("{primary_ref}.lock"),
+        "packed-refs.lock".to_owned(),
+        "HEAD.lock".to_owned(),
     ] {
-        if !absent_path(&request.root, &lock)? {
+        if !common_absent(git, &request.root, Path::new(&lock))? {
             return Err(recovery_required());
         }
     }
     let head = git.head().map_err(|_| recovery_required())?;
     if head.name() != Some(format!("refs/heads/{primary}").as_str())
-        || git.workdir().and_then(|p| p.canonicalize().ok()).as_ref() != Some(&request.root)
+        || !git
+            .workdir()
+            .is_some_and(|workdir| path_identity::is_at(workdir, &request.root).unwrap_or(false))
     {
         return Err(recovery_required());
     }
     let primary = head.target().ok_or_else(recovery_required)?;
-    let proof = proof::preservation(git, tip, primary, request.kind, &request.item_id)
-        .map_err(|_| recovery_required())?;
+    let proof =
+        proof::retained_preservation(git, tip, stale, primary, request.kind, &request.item_id)
+            .map_err(|_| recovery_required())?;
     // Preservation is committed-object authority; independently require the
     // primary item's current disk bytes and executable mode to match that blob.
     let tree = git
@@ -990,15 +1017,17 @@ pub(super) fn compare_local_proof(
         git2::TreeWalkResult::Ok
     })
     .map_err(|_| recovery_required())?;
-    let (path, oid, mode) = item.ok_or_else(recovery_required)?;
-    let path = request.root.join(path);
+    let (relative, oid, mode) = item.ok_or_else(recovery_required)?;
+    let path = request.root.join(&relative);
     plain_registration_path(&path, false).map_err(|_| recovery_required())?;
-    if std::fs::read(&path).map_err(|_| recovery_required())?
-        != git
-            .find_blob(oid)
-            .map_err(|_| recovery_required())?
-            .content()
-    {
+    // As Git reads the file: a checkout through `core.autocrlf` leaves other
+    // bytes than the blob's.
+    // A blob the repository lacks is `recovery_required`, not `Changed`.
+    git.find_blob(oid).map_err(|_| recovery_required())?;
+    let disk = std::fs::read(&path).map_err(|_| recovery_required())?;
+    if !crate::repository::integration::filtered::disk_holds_blob(
+        git, primary, oid, &relative, &disk,
+    ) {
         return Ok(LocalProofComparison::Changed);
     }
     #[cfg(unix)]

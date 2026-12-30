@@ -696,6 +696,7 @@ impl WorkerHandle {
             lane,
             attempt,
             state: RequestState::Queued,
+            registered_root: None,
         }));
         let (intent, cancel) = (Box::new(intent), CancellationToken::new());
         let work = if give_up {
@@ -1030,6 +1031,7 @@ fn submit(
         lane,
         attempt: 1,
         state: RequestState::Queued,
+        registered_root: None,
     }));
     let work = Work::Execute {
         request_id,
@@ -1059,11 +1061,10 @@ fn in_flight_twin(
             },
             Intent::OperationResume { root, operation_id },
         ) => held == root && held_operation == operation_id,
-        (
-            Intent::TicketClose { .. } | Intent::DocumentPromote { .. },
-            Intent::TicketClose { .. } | Intent::DocumentPromote { .. },
-        )
-        | (Intent::ContextRetire { .. }, Intent::ContextRetire { .. }) => {
+        (held, new) if held.lifecycle_verb().is_some() && new.lifecycle_verb().is_some() => {
+            submitted.request_id == request_id
+        }
+        (Intent::ContextRetire { .. }, Intent::ContextRetire { .. }) => {
             submitted.request_id == request_id
         }
         _ => false,

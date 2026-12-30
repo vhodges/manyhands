@@ -96,10 +96,13 @@ fn removal_flags_are_evidence_not_an_all_removed_claim() {
         let out = output(&leading_retry, false);
         let text = stderr(&out);
         let mut expected_retry = expected.clone();
-        expected_retry.insert(0, "next: request.retry request_id=current-request".into());
+        expected_retry.insert(
+            0,
+            "hint: send request current-request again with its original command and input".into(),
+        );
         assert_eq!(
             text.lines()
-                .filter(|line| line.starts_with("next:"))
+                .filter(|line| line.starts_with("next:") || line.starts_with("hint: send request"))
                 .collect::<Vec<_>>(),
             expected_retry,
             "a leading request retry stays before inspection and preserving abandon"
@@ -119,6 +122,41 @@ fn removal_flags_are_evidence_not_an_all_removed_claim() {
         assert!(
             !text.contains("--repo"),
             "missing root is never inferred from historical data"
+        );
+    }
+}
+
+#[test]
+fn materialize_answer_names_the_worktree_and_whether_it_was_created() {
+    use manyhands::repository::ContextMutationDto;
+    use manyhands::results::{Effects, ResultCode, Scope};
+    for created in [true, false] {
+        let mut envelope = Envelope::classified_mutation(
+            "context materialize",
+            Scope::default(),
+            false,
+            ResultCode::Ok,
+            Effects::not_requested(),
+            created,
+        );
+        envelope.data = Some(MutationDataDto::Context(ContextMutationDto {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FX0".into(),
+            kind: "ticket".into(),
+            branch: "manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FX0".into(),
+            worktree: "/repo/.manyhands/worktrees/01ARZ3NDEKTSV4RRFFQ69G5FX0".into(),
+            created,
+        }));
+        let out = materialized(&envelope, false);
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.contains(&format!(
+                "context: kind=ticket item=01ARZ3NDEKTSV4RRFFQ69G5FX0 branch=manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FX0 worktree=/repo/.manyhands/worktrees/01ARZ3NDEKTSV4RRFFQ69G5FX0 created={created}\n"
+            )),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Worktree:"),
+            "the generic field list is replaced: {text}"
         );
     }
 }

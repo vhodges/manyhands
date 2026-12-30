@@ -9,7 +9,11 @@ use std::{
 
 use git2::Repository;
 use manyhands::{
-    canonical::{CanonicalItem, Ticket, parse_item},
+    canonical::{
+        CanonicalItem, Ticket,
+        metadata::{MetadataChange, MetadataPatch},
+        parse_item,
+    },
     repository::{
         AuthoringKind, AuthoringTarget, ContextIntent, ExpectedPathObservation, FailurePoint,
         IndexState, LocalCheckpoint, OperationId, ProposedRelationships, RelationshipCheckDto,
@@ -214,6 +218,8 @@ fn a_create_writes_the_set_relationships_in_the_canonical_form() {
             deps: ids(&[RELATED_C, RELATED_A, RELATED_C, RELATED_B, RELATED_A]),
             parent: RelationshipWrite::Set(items::item_id(RELATED_D)),
             slug: Some(SLUG.to_owned()),
+            metadata: Default::default(),
+            fields: Default::default(),
         },
     ));
 
@@ -246,6 +252,8 @@ fn a_create_without_options_writes_no_relationship_and_no_short_code() {
             deps: ids(&[]),
             parent: RelationshipWrite::Clear,
             slug: None,
+            metadata: Default::default(),
+            fields: Default::default(),
         },
     ));
 
@@ -272,6 +280,8 @@ fn an_empty_list_and_a_clear_both_remove_the_key() {
             deps: RelationshipWrite::Clear,
             parent: RelationshipWrite::Clear,
             slug: None,
+            metadata: Default::default(),
+            fields: Default::default(),
         },
     ));
 
@@ -295,6 +305,8 @@ fn an_edit_sets_and_replaces_relationships_where_the_keys_are() {
             deps: ids(&[RELATED_C, RELATED_B]),
             parent: RelationshipWrite::Set(items::item_id(RELATED_D)),
             slug: None,
+            metadata: Default::default(),
+            fields: Default::default(),
         },
     ));
 
@@ -399,6 +411,8 @@ fn other_unknown_keys_keep_their_values_and_order_and_new_keys_follow_them() {
             deps: ids(&[RELATED_A]),
             parent: RelationshipWrite::Set(items::item_id(RELATED_B)),
             slug: Some(SLUG.to_owned()),
+            metadata: Default::default(),
+            fields: Default::default(),
         },
     ));
     let after = ticket(&fixture.root, TICKET_B);
@@ -464,6 +478,8 @@ fn an_interrupted_create_with_relationships_completes_once_as_first_written() {
         deps: ids(&[RELATED_C, RELATED_A, RELATED_C, RELATED_B]),
         parent: RelationshipWrite::Set(items::item_id(RELATED_D)),
         slug: Some(SLUG.to_owned()),
+        metadata: Default::default(),
+        fields: Default::default(),
     };
     let failing = support::FailOnce::at(FailurePoint::AfterOwnedWriteBeforeLifecyclePersistence)
         .open_service(enabled.data_directory.path());
@@ -507,6 +523,60 @@ fn an_interrupted_create_with_relationships_completes_once_as_first_written() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn a_create_with_deps_parent_and_metadata_retried_after_its_write_writes_once() {
+    let (fixture, enabled) = repository(&[]);
+    let base = Repository::open(&fixture.root)
+        .unwrap()
+        .head()
+        .unwrap()
+        .target()
+        .unwrap();
+    let request = create(&fixture.root, TICKET_A);
+    let options = TicketWriteOptions {
+        deps: ids(&[RELATED_C, RELATED_A]),
+        parent: RelationshipWrite::Set(items::item_id(RELATED_D)),
+        slug: Some(SLUG.to_owned()),
+        metadata: MetadataPatch {
+            entries: vec![
+                ("wave".to_owned(), MetadataChange::Set(serde_json::json!(3))),
+                (
+                    "labels".to_owned(),
+                    MetadataChange::Set(serde_json::json!(["a", "b"])),
+                ),
+            ],
+        },
+        fields: Default::default(),
+    };
+    let failing = support::FailOnce::at(FailurePoint::AfterOwnedWriteBeforeLifecyclePersistence)
+        .open_service(enabled.data_directory.path());
+
+    assert_eq!(
+        rejection(failing.save_ticket_with(request.clone(), options.clone())),
+        RepositoryErrorKind::Sqlite
+    );
+    // The short code, then the relationships, then the patch's keys.
+    let written = source(
+        TICKET_A,
+        "Title",
+        &format!(
+            "slug: {SLUG}\nparent: {RELATED_D}\ndeps:\n- {RELATED_A}\n- {RELATED_C}\nwave: 3\nlabels:\n- a\n- b\n"
+        ),
+    );
+    assert_eq!(text(&fixture.root, TICKET_A), written);
+    assert_eq!(commits_since(&fixture.root, TICKET_A, base), 0);
+
+    // The retry, at the domain, has the same operation ID and options, and
+    // adopts the file's short code.
+    let service = RepositoryService::open_at(enabled.data_directory.path()).unwrap();
+    let oid = checkpointed(service.save_ticket_with(request, options));
+
+    assert_eq!(text(&fixture.root, TICKET_A), written);
+    assert_eq!(committed(&fixture.root, TICKET_A, oid), written);
+    assert_eq!(context_head(&fixture.root, TICKET_A), oid);
+    assert_eq!(commits_since(&fixture.root, TICKET_A, base), 1);
 }
 
 #[test]

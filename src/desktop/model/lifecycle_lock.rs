@@ -1,6 +1,8 @@
 //! The lifecycle lock (D5 design, A2 "Read-only while unfinished"; rulings
 //! R-21 to R-23): while a close or a merge of an item is unfinished, every
-//! tab of it is read-only, with "Closing…" or "Merging…".
+//! tab of it is read-only, with the words of its lifecycle: "Closing…",
+//! "Merging…", "Approving…", "Withdrawing…" or "Cleaning up…" (design Part K,
+//! LP4; `Held` says who holds it, and `view::item::lock` has the words).
 //!
 //! Three sources lock an item (and a fourth, a retirement of its local copy,
 //! comes from the services, since the lifecycle's rows know nothing of it):
@@ -36,7 +38,10 @@ use manyhands::repository::{
 };
 
 use super::stamp::RepoKey;
-use crate::desktop::services::{ReadResult, requests::DesktopRequestId};
+use crate::desktop::services::{
+    ReadResult,
+    requests::{DesktopRequestId, LifecycleVerb},
+};
 
 /// An item, by its repository's root and its ID.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -93,9 +98,40 @@ impl LockState {
     }
 }
 
+/// Who holds a locked item, as far as the lock's words go (design Part K,
+/// LP4): the verb of the lifecycle that holds it, when its source knows one,
+/// whether it is a cleanup the record lists as stopped, and the mode of its
+/// repository.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Held {
+    /// The verb of the dialog, the worker's request or the listed row that
+    /// holds the item; `None` when none is known: the words then follow the
+    /// item's kind and mode, as for a close or a promote.
+    pub verb: Option<LifecycleVerb>,
+    /// A cleanup the record lists as `abandoned` and stranded.
+    pub stopped: bool,
+    /// The item's repository is in pull-request mode.
+    pub pull_request: bool,
+}
+
+/// The step at which a listed cleanup was abandoned and is stranded
+/// (Baseline Fact 27).
+const ABANDONED: &str = "abandoned";
+
+/// Whether a listed lifecycle row of `verb` at `step` is a stranded
+/// cleanup (design Part K, LP4 and LP5; Ruling 13-1a): a cleanup at
+/// `abandoned`, which the library lists only while its reservation row is
+/// held by a lost process (`read/status.rs`). The lock's words and
+/// Activity's say the same of it.
+pub(crate) fn stranded_cleanup_step(verb: LifecycleVerb, step: &str) -> bool {
+    verb == LifecycleVerb::Cleanup && step == ABANDONED
+}
+
 /// A lifecycle row of L2, as the lock reads it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct RecordRow {
+    /// What the row's request does, by its command (R-25).
+    verb: LifecycleVerb,
     /// A closure's is a ticket; a promotion's, a document.
     kind: ItemDtoKind,
     item_id: String,
@@ -134,24 +170,61 @@ struct Exemption {
 /// The lock's own state, kept in the request model.
 #[derive(Default)]
 pub(crate) struct LifecycleLocks {
-    /// The open dialogs that lock, by entity.
-    dialogs: HashMap<EntityId, LockKey>,
+    /// The open dialogs that lock, by entity, with their verb when they
+    /// know one.
+    dialogs: HashMap<EntityId, (LockKey, Option<LifecycleVerb>)>,
+    /// The repositories in pull-request mode, as navigation lists them.
+    pull_request: HashSet<RepoKey>,
     /// Each repository's last lifecycle rows read.
     records: HashMap<RepoKey, Vec<RecordRow>>,
+    /// The repositories whose last rows read failed: nothing is known of
+    /// their rows, which the lock reads as open (R-21) and Clean up… does
+    /// not (LP6).
+    failed: HashSet<RepoKey>,
     /// Items with a lifecycle answer whose rows have not been read since.
     answered: HashSet<LockKey>,
     exemptions: HashMap<LockKey, Exemption>,
 }
 
 impl LifecycleLocks {
-    /// The dialog `dialog` locks `key`, or no longer does. True when that
-    /// changed anything.
+    /// The dialog `dialog` locks `key`, or no longer does, with no verb
+    /// known. True when that changed anything.
+    #[cfg(test)]
     pub(crate) fn set_dialog(&mut self, dialog: EntityId, key: LockKey, holds: bool) -> bool {
+        self.hold_dialog(dialog, key, None, holds)
+    }
+
+    /// The dialog `dialog` of the lifecycle `verb` locks `key`, or no longer
+    /// does. True when that changed anything.
+    pub(crate) fn hold_dialog(
+        &mut self,
+        dialog: EntityId,
+        key: LockKey,
+        verb: Option<LifecycleVerb>,
+        holds: bool,
+    ) -> bool {
         if holds {
-            self.dialogs.insert(dialog, key.clone()) != Some(key)
+            self.dialogs.insert(dialog, (key.clone(), verb)) != Some((key, verb))
         } else {
             self.release_dialog(dialog)
         }
+    }
+
+    /// Whether the repository at `root` is in pull-request mode, as the
+    /// workspace's navigation last listed it: the words of a promote and the
+    /// share a lifecycle records follow it.
+    pub(crate) fn set_mode(&mut self, root: &str, pull_request: bool) {
+        if pull_request {
+            self.pull_request.insert(root.to_owned());
+        } else {
+            self.pull_request.remove(root);
+        }
+    }
+
+    /// Whether the repository at `root` is in pull-request mode; one not
+    /// listed is not.
+    pub(crate) fn pull_request(&self, root: &str) -> bool {
+        self.pull_request.contains(root)
     }
 
     /// The dialog `dialog` was dropped. True when it locked an item.
@@ -162,6 +235,22 @@ impl LifecycleLocks {
     /// Whether `root`'s rows have been read at least once.
     pub(crate) fn read(&self, root: &str) -> bool {
         self.records.contains_key(root)
+    }
+
+    /// Whether `root`'s rows are known: read at least once, and not failed
+    /// the last time (a `Busy` read keeps the last read's standing).
+    pub(crate) fn rows_known(&self, root: &str) -> bool {
+        self.read(root) && !self.failed.contains(root)
+    }
+
+    /// Whether a lifecycle row, with an operation ID or without, is listed
+    /// for `key`'s item, as the rows were last read.
+    pub(crate) fn lists(&self, key: &LockKey) -> bool {
+        self.records
+            .get(&key.root)
+            .into_iter()
+            .flatten()
+            .any(|row| row.item_id == key.id)
     }
 
     /// A read of `root`'s pending operations landed (`result` borrowed).
@@ -177,6 +266,7 @@ impl LifecycleLocks {
                         _ => return None,
                     };
                     Some(RecordRow {
+                        verb: LifecycleVerb::of_row(row)?,
                         kind,
                         item_id: row.item_id.clone()?,
                         step: row.state.clone(),
@@ -192,10 +282,12 @@ impl LifecycleLocks {
             // (R-22), and the next good read would lock it again.
             ReadResult::Failed(_) => {
                 self.answered.retain(|key| key.root != root);
+                self.failed.insert(root.to_owned());
                 self.records.insert(root.to_owned(), Vec::new());
                 return;
             }
         };
+        self.failed.remove(root);
         self.answered.retain(|key| key.root != root);
         self.exemptions.retain(|key, exemption| {
             if key.root != root {
@@ -218,6 +310,8 @@ impl LifecycleLocks {
     /// The repository at `root` is no longer listed, or does not resolve.
     pub(crate) fn forget(&mut self, root: &str) {
         self.records.remove(root);
+        self.failed.remove(root);
+        self.pull_request.remove(root);
         self.answered.retain(|key| key.root != root);
         self.exemptions.retain(|key, _| key.root != root);
     }
@@ -267,21 +361,71 @@ impl LifecycleLocks {
     }
 
     /// The item whose lifecycle the operation `operation_id` of `root` is,
-    /// by its kind and ID, as the rows last read list it: a resume of it
-    /// that names its holding request sends that close or merge again
-    /// (decision 10).
-    pub(crate) fn item_of(&self, root: &str, operation_id: &str) -> Option<(ItemDtoKind, &str)> {
+    /// by its verb, kind and ID, as the rows last read list it: a resume of
+    /// it that names its holding request sends that request again
+    /// (decision 10; LP3).
+    pub(crate) fn item_of(
+        &self,
+        root: &str,
+        operation_id: &str,
+    ) -> Option<(LifecycleVerb, ItemDtoKind, &str)> {
         self.records
             .get(root)?
             .iter()
             .find(|row| row.operation_id.as_deref() == Some(operation_id))
-            .map(|row| (row.kind, row.item_id.as_str()))
+            .map(|row| (row.verb, row.kind, row.item_id.as_str()))
+    }
+
+    /// The verb of the lifecycle row that is operation `operation_id` of
+    /// `root`, as the rows last read list it (`LifecycleVerb::of_row`), when
+    /// it is listed: the one place a sheet or an entry that knows only the
+    /// operation takes its verb from.
+    pub(crate) fn verb_of(&self, root: &str, operation_id: &str) -> Option<LifecycleVerb> {
+        self.item_of(root, operation_id).map(|(verb, _, _)| verb)
+    }
+
+    /// Who holds `key`, for the lock's words (LP4), from the same sources
+    /// `state` reads, in the same order: an open dialog's verb, else the
+    /// verb of the worker's request of it (`worker`; none for a resume,
+    /// which names none), else the verb of its listed row, the locking row
+    /// first. A source that names no verb leaves the next to answer; a
+    /// verb unknown from every source leaves the words to the item's kind
+    /// and mode.
+    pub(crate) fn held(&self, key: &LockKey, worker: Option<LifecycleVerb>) -> Held {
+        let pull_request = self.pull_request(&key.root);
+        let dialog = self
+            .dialogs
+            .values()
+            .filter(|(held, _)| held == key)
+            .find_map(|(_, verb)| *verb);
+        if let Some(verb) = dialog.or(worker) {
+            return Held {
+                verb: Some(verb),
+                stopped: false,
+                pull_request,
+            };
+        }
+        let rows = || {
+            self.records
+                .get(&key.root)
+                .into_iter()
+                .flatten()
+                .filter(|row| row.item_id == key.id)
+        };
+        let row = rows()
+            .find(|row| step_locks(&row.step))
+            .or_else(|| rows().next());
+        Held {
+            verb: row.map(|row| row.verb),
+            stopped: row.is_some_and(|row| stranded_cleanup_step(row.verb, &row.step)),
+            pull_request,
+        }
     }
 
     /// Where `key` stands, given whether its lifecycle is in flight in the
     /// worker and whether its repository's first read is still loading.
     pub(crate) fn state(&self, key: &LockKey, in_flight: bool, loading: bool) -> LockState {
-        if self.dialogs.values().any(|held| held == key) {
+        if self.dialogs.values().any(|(held, _)| held == key) {
             return LockState::Locked(LockSource::Dialog);
         }
         if in_flight {

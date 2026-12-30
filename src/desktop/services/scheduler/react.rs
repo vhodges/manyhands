@@ -11,6 +11,7 @@ use crate::desktop::{
     services::{
         requests::{Intent, Lane},
         scheduler::apply,
+        setup_poll::Inspected,
     },
 };
 
@@ -24,13 +25,23 @@ impl Scheduler {
             return;
         };
         self.answering = true;
+        // The read of the repository's setup link, after the answer, takes
+        // its place in the sequence of the registration reads (R-39, R-44).
+        self.reads += 1;
+        let sequence = self.reads;
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
-            let status = cx
+            let (status, inspected) = cx
                 .background_executor()
-                .spawn(async move { registration::status_of(backend.as_ref(), &root) })
+                .spawn(async move {
+                    let status = registration::status_of(backend.as_ref(), &root);
+                    let inspected = backend.inspected(std::path::Path::new(&root));
+                    (status, inspected)
+                })
                 .await;
-            let _ = this.update(cx, |scheduler, cx| scheduler.answered(attempt, status, cx));
+            let _ = this.update(cx, |scheduler, cx| {
+                scheduler.answered(attempt, status, (sequence, inspected), cx)
+            });
         })
         .detach();
     }
@@ -42,6 +53,7 @@ impl Scheduler {
         &mut self,
         attempt: PollAttempt,
         status: Option<manyhands::repository::PollingStatusDto>,
+        (sequence, inspected): (u64, Option<Inspected>),
         cx: &mut Context<Self>,
     ) {
         let now = self.clock.now();
@@ -62,6 +74,7 @@ impl Scheduler {
         {
             self.keep_stored(&root, status.latest_outcome);
         }
+        self.schedule.keep_inspected(&root, sequence, inspected);
         // The read just made is the freshest policy there is: a repository
         // the answer left stale takes it at once.
         if self.schedule.repo(&root).is_some_and(|repo| repo.stale)

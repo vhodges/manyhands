@@ -313,7 +313,15 @@ fn a_share_title_that_begins_with_its_subject_is_capitalised() {
             "trunk is the same as the shared copy",
         ),
     ] {
-        let said = share_words(&SyncOutcome::Current, target, subject, "demo", None, "");
+        let said = share_words(
+            &SyncOutcome::Current,
+            target,
+            subject,
+            "demo",
+            None,
+            "",
+            false,
+        );
         assert_eq!(said.title, title, "{subject}");
     }
     // The ones that name the repository first keep its name as it is.
@@ -324,6 +332,7 @@ fn a_share_title_that_begins_with_its_subject_is_capitalised() {
         "demo",
         None,
         "",
+        false,
     );
     assert_eq!(said.title, "demo has nowhere to share “Plan” to");
 }
