@@ -5,7 +5,7 @@ priority: 20
 id: 01M70CF1VBHJAX6MK39FY5W2RY
 title: End a dead desktop poll's row whatever the repository's eligibility
 type: gap
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
