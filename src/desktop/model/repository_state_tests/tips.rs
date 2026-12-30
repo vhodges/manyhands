@@ -126,7 +126,7 @@ pub(super) fn tips() -> Vec<Tip> {
             },
             // D6's status has no final stop, so the joined sentence adds one.
             tip(&format!(
-                "{}. An interrupted check is holding this repository. Resume checking to finish it.",
+                "{}. An interrupted check is holding this repository. It ends with the next operation on this repository, or once checking resumes.",
                 status::HELD
             )),
         ),
