@@ -214,6 +214,25 @@ const LEASELESS_STATES: [&str; 5] = [
     "retry",
 ];
 
+/// How long, in seconds, a row a call holds the lease under may go
+/// untouched while the call is still at work: a call touches its row at
+/// its start and at every step. A row untouched for longer was left
+/// pending by a call that has answered, and is not named as the holder of
+/// a lease it does not hold.
+const CALL_AT_WORK_WITHIN: i64 = 60;
+
+/// Whether `operation`'s row was touched at most `within` seconds before
+/// `now`. A time that cannot be read counts as not touched.
+fn touched_within(operation: &OperationDto, now: i64, within: i64) -> bool {
+    operation
+        .updated_at
+        .as_deref()
+        .and_then(|text| {
+            OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339).ok()
+        })
+        .is_some_and(|touched| now - touched.unix_timestamp() <= within)
+}
+
 /// A time a store recorded, in seconds. One that cannot be written as a
 /// timestamp was not written by any store.
 fn stored_time(seconds: i64) -> Result<String, ReadError> {
@@ -1231,20 +1250,33 @@ impl RepositoryService {
     /// Then, of the local rows live only because the lease is held, the
     /// newest, the lease's holder being most likely the last to begin, and
     /// only one in a state a call holds the lease in (not
-    /// `LEASELESS_STATES`). A lease whose holder has no row of its own, as
-    /// a snapshot's lease has none, so finds nothing at work.
+    /// `LEASELESS_STATES`) and touched within `CALL_AT_WORK_WITHIN` seconds:
+    /// a call at work touches its row as it goes, while a row left pending
+    /// by a call that has answered, as an error after a durable effect
+    /// leaves one for `operation resume`, ages, though a long-lived process
+    /// works on. Such a row is never named for a lease it does not hold. A
+    /// lease whose holder has no row of its own, as a snapshot's lease has
+    /// none, so finds nothing at work.
     ///
-    /// `Nothing` when no row is at work, `Unreadable` when the repository
-    /// cannot be read in `BLOCKER_READS` tries. The repository is the one
+    /// `Nothing` when no row is at work, `Unreadable`, with the code of the
+    /// last failure, when the repository cannot be read in `BLOCKER_READS`
+    /// tries. The repository is the one
     /// registered at `root`; a root with no registration has local rows
     /// only.
     pub(crate) fn live_holder(&self, root: &std::path::Path) -> crate::repository::LiveHolder {
         use crate::repository::LiveHolder;
-        (0..BLOCKER_READS)
-            .find_map(|_| self.read_live_holder(root).ok())
-            .map_or(LiveHolder::Unreadable, |found| {
-                found.map_or(LiveHolder::Nothing, LiveHolder::Live)
-            })
+        let mut failed = ResultCode::Busy;
+        for _ in 0..BLOCKER_READS {
+            match self.read_live_holder(root) {
+                Ok(found) => return found.map_or(LiveHolder::Nothing, LiveHolder::Live),
+                Err(error) => failed = error.code(),
+            }
+            // A degraded index is read the same in every try.
+            if failed == ResultCode::IndexUnavailable {
+                break;
+            }
+        }
+        LiveHolder::Unreadable(failed)
     }
 
     /// One try of `live_holder`.
@@ -1293,12 +1325,14 @@ impl RepositoryService {
             if by_evidence.is_some() {
                 return Ok(by_evidence);
             }
+            let now = self.clock.now().unix_timestamp();
             Ok(listed(&Holders::of(self, connection))?
                 .into_iter()
                 .filter(|operation| {
                     operation.family == OperationFamily::Local
                         && operation.attribution.live == Some(true)
                         && !LEASELESS_STATES.contains(&operation.state.as_str())
+                        && touched_within(operation, now, CALL_AT_WORK_WITHIN)
                 })
                 .find_map(named))
         })

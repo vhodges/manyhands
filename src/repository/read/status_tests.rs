@@ -479,7 +479,12 @@ fn a_writer_held_off_by_a_lease_is_told_of_the_row_a_call_holding_it_works_under
         bool,
         Option<&'a str>,
     );
-    let rows: [Row<'_>; 10] = [
+    // A call at work touches its row as it goes: a row touched within the
+    // window, by the service's clock, may be one.
+    let fresh = NOW - 5;
+    let older = NOW - 10;
+    let left = NOW - CALL_AT_WORK_WITHIN - 1;
+    let rows: [Row<'_>; 13] = [
         (
             "a lease whose holder has no row, beside an older failed row",
             &[(A, "failed", LIVE_A, 1)],
@@ -488,37 +493,37 @@ fn a_writer_held_off_by_a_lease_is_told_of_the_row_a_call_holding_it_works_under
         ),
         (
             "a failed row, then a row a call works under the lease in",
-            &[(A, "failed", LIVE_A, 1), (B, "created", LIVE_B, 1)],
+            &[(A, "failed", LIVE_A, 1), (B, "created", LIVE_B, fresh)],
             true,
             Some(B),
         ),
         (
             "two rows a call may work under the lease in: the newest",
-            &[(A, "created", LIVE_A, 1), (B, "created", LIVE_B, 1)],
+            &[(A, "created", LIVE_A, older), (B, "created", LIVE_B, fresh)],
             true,
             Some(B),
         ),
         (
             "a fresh heartbeat before a newer row of the lease",
-            &[(A, "indexing", LIVE_A, now), (B, "created", LIVE_B, 1)],
+            &[(A, "indexing", LIVE_A, now), (B, "created", LIVE_B, fresh)],
             true,
             Some(A),
         ),
         (
             "a fresh heartbeat after an older row of the lease",
-            &[(A, "created", LIVE_A, 1), (B, "indexing", LIVE_B, now)],
+            &[(A, "created", LIVE_A, older), (B, "indexing", LIVE_B, now)],
             true,
             Some(B),
         ),
         (
             "a heartbeat at the edge of freshness before a newer row of the lease",
-            &[(A, "indexing", LIVE_A, edge), (B, "created", LIVE_B, 1)],
+            &[(A, "indexing", LIVE_A, edge), (B, "created", LIVE_B, fresh)],
             true,
             Some(A),
         ),
         (
             "a heartbeat a second too old before a newer row of the lease",
-            &[(A, "indexing", LIVE_A, past), (B, "created", LIVE_B, 1)],
+            &[(A, "indexing", LIVE_A, past), (B, "created", LIVE_B, fresh)],
             true,
             Some(B),
         ),
@@ -530,15 +535,37 @@ fn a_writer_held_off_by_a_lease_is_told_of_the_row_a_call_holding_it_works_under
         ),
         (
             "a row of a process that is gone",
-            &[(A, "created", GONE, 1)],
+            &[(A, "created", GONE, fresh)],
             true,
             None,
         ),
         (
             "the lease free: the index's lock was in the way",
-            &[(A, "created", LIVE_A, 1)],
+            &[(A, "created", LIVE_A, fresh)],
             false,
             None,
+        ),
+        // A call that errored after a durable effect leaves its row
+        // `created` for `operation resume` while its process, a long-lived
+        // application's, goes on: that row is not the holder of a lease it
+        // does not hold, however live its process reads.
+        (
+            "a row left pending by a live process, untouched since: not named",
+            &[(A, "created", LIVE_A, left)],
+            true,
+            None,
+        ),
+        (
+            "a row touched exactly a window ago: named",
+            &[(A, "created", LIVE_A, left + 1)],
+            true,
+            Some(A),
+        ),
+        (
+            "that row beside a newer one a call works under: the newer",
+            &[(A, "created", LIVE_A, left), (B, "created", LIVE_B, fresh)],
+            true,
+            Some(B),
         ),
     ];
     for (case, stored, held, named) in rows {
@@ -587,7 +614,7 @@ fn a_writer_held_off_by_a_lease_is_told_of_the_row_a_call_holding_it_works_under
                 Some(blocker.operation_id.to_string())
             }
             crate::repository::LiveHolder::Nothing => None,
-            crate::repository::LiveHolder::Unreadable => panic!("{case}: unreadable"),
+            crate::repository::LiveHolder::Unreadable(_) => panic!("{case}: unreadable"),
         };
         drop(lease);
         assert_eq!(found.as_deref(), named, "{case}");

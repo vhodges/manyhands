@@ -9,7 +9,7 @@ use std::{
 use fs4::fs_std::FileExt;
 use git2::Repository;
 
-use super::{RepositoryError, RepositoryErrorKind, RepositoryOperation};
+use super::{BusyReason, RepositoryError, RepositoryErrorKind, RepositoryOperation};
 
 pub(super) const LEASE_TIMEOUT: Duration = Duration::from_millis(250);
 const RETRY_INTERVAL: Duration = Duration::from_millis(5);
@@ -157,6 +157,7 @@ pub(super) fn repository_lease_waiting(
         repository.commondir().join(REPOSITORY_LOCK_FILE),
         root,
         operation,
+        BusyReason::RepositoryLease,
         FileExt::try_lock_exclusive,
         wait,
     )
@@ -186,6 +187,7 @@ pub(super) fn setup_lock_waiting(
         repository.commondir().join(SETUP_LOCK_FILE),
         root,
         operation,
+        BusyReason::RepositoryLease,
         FileExt::try_lock_exclusive,
         wait,
     )
@@ -201,6 +203,8 @@ pub(super) fn bootstrap_lease(
         data_directory.join(bootstrap_lease_name(root)),
         root,
         operation,
+        BusyReason::RepositoryLease,
+        LEASE_TIMEOUT,
     )
     .map(BootstrapLease)
 }
@@ -210,7 +214,18 @@ pub(super) fn cache_read_guard(
     root: &Path,
     operation: RepositoryOperation,
 ) -> Result<CacheReadGuard, RepositoryError> {
-    acquire_shared(cache_lock_path(registry_path), root, operation).map(CacheReadGuard)
+    cache_read_guard_waiting(registry_path, root, operation, LEASE_TIMEOUT)
+}
+
+/// `cache_read_guard`, waiting `wait` for a writer instead of the usual
+/// timeout, so that a test of the busy answer spends no real time.
+pub(super) fn cache_read_guard_waiting(
+    registry_path: &Path,
+    root: &Path,
+    operation: RepositoryOperation,
+    wait: Duration,
+) -> Result<CacheReadGuard, RepositoryError> {
+    acquire_shared(cache_lock_path(registry_path), root, operation, wait).map(CacheReadGuard)
 }
 
 pub(super) fn cache_write_guard(
@@ -218,7 +233,25 @@ pub(super) fn cache_write_guard(
     root: &Path,
     operation: RepositoryOperation,
 ) -> Result<CacheWriteGuard, RepositoryError> {
-    acquire_exclusive(cache_lock_path(registry_path), root, operation).map(CacheWriteGuard)
+    cache_write_guard_waiting(registry_path, root, operation, LEASE_TIMEOUT)
+}
+
+/// `cache_write_guard`, waiting `wait` for a holder instead of the usual
+/// timeout.
+pub(super) fn cache_write_guard_waiting(
+    registry_path: &Path,
+    root: &Path,
+    operation: RepositoryOperation,
+    wait: Duration,
+) -> Result<CacheWriteGuard, RepositoryError> {
+    acquire_exclusive(
+        cache_lock_path(registry_path),
+        root,
+        operation,
+        BusyReason::IndexLock,
+        wait,
+    )
+    .map(CacheWriteGuard)
 }
 
 /// Whether no call holds the repository's lease or the bootstrap lease
@@ -335,13 +368,16 @@ fn acquire_exclusive(
     path: std::path::PathBuf,
     root: &Path,
     operation: RepositoryOperation,
+    reason: BusyReason,
+    wait: Duration,
 ) -> Result<File, RepositoryError> {
     acquire(
         path,
         root,
         operation,
+        reason,
         FileExt::try_lock_exclusive,
-        LEASE_TIMEOUT,
+        wait,
     )
 }
 
@@ -349,20 +385,26 @@ fn acquire_shared(
     path: std::path::PathBuf,
     root: &Path,
     operation: RepositoryOperation,
+    wait: Duration,
 ) -> Result<File, RepositoryError> {
     acquire(
         path,
         root,
         operation,
+        BusyReason::IndexLock,
         FileExt::try_lock_shared,
-        LEASE_TIMEOUT,
+        wait,
     )
 }
 
+/// Takes the lock on `path`, waiting `wait` for its holder. A lock that is
+/// still held then is `busy`, saying by `reason` which lock it was: none of
+/// them records its holder.
 fn acquire(
     path: std::path::PathBuf,
     root: &Path,
     operation: RepositoryOperation,
+    reason: BusyReason,
     lock: impl Fn(&File) -> io::Result<bool>,
     wait: Duration,
 ) -> Result<File, RepositoryError> {
@@ -386,7 +428,8 @@ fn acquire(
                     Some(root.to_owned()),
                     RepositoryErrorKind::RepositoryBusy,
                     "another repository operation is in progress",
-                ));
+                )
+                .with_busy_reason(reason));
             }
             Err(error)
                 if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
@@ -399,7 +442,8 @@ fn acquire(
                     Some(root.to_owned()),
                     RepositoryErrorKind::RepositoryBusy,
                     "another repository operation is in progress",
-                ));
+                )
+                .with_busy_reason(reason));
             }
             Err(error) => return Err(RepositoryError::io(operation, Some(root.to_owned()), error)),
         }

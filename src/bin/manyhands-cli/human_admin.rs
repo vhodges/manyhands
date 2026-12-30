@@ -405,6 +405,10 @@ pub fn failure_extra(envelope: &Envelope<MutationDataDto>, supplied: bool) -> St
         && matches!(envelope.data, Some(MutationDataDto::Setup(_)));
     if let Some(data) = &envelope.data {
         out.push_str(&fields(data));
+        // A busy that no operation's row explains says which lock it was.
+        if let MutationDataDto::Busy(busy) = data {
+            out.push_str(&format!("hint: {}\n", busy.reason.sentence()));
+        }
         // Its words say the setup is waiting for a merge, which is not so.
         if !merged {
             out.push_str(&setup_lines(data));

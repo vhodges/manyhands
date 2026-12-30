@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 busy for a lock",
+  "description": "The data of a busy answer of a mutation that was held back by a lock, not by another operation's row: the answer has no data.blocker, because no operation is to be named. The repository's lease and the index's lock record no holder, and a holder with no operation row (a conflict read's snapshot, a reader of the index) shows nothing to name, so the answer says which lock was in the way and names nobody. reason is repository_lease (the repository's write lease, or its setup or bootstrap lock), index_lock (the one file lock of the whole data directory that every read holds shared and every write holds exclusive) or index_unavailable (the index is degraded and must be rebuilt: nothing is waited for, and index.rebuild is offered). A busy answer whose holder shows a live operation names it in data.blocker instead (blocked.schema.json). A command's own data, when it has some, is kept and carries no reason. The same request may be sent again, except after index_unavailable.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "reason"
+  ],
+  "properties": {
+    "reason": {
+      "type": "string",
+      "enum": [
+        "repository_lease",
+        "index_lock",
+        "index_unavailable"
+      ]
+    }
+  }
+}

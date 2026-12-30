@@ -109,6 +109,8 @@ pub fn should_retry(envelope: &Envelope<MutationDataDto>, request_id: RequestId)
         Some(MutationDataDto::PullRequestClosure(data)) => !data.blockers.is_empty(),
         // So does a pull-request promote's.
         Some(MutationDataDto::PullRequestPromotion(data)) => !data.blockers.is_empty(),
+        // A degraded index stays so until it is rebuilt.
+        Some(MutationDataDto::Busy(data)) => data.reason == BusyReason::IndexUnavailable,
         _ => false,
     };
     if names_blockers {

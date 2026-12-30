@@ -1297,6 +1297,17 @@ pub struct BlockedDto {
     pub blocker: BlockerDto,
 }
 
+/// The `data` of a `busy` answer held back by a lock, not a row: the
+/// repository's lease or the index's lock, held by a call that has no
+/// operation to show, or an index that is degraded. The locks record no
+/// holder, so none is named: the answer says which lock was in the way
+/// (`busy_reason.schema.json`). It replaces the command's own data, as
+/// `BlockedDto` does, and is never stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BusyDto {
+    pub reason: crate::repository::BusyReason,
+}
+
 /// The `data` of a mutation's envelope: the shape of the command's family.
 /// It may accompany any outcome and never holds a body or a source. The one
 /// text it carries from the person's own work is `PrimaryLocalCommitsDto`'s
@@ -1358,6 +1369,9 @@ pub enum MutationDataDto {
     /// Of a `busy` or `recovery_required` answer that names the operation
     /// in its way. It is never stored: a record keeps the command's own.
     Blocked(BlockedDto),
+    /// Of a `busy` answer held back by a lock whose holder shows no
+    /// operation to name. It is never stored.
+    Busy(BusyDto),
 }
 
 contract_enum!(
@@ -3826,7 +3840,8 @@ impl MutationDataDto {
             | Self::SetupCancel(_)
             // Nor is a request refused for another operation's row
             // refused for its host.
-            | Self::Blocked(_) => None,
+            | Self::Blocked(_)
+            | Self::Busy(_) => None,
         }
     }
 

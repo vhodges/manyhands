@@ -474,7 +474,7 @@ impl RepositoryService {
         };
         // The gate again, in the acceptance transaction: a setup recorded
         // since the first check still refuses, and nothing is accepted.
-        let inserted = self.insert_request_admitted(&request, |tx| {
+        let inserted = self.insert_request_admitted(Some(&accepted.root()), &request, |tx| {
             setup_gate::admit(tx, binding.command(), binding.place())?;
             publication_gate::admit(tx, binding.command(), binding.place())?;
             binding.admit(self, tx, &accepted)
@@ -531,17 +531,22 @@ impl RepositoryService {
             &Subject::of(reply.binding, accepted)
                 .event(reply.binding.command().stage(), Effects::not_requested()),
         );
-        let written = self.finish_in_one_transaction(request, |transaction| {
-            setup_gate::admit(transaction, reply.binding.command(), reply.binding.place())?;
-            publication_gate::admit(transaction, reply.binding.command(), reply.binding.place())?;
-            let answer = write.write(transaction, &accepted.scope)?;
-            if self.dies_at(FailurePoint::BeforeRequestSettlement, accepted) {
-                return Err(ReadError::new(ResultCode::InternalError));
-            }
-            let result =
-                stored_result(&answer).ok_or_else(|| ReadError::new(ResultCode::InternalError))?;
-            Ok((result, answer))
-        });
+        let written =
+            self.finish_in_one_transaction(Some(&accepted.root()), request, |transaction| {
+                setup_gate::admit(transaction, reply.binding.command(), reply.binding.place())?;
+                publication_gate::admit(
+                    transaction,
+                    reply.binding.command(),
+                    reply.binding.place(),
+                )?;
+                let answer = write.write(transaction, &accepted.scope)?;
+                if self.dies_at(FailurePoint::BeforeRequestSettlement, accepted) {
+                    return Err(ReadError::new(ResultCode::InternalError));
+                }
+                let result = stored_result(&answer)
+                    .ok_or_else(|| ReadError::new(ResultCode::InternalError))?;
+                Ok((result, answer))
+            });
         match written {
             Ok(Some(answer)) => Some(reply.envelope(answer, Some(accepted), Kept::No)),
             Ok(None) => None,

@@ -9,7 +9,7 @@ use crate::results::{Envelope, ResultCode, Scope, absolute_path_string};
 use super::{
     super::ReadError,
     bind::{Accepted, Answer, Binding, Place},
-    dto::{BlockedDto, MutationDataDto},
+    dto::{BlockedDto, BusyDto, MutationDataDto},
     evidence::Position,
     identity::{DigestSalt, IntentDigest, RequestId, ScopeKey},
     outcome,
@@ -132,6 +132,7 @@ impl Reply<'_> {
             host_replacement: _,
             lifecycle_blocked: _,
             blocker,
+            busy_reason,
             host,
         } = answer;
         // The operation in the request's way is the data of a `busy` or
@@ -146,7 +147,14 @@ impl Reply<'_> {
             Some(blocker) => Some(MutationDataDto::Blocked(BlockedDto {
                 blocker: (**blocker).clone(),
             })),
-            None => data,
+            // A `busy` held back by a lock, not a row, says which lock, when
+            // the command has no data of its own to give.
+            None => match (code, busy_reason, data) {
+                (ResultCode::Busy, Some(reason), None) => {
+                    Some(MutationDataDto::Busy(BusyDto { reason }))
+                }
+                (_, _, data) => data,
+            },
         };
         let scope = self.scope(accepted.map(|accepted| &accepted.position));
         // A request with no operation names none.

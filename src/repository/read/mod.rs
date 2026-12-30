@@ -21,7 +21,8 @@ use rusqlite::{Connection, Transaction, TransactionBehavior};
 use time::OffsetDateTime;
 
 use super::{
-    RepositoryError, RepositoryErrorKind, RepositoryOperation, RepositoryService, cache_read_guard,
+    RepositoryError, RepositoryErrorKind, RepositoryOperation, RepositoryService,
+    cache_read_guard_waiting,
     keys::{KeyMaterialError, KeyMaterialErrorKind},
     open_registry_read_only,
     transport::SshTransportErrorKind,
@@ -175,6 +176,13 @@ impl ReadError {
 
     pub fn code(&self) -> ResultCode {
         self.code
+    }
+
+    /// The repository error this one was made from, when it was: what says
+    /// which lock held a `busy` back and which operation, if any, was
+    /// waited for.
+    pub fn repository_error(&self) -> Option<&RepositoryError> {
+        self.source.as_deref()?.downcast_ref::<RepositoryError>()
     }
 
     pub fn with_scope(mut self, scope: Scope) -> Self {
@@ -480,7 +488,12 @@ impl RepositoryService {
             .registry_path
             .parent()
             .unwrap_or_else(|| Path::new("."));
-        let _cache_guard = cache_read_guard(&self.registry_path, data_directory, operation)?;
+        let _cache_guard = cache_read_guard_waiting(
+            &self.registry_path,
+            data_directory,
+            operation,
+            self.index_lock_wait,
+        )?;
         self.require_index_available(operation, None)?;
         let connection = open_registry_read_only(&self.registry_path)?;
         // The read-only flag covers the index file only. These two refuse
@@ -509,7 +522,12 @@ impl RepositoryService {
             .registry_path
             .parent()
             .unwrap_or_else(|| Path::new("."));
-        let _cache_guard = cache_read_guard(&self.registry_path, data_directory, operation)?;
+        let _cache_guard = cache_read_guard_waiting(
+            &self.registry_path,
+            data_directory,
+            operation,
+            self.index_lock_wait,
+        )?;
         self.require_index_available(operation, None)?;
         let connection = super::open_registry(&self.registry_path, &mut |_| {})?;
         connection.pragma_update(None, "query_only", true)?;

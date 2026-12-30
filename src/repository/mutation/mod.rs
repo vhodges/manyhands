@@ -158,7 +158,7 @@ pub use bind::{
 use command::Command;
 pub use confirm::CONFIRMATION_LIFETIME_SECONDS;
 pub use dto::{
-    BlockedDto, BlockerDto, CancelDto, CommentMutationDto, CommentMutationType,
+    BlockedDto, BlockerDto, BusyDto, CancelDto, CommentMutationDto, CommentMutationType,
     CommentPendingReason, ConflictAbandonPathDto, ConflictAbandonPreviewDto, ConflictNextAction,
     ConflictNextDto, ConflictResolutionMutationDto, ConflictResolutionMutationType,
     ContextCleanupConfigurationDto, ContextCleanupMutationDto, ContextCleanupMutationType,

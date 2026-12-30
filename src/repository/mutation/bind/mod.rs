@@ -15,8 +15,8 @@ use crate::{
 
 use super::{
     super::{
-        AuthoringKind, Blocker, ExpectedPathObservation, OperationFamily, OperationId, ReadError,
-        RelationshipWrite, RepositoryError, RepositoryService, ResolvedRepository,
+        AuthoringKind, Blocker, BusyReason, ExpectedPathObservation, OperationFamily, OperationId,
+        ReadError, RelationshipWrite, RepositoryError, RepositoryService, ResolvedRepository,
         TicketFieldsWrite,
         recovery::{FinalKind, JournalRow, PendingOperation, RecordedStep},
     },
@@ -239,7 +239,10 @@ impl CallContext<'_> {
 /// The answer for a domain error met while observing. Only its kind is
 /// read: its text can hold a path or a backend's message.
 pub(crate) fn refused(error: RepositoryError) -> Answer {
-    Answer::stopped(outcome::repository_error_code(error.kind))
+    Answer {
+        busy_reason: error.busy_reason(),
+        ..Answer::stopped(outcome::repository_error_code(error.kind))
+    }
 }
 
 /// The answer to a confirmed request whose operation ended having done
@@ -310,6 +313,10 @@ pub(crate) struct Answer {
     /// carries it as its data, in place of the command's own, and offers
     /// `operation.show` for it. It is no part of a stored result.
     pub(crate) blocker: Option<Box<BlockerDto>>,
+    /// Which lock held a `busy` request back, when the lock's holder shows
+    /// no operation to name. A `busy` envelope with no data of its own
+    /// carries it as `data.reason`.
+    pub(crate) busy_reason: Option<BusyReason>,
     /// The host a transport stop is about, as a recovery action names it,
     /// when the answer's own data names none: a comment's data is not its
     /// synchronization's, so the synchronization's host is kept here.
@@ -349,17 +356,32 @@ impl Answer {
             host_replacement: None,
             lifecycle_blocked: None,
             blocker: None,
+            busy_reason: None,
             host: None,
         }
     }
 
     /// A check's read failed: the request is answered with the read's
-    /// code and the recovery it suggests.
+    /// code and the recovery it suggests. A `busy` that waited for a live
+    /// operation names it, and one held back by a lock says which.
     pub(crate) fn of_read(error: &ReadError) -> Self {
-        Self {
+        let mut answer = Self {
             recovery: error.recovery.clone(),
             ..Self::stopped(error.code())
+        };
+        if let Some(source) = error
+            .repository_error()
+            .filter(|_| error.code() == ResultCode::Busy)
+        {
+            answer.busy_reason = source.busy_reason();
+            answer.blocker = source.blocker().map(|blocker| {
+                Box::new(match &blocker.seen {
+                    Some(seen) => BlockerDto::of(seen, blocker.operation_id.to_string()),
+                    None => BlockerDto::known(blocker),
+                })
+            });
         }
+        answer
     }
 
     pub(crate) fn with_data(mut self, data: MutationDataDto) -> Self {
@@ -421,6 +443,7 @@ impl Answer {
             self.code = ResultCode::Busy;
         }
         self.blocker = Some(Box::new(named));
+        self.busy_reason = None;
         self
     }
 }
