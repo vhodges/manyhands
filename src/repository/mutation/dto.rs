@@ -379,13 +379,25 @@ contract_enum!(
     }
 );
 
-/// One path of a preview's whole-branch change set. It names the path and
+/// One path of a list that names paths only, such as the unheld entries. It
 /// holds nothing the file holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LifecyclePathChangeDto {
     /// Relative to the repository, with forward slashes.
     pub path: String,
     pub change: LifecyclePathChangeKind,
+}
+
+/// One file of a preview's whole-branch change set: its path and change, and
+/// the lines the same base-to-result diff adds and removes in it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LifecycleChangedFileDto {
+    /// Relative to the repository, with forward slashes.
+    pub path: String,
+    pub change: LifecyclePathChangeKind,
+    /// Null for a binary file, as is `removed_lines`.
+    pub added_lines: Option<u64>,
+    pub removed_lines: Option<u64>,
 }
 
 /// What a preview plans to retire of the item's context.
@@ -422,7 +434,7 @@ pub struct LifecyclePreviewDto {
     pub remote: Option<String>,
     pub context_oid: String,
     pub primary_oid: String,
-    pub changes: Vec<LifecyclePathChangeDto>,
+    pub changes: Vec<LifecycleChangedFileDto>,
     pub integration: LifecyclePlannedIntegration,
     pub publication: LifecyclePlannedPublication,
     pub cleanup: LifecyclePlannedCleanupDto,

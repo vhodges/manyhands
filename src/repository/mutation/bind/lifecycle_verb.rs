@@ -42,8 +42,8 @@ use super::super::super::{
     },
     command::Command,
     dto::{
-        LifecycleBlocker, LifecycleCleanupPendingReason, LifecyclePathChangeDto,
-        LifecyclePathChangeKind, LifecyclePublicationPendingReason,
+        LifecycleBlocker, LifecycleChangedFileDto, LifecycleCleanupPendingReason,
+        LifecyclePathChangeDto, LifecyclePathChangeKind, LifecyclePublicationPendingReason,
     },
     identity::RequestId,
     progress::Session,
@@ -1094,8 +1094,14 @@ pub(super) fn promotion_branch_code(answer: PromotionAnswer) -> ResultCode {
 }
 
 /// What a preview of the item shows of its changes, relative to the repository.
-pub(super) fn path_change(change: &PromotionPathChange) -> LifecyclePathChangeDto {
-    LifecyclePathChangeDto {
+pub(super) fn path_change(change: &PromotionPathChange) -> LifecycleChangedFileDto {
+    let (added_lines, removed_lines) = match change.lines() {
+        Some((added, removed)) => (Some(added), Some(removed)),
+        None => (None, None),
+    };
+    LifecycleChangedFileDto {
+        added_lines,
+        removed_lines,
         path: change.path().to_string_lossy().replace('\\', "/"),
         change: match change.change() {
             PathChange::Added => LifecyclePathChangeKind::Added,

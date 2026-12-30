@@ -8,8 +8,10 @@
       "branch": "manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FAW",
       "changes": [
         {
+          "added_lines": 9,
           "change": "added",
-          "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FAW/ticket.md"
+          "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FAW/ticket.md",
+          "removed_lines": 0
         }
       ],
       "cleanup": {
