@@ -31,10 +31,10 @@ use manyhands::{
 
 use super::{
     CHANGED, CHOSEN, KEEP_MINE, OpenedSheet, Opening, PartAt, ResolveSheet, SAVE_RESOLUTION,
-    SheetSource, TAKEN_THEIRS, chosen_choice, render::KEEP_THEIRS,
+    SheetSource, TAKEN_THEIRS, chosen_choice,
 };
 use crate::desktop::{
-    model::conflict::{BodyChoice, Choice, STANDARD_LAYOUT_NOTE},
+    model::conflict::{BodyChoice, Choice, KEEP_THEIRS, STANDARD_LAYOUT_NOTE},
     services::{
         JobKind, Services,
         requests::{DesktopRequest, DesktopRequestId, Intent, RequestState},
@@ -245,6 +245,7 @@ pub(super) fn submitted(intent: &Intent) -> (String, Vec<(String, String)>) {
 /// `c4_conflict_read_canonical` reads.
 pub(crate) fn canned(operation: OperationId, paths: Vec<ConflictPathDto>) -> ConflictDto {
     ConflictDto {
+        merge_base: None,
         operation_id: operation.to_string(),
         comment_operation_id: None,
         target: ConflictTarget::Primary,
@@ -267,6 +268,8 @@ pub(crate) fn canned(operation: OperationId, paths: Vec<ConflictPathDto>) -> Con
 pub(in crate::desktop::view) fn canned_path(id: &str, n: char) -> ConflictPathDto {
     let source = |title: &str| same_body(&ticket_source(id, title, ""), title);
     ConflictPathDto {
+        local_change: None,
+        incoming_change: None,
         display_path: ticket_path(id),
         token: format!("conflict-path-v1:{}", n.to_string().repeat(64)),
         kind: ConflictPathKind::Ticket,

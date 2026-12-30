@@ -9,6 +9,7 @@ Context ref: refs/heads/manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FC0
 Eligibility: eligible_canonical
 Item id: 01ARZ3NDEKTSV4RRFFQ69G5FC0
 Kind: ticket
+Merge base: <oid>
 Next action: resolve
 Observation: <observation>
 Operation id: <id>

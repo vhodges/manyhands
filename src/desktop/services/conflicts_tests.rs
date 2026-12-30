@@ -154,6 +154,7 @@ fn a_remote_read_takes_the_conflict_the_library_read(cx: &mut TestAppContext) {
     let operation = OperationId::new();
     let source = |title: &str| ticket_source(TICKET, title, "");
     backend.answer_next_conflict_read(ConflictDto {
+        merge_base: None,
         operation_id: operation.to_string(),
         comment_operation_id: None,
         target: ConflictTarget::Primary,
@@ -168,6 +169,8 @@ fn a_remote_read_takes_the_conflict_the_library_read(cx: &mut TestAppContext) {
         observation: Some(format!("conflict-v1:{}", "0".repeat(64))),
         historical: false,
         paths: vec![ConflictPathDto {
+            local_change: None,
+            incoming_change: None,
             display_path: ticket_path(TICKET),
             token: format!("conflict-path-v1:{}", "1".repeat(64)),
             kind: ConflictPathKind::Ticket,

@@ -72,6 +72,7 @@ fn read(
 ) -> ConflictDto {
     let live = !paths.is_empty();
     ConflictDto {
+        merge_base: None,
         operation_id: SYNCHRONIZATION.to_owned(),
         comment_operation_id: None,
         target: ConflictTarget::Primary,
@@ -92,6 +93,8 @@ fn read(
 /// The ticket's path, its title changed on both sides.
 fn ticket() -> ConflictPathDto {
     ConflictPathDto {
+        local_change: None,
+        incoming_change: None,
         display_path: ticket_path(TICKET),
         token: format!("conflict-path-v1:{}", "1".repeat(64)),
         kind: ConflictPathKind::Ticket,
@@ -121,6 +124,8 @@ pub(super) fn conflict_read() -> ConflictDto {
 /// `c4_conflict_read_noncanonical_or_structural` reads.
 pub(super) fn external_read() -> ConflictDto {
     let binary = ConflictPathDto {
+        local_change: None,
+        incoming_change: None,
         display_path: "blob.bin".to_owned(),
         token: format!("conflict-path-v1:{}", "2".repeat(64)),
         kind: ConflictPathKind::Noncanonical,

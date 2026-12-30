@@ -19,6 +19,7 @@
 mod lines;
 mod merge;
 pub(crate) mod names;
+mod sides;
 
 use std::path::Path;
 
@@ -35,6 +36,7 @@ use crate::desktop::services::requests::PathResolution;
 
 pub(crate) use lines::{Mark, Marked};
 pub(crate) use merge::{BodyChoice, BodyPart, Choice, PathConflict, PathResult};
+pub(crate) use sides::{KEEP_THEIRS, SideChange, SideLabels};
 
 /// The card note of a path whose result is written in the standard layout
 /// (R-9).
@@ -102,6 +104,11 @@ pub(crate) struct ConflictModel {
     /// Mine's and theirs' commits, for the footer's Git line: the remote
     /// local and incoming parents, or the local context and primary ones.
     parents: (String, String),
+    /// The merge base commit, when the sides have one.
+    base: Option<String>,
+    /// Each path's newest change on mine's and theirs' side, by display
+    /// path.
+    changes: Vec<(String, [Option<SideChange>; 2])>,
     set: ConflictSet,
 }
 
@@ -120,6 +127,18 @@ impl ConflictModel {
             conflict.local_parent.clone(),
             conflict.incoming_parent.clone(),
         );
+        let base = conflict.merge_base.clone();
+        let changes = conflict
+            .paths
+            .iter()
+            .map(|path| {
+                (
+                    path.display_path.clone(),
+                    [&path.local_change, &path.incoming_change]
+                        .map(|change| change.as_ref().map(SideChange::from)),
+                )
+            })
+            .collect();
         if conflict.paths.is_empty() {
             return Self {
                 observation,
@@ -129,6 +148,8 @@ impl ConflictModel {
                 changed_outside: false,
                 attempt,
                 parents,
+                base,
+                changes,
                 set: ConflictSet::Settled,
             };
         }
@@ -157,6 +178,8 @@ impl ConflictModel {
             changed_outside: false,
             attempt,
             parents,
+            base,
+            changes,
             set: ConflictSet::of(read.collect(), external),
         }
     }
@@ -184,6 +207,18 @@ impl ConflictModel {
             inspection.context_parent.clone(),
             inspection.primary_parent.clone(),
         );
+        let base = inspection.merge_base.clone();
+        let changes = inspection
+            .paths
+            .iter()
+            .map(|entry| {
+                (
+                    entry.display_path.clone(),
+                    [&entry.context_change, &entry.primary_change]
+                        .map(|change| change.as_ref().map(SideChange::from)),
+                )
+            })
+            .collect();
         if inspection.paths.is_empty() {
             return Self {
                 observation,
@@ -193,6 +228,8 @@ impl ConflictModel {
                 changed_outside: false,
                 attempt,
                 parents,
+                base,
+                changes,
                 set: ConflictSet::Settled,
             };
         }
@@ -242,6 +279,8 @@ impl ConflictModel {
             changed_outside,
             attempt,
             parents,
+            base,
+            changes,
             set: ConflictSet::of(read.collect(), external),
         }
     }
@@ -278,6 +317,25 @@ impl ConflictModel {
     /// Mine's and theirs' commits, for the footer's Git line.
     pub(crate) fn parents(&self) -> (&str, &str) {
         (&self.parents.0, &self.parents.1)
+    }
+
+    /// The merge base commit, for the footer's Git line; none when the
+    /// sides have none.
+    pub(crate) fn base(&self) -> Option<&str> {
+        self.base.as_deref()
+    }
+
+    /// The words that name the sides of the path shown at `display_path`,
+    /// times in the zone `offset` gives.
+    pub(crate) fn side_labels(
+        &self,
+        display_path: &str,
+        offset: impl Fn(i64) -> Option<time::UtcOffset> + Copy,
+    ) -> SideLabels {
+        match self.changes.iter().find(|(path, _)| path == display_path) {
+            Some((_, [yours, theirs])) => SideLabels::of(yours.as_ref(), theirs.as_ref(), offset),
+            None => SideLabels::plain(),
+        }
     }
 
     /// The request whose resolution attempt the read says is unfinished.

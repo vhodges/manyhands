@@ -18,13 +18,11 @@ use super::super::{
     CHOOSE_ONE, CHOSEN, COMMENT_DETAIL, DOCUMENT_DETAIL, EDITED, LAST_SHARED_COPY, TAKEN_MINE,
     TAKEN_THEIRS, TICKET_DETAIL, chosen_choice,
 };
-use crate::desktop::model::conflict::{BodyChoice, Choice, Mark, Marked};
+use crate::desktop::model::conflict::{BodyChoice, Choice, Mark, Marked, SideLabels};
 
 /// A side with no value.
 const NONE: &str = "(none)";
 const BEFORE: &str = "Before";
-const YOURS: &str = "Yours";
-const THEIRS: &str = "Theirs";
 
 /// A piece of text a test reads by `id`.
 pub(in crate::desktop::view::conflict) fn text(
@@ -78,12 +76,11 @@ pub(super) fn header_row(
 /// style and shows a check before its label, so the choice is not told by
 /// colour alone (B5, K-8). Neither reaches a screen reader, so its
 /// accessible name says it is chosen too (`chosen_choice`).
-pub(super) fn choice_button(
-    id: (&'static str, usize),
-    label: &'static str,
-    chosen: bool,
-) -> Button {
-    let button = Button::new(id).label(label).small().selected(chosen);
+pub(super) fn choice_button(id: (&'static str, usize), label: &str, chosen: bool) -> Button {
+    let button = Button::new(id)
+        .label(label.to_owned())
+        .small()
+        .selected(chosen);
     if chosen {
         button
             .icon(IconName::Check)
@@ -149,14 +146,20 @@ pub(super) fn columns(
     before: Option<&str>,
     yours: Option<&Marked>,
     theirs: Option<&Marked>,
+    labels: &SideLabels,
     line: &Lines,
     cx: &App,
 ) -> Div {
     h_flex()
         .gap_2()
         .child(before_column(before, &line.before, cx))
-        .child(marked_column(YOURS, yours, &line.marked, cx))
-        .child(marked_column(THEIRS, theirs, &line.marked, cx))
+        .child(marked_column(labels.yours.clone(), yours, &line.marked, cx))
+        .child(marked_column(
+            labels.theirs.clone(),
+            theirs,
+            &line.marked,
+            cx,
+        ))
 }
 
 /// Before's text in plain mono lines (handoff 2g), its label noting it is
@@ -186,7 +189,7 @@ fn before_column(value: Option<&str>, line: &Cell<usize>, cx: &App) -> impl Into
 /// a `conflict-line` row, numbered across the sheet. A side with no value
 /// reads "(none)".
 fn marked_column(
-    label: &'static str,
+    label: String,
     marked: Option<&Marked>,
     line: &Cell<usize>,
     cx: &App,
@@ -215,7 +218,12 @@ fn marked_column(
 }
 
 /// A column: its label, with its muted note after it, over its lines.
-fn side(label: &'static str, note: Option<&'static str>, lines: Div, cx: &App) -> impl IntoElement {
+fn side(
+    label: impl IntoElement,
+    note: Option<&'static str>,
+    lines: Div,
+    cx: &App,
+) -> impl IntoElement {
     let muted = cx.theme().muted_foreground;
     v_flex()
         .flex_1()

@@ -40,7 +40,10 @@ use crate::{
         RepositoryService, ResolvedRepository,
         integration::validate::{self, ConflictEntryKind, ConflictStructure},
         local_sync, mutation,
-        read::ROOT_ARGUMENT,
+        read::{
+            ConflictSideChangeDto, ROOT_ARGUMENT,
+            conflict_sides::{self, side_change},
+        },
         read_configuration, repository_lease,
     },
     results::{RecoveryAction, RecoveryActionKind, ResultCode, contract_enum},
@@ -152,6 +155,9 @@ pub struct ConflictDto {
     pub eligibility: Option<ConflictReadEligibility>,
     pub local_parent: String,
     pub incoming_parent: String,
+    /// The merge base commit of the two parents, or null when they have
+    /// none or no conflict is live to read it for.
+    pub merge_base: Option<String>,
     /// `conflict-v1:` and a digest of the live conflict's observation, or
     /// null when no conflict is live (R-9).
     pub observation: Option<String>,
@@ -180,6 +186,11 @@ pub struct ConflictPathDto {
     pub base: Option<String>,
     pub local: Option<String>,
     pub incoming: Option<String>,
+    /// Who last changed the path on the local side since the merge base, and
+    /// when. Null when no commit of that side did.
+    pub local_change: Option<ConflictSideChangeDto>,
+    /// The same for the incoming side.
+    pub incoming_change: Option<ConflictSideChangeDto>,
 }
 
 impl RepositoryService {
@@ -663,6 +674,7 @@ fn settled(
         eligibility: None,
         local_parent: recorded.step.intent.local_oid.to_string(),
         incoming_parent: recorded.step.intent.incoming_oid.to_string(),
+        merge_base: None,
         observation: None,
         historical: false,
         paths: Vec::new(),
@@ -687,6 +699,10 @@ fn live(
         &[] as &[&std::ffi::OsStr],
     )
     .map_err(|_| ReadError::new(ResultCode::RepositoryInaccessible))?;
+    let (local_oid, incoming_oid) = (
+        recorded.step.intent.local_oid,
+        recorded.step.intent.incoming_oid,
+    );
     let mut paths = Vec::with_capacity(inspection.paths.len());
     for (token_text, token) in path_tokens(inspection) {
         let candidate = validate::classify_conflict_entry(&git, &index_conflict(&token));
@@ -717,6 +733,8 @@ fn live(
                 base,
                 local,
                 incoming,
+                local_change: side_change(&git, local_oid, incoming_oid, &token.path),
+                incoming_change: side_change(&git, incoming_oid, local_oid, &token.path),
             },
         ));
     }
@@ -747,6 +765,7 @@ fn live(
             ConflictReadEligibility::ExternalResolutionRequired
         }),
         observation: Some(observation_text(&inspection.observation)),
+        merge_base: conflict_sides::merge_base(&git, local_oid, incoming_oid),
         historical: prepared && !paths.is_empty(),
         paths: paths.into_iter().map(|(_, path)| path).collect(),
         ..settled(recorded, state, next_action)

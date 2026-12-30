@@ -1,5 +1,6 @@
 //! The internal bridge between F2 authority and the leased domain executor.
 use super::{conflict, record, recover, resolve, run};
+use crate::repository::read::conflict_sides::{self, side_change};
 use crate::{canonical::ItemId, repository::*, results::*};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -422,6 +423,8 @@ pub(in super::super) fn inspection(
                 display_path: display_path(&p.path),
                 token: p.token,
                 content_available: p.readable,
+                context_change: side_change(&git, row.context_parent, row.primary_parent, &p.path),
+                primary_change: side_change(&git, row.primary_parent, row.context_parent, &p.path),
             })
             .collect();
     }
@@ -562,6 +565,7 @@ pub(in super::super) fn inspection(
         primary_ref: row.primary_ref,
         context_parent: row.context_parent.to_string(),
         primary_parent: row.primary_parent.to_string(),
+        merge_base: conflict_sides::merge_base(&git, row.context_parent, row.primary_parent),
         context_head: head.map(|o| o.to_string()),
         state: view.state,
         reason: view.reason,

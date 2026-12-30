@@ -30,11 +30,14 @@ use crate::desktop::{
     model::{
         conflict::{
             BodyChoice, BodyPart, Choice, ConflictSet, PathConflict, PathResult,
-            STANDARD_LAYOUT_NOTE, names::field_name,
+            STANDARD_LAYOUT_NOTE, SideLabels, names::field_name,
         },
         operations::primary_name,
     },
-    view::frame::{self, Footer, Header},
+    view::{
+        confirm::local_offset,
+        frame::{self, Footer, Header},
+    },
 };
 
 mod pieces;
@@ -47,7 +50,6 @@ pub(super) use pieces::{card_frame, text};
 
 /// What a part is called in its card: the body is the Description.
 const DESCRIPTION: &str = "Description";
-pub(super) const KEEP_THEIRS: &str = "Keep theirs";
 const KEEP_BOTH: &str = "Keep both";
 const RESULT: &str = "Result";
 
@@ -157,11 +159,14 @@ impl ResolveSheet {
         };
         let (ours, theirs) = model.parents();
         let short = |oid: &str| oid.chars().take(8).collect::<String>();
+        let base = model
+            .base()
+            .map_or_else(String::new, |base| format!(" \u{b7} base {}", short(base)));
         Some(
             text(
                 "conflict-git",
                 format!(
-                    "Git: conflict in {} \u{b7} ours {} \u{b7} theirs {}",
+                    "Git: conflict in {}{base} \u{b7} ours {} \u{b7} theirs {}",
                     paths.join(", "),
                     short(ours),
                     short(theirs),
@@ -258,6 +263,14 @@ impl ResolveSheet {
         }
     }
 
+    /// The words that name the sides of the path at `display_path`, times
+    /// in local time.
+    fn side_labels(&self, display_path: &str) -> SideLabels {
+        self.model.as_ref().map_or_else(SideLabels::plain, |model| {
+            model.side_labels(display_path, local_offset)
+        })
+    }
+
     fn path_card(
         &self,
         index: usize,
@@ -295,11 +308,12 @@ impl ResolveSheet {
                 .text_color(muted),
             );
         }
+        let labels = self.side_labels(path.display_path());
         let kind = kind_words(path.item_kind());
         for (at, part) in path.fields().iter().enumerate() {
             let k = *field;
             *field += 1;
-            let chooser = |id: &'static str, label: &'static str, choice: Choice| {
+            let chooser = |id: &'static str, label: &str, choice: Choice| {
                 choice_button((id, k), label, part.choice == Some(choice))
                     .disabled(self.saving())
                     .on_click(self.on(cx, move |sheet, _, cx| {
@@ -323,13 +337,14 @@ impl ResolveSheet {
                         words,
                         [
                             chooser("conflict-keep-mine", KEEP_MINE, Choice::Mine),
-                            chooser("conflict-keep-theirs", KEEP_THEIRS, Choice::Theirs),
+                            chooser("conflict-keep-theirs", &labels.keep_theirs, Choice::Theirs),
                         ],
                     ))
                     .child(columns(
                         part.base.as_deref(),
                         part.lines[0].as_ref(),
                         part.lines[1].as_ref(),
+                        &labels,
                         line,
                         cx,
                     )),
@@ -339,7 +354,7 @@ impl ResolveSheet {
             path.body(),
             self.editors.iter().find(|editors| editors.path == index),
         ) {
-            card = card.child(self.body_card(index, body, editors, line, cx));
+            card = card.child(self.body_card(index, body, editors, &labels, line, cx));
         }
         if let PathResult::Ready {
             normalized: true, ..
@@ -391,11 +406,12 @@ impl ResolveSheet {
         index: usize,
         body: &BodyPart,
         editors: &BodyEditors,
+        labels: &SideLabels,
         line: &Lines,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let choice = body.choice;
-        let chooser = |id: &'static str, label: &'static str, kept: BodyChoice| {
+        let chooser = |id: &'static str, label: &str, kept: BodyChoice| {
             choice_button((id, index), label, choice == Some(kept))
                 .disabled(self.saving())
                 .on_click(self.on(cx, move |sheet, _, cx| sheet.choose_body(index, kept, cx)))
@@ -412,7 +428,11 @@ impl ResolveSheet {
                 words,
                 [
                     chooser("conflict-body-mine", KEEP_MINE, BodyChoice::Mine),
-                    chooser("conflict-body-theirs", KEEP_THEIRS, BodyChoice::Theirs),
+                    chooser(
+                        "conflict-body-theirs",
+                        &labels.keep_theirs,
+                        BodyChoice::Theirs,
+                    ),
                     chooser("conflict-body-both", KEEP_BOTH, BodyChoice::Both),
                 ],
             ))
@@ -420,6 +440,7 @@ impl ResolveSheet {
                 Some(&body.base),
                 Some(&body.lines[0]),
                 Some(&body.lines[1]),
+                labels,
                 line,
                 cx,
             ))

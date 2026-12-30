@@ -2961,6 +2961,9 @@ mod blocked {
             ("/data/primary_head", "<primary-head>"),
             ("/data/context_parent", "<context-parent>"),
             ("/data/primary_parent", "<primary-parent>"),
+            ("/data/merge_base", "<merge-base>"),
+            ("/data/paths/0/context_change/at", "<time>"),
+            ("/data/paths/0/primary_change/at", "<time>"),
             ("/data/result_oid", "<result-oid>"),
             ("/effects/commit_oid", "<commit-oid>"),
         ] {
