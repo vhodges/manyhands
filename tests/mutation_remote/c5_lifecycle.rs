@@ -2107,6 +2107,16 @@ fn cache_loss_after(
         w.bare()?.refname_to_id(verb.branch()).is_ok(),
         remote_branch
     );
+    if !remote_branch {
+        // The setup's publication made the context's tracking ref (vh-ymjt9);
+        // this row pins a context with no tracking record, as a cache loss
+        // leaves it.
+        let repo = w.repo()?;
+        let tracking = context_tracking(verb);
+        if let Ok(mut reference) = repo.find_reference(&tracking) {
+            fixed(reference.delete())?;
+        }
+    }
     lose_registry(&mut w)?;
     let preview = prepared(&w.service, verb, &w.root, verb.id());
     let details = preview_details(&preview)?;
