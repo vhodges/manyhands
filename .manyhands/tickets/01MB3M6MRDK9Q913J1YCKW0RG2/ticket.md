@@ -2,8 +2,6 @@
 slug: vh-r0erf
 queue: implementation
 priority: 20
-worker: Hopper <noreply@manyhands.invalid>
-worker_since: 2026-12-30T21:21:29Z
 id: 01MB3M6MRDK9Q913J1YCKW0RG2
 title: 'Library data for Resolve conflict: each side''s author and time, and the merge base'
 type: gap
