@@ -1,5 +1,7 @@
 ---
 slug: vh-z9kmp
+queue: implementation
+priority: 20
 id: 01M6GHWZS03WCADS1A1JXV4PMP
 title: A held remote reservation cannot be released after a restart
 type: gap
