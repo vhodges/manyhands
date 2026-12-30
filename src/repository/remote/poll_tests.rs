@@ -1027,7 +1027,7 @@ fn review_explicit_restart_preserves_manual_identity_and_bypasses_policy_gates()
         .reserve_remote_poll(
             &f.local.root,
             op,
-            &super::super::RemoteOperationTarget::for_poll(&f.local.plan),
+            &super::super::RemoteOperationTarget::for_primary_synchronization(&f.local.plan),
             super::super::RemoteOperationPriority::Manual,
         )
         .unwrap()
@@ -1093,7 +1093,7 @@ fn review_terminal_other_kind_rejects_before_missing_live_configuration() {
         .reserve_remote_operation(
             &f.local.root,
             op,
-            &super::super::RemoteOperationTarget::for_poll(&f.local.plan),
+            &super::super::RemoteOperationTarget::for_primary_synchronization(&f.local.plan),
         )
         .unwrap()
     {
@@ -1958,7 +1958,7 @@ fn task6_yield_between_targets_keeps_changed_primary_and_restart_is_current() {
         .restart_remote_poll(
             &f.local.root,
             f.owner.operation_id(),
-            &super::super::RemoteOperationTarget::for_poll(&f.local.plan),
+            &super::super::RemoteOperationTarget::for_primary_synchronization(&f.local.plan),
         )
         .unwrap()
     {
@@ -2125,7 +2125,7 @@ fn task6_batch_completion_once_and_older_replay_keeps_its_times_but_no_targets()
         .reserve_remote_poll(
             &f.local.root,
             crate::repository::OperationId::new(),
-            &super::super::RemoteOperationTarget::for_poll(&f.local.plan),
+            &super::super::RemoteOperationTarget::for_primary_synchronization(&f.local.plan),
             super::super::RemoteOperationPriority::Poll,
         )
         .unwrap()
@@ -2291,7 +2291,7 @@ fn task6_busy_yield_local_pending_and_kind_mismatch_gate_before_transport() {
         .reserve_remote_operation(
             &f.local.root,
             observe_id,
-            &super::super::RemoteOperationTarget::for_poll(&f.local.plan),
+            &super::super::RemoteOperationTarget::for_primary_synchronization(&f.local.plan),
         )
         .unwrap()
     {
@@ -2467,7 +2467,7 @@ fn task6_disposition_insert_fault_rolls_back_advertisement_and_old_report() {
         .reserve_remote_poll(
             &f.local.root,
             crate::repository::OperationId::new(),
-            &super::super::RemoteOperationTarget::for_poll(&f.local.plan),
+            &super::super::RemoteOperationTarget::for_primary_synchronization(&f.local.plan),
             super::super::RemoteOperationPriority::Poll,
         )
         .unwrap()
@@ -2735,7 +2735,7 @@ fn task6_config_and_selected_key_source_after_fetch_fence_before_batch() {
             .reserve_remote_poll(
                 &f.local.root,
                 crate::repository::OperationId::new(),
-                &super::super::RemoteOperationTarget::for_poll(&f.local.plan),
+                &super::super::RemoteOperationTarget::for_primary_synchronization(&f.local.plan),
                 super::super::RemoteOperationPriority::Poll,
             )
             .unwrap()
@@ -2827,7 +2827,7 @@ fn task6_atomic_extension_cancellation_and_stale_epoch_never_run_callback() {
                 .restart_remote_poll(
                     &f.local.root,
                     f.owner.operation_id(),
-                    &super::super::RemoteOperationTarget::for_poll(&f.local.plan),
+                    &super::super::RemoteOperationTarget::for_primary_synchronization(&f.local.plan),
                 )
                 .unwrap();
         } else {
@@ -4620,7 +4620,7 @@ fn poll_materialization_after_context_retirement_starts_a_new_intent() {
                 .reserve_remote_poll(
                     &f.local.root,
                     second.operation_id,
-                    &super::super::RemoteOperationTarget::for_poll(&f.local.plan),
+                    &super::super::RemoteOperationTarget::for_primary_synchronization(&f.local.plan),
                     super::super::RemoteOperationPriority::Poll
                 )
                 .unwrap(),
@@ -7470,7 +7470,7 @@ fn reservation_ends_the_poll_row_of_a_gone_holder_only() {
             .reserve_remote_operation_with_priority(
                 &f.local.root,
                 crate::repository::OperationId::new(),
-                &super::super::RemoteOperationTarget::for_poll(&f.local.plan),
+                &super::super::RemoteOperationTarget::for_primary_synchronization(&f.local.plan),
                 super::super::RemoteOperationPriority::Manual,
             )
             .unwrap();
