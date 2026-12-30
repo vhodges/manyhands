@@ -35,6 +35,10 @@ pub(crate) const CHECK_THE_HOST: &str = "Check the host before sharing";
 pub(crate) const NEEDS_IDENTITY: &str = "Set your identity before sharing";
 /// `busy`, with no possible holder in this session (Busy repositories).
 pub(crate) const ANOTHER_SHARE_HOLDS: &str = "Another share may be holding this repository";
+/// A pending synchronization conflict holds the repository: it names the
+/// conflict, which Show conflict opens.
+pub(crate) const CONFLICT_HOLDS: &str =
+    "A conflict is holding this repository: resolve it or give it up";
 pub(crate) const NOWHERE_TO_SHARE: &str = "This repository has nowhere to share to";
 pub(crate) const BRANCH_DELETED: &str = "The shared copy of this item was deleted. \
      Republish it to share it again.";
@@ -106,11 +110,13 @@ pub(crate) fn sync_text(outcome: &SyncOutcome, holder: Option<&str>) -> Option<S
         SyncOutcome::Busy => {
             return Some(holder.map_or_else(|| ANOTHER_SHARE_HOLDS.to_owned(), may_be_waiting_for));
         }
+        SyncOutcome::HeldByConflict { .. } => CONFLICT_HOLDS,
         SyncOutcome::NoRemote => NOWHERE_TO_SHARE,
         SyncOutcome::BranchDeleted => BRANCH_DELETED,
         SyncOutcome::HistoryUnresolved => HISTORY_UNRESOLVED_GUIDANCE,
         SyncOutcome::NothingToShare => NOTHING_TO_SHARE,
-        SyncOutcome::Failed { .. } => return None,
+        // The entry says it in Activity's words, which name the commits.
+        SyncOutcome::PrimaryAhead { .. } | SyncOutcome::Failed { .. } => return None,
     };
     Some(words.to_owned())
 }

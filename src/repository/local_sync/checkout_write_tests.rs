@@ -56,7 +56,7 @@ fn first_write_child() {
                         },
                     );
                     assert_ne!(signal, libc::SIG_ERR);
-                    original.set(Some((old.rlim_cur, old.rlim_max, signal)));
+                    original.set(Some((old.rlim_cur, old.rlim_max)));
                     assert_eq!(
                         libc::setrlimit(
                             libc::RLIMIT_FSIZE,
@@ -69,8 +69,9 @@ fn first_write_child() {
                     );
                 }
             } else if point == FailurePoint::LocalSyncAfterCheckoutBackend {
-                let (cur, max, signal) = original.take().expect("backend was entered");
-                // SAFETY: restore the child-only limit/handler before any SQL write.
+                let (cur, max) = original.take().expect("backend was entered");
+                // SAFETY: restore the child-only limit (the handler stays, below)
+                // before any SQL write.
                 unsafe {
                     assert_eq!(
                         libc::setrlimit(
@@ -82,7 +83,12 @@ fn first_write_child() {
                         ),
                         0
                     );
-                    libc::signal(libc::SIGXFSZ, signal);
+                    // The SIGXFSZ disposition stays (the exit handler, or ignore):
+                    // the signal is sent to the process, and where it reaches
+                    // another thread after the failing write (macOS) it must
+                    // still find it, not the default action, which ends the
+                    // child by the signal. The limit is back, so nothing raises
+                    // it again.
                 }
             }
         }))

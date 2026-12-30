@@ -1,0 +1,72 @@
+{
+  "code": "ok",
+  "command": "ticket show",
+  "data": {
+    "assignee": null,
+    "body": null,
+    "change_source": null,
+    "changed_at": null,
+    "closure": null,
+    "context": {
+      "branch": "manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FC2",
+      "head_oid": null,
+      "kind": "invalid",
+      "worktree": "<repository>"
+    },
+    "deps": [],
+    "id": "01ARZ3NDEKTSV4RRFFQ69G5FC2",
+    "index": {
+      "refreshed_at": "<refreshed-at>",
+      "state": "current"
+    },
+    "kind": "ticket",
+    "merged_at": null,
+    "observation": null,
+    "parent": null,
+    "path": ".manyhands/worktrees/01ARZ3NDEKTSV4RRFFQ69G5FC2",
+    "priority": null,
+    "problems": [
+      {
+        "code": "context_problem",
+        "guidance": "The item's worktree has another branch checked out. Check out the item's own branch there, then refresh the index.",
+        "path": ".manyhands/worktrees/01ARZ3NDEKTSV4RRFFQ69G5FC2",
+        "target_id": null
+      }
+    ],
+    "project": null,
+    "pull_request": null,
+    "queue": null,
+    "readiness": null,
+    "slug": null,
+    "source": null,
+    "status": null,
+    "team": null,
+    "title": null,
+    "type": null,
+    "unknown_metadata": {},
+    "worker": null,
+    "worker_since": null
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "not_requested",
+    "commit_oid": null,
+    "discovery": "not_requested",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "not_requested"
+  },
+  "message": "The request completed.",
+  "operation_id": null,
+  "outcome": "success",
+  "recovery": [],
+  "request_id": null,
+  "schema_version": 1,
+  "scope": {
+    "branch": null,
+    "item_id": "01ARZ3NDEKTSV4RRFFQ69G5FC2",
+    "remote": null,
+    "repository": "<repository>",
+    "worktree": null
+  }
+}

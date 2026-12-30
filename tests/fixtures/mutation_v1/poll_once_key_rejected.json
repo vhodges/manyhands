@@ -1,7 +1,10 @@
 {
   "code": "key_rejected",
   "command": "poll once",
-  "data": null,
+  "data": {
+    "error_kind": "key_rejected",
+    "type": "poll_failure"
+  },
   "effects": {
     "checkpoint": "not_requested",
     "cleanup": "not_requested",

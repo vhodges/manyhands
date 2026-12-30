@@ -126,10 +126,11 @@ impl ItemPane {
         self.missing_field(cx).or_else(|| self.relations_blocked())
     }
 
-    /// The message of a required field left empty (design, Named controls
-    /// in the details sheet): the session's fields, kept or not, or, with
-    /// no session, those of the draft restored here, leave a Title, Type
-    /// or Status empty. Every save waits until it is filled.
+    /// The message of a field that blocks a save (design, Named controls in
+    /// the details sheet): the session's fields, kept or not, or, with no
+    /// session, those of the draft restored here, leave a Title, Type or
+    /// Status empty, or hold a Queue, Priority or Assignee that is not
+    /// valid. Every save waits until it is filled or corrected.
     fn missing_field(&self, cx: &App) -> Option<&'static str> {
         if let Some(session) = &self.edit.session {
             return missing(&session.meta);

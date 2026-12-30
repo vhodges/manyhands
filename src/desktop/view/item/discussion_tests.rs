@@ -18,8 +18,7 @@ use std::{
 };
 
 use gpui_kit::{
-    ClipboardItem, ElementId, Entity, Focusable, Pixels, TestAppContext, px, size,
-    test::TestWindowExt,
+    ClipboardItem, ElementId, Entity, Focusable, Pixels, TestAppContext, px, test::TestWindowExt,
 };
 use manyhands::{
     drafts::{CommentTarget, DraftFields, Entry, Held},
@@ -103,9 +102,7 @@ pub(super) fn shell(
     build(&fixture, &root);
     fixture.refresh(&root);
     let shell = Shell::open(fixture, cx);
-    shell
-        .visual(cx)
-        .simulate_resize(size(px(1440.), px(height)));
+    shell.resize_keeping_content(1440., height, cx);
     shell.run(cx);
     let target = OpenTarget::Item {
         repo: key(&root),
@@ -297,6 +294,24 @@ fn a_malformed_entry_shows_its_path_and_reason(cx: &mut TestAppContext) {
         Some("Ada Lovelace")
     );
     assert!(comment_view(&shell, A, cx).is_some());
+}
+
+/// A comment that is one, with a `created_by` that is no name, shows the
+/// library's problem under its header, and its body as ever.
+#[gpui_kit::test]
+fn a_comment_with_a_problem_of_its_own_shows_it(cx: &mut TestAppContext) {
+    let (shell, _root) = shell(1400., cx, |fixture, root| {
+        fixture.commit_ticket(root, TICKET, "Discussed", "");
+        commit_comment(fixture, root, A, None, 1, Some(ADA), "First.\n");
+        commit_comment(fixture, root, B, None, 2, Some("[1, 2]"), "Second.\n");
+    });
+
+    assert_eq!(
+        shell.label(("comment-problem", 1usize), cx).as_deref(),
+        Some(ProblemCode::InvalidField.guidance())
+    );
+    assert!(shell.present(("comment-body", 1usize), cx));
+    assert!(!shell.present(("comment-problem", 0usize), cx));
 }
 
 /// R-63: each comment's body is a read editor holding the body as loaded.

@@ -1,0 +1,21 @@
+---
+id: 01MB0Z8FJSQBEETXF2YD9KMBP4
+item_id: 01M9GN6FHPJM8SAGQN6RN7WCYN
+created_at: 2026-12-29T13:19:32.33137264Z
+created_by: Dijkstra <noreply@manyhands.invalid>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Re-review of main...d75d4abc7, including the whole implementation diff, the prior findings, fix 341ab9126, the owner's approval 01MAZ287FEJ5234HPPZWQFJ1FT and the latest verification comment 01MB0YT7PAMSV88G6TQQ86EFC2. Changes requested. I changed no implementation file. The owner's narrowed published-cleanup scope and no-status-write contract resolve prior findings 1 and 4. The request-operation link resolves the foreign-request issue, and the new interrupted-checkout row passes for both worktrees.
+
+Important — Publication must be checked using the child's durable authority, not only the parent's step. src/repository/closure/factory_abandon.rs:251-261 refuses Published-or-later parents, but never inspects the primary child's publication authority before marking the parent abandoned and resetting the ticket branch. A completed child can already have published while the parent still says integrated/publication_pending: src/repository/promotion/run.rs:2367-2387 explicitly reconciles that boundary, and make_outcome at 3076-3094 treats the child's authority as the publication truth. For example, after a recorded close_stopped, an operator can try operation resume and lose that process after the primary child completes but before its parent acknowledgment; the factory's stopped-run record remains selectable. The child is complete, so the liveness/reservation check at factory_abandon.rs:271-275 does not stop abandonment. A primary now at its published tracking tip is kept, but the ticket branch can still be reset and the closure operation ended, losing the cleanup continuation for an already-published closure. Before any reset/end, inspect the authoritative primary-child state and refuse a published close under the owner-approved cleanup-only rule; fail closed on publication uncertainty. Add a regression with a publication-pending parent and a completed primary child (including the retry after an interrupted operation resume), asserting that abandonment leaves refs and records unchanged and resume can finish cleanup. This is a code-path finding, not a new failing test I added.
+
+Important — Complete the required final-tree verification. The latest evidence explicitly omits the mutation_remote/cli_remote closure filters because no SSH behavior was added. AGENTS.md requires them for changes under src/repository/closure/, including after the reset/request-binding fix changed that area. The earlier run on 906ee4ac5 predates 341ab9126. Run mutation_remote with _close, c5_made_ready_, and d5_progress_a_closure separately, and cli_remote with _close, under Devenv, once on the corrected tree; record results. No whole-target run is requested.
+
+Minor — Notice withdrawal is not retryable after the registry commit. src/factory/abandon.rs:185-195 commits the abandon before withdrawing its notice in the separate factory store. If withdrawal fails or the process stops there, the next command gets NothingUnfinished and returns without trying withdrawal, leaving factory status showing the resolved close forever. Consider reconciling this already-abandoned request's notice on retry, with a failure-boundary test.
+
+Verification run by this reviewer: devenv shell -- env MANYHANDS_REQUIRE_SANDBOX=0 cargo test --all-features --locked --lib repository::mutation::bind::factory_close_tests::a_factory_close_abandoned -- --exact (1 passed, six rows); the same command selecting repository::closure::run_tests::completed_child_authority_is_consumed_before_the_cancellation -- --exact (1 passed). The second confirms the existing durable-child-authority invariant; it does not exercise the new abandon path. Neither selected test skipped. I did not repeat green broad suites or static gates. The required outside-the-factory test evidence (with skipped tests named) and green branch CI remain checks for the person approving merge, as previously noted.
+
+Next: implementer closes the publication-authority boundary and supplies its focused regression plus the missing required filters, then re-review.
+
+— reviewer, Dijkstra

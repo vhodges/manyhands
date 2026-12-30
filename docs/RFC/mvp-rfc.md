@@ -277,6 +277,8 @@ reported as pending. If a repository has multiple remotes, Manyhands MUST NOT
 infer a publication target from a remote name, upstream, or Git's push-default
 configuration.
 
+Amended 2026-12-04 by Wave 07 Cycle 03 (vh-fz92n): a repository with no publication remote is not the same as a registration with publication off. The second is a local-only registration, made by `repo enable --local-only`, whose publication is never requested, never pending and never polled; see [Publication off](git-workflow-and-conflict-recovery.md#publication-off) and the [CLI contract's publication gate](cli-contract.md#publication-gate).
+
 For a repository with an SSH publication remote, remote polling MUST be enabled
 by default. A user MUST be able to pause it or configure its interval for that
 repository. A repository without a publication remote MUST NOT schedule remote

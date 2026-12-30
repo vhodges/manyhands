@@ -647,7 +647,7 @@ fn c4_conflicts_stale_resolution() -> Result<(), FixtureError> {
              effects: publication=pending integration=pending\n\
              conflict: operation {operation} stopped on a conflict; next action: resolve\n\
              next: manyhands-cli conflict show --repo {root} --operation-id {operation}\n\
-             next: request.retry request_id={SYNC}\n\
+             hint: send request {SYNC} again with its original command and input\n\
              next: repo.inspect root={raw}\n",
             progress(&["accepted", "connecting", "fetching", "observing"]),
             root = quoted(b),
@@ -1379,18 +1379,51 @@ fn c4_conflicts_republish_busy_then_confirmed() -> Result<(), FixtureError> {
         .find_map(|line| line.strip_prefix("operation: "))
         .unwrap();
     // C2's bounded retry: three re-runs, each after a `retrying` line; then
-    // C2's refusal, Task 10's note, and the retry line.
+    // C2's refusal naming the operation that holds the reservation (the
+    // refused item sync), Task 10's note, the retry line and the line to
+    // show the operation. The holder's process ID and start are the run's
+    // own, and are compared by their form.
+    let holder = request_show(a, SYNC)["operations"][0]["operation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let shown: String = stderr
+        .lines()
+        .map(|line| {
+            let line = if line.starts_with("Blocker pid: ") {
+                "Blocker pid: <pid>"
+            } else if line.starts_with("Blocker started at: ") {
+                "Blocker started at: <started>"
+            } else {
+                line
+            };
+            format!("{line}\n")
+        })
+        .collect();
+    let host = manyhands::repository::this_host();
     let attempt = progress(&["accepted", "connecting"]);
     assert_eq!(
-        stderr,
+        shown,
         format!(
             "{attempt}progress: retrying\n{attempt}progress: retrying\n{attempt}progress: retrying\n{attempt}\
              error: The repository is busy; try again.\n\
              code: busy\n\
              request: {R3}\n\
              operation: {operation}\n\
+             Blocker action: synchronize_context\n\
+             Blocker author: Clone A <clone-a@example.invalid>\n\
+             Blocker family: remote\n\
+             Blocker host: {host}\n\
+             Blocker item id: {ITEM}\n\
+             Blocker live: false\n\
+             Blocker operation id: {holder}\n\
+             Blocker pid: <pid>\n\
+             Blocker request id: {SYNC}\n\
+             Blocker started at: <started>\n\
              {BUSY_NOTE}\
-             next: request.retry request_id={R3}\n"
+             hint: send request {R3} again with its original command and input\n\
+             next: manyhands-cli operation show --repo {root} --operation-id {holder}\n",
+            root = quoted(a)
         )
     );
     no_record(a, R3);
@@ -1723,7 +1756,8 @@ mod unix {
     /// after writing its first path: the second path's directory refuses the
     /// write, as a read-only directory does. That is the person's file
     /// system, not a test hook; it answers `internal_error` after the write,
-    /// and `conflict show` reads the attempt as `resolution_prepared`, its
+    /// with a `next:` line naming `conflict show` of the operation, which
+    /// reads the attempt as `resolution_prepared`, its
     /// request named. The written path is then edited by hand:
     /// - a new request is `original_request_required`, naming the first
     ///   (design, interrupted resolution row 8), with Task 9's note;
@@ -1767,12 +1801,15 @@ mod unix {
         assert_eq!(
             text(&out.stderr),
             format!(
-                "{}error: An internal error occurred.\ncode: internal_error\nrequest: {R2}\neffects: write=written\n",
-                progress(&["accepted", "writing"])
+                "{}error: An internal error occurred.\ncode: internal_error\nrequest: {R2}\neffects: write=written\n\
+                 next: manyhands-cli conflict show --repo '{}' --operation-id {operation}\n",
+                progress(&["accepted", "writing"]),
+                b.root()
             )
         );
         // The first path holds the request's resolution; the second, its
-        // conflict.
+        // conflict. The `next:` line's `conflict show` is the way on: it
+        // reads `retry_resolution`.
         assert_eq!(
             worktree_bytes(b, &written)?,
             resolved_source(ITEM, "Resolved").into_bytes()

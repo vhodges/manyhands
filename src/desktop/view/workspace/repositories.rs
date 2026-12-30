@@ -2,7 +2,10 @@
 
 use super::Workspace;
 use crate::desktop::{
-    model::stamp::{RepoKey, Stamp, ViewScope},
+    model::{
+        repository_state::is_pull_request,
+        stamp::{RepoKey, Stamp, ViewScope},
+    },
     services::{
         ReadKind,
         requests::{Intent, Lane},
@@ -37,10 +40,33 @@ impl Workspace {
                     }
                     this.repositories_loaded(cx);
                     cx.notify();
+                    this.refresh_activity(cx);
                 }
             },
         ));
         cx.notify();
+    }
+
+    /// Gives the lock each listed repository's mode, as navigation lists it:
+    /// the words of a promote and what a lifecycle shared follow it. Every
+    /// way a list is applied calls it, the shell fixture's included.
+    fn give_modes(&self, cx: &mut Context<Self>) {
+        let modes: Vec<(RepoKey, bool)> = self
+            .navigation
+            .repositories()
+            .rows()
+            .map(|rows| {
+                rows.iter()
+                    .map(|entry| (entry.key().clone(), is_pull_request(&entry.summary)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.services.operations().update(cx, |operations, cx| {
+            for (root, pull_request) in &modes {
+                operations.locks_mut().set_mode(root, *pull_request);
+            }
+            cx.notify();
+        });
     }
 
     pub(super) fn listed(&self) -> Option<Vec<RepoKey>> {
@@ -62,6 +88,9 @@ impl Workspace {
         let Some(roots) = self.listed() else {
             return;
         };
+        // The launch poll, and the schedule of a repository that came or
+        // went (D6 B6, R-16).
+        self.services.repositories_listed(&roots, cx);
         if !self.launched {
             self.launched = true;
             if self.services.launch_refresh() {
@@ -81,7 +110,9 @@ impl Workspace {
             operations.retain_pending(&roots);
             cx.notify();
         });
+        self.give_modes(cx);
         self.pending_reads.retain(|root, _| roots.contains(root));
+        self.retain_titles(&roots);
         // A removed repository's conflict offers go, and a read of them
         // still running lands on nothing.
         let gone: Vec<RepoKey> = self
@@ -119,6 +150,29 @@ impl Workspace {
         self.load_repositories(cx);
     }
 
+    /// The panel's pane, whose rows a test compares with the model's.
+    #[cfg(all(test, feature = "desktop-test-support"))]
+    pub(crate) fn repositories_pane(
+        &self,
+    ) -> &crate::desktop::view::repositories::RepositoriesPane {
+        &self.repositories_pane
+    }
+
+    /// Applies `list` as if a list read had answered it: the incomplete
+    /// list the library never answers today (fact 57).
+    #[cfg(all(test, feature = "desktop-test-support"))]
+    pub(crate) fn apply_repository_list(
+        &mut self,
+        list: manyhands::repository::RepositoryListDto,
+        cx: &mut Context<Self>,
+    ) {
+        let stamp = self.navigation.load_repositories();
+        self.navigation
+            .apply_repositories(stamp, crate::desktop::services::ReadResult::Ok(list));
+        self.give_modes(cx);
+        cx.notify();
+    }
+
     #[allow(clippy::result_large_err)]
     fn resolve(&mut self, key: String, stamp: Stamp, cx: &mut Context<Self>) {
         let root = PathBuf::from(key);
@@ -131,6 +185,7 @@ impl Workspace {
                 if this.navigation.apply_resolution(stamp, result) {
                     this.load_lists(cx);
                     cx.notify();
+                    this.refresh_activity(cx);
                 }
             },
         ));
