@@ -540,6 +540,24 @@ fn resume_is_offered_for_a_local_operation_and_a_synchronization() {
         );
         assert_eq!(resume_offer(&remote), ResumeOffer::Offered);
         assert!(!abandon_offered(&remote));
+
+        // One that still holds the reservation, which no process works
+        // under, is offered the abandon beside the resume; one a live
+        // process holds is offered neither (the library lists it with no
+        // next action). A stopped one, which holds nothing, offers none.
+        let mut left = remote.clone();
+        left.state = "reconciling".to_owned();
+        left.attribution.live = Some(false);
+        assert_eq!(resume_offer(&left), ResumeOffer::Offered);
+        assert!(abandon_offered(&left));
+        let mut working = left.clone();
+        working.attribution.live = Some(true);
+        working.next_action = None;
+        assert_eq!(resume_offer(&working), ResumeOffer::NotOffered);
+        assert!(!abandon_offered(&working));
+        let mut stopped = left.clone();
+        stopped.state = "interrupted".to_owned();
+        assert!(!abandon_offered(&stopped));
     }
 
     let synchronization = operation(
