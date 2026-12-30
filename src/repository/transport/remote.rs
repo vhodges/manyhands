@@ -981,30 +981,42 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
             }
             // Validate every object and old tip before the first write. Failures
             // after a write retain inspectable metadata, never completed proof.
-            for (destination, oid, old) in &tracking_updates {
-                repository.find_commit(*oid).map_err(|_| {
+            // A tip that moved since the capture only by a local advance past
+            // what this fetch would write (a verified push's tracking move) is
+            // left as it is: it is no change this fetch fails on, and nothing
+            // older is written over it.
+            let mut written = Vec::new();
+            for (destination, oid, old) in tracking_updates {
+                repository.find_commit(oid).map_err(|_| {
                     self.context
                         .with_kind(SshTransportErrorKind::ProtocolFailure)
                 })?;
-                if tracking_oid(repository, destination).map_err(|_| {
+                let current = tracking_oid(repository, &destination).map_err(|_| {
                     self.context
                         .with_kind(SshTransportErrorKind::ProtocolFailure)
-                })? != *old
-                {
+                })?;
+                if current == old {
+                    written.push((destination, oid, old));
+                } else if !advanced_past(repository, current, old, oid) {
                     return Err(self
                         .context
                         .with_kind(SshTransportErrorKind::ProtocolFailure));
                 }
             }
-            for (destination, oid, old) in tracking_updates {
+            for (destination, oid, old) in written {
                 #[cfg(test)]
                 super::operation_tests::checkpoint(
                     super::operation_tests::Checkpoint::BeforeTrackingWrite,
                 );
-                write_tracking_tip(repository, &destination, oid, old).map_err(|_| {
-                    self.context
-                        .with_kind(SshTransportErrorKind::ProtocolFailure)
-                })?;
+                if write_tracking_tip(repository, &destination, oid, old).is_err() {
+                    // An advance between the validation and the write.
+                    let current = tracking_oid(repository, &destination).ok().flatten();
+                    if current == old || !advanced_past(repository, current, old, oid) {
+                        return Err(self
+                            .context
+                            .with_kind(SshTransportErrorKind::ProtocolFailure));
+                    }
+                }
                 #[cfg(test)]
                 super::operation_tests::checkpoint(
                     super::operation_tests::Checkpoint::TrackingWritten,
@@ -1198,6 +1210,27 @@ fn tracking_oid(
         Err(error) if error.code() == git2::ErrorCode::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// Whether a tracking ref now at `current`, not at the `old` tip a fetch
+/// captured, got there by a local advance that leaves nothing for the fetch
+/// to write: `current` is `oid` or past it, and past `old` when there was one.
+fn advanced_past(
+    repository: &git2::Repository,
+    current: Option<git2::Oid>,
+    old: Option<git2::Oid>,
+    oid: git2::Oid,
+) -> bool {
+    let Some(current) = current else {
+        return false;
+    };
+    let past = |tip: git2::Oid| {
+        current != tip
+            && repository
+                .graph_descendant_of(current, tip)
+                .unwrap_or(false)
+    };
+    (current == oid || past(oid)) && old.is_none_or(past)
 }
 
 // Object/all-destination validation stays in the caller. In locked libgit2
