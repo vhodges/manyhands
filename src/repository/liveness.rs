@@ -127,6 +127,20 @@ fn own_instance(row: &AttributionRow, pid: u32, probe: &dyn ProcessProbe) -> boo
     }
 }
 
+/// Whether the row names this very process: this host, this process's pid
+/// and, when both start times are known, the same start time. A pid the
+/// system gave this process after the holder died is not it.
+pub fn names_this_process(
+    row: &AttributionRow,
+    this: &HostIdentity,
+    this_pid: u32,
+    probe: &dyn ProcessProbe,
+) -> bool {
+    this.is_host_of(row)
+        && row.pid == Some(i64::from(this_pid))
+        && own_instance(row, this_pid, probe)
+}
+
 /// Judges a row: live on a fresh indexing heartbeat, else live only when the
 /// row names `this_host` and a positive pid that `probe` finds. Anything
 /// unknown is stale.
