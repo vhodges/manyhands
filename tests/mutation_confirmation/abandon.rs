@@ -1213,6 +1213,83 @@ fn abandon_of_a_remote_push_prepared_row_previews_the_evidence_then_clears_it() 
     ));
 }
 
+/// What a restarted session is shown of a synchronization a resume left
+/// holding the reservation (the row is `reconciling` with no completed
+/// step) after its transport failed and its process ended: the operation
+/// list offers it Resume, which the abandon it also takes is the way out of
+/// beside, while a row a live process holds is offered none. Ending it
+/// frees the repository: another share of it reserves, where it answered
+/// busy before.
+#[test]
+fn a_held_synchronization_whose_process_ended_is_listed_resumable_and_abandoning_it_frees_the_repository()
+ {
+    let mut world = World::new();
+    probing(&mut world, vec![LIVE_PID]);
+    let (operation, _) = stranded_push(&world, "push_prepared", DEAD_PID);
+    let operation_id = operation.to_string();
+    items::index(world.data.path())
+        .execute(
+            "UPDATE remote_operation_records SET phase = 'reconciling', reconciliation_required = 1, completed_step = NULL
+              WHERE operation_ulid = ?1",
+            [&operation_id],
+        )
+        .unwrap();
+    let listed = |world: &World| {
+        world
+            .service
+            .list_operations(&world.resolved())
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|listed| listed.operation_id.as_deref() == Some(operation_id.as_str()))
+    };
+
+    // A process that works under the row holds it for good: no action.
+    held_by(&world, operation, LIVE_PID);
+    let working = listed(&world).expect("the held row is listed");
+    assert_eq!(
+        (working.state.as_str(), working.attribution.live),
+        ("reconciling", Some(true))
+    );
+    assert_eq!(working.next_action, None);
+
+    // The restarted session finds none: the way out is offered.
+    held_by(&world, operation, DEAD_PID);
+    let gone = listed(&world).expect("the held row is listed");
+    assert_eq!(gone.attribution.live, Some(false));
+    assert_eq!(
+        gone.next_action,
+        Some(manyhands::repository::OperationNextAction::Resume)
+    );
+    // Another share of the repository answers busy while it is held.
+    assert!(matches!(
+        world
+            .service
+            .reserve_remote_operation(&world.root, OperationId::new(), &reserved_target())
+            .unwrap(),
+        RemoteReservationOutcome::Busy
+    ));
+
+    let previewed = prepare_with(&world.service, &abandon(&world.root, &operation_id));
+    assert_eq!(previewed.code, ResultCode::Ok, "{}", previewed.message);
+    let preview = previewed.data.expect("a preview");
+    let abandoned = execute_confirmed(
+        &world.service,
+        REQUEST_4,
+        &preview.confirmation_id,
+        abandon(&world.root, &operation_id),
+    );
+    assert_eq!(abandoned.code, ResultCode::Ok, "{}", abandoned.message);
+    assert!(listed(&world).is_none());
+    assert!(matches!(
+        world
+            .service
+            .reserve_remote_operation(&world.root, OperationId::new(), &reserved_target())
+            .unwrap(),
+        RemoteReservationOutcome::Reserved(_)
+    ));
+}
+
 /// An operation another process still works under is not taken from it:
 /// no preview is given while its holder works, and a confirmation given
 /// while it did not is refused `busy` once it does again, naming it, with

@@ -617,6 +617,14 @@ fn remote_operation(
         _ => false,
     };
     let (listed, next_action) = remote_standing(record, of_a_comment, resumable_comment);
+    let attribution = holders.remote(connection, repo, &record.operation_id.to_string(), true)?;
+    let next_action = if next_action.is_none()
+        && left_held(connection, record, of_a_comment, &attribution)?
+    {
+        Some(OperationNextAction::Resume)
+    } else {
+        next_action
+    };
     Ok(StoredOperation {
         listed,
         dto: OperationDto {
@@ -645,14 +653,29 @@ fn remote_operation(
                 record.outcome.and_then(remote_failure)
             },
             failure_detail: remote_failure_detail(connection, repo, record)?,
-            attribution: holders.remote(
-                connection,
-                repo,
-                &record.operation_id.to_string(),
-                true,
-            )?,
+            attribution,
         },
     })
+}
+
+/// Whether a synchronization row still holds the reservation although no
+/// process works under it, and `operation abandon` would take it: a resume
+/// that its transport failed and its process ended left it so, and it is
+/// offered Resume as a stopped synchronization is, with the abandon the
+/// desktop offers beside it. A comment's synchronization is its
+/// submission's to take up and stays unoffered.
+fn left_held(
+    connection: &Connection,
+    record: &StoredRemoteOperation,
+    of_a_comment: bool,
+    attribution: &OperationAttributionDto,
+) -> Result<bool, ReadError> {
+    let (_, holds_reservation) = remote_phase(record.phase);
+    Ok(holds_reservation
+        && !of_a_comment
+        && attribution.live != Some(true)
+        && crate::repository::remote::reservation::abandonable(connection, record)
+            .map_err(|_| ReadError::new(ResultCode::RecoveryRequired))?)
 }
 
 /// A cleanup record's attribution names its command from the record's own
