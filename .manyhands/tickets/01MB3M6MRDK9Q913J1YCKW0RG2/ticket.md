@@ -2,10 +2,12 @@
 slug: vh-r0erf
 queue: implementation
 priority: 20
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2026-12-30T23:51:32Z
 id: 01MB3M6MRDK9Q913J1YCKW0RG2
 title: 'Library data for Resolve conflict: each side''s author and time, and the merge base'
 type: gap
-status: changes_requested
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
