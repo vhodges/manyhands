@@ -869,6 +869,19 @@ fn probing(world: &mut World, table: Vec<u32>) {
         )));
 }
 
+/// A process table of one process, `pid`, which started at `started`.
+struct StartedProbe(u32, i64);
+
+impl manyhands::repository::ProcessProbe for StartedProbe {
+    fn exists(&self, pid: u32) -> bool {
+        pid == self.0
+    }
+
+    fn start_time(&self, pid: u32) -> Option<i64> {
+        (pid == self.0).then_some(self.1)
+    }
+}
+
 /// Names `pid`, of this host, as the process that holds the remote row
 /// `operation`, which the `item sync` of `REQUEST_2` began.
 fn held_by(world: &World, operation: OperationId, pid: u32) {
@@ -1204,6 +1217,110 @@ fn abandon_of_a_remote_push_prepared_row_previews_the_evidence_then_clears_it() 
     let saved = world.execute(REQUEST_5, rewrite(&world));
     assert_eq!(saved.code, ResultCode::Ok, "{}", saved.message);
     assert_eq!(saved.effects.checkpoint, CheckpointEffect::Committed);
+    assert!(matches!(
+        world
+            .service
+            .reserve_remote_operation(&world.root, OperationId::new(), &reserved_target())
+            .unwrap(),
+        RemoteReservationOutcome::Reserved(_)
+    ));
+}
+
+/// What a restarted session is shown of a synchronization a resume left
+/// holding the reservation (the row is `reconciling` with no completed
+/// step) after its transport failed and its process ended: the operation
+/// list offers it Resume, which the abandon it also takes is the way out of
+/// beside, while a row a live process holds is offered none. Ending it
+/// frees the repository: another share of it reserves, where it answered
+/// busy before.
+#[test]
+fn a_held_synchronization_whose_process_ended_is_listed_resumable_and_abandoning_it_frees_the_repository()
+ {
+    let mut world = World::new();
+    probing(&mut world, vec![LIVE_PID]);
+    let (operation, _) = stranded_push(&world, "push_prepared", DEAD_PID);
+    let operation_id = operation.to_string();
+    items::index(world.data.path())
+        .execute(
+            "UPDATE remote_operation_records SET phase = 'reconciling', reconciliation_required = 1, completed_step = NULL
+              WHERE operation_ulid = ?1",
+            [&operation_id],
+        )
+        .unwrap();
+    let listed = |world: &World| {
+        world
+            .service
+            .list_operations(&world.resolved())
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|listed| listed.operation_id.as_deref() == Some(operation_id.as_str()))
+    };
+
+    // A process that works under the row holds it for good: no action.
+    held_by(&world, operation, LIVE_PID);
+    let working = listed(&world).expect("the held row is listed");
+    assert_eq!(
+        (working.state.as_str(), working.attribution.live),
+        ("reconciling", Some(true))
+    );
+    assert_eq!(working.next_action, None);
+
+    // A call of this very process instance may be at work: not offered. A
+    // restart that gave this process the dead holder's pid is told apart by
+    // the start time the row recorded: offered.
+    let own_pid = std::process::id();
+    for (recorded, expected) in [
+        (100, None),
+        (99, Some(manyhands::repository::OperationNextAction::Resume)),
+    ] {
+        world.service = RepositoryService::open_at(world.data.path())
+            .unwrap()
+            .with_process_probe_for_testing(std::sync::Arc::new(StartedProbe(own_pid, 100)));
+        held_by(&world, operation, own_pid);
+        items::index(world.data.path())
+            .execute(
+                "UPDATE remote_operation_records SET pid_started = ?2 WHERE operation_ulid = ?1",
+                rusqlite::params![operation_id, recorded],
+            )
+            .unwrap();
+        let own = listed(&world).expect("the held row is listed");
+        assert_eq!(own.next_action, expected, "recorded start {recorded}");
+    }
+    probing(&mut world, vec![LIVE_PID]);
+    items::index(world.data.path())
+        .execute(
+            "UPDATE remote_operation_records SET pid_started = NULL WHERE operation_ulid = ?1",
+            [&operation_id],
+        )
+        .unwrap();
+    held_by(&world, operation, DEAD_PID);
+    let gone = listed(&world).expect("the held row is listed");
+    assert_eq!(gone.attribution.live, Some(false));
+    assert_eq!(
+        gone.next_action,
+        Some(manyhands::repository::OperationNextAction::Resume)
+    );
+    // Another share of the repository answers busy while it is held.
+    assert!(matches!(
+        world
+            .service
+            .reserve_remote_operation(&world.root, OperationId::new(), &reserved_target())
+            .unwrap(),
+        RemoteReservationOutcome::Busy
+    ));
+
+    let previewed = prepare_with(&world.service, &abandon(&world.root, &operation_id));
+    assert_eq!(previewed.code, ResultCode::Ok, "{}", previewed.message);
+    let preview = previewed.data.expect("a preview");
+    let abandoned = execute_confirmed(
+        &world.service,
+        REQUEST_4,
+        &preview.confirmation_id,
+        abandon(&world.root, &operation_id),
+    );
+    assert_eq!(abandoned.code, ResultCode::Ok, "{}", abandoned.message);
+    assert!(listed(&world).is_none());
     assert!(matches!(
         world
             .service

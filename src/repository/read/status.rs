@@ -25,7 +25,10 @@ use crate::{
     repository::{
         OperationId, RemoteOperationAction, RemoteOperationPhase, RemoteOperationSafePoint,
         RemoteOutcomeCategory, RepositoryOperation, RepositoryService, SharedKeyId,
-        liveness::{AttributionRow, HostIdentity, Liveness, ProcessProbe, Worked, holder_liveness},
+        liveness::{
+            AttributionRow, HostIdentity, Liveness, ProcessProbe, Worked, holder_liveness,
+            names_this_process,
+        },
         promotion::lifecycle::resumable,
         recovery,
         remote::state::{self, StoredRemoteOperation},
@@ -165,6 +168,19 @@ impl<'a> Holders<'a> {
         operation: &str,
         open: bool,
     ) -> Result<OperationAttributionDto, ReadError> {
+        self.remote_of_this_process(connection, repo, operation, open)
+            .map(|(attribution, _)| attribution)
+    }
+
+    /// `remote`, and whether the row names this very process instance, not
+    /// merely a pid this process was given after the holder died.
+    fn remote_of_this_process(
+        &self,
+        connection: &Connection,
+        repo: &ResolvedRepository,
+        operation: &str,
+        open: bool,
+    ) -> Result<(OperationAttributionDto, bool), ReadError> {
         let (stored, holds_reservation) = connection
             .query_row(
                 &format!(
@@ -195,7 +211,20 @@ impl<'a> Holders<'a> {
             )
             .optional()?
             .unwrap_or_default();
-        self.attribution(stored, false, None, open && holds_reservation)
+        let this_process = names_this_process(
+            &AttributionRow {
+                host: stored.host.clone(),
+                installation: stored.installation.clone(),
+                pid: stored.pid,
+                pid_started: stored.pid_started,
+                index_heartbeat_fresh: false,
+            },
+            &self.host,
+            std::process::id(),
+            self.probe,
+        );
+        let attribution = self.attribution(stored, false, None, open && holds_reservation)?;
+        Ok((attribution, this_process))
     }
 }
 
@@ -617,6 +646,15 @@ fn remote_operation(
         _ => false,
     };
     let (listed, next_action) = remote_standing(record, of_a_comment, resumable_comment);
+    let (attribution, this_process) =
+        holders.remote_of_this_process(connection, repo, &record.operation_id.to_string(), true)?;
+    let next_action = if next_action.is_none()
+        && left_held(connection, record, of_a_comment, &attribution, this_process)?
+    {
+        Some(OperationNextAction::Resume)
+    } else {
+        next_action
+    };
     Ok(StoredOperation {
         listed,
         dto: OperationDto {
@@ -645,14 +683,33 @@ fn remote_operation(
                 record.outcome.and_then(remote_failure)
             },
             failure_detail: remote_failure_detail(connection, repo, record)?,
-            attribution: holders.remote(
-                connection,
-                repo,
-                &record.operation_id.to_string(),
-                true,
-            )?,
+            attribution,
         },
     })
+}
+
+/// Whether a synchronization row still holds the reservation although the
+/// process it names no longer works under it, and `operation abandon` would
+/// take it: a resume whose transport failed and whose process ended left it
+/// so. It is offered Resume as a stopped synchronization is, with the
+/// abandon the desktop offers beside it. A row that names no holder is not
+/// judged, a row this very process instance holds is its own call's and may be at
+/// work, and a comment's synchronization is its submission's to take up:
+/// none of them is offered.
+fn left_held(
+    connection: &Connection,
+    record: &StoredRemoteOperation,
+    of_a_comment: bool,
+    attribution: &OperationAttributionDto,
+    this_process: bool,
+) -> Result<bool, ReadError> {
+    let (_, holds_reservation) = remote_phase(record.phase);
+    Ok(holds_reservation
+        && !of_a_comment
+        && attribution.live == Some(false)
+        && !this_process
+        && crate::repository::remote::reservation::abandonable(connection, record)
+            .map_err(|_| ReadError::new(ResultCode::RecoveryRequired))?)
 }
 
 /// A cleanup record's attribution names its command from the record's own
