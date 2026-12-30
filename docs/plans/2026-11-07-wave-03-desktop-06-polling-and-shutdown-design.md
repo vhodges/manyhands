@@ -763,7 +763,7 @@ checkpoint.
 | # | Situation | Required outcome |
 | --- | --- | --- |
 | L-1 | The lock holder's record has a poll entry for a repository | While the entry exists, its operation ID is that repository's next poll, sent with `restart=true` whenever the repository is due, at launch or later in the session, until a terminal answer or until `active_operation_id` is no longer that ID. A takeover finishes the poll. A replayed terminal answer whose `completed_at` is older than this launch counts as no attempt: no status line, no loop. |
-| L-2 | As L-1, but the repository is not eligible | No takeover is possible yet (Fact 34). The row says why, per cause: paused, "An interrupted check is holding this repository. Turn checking on to finish it."; held, "… Resume checking to finish it."; not due, "… It finishes at the next check."; off, "… It finishes once checking is on." The entry stays, and L-1 applies as soon as the repository is eligible (decision 27, K-22). |
+| L-2 | As L-1, but the repository is not eligible | No takeover is possible yet (Fact 34). The row says why, per cause, after "An interrupted check is holding this repository. It ends with the next operation on this repository, or ": paused, "once checking is turned on."; held, "once checking resumes."; not due, "at the next check."; off, "once checking is on." The entry stays, and L-1 applies as soon as the repository is eligible (decision 27). Other remote work does not wait for that: the next reservation ends a row whose holder is gone (`vh-xmhsj`), and the words say so. |
 | L-3 | A restart answers `OperationMismatch`, or `recovery_required` while `active_operation_id` is not the entry's ID | The row is not this app's any more: a configuration fence interrupted it (Fact 29), or it was replaced. The entry is removed, and the next poll uses a new ID. "Not ours" is judged by `active_operation_id`, never by the code alone. |
 | L-4 | At launch, a Check now's row is left active (its request was recorded by the boundary) | Its pending row offers Resume, through a change to `resume_offer` for that row (Fact 34). Resume sends `OperationResume`, and on `original_request_required` resends `PollOnce{root}` under the named request ID, on the user lane; its `rerun` restarts the row (U-15). Until then the status links to that pending row. |
 | L-5 | Any time, `Busy` from an operation the record does not hold | Wait on R-4's schedule, then the interval. Never a takeover. |
@@ -1738,12 +1738,9 @@ checked again: 1 to 5 and 7 to 10. Amendment 6 waits for D6's merge.
 - **K-21.** Another process's live operation keeps a repository waiting on
   R-4's schedule and then the interval, with "Waiting for another operation
   to finish".
-- **K-22.** A poll killed by Quit now or a crash, in a repository that is not
-  eligible, keeps its row until the repository is eligible again, or a key
-  or remote change fences it (decision 27; L-2, L-3). The row says why and
-  what finishes it. Until then other remote work on that repository answers
-  busy or yielding. Follow-up ticket `01M70CF1VBHJAX6MK39FY5W2RY`
-  (`vh-xmhsj`) can remove this.
+- **K-22.** Removed by `vh-xmhsj`: a reservation ends an automatic poll's
+  row whose holder is gone, whatever the repository's eligibility, so other
+  remote work on that repository is no longer refused by a dead poll.
 - **K-23.** Removed by `vh-ype2f`: the library caches a passphrase per key.
 - **K-24.** The second-process evidence runs in the same test process
   (decision 26); the cross-process run is G1's.

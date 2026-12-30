@@ -308,11 +308,21 @@ fn phase_status(repo: &RepoSchedule, facts: &Facts) -> (String, bool) {
 
 fn detail(holding: Holding) -> String {
     let rest = match holding {
-        Holding::Off => "It finishes once checking is on.",
-        Holding::Paused => "Turn checking on to finish it.",
-        Holding::Held => "Resume checking to finish it.",
-        Holding::NotDue => "It finishes at the next check.",
-        Holding::Attention => "It finishes once what needs your attention is dealt with.",
+        Holding::Off => {
+            "It ends with the next operation on this repository, or once checking is on."
+        }
+        Holding::Paused => {
+            "It ends with the next operation on this repository, or once checking is turned on."
+        }
+        Holding::Held => {
+            "It ends with the next operation on this repository, or once checking resumes."
+        }
+        Holding::NotDue => {
+            "It ends with the next operation on this repository, or at the next check."
+        }
+        Holding::Attention => {
+            "It ends with the next operation on this repository, or once what needs your attention is dealt with."
+        }
     };
     format!("{INTERRUPTED} {rest}")
 }
