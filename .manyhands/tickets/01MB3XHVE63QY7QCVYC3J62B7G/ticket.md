@@ -2,8 +2,6 @@
 slug: vh-rhqnc
 queue: implementation
 priority: 10
-worker: Lovelace <noreply@manyhands.invalid>
-worker_since: 2026-12-30T20:45:19Z
 id: 01MB3XHVE63QY7QCVYC3J62B7G
 title: The registry schema test does not list the three tables vh-kx76k and vh-zn1fd added
 type: defect
