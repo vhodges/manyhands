@@ -135,7 +135,7 @@ fn clone_of(directory: &Path, source: &RepositoryUrl) -> Option<(String, PathBuf
         .repositories
         .into_iter()
         .find(|entry| entry.url == *source)?;
-    let root = directory.join("clones").join(&entry.name);
+    let root = entry.clone_path(directory);
     Some((entry.name, root))
 }
 

@@ -15,6 +15,7 @@ use super::{
     FactoryConfig, HarnessSpec, Login, Rails, RepositoryEntry, RepositoryUrl, parse_factory_config,
     read_factory_config, valid_worker_name,
 };
+use super::{default_clone_to, refuse_shared_clones};
 #[cfg(target_os = "linux")]
 use super::{refuse_sandbox_paths, runnable_harnesses};
 
@@ -46,6 +47,8 @@ fn entry(name: &str, url: &str) -> RepositoryEntry {
         name: name.to_owned(),
         url: RepositoryUrl::parse(url).expect("a valid URL"),
         url_text: url.to_owned(),
+        path: None,
+        path_defaulted: false,
     }
 }
 
@@ -492,6 +495,21 @@ fn every_problem_is_reported() {
             "an agent name that starts with a digit",
             format!("{OPERATOR}{REPOSITORY}[agents.9x]\nworkers = [\"Ada\"]\n"),
             vec![("agents.9x", "invalid_name")],
+        ),
+        (
+            "a repository's path of an existing clone",
+            format!("{OPERATOR}{REPOSITORY}path = \"/home/ada/hub\"\n"),
+            vec![],
+        ),
+        (
+            "a repository's path that is relative or climbs",
+            format!(
+                "{OPERATOR}{REPOSITORY}path = \"hub\"\n[[repository]]\nname = \"two\"\nurl = \"host:o/two\"\npath = \"/a/../b\"\n"
+            ),
+            vec![
+                ("repository[0].path", "invalid_sandbox_path"),
+                ("repository[1].path", "invalid_sandbox_path"),
+            ],
         ),
         (
             "an https URL",
@@ -2375,4 +2393,51 @@ fn runnable_harnesses_need_a_mounted_program() {
         wrong.push(format!("with no logins folder: {got:?}"));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The directory the factory was started from is the clone of each repository
+/// that names no `path`; a file in which two repositories share a clone is
+/// refused.
+#[test]
+fn a_repository_without_a_path_works_where_the_factory_started() {
+    let started_in = Path::new("/home/ada/hub");
+    let directory = Path::new("/factory");
+    let mut one = FactoryConfig {
+        repositories: vec![entry("hub", "host:o/hub")],
+        ..parse_factory_config(&format!("{OPERATOR}{REPOSITORY}")).unwrap()
+    };
+    default_clone_to(&mut one, started_in);
+    assert!(one.repositories[0].path_defaulted);
+    assert_eq!(one.repositories[0].clone_path(directory), started_in);
+    assert!(refuse_shared_clones(&one, directory).is_ok());
+
+    let mut named = one.clone();
+    named.repositories[0].path = Some("/elsewhere".into());
+    named.repositories[0].path_defaulted = false;
+    default_clone_to(&mut named, started_in);
+    assert!(!named.repositories[0].path_defaulted);
+    assert_eq!(
+        named.repositories[0].clone_path(directory),
+        Path::new("/elsewhere")
+    );
+
+    // The first repository keeps the start directory; the second, with its
+    // own path, does not disturb it.
+    let mut two = one.clone();
+    two.repositories = vec![entry("a", "host:o/a"), entry("b", "host:o/b")];
+    two.repositories[1].path = Some("/elsewhere".into());
+    default_clone_to(&mut two, started_in);
+    assert!(two.repositories[0].path_defaulted);
+    assert!(!two.repositories[1].path_defaulted);
+    assert_eq!(two.repositories[0].clone_path(directory), started_in);
+    assert!(refuse_shared_clones(&two, directory).is_ok());
+
+    // Two without a path would share the directory: refused, at the later one.
+    let mut shared = two.clone();
+    shared.repositories[1].path = None;
+    default_clone_to(&mut shared, started_in);
+    let problems = refuse_shared_clones(&shared, directory).unwrap_err();
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].key, "repository[1].path");
+    assert_eq!(problems[0].code, ConfigProblemCode::InvalidSandboxPath);
 }
