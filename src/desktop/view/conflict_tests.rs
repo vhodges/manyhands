@@ -34,7 +34,7 @@ use super::{
     SheetSource, TAKEN_THEIRS, chosen_choice,
 };
 use crate::desktop::{
-    model::conflict::{BodyChoice, Choice, KEEP_THEIRS, STANDARD_LAYOUT_NOTE},
+    model::conflict::{BodyChoice, Choice, STANDARD_LAYOUT_NOTE, SideLabels},
     services::{
         JobKind, Services,
         requests::{DesktopRequest, DesktopRequestId, Intent, RequestState},
@@ -334,14 +334,20 @@ async fn save_is_disabled_until_every_part_is_chosen(cx: &mut TestAppContext) {
     };
     assert_eq!(
         names(&shell, cx),
-        (Some(KEEP_MINE.to_owned()), Some(KEEP_THEIRS.to_owned())),
+        (
+            Some(KEEP_MINE.to_owned()),
+            Some(SideLabels::plain().keep_theirs)
+        ),
         "nothing chosen yet"
     );
 
     shell.click(("conflict-keep-theirs", 0usize), cx);
     assert_eq!(
         names(&shell, cx),
-        (Some(KEEP_MINE.to_owned()), Some(chosen_choice(KEEP_THEIRS))),
+        (
+            Some(KEEP_MINE.to_owned()),
+            Some(chosen_choice(&SideLabels::plain().keep_theirs))
+        ),
         "Keep theirs reads as chosen, Keep mine does not"
     );
     assert_eq!(

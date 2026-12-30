@@ -36,7 +36,7 @@ use crate::desktop::services::requests::PathResolution;
 
 pub(crate) use lines::{Mark, Marked};
 pub(crate) use merge::{BodyChoice, BodyPart, Choice, PathConflict, PathResult};
-pub(crate) use sides::{KEEP_THEIRS, SideChange, SideLabels};
+pub(crate) use sides::{SideChange, SideLabels};
 
 /// The card note of a path whose result is written in the standard layout
 /// (R-9).

@@ -10,9 +10,9 @@ use manyhands::repository::ConflictSideChangeDto;
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 /// The plain words, where no side is named.
-pub(crate) const YOURS: &str = "Yours";
-pub(crate) const THEIRS: &str = "Theirs";
-pub(crate) const KEEP_THEIRS: &str = "Keep theirs";
+const YOURS: &str = "Yours";
+const THEIRS: &str = "Theirs";
+const KEEP_THEIRS: &str = "Keep theirs";
 
 /// What one side of one path changed: its newest commit's author, as
 /// `Name <email>`, and time (RFC 3339, UTC).
