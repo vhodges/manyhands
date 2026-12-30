@@ -5,6 +5,8 @@ queue: implementation
 priority: 10
 deps:
 - 01M9GN6FHPJM8SAGQN6RN7WCYN
+worker: Lovelace <noreply@manyhands.invalid>
+worker_since: 2026-12-30T12:49:32Z
 id: 01M9T48B248X8H0DD63QNN104Q
 title: The factory clone keeps a worktree for every open item
 type: gap
