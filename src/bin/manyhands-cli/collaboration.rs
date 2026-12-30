@@ -10,9 +10,9 @@ use clap::ArgMatches;
 use manyhands::{
     canonical::ItemId,
     repository::{
-        AuthoringKind, ItemDtoKind, ItemRepublishInput, ItemSyncInput, Mutation, MutationDataDto,
-        OperationAbandonInput, OperationId, OperationResumeInput, RepoSyncInput, RepositoryService,
-        RequestId,
+        AuthoringKind, ConflictResolutionMutationDto, ItemDtoKind, ItemRepublishInput,
+        ItemSyncInput, Mutation, MutationDataDto, OperationAbandonInput, OperationId,
+        OperationResumeInput, RepoSyncInput, RepositoryService, RequestId,
     },
     results::{Envelope, ResultCode},
 };
@@ -22,7 +22,8 @@ use crate::{
     catalog::CommandSpec,
     fill,
     human_collaboration::{self, Seen},
-    mutate::{self, Driven, Extras, MutationFlags, Plan, Session},
+    human_lifecycle,
+    mutate::{self, Extras, MutationFlags, Session},
     render::{self, Output},
 };
 
@@ -141,7 +142,7 @@ pub fn operation_abandon(
 }
 
 /// The flags, the root and the operation of a verb that names one.
-fn operation(
+pub(crate) fn operation(
     session: &Session,
     spec: &'static CommandSpec,
     args: &ArgMatches,
@@ -189,28 +190,43 @@ pub(crate) fn run(
     named: Option<OperationId>,
     build: &mut dyn FnMut(&Extras) -> Mutation,
 ) -> Output {
-    let plan = Plan {
-        identity_prompt: false,
-        retry: true,
-    };
-    match mutate::drive(
+    let driven = mutate::drive(
         service,
         session,
         spec,
         flags,
-        plan,
+        mutate::RETRYING,
         build,
         &mut std::thread::sleep,
-    ) {
-        Driven::Answered(output) => output,
-        Driven::Executed { envelope, supplied } if session.json => {
-            render::mutation_output(true, &envelope, supplied)
-        }
-        Driven::Executed { envelope, supplied } => {
-            let seen = seen(service, &envelope, named);
-            human_collaboration::output(&envelope, supplied, &seen)
-        }
-    }
+    );
+    mutate::finish(
+        session.json,
+        driven,
+        |envelope| render::prepare_output(false, envelope),
+        |envelope, supplied| {
+            // An `operation resume` that continued a promotion or a closure.
+            if continued_a_lifecycle(envelope) {
+                return human_lifecycle::output(envelope, supplied);
+            }
+            let seen = seen(service, envelope, named);
+            human_collaboration::output(envelope, supplied, &seen)
+        },
+    )
+}
+
+/// Whether the result is that of a promotion or a closure an `operation
+/// resume` continued: its data is the lifecycle's, or a branch record's, of
+/// a closure or of a pull-request promotion, or a cleanup's.
+pub(crate) fn continued_a_lifecycle(envelope: &Envelope<MutationDataDto>) -> bool {
+    matches!(
+        envelope.data,
+        Some(
+            MutationDataDto::Lifecycle(_)
+                | MutationDataDto::PullRequestClosure(_)
+                | MutationDataDto::PullRequestPromotion(_)
+                | MutationDataDto::ContextCleanup(_)
+        )
+    )
 }
 
 /// What human output needs that the envelope does not say, from the
@@ -225,6 +241,12 @@ fn seen(
     let (Some(operation), Some(root)) = (named, envelope.scope.repository.as_deref()) else {
         return Seen::default();
     };
+    if stopped_after_write(envelope) {
+        return Seen {
+            stopped_after_write: Some(operation.to_string()),
+            ..Seen::default()
+        };
+    }
     if !wants_conflict(envelope) {
         return Seen::default();
     }
@@ -241,6 +263,25 @@ fn seen(
                     conflict.item_id,
                 )
             },
+        )
+}
+
+/// Whether a `conflict resolve` failed on the file system after it wrote a
+/// path: `internal_error`, a durable write recorded and no conflict data.
+/// `conflict show` of the operation then reads `retry_resolution`; no
+/// recovery action names it, so human output points there (decision 8).
+fn stopped_after_write(envelope: &Envelope<MutationDataDto>) -> bool {
+    envelope.command == human_collaboration::RESOLVE
+        && envelope.code == ResultCode::InternalError
+        && envelope.effects.is_durable()
+        && !matches!(
+            &envelope.data,
+            Some(MutationDataDto::ConflictResolution(
+                ConflictResolutionMutationDto {
+                    conflict: Some(_),
+                    ..
+                }
+            ))
         )
 }
 
@@ -281,6 +322,7 @@ fn observed(
             .is_some_and(|request| supersedable(historical, attempt, request)),
         written: envelope.code == ResultCode::ExternalChange && historical,
         item: item.filter(|_| envelope.code == ResultCode::RemoteBranchDeleted),
+        ..Seen::default()
     }
 }
 

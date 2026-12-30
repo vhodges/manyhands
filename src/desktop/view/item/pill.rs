@@ -4,13 +4,17 @@
 //! new item's stand-in, read from nowhere, has none.
 //!
 //! While viewing, the pill reads the item: a context that needs recovery,
-//! a closed ticket, a kept or stored draft, then the copy it was read
+//! a closed or closing ticket, a kept or stored draft, then the copy it was read
 //! from. While a session is made ready or lives, the pill reads its phase
-//! (`edit_state`).
+//! (`edit_state`). While a share or a post of the item runs, the pill
+//! reads its stage instead (`progress_pill`): "Sharing · …" or
+//! "Posting · …" (design, Stage text). Once the item's share has
+//! finished, while no session lives, the pill reads its outcome
+//! (`outcome_pill`, design, Outcomes and routes).
 
 use gpui_kit::{
-    App, Hsla, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    TestSupportExt,
+    App, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, TestSupportExt,
     component::{ActiveTheme, Icon, h_flex, spinner::Spinner, tooltip::Tooltip},
     div, px,
 };
@@ -23,6 +27,10 @@ use crate::desktop::{
         item::{context_problems, provenance_label},
     },
 };
+
+/// While a post's index refresh runs, before the thread is read again
+/// (design, Lane D, Posting; RFC desktop IA :204-205).
+pub(crate) const UPDATING_LIST: &str = "Updating the list\u{2026}";
 
 /// The pill's text.
 const TEXT_SIZE: f32 = 12.;
@@ -53,6 +61,11 @@ pub(crate) enum PillState {
     Closed,
     /// A closed ticket, with a kept or stored draft.
     ClosedDraftKept,
+    /// A ticket whose closure is on its branch and not yet on the primary
+    /// (Part E).
+    Closing,
+    /// A closing ticket, with a kept or stored draft.
+    ClosingDraftKept,
     /// The item's context needs recovery.
     NeedsAttention,
     /// Recovery needed, with a kept or stored draft.
@@ -75,6 +88,8 @@ pub(crate) fn pill_words(state: PillState) -> &'static str {
         }
         PillState::Closed => "Closed",
         PillState::ClosedDraftKept => "Closed · unsaved changes kept",
+        PillState::Closing => "Closing",
+        PillState::ClosingDraftKept => "Closing · unsaved changes kept",
         PillState::NeedsAttention => "Needs attention",
         PillState::NeedsAttentionDraftKept => "Needs attention · unsaved changes kept",
     }
@@ -99,6 +114,16 @@ pub(crate) fn viewing_state(item: &ItemDto, draft_kept: bool) -> PillState {
             PillState::ClosedDraftKept
         } else {
             PillState::Closed
+        }
+    } else if item
+        .closure
+        .as_ref()
+        .is_some_and(|closure| closure.state == ClosureState::Closing)
+    {
+        if draft_kept {
+            PillState::ClosingDraftKept
+        } else {
+            PillState::Closing
         }
     } else if draft_kept {
         PillState::ViewingDraftKept
@@ -166,6 +191,9 @@ fn look(state: PillState, cx: &App) -> (Mark, Hsla) {
         PillState::Closed | PillState::ClosedDraftKept => {
             (Mark::Icon("archive"), theme.secondary_foreground)
         }
+        PillState::Closing | PillState::ClosingDraftKept => {
+            (Mark::Icon("git-merge"), theme.warning)
+        }
         PillState::NeedsAttention | PillState::NeedsAttentionDraftKept => {
             (Mark::Icon("circle-alert"), theme.danger)
         }
@@ -176,9 +204,45 @@ fn look(state: PillState, cx: &App) -> (Mark, Hsla) {
 /// read it, in its tooltip. A new item's stand-in, read from nowhere, has
 /// no tooltip (Part D fix 1, M2).
 pub(super) fn pill(state: PillState, read: Option<&ItemDto>, cx: &App) -> impl IntoElement + use<> {
-    let theme = cx.theme();
     let (mark, color) = look(state, cx);
-    let words = pill_words(state);
+    drawn(mark, color, pill_words(state).into(), read, cx)
+}
+
+/// The pill of a running share or post of the item, in `words` with a
+/// spinner, and the context of `read` in its tooltip.
+pub(super) fn progress_pill(
+    words: String,
+    read: Option<&ItemDto>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    drawn(Mark::Spinner, cx.theme().info, words.into(), read, cx)
+}
+
+/// The pill of the item's finished share, in its outcome's `words`: one
+/// that needs `attention` has its look; the rest, the shared copy's.
+pub(super) fn outcome_pill(
+    words: &str,
+    attention: bool,
+    read: Option<&ItemDto>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let state = if attention {
+        PillState::NeedsAttention
+    } else {
+        PillState::ViewingShared
+    };
+    let (mark, color) = look(state, cx);
+    drawn(mark, color, words.to_owned().into(), read, cx)
+}
+
+fn drawn(
+    mark: Mark,
+    color: Hsla,
+    words: SharedString,
+    read: Option<&ItemDto>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let theme = cx.theme();
     let tooltip = read.map(|item| provenance_label(&item.context));
     let mark = match mark {
         Mark::Icon(name) => Icon::default()
@@ -192,7 +256,7 @@ pub(super) fn pill(state: PillState, read: Option<&ItemDto>, cx: &App) -> impl I
     let mut pill = div()
         .id("item-pill")
         .test_support()
-        .aria_label(words)
+        .aria_label(words.clone())
         .flex_none();
     if let Some(tooltip) = tooltip {
         pill = pill.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx));

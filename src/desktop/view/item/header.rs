@@ -8,34 +8,48 @@
 //! pane, and still come first in the tab order (strip, header actions,
 //! chips, page). After the pill, Comments {n} jumps to the discussion
 //! (`discussion`), then Edit while viewing, or Done while editing
-//! (`edit`). Share and the primary action are not available yet (decision
-//! 16): each is disabled, with "Available in a later release" as its
-//! tooltip and its accessible description.
+//! (`edit`), then Share (`share`), then Pull request when the item has an
+//! outstanding link (Part G), then the item's lifecycle action: Close
+//! ticket… on a ticket the lifecycle has not closed, Approve and merge… on a
+//! document (D5, A1). It opens the lifecycle dialog (`view::lifecycle`,
+//! A2), the tab's unsaved edits saved first; on a tab whose item has no ID,
+//! a new item not created yet or a nonconforming file, it is disabled and
+//! says why.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled, TestSupportExt, Window,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, StatefulInteractiveElement, Styled, TestSupportExt, Window,
     component::{
-        ActiveTheme, Disableable, Icon, Sizable,
+        ActiveTheme, Disableable, Icon, Sizable, WindowExt,
         button::{Button, ButtonVariants},
-        h_flex, v_flex,
+        h_flex,
+        menu::{DropdownMenu, PopupMenuItem},
+        v_flex,
     },
     div, px, relative,
 };
-use manyhands::repository::{ItemDto, ItemDtoKind};
+use manyhands::{
+    canonical::ItemId,
+    repository::{ClosureState, ItemContextKind, ItemDto, ItemDtoKind},
+};
 use time::OffsetDateTime;
 
-use super::{ItemPane, chips::chips, pill, text, tokens::item_colors};
+use super::{ItemPane, SaveFirst, chips::chips, pill, text, tokens::item_colors};
 use crate::desktop::{
     assets::icon_path,
     model::{
         edit::Phase,
-        item::{APPROVE_AND_MERGE, CLOSE_TICKET, LATER, LATER_NOTE, SHARE},
+        item::{
+            APPROVE, APPROVE_AND_MERGE, CLEAN_UP, CLOSE_TICKET, PULL_REQUEST, WITHDRAW_CLOSURE,
+        },
+        link_actions::{LinkAction, LinkActions},
         navigation::OpenTarget,
         tabs::TabKey,
     },
+    services::requests::Intent,
+    view::lifecycle::{self, Heading, Opening},
 };
 
 /// The block's padding, vertical and horizontal.
@@ -53,9 +67,36 @@ const TITLE_BASIS: f32 = 300.;
 pub(crate) const CRUMB_SEPARATOR: &str = " › ";
 /// A ticket's section in the breadcrumb.
 pub(crate) const TICKETS: &str = "Tickets";
+/// The header's lifecycle action: Close ticket… or Approve and merge….
+pub(crate) const LIFECYCLE_ACTION: &str = "item-lifecycle-action";
+/// The header's Pull request control, after Share, which holds the item's
+/// link actions (Part G).
+pub(crate) const PULL_REQUEST_CONTROL: &str = "item-pull-request";
+/// The lifecycle action's wrapper, which tracks its focus.
+const LIFECYCLE_FOCUS: &str = "item-lifecycle-focus";
+/// Why the lifecycle action is disabled, as an element that carries it as
+/// its label.
+pub(crate) const LIFECYCLE_NOTE: &str = "item-lifecycle-note";
+/// A new item not created yet has no ID to close or merge.
+pub(crate) const NOT_CREATED: &str = "Save this new item first: it is not created yet.";
+/// A nonconforming file has no ID until it is repaired.
+pub(crate) const NO_ID: &str = "This file has no ID until it is repaired.";
+
+/// What the lifecycle action acts on.
+enum LifecycleTarget {
+    /// The item as read, by its ID.
+    Ready {
+        intent: Box<Intent>,
+        heading: Heading,
+    },
+    /// No ID: why.
+    NoId(&'static str),
+    /// Not read yet.
+    NotRead,
+}
 
 /// The repository's name, as the tab strip names it: its folder.
-fn repository_name(repo: &str) -> String {
+pub(super) fn repository_name(repo: &str) -> String {
     Path::new(repo)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -93,90 +134,70 @@ pub(crate) fn crumbs(target: &OpenTarget, item: Option<&ItemDto>) -> (Option<Str
     }
 }
 
-/// How a later action's button is drawn: the header's primary action is
-/// the warning (amber) button.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Weight {
-    Plain,
-    Primary,
-}
-
-/// Where a later action shows its note, "Available in a later release",
-/// besides its accessible description: as the button's tooltip in the
-/// header, or written below it, in `page-muted` on the discussion's light
-/// ground.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum NoteAt {
-    Tooltip,
-    BelowOnPage,
-}
-
-/// A later action: `label`, one of `LATER`, disabled, the `ix`th of the
-/// tab's later actions.
-///
-/// Its `("later-action", ix)` group carries the role, so assistive tech
-/// reaches the label and the note as its description; the Kit's button
-/// takes no description of its own. The `("later-note", ix)` element holds
-/// the note for the tab's rows of notes.
-pub(super) fn later_action(
-    ix: usize,
-    label: &'static str,
-    icon: Option<&'static str>,
-    weight: Weight,
-    note: NoteAt,
-    cx: &App,
-) -> AnyElement {
-    debug_assert!(LATER.contains(&label), "{label} is not a later action");
-    let mut button = Button::new(("later-button", ix))
-        .label(label)
-        .small()
-        .disabled(true);
-    if let Some(icon) = icon {
-        button = button.icon(Icon::default().path(icon_path(icon)));
-    }
-    if weight == Weight::Primary {
-        button = button.warning();
-    }
-    let action = div()
-        .id(("later-action", ix))
-        .test_support()
-        .role(Role::Group)
-        .aria_label(label)
-        .aria_description(LATER_NOTE);
-    match note {
-        NoteAt::BelowOnPage => v_flex()
-            .gap_1()
-            .child(action.child(button))
-            .child(
-                text(("later-note", ix), LATER_NOTE)
-                    .text_xs()
-                    .text_color(item_colors(cx).page_muted),
-            )
-            .into_any_element(),
-        NoteAt::Tooltip => action
-            .flex_none()
-            .child(
-                div()
-                    .id(("later-note", ix))
-                    .test_support()
-                    .aria_label(LATER_NOTE)
-                    .child(button.tooltip(LATER_NOTE)),
-            )
-            .into_any_element(),
+/// The header's lifecycle action for an item of `kind`, as `item` reads:
+/// Close ticket… for a ticket, unless the lifecycle closed it (its closure,
+/// not its status text, says `closed`), and Approve and merge… for a
+/// document that has a working copy of its own to merge: one read from the
+/// primary branch has none, and promoting it only comes back blocked. In a
+/// pull-request repository (`pull_request`) the document's action reads
+/// Approve…, since nothing is merged (Part F item 8), and a closing ticket's
+/// reads Withdraw closure… in place of Close ticket… (Part E item 3, R-13);
+/// in a direct repository a closing ticket keeps Close ticket…, which
+/// finishes it (R-34). None while the kind is not known.
+pub(crate) fn lifecycle_action(
+    kind: Option<ItemDtoKind>,
+    item: Option<&ItemDto>,
+    pull_request: bool,
+) -> Option<&'static str> {
+    match kind? {
+        ItemDtoKind::Ticket => {
+            let closed = closure_state(item) == Some(ClosureState::Closed);
+            if closed {
+                None
+            } else if withdraws(item, pull_request) {
+                Some(WITHDRAW_CLOSURE)
+            } else {
+                Some(CLOSE_TICKET)
+            }
+        }
+        ItemDtoKind::Document => {
+            // A file with no ID keeps its action, disabled and saying why.
+            let nothing_to_merge = item.is_some_and(|item| {
+                item.id.is_some() && item.context.kind != ItemContextKind::Active
+            });
+            (!nothing_to_merge).then_some(if pull_request {
+                APPROVE
+            } else {
+                APPROVE_AND_MERGE
+            })
+        }
     }
 }
 
-/// The header's later actions for an item of `kind`: Share, and the
-/// primary action of its kind, when the kind is known. Edit is available
-/// (E-6).
-pub(crate) fn header_later(kind: Option<ItemDtoKind>) -> Vec<&'static str> {
-    let mut actions = vec![SHARE];
-    match kind {
-        Some(ItemDtoKind::Ticket) => actions.push(CLOSE_TICKET),
-        Some(ItemDtoKind::Document) => actions.push(APPROVE_AND_MERGE),
-        None => {}
-    }
-    actions
+/// The closure state `item` reads, when it reads one.
+fn closure_state(item: Option<&ItemDto>) -> Option<ClosureState> {
+    item.and_then(|item| item.closure.as_ref())
+        .map(|closure| closure.state)
+}
+
+/// Whether `item` is a closed ticket whose context is still on this
+/// computer: its merged copy, which Clean up… takes away (Part I item 3,
+/// R-23). A document is never read so, even a merged one: its `merged_at` is
+/// also set during a new edit of an already-merged document (R-36).
+fn closed_with_context(item: Option<&ItemDto>) -> bool {
+    item.is_some_and(|item| {
+        item.kind == ItemDtoKind::Ticket
+            && item.id.is_some()
+            && closure_state(Some(item)) == Some(ClosureState::Closed)
+            && item.context.kind == ItemContextKind::Active
+    })
+}
+
+/// Whether the ticket `item` is withdrawn rather than closed: it is closing,
+/// in a pull-request repository, where a closure waits for its pull request
+/// (Part E item 3).
+fn withdraws(item: Option<&ItemDto>, pull_request: bool) -> bool {
+    pull_request && closure_state(item) == Some(ClosureState::Closing)
 }
 
 impl ItemPane {
@@ -189,8 +210,7 @@ impl ItemPane {
         }
     }
 
-    /// The header block, and how many later actions it drew: the
-    /// discussion's Comment comes after them. A new item not
+    /// The header block. A new item not
     /// created yet shows its draft's fields as its title, pill, chips and
     /// breadcrumb (`new_item_shown`); its actions and banners are the tab's
     /// own, as with no item read.
@@ -199,9 +219,8 @@ impl ItemPane {
         read: Option<&ItemDto>,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> (AnyElement, usize) {
+    ) -> AnyElement {
         let colors = item_colors(cx);
-        let later = header_later(self.shown_kind(read));
         // What is unsaved is what the strip marks (`unsaved`): edited repair
         // text, while its repair runs too, in the editing words (Part E
         // review, I1), and a draft kept or stored in the viewing words.
@@ -212,10 +231,37 @@ impl ItemPane {
         // The read is borrowed; only a new item's stand-in is built.
         let built = read.is_none().then(|| self.new_item_shown(cx)).flatten();
         let item = read.or(built.as_ref());
+        // A run of the item, or its record, says so first (D5 A2); its
+        // dialog, open in front of the tab, says so itself.
+        let progress = self
+            .shows_lock_progress(cx)
+            .then(|| self.refused_words(cx).to_owned())
+            .or_else(|| self.share_progress(cx));
         let pill = item.map(|item| {
-            let state = state.unwrap_or_else(|| pill::viewing_state(item, self.unsaved(cx)));
+            // A running share or post of the item says its stage.
+            if let Some(words) = progress {
+                return pill::progress_pill(words, read, cx).into_any_element();
+            }
+            let viewing = || pill::viewing_state(item, self.unsaved(cx));
+            // A finished share of the item says its outcome while no edit
+            // session says more and the item reads as the share left it,
+            // its shared or its private copy, or it stopped on a conflict:
+            // a kept draft, a closed ticket, an item that needs attention
+            // and a read changed since say theirs.
+            if state.is_none()
+                && let Some(outcome) = self.share_outcome_shown(read)
+                && (outcome.conflict
+                    || matches!(
+                        viewing(),
+                        pill::PillState::ViewingShared | pill::PillState::ViewingPrivate
+                    ))
+            {
+                return pill::outcome_pill(&outcome.words, outcome.attention, read, cx)
+                    .into_any_element();
+            }
+            let state = state.unwrap_or_else(viewing);
             // A stand-in was read from nowhere: no provenance (M2).
-            pill::pill(state, read, cx)
+            pill::pill(state, read, cx).into_any_element()
         });
         let actions = h_flex()
             .id("item-actions")
@@ -224,25 +270,12 @@ impl ItemPane {
             .items_center()
             .gap(px(8.))
             .children(pill)
+            .children(self.git_details_button(item, cx))
             .children(self.comments_button(window, cx))
             .children(self.edit_action(read, window, cx))
-            .children(
-                later
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, label)| {
-                        let icon = match *label {
-                            SHARE => Some("cloud-upload"),
-                            _ => None,
-                        };
-                        let weight = match *label {
-                            CLOSE_TICKET | APPROVE_AND_MERGE => Weight::Primary,
-                            _ => Weight::Plain,
-                        };
-                        later_action(ix, label, icon, weight, NoteAt::Tooltip, cx)
-                    })
-                    .collect::<Vec<_>>(),
-            );
+            .children(self.share_button(window, cx))
+            .children(self.pull_request_button(read))
+            .children(self.lifecycle_button(item, cx));
         let title = item.and_then(|item| item.title.clone()).map(|title| {
             text("item-title", title)
                 .text_size(px(TITLE_SIZE))
@@ -250,7 +283,8 @@ impl ItemPane {
                 .line_height(relative(1.25))
                 .text_color(colors.header_title)
         });
-        // An item read by path has no chips: it has no details sheet.
+        // An item read by path has no chips and no item details sheet; a
+        // nonconforming one has the Git details button (`git_details_button`).
         let chips = match (self.model.target(), item) {
             (OpenTarget::Item { kind, .. }, Some(item)) => Some(self.chip_row(
                 chips(
@@ -289,7 +323,7 @@ impl ItemPane {
         let slot = (!banners.is_empty())
             .then(|| v_flex().id("item-banners").gap(px(6.)).children(banners));
         let (vertical, horizontal) = PADDING;
-        let header = v_flex()
+        v_flex()
             .id("item-header")
             .test_support()
             .flex_none()
@@ -303,8 +337,195 @@ impl ItemPane {
             .child(self.breadcrumb(item, cx))
             .child(row)
             .children(slot)
-            .into_any_element();
-        (header, later.len())
+            .into_any_element()
+    }
+
+    /// The Pull request control, after Share (Part G, R-20): a button with a
+    /// menu of the link actions (`LinkActions`), when the item's read gives
+    /// a link. The library decides whether one is outstanding, so a closed
+    /// ticket's and a merged document's read gives none, and neither does a
+    /// stand-in, which nothing was read for.
+    fn pull_request_button(&self, read: Option<&ItemDto>) -> Option<AnyElement> {
+        let link = read?.pull_request.as_ref()?;
+        let LinkActions { sentence, actions } = LinkActions::of(link);
+        Some(
+            Button::new(PULL_REQUEST_CONTROL)
+                .label(PULL_REQUEST)
+                .small()
+                .dropdown_menu(move |menu, _, _| {
+                    let menu = match &sentence {
+                        // In a menu the sentence is a disabled item above
+                        // the action (R-7).
+                        Some(sentence) => {
+                            menu.item(PopupMenuItem::new(sentence.clone()).disabled(true))
+                        }
+                        None => menu,
+                    };
+                    actions.iter().fold(menu, |menu, action| {
+                        let action = action.clone();
+                        menu.item(
+                            PopupMenuItem::new(action.label()).on_click(move |_, _, cx| {
+                                match &action {
+                                    LinkAction::OpenPage(url) => cx.open_url(url),
+                                    LinkAction::CopyLink(text)
+                                    | LinkAction::CopyBranchName(text) => cx.write_to_clipboard(
+                                        ClipboardItem::new_string(text.clone()),
+                                    ),
+                                }
+                            }),
+                        )
+                    })
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// The lifecycle action's button, when the item offers one: live once
+    /// the item is read with its ID. A new item not created yet, and a
+    /// nonconforming file, have no ID: the action is drawn disabled, saying
+    /// why. While the item is not read yet it waits, disabled.
+    fn lifecycle_button(
+        &self,
+        item: Option<&ItemDto>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let label = lifecycle_action(self.shown_kind(item), item, self.pull_request())
+            .or_else(|| self.cleanup_action(item, cx))?;
+        let target = self.lifecycle_target(cx);
+        let ready = matches!(target, LifecycleTarget::Ready { .. }) && !self.lifecycle_busy(cx);
+        let mut button = Button::new(LIFECYCLE_ACTION)
+            .label(label)
+            .small()
+            .warning()
+            .disabled(!ready)
+            .on_click(cx.listener(|pane, _: &ClickEvent, window, cx| {
+                pane.open_lifecycle(window, cx);
+            }));
+        let note = match target {
+            LifecycleTarget::NoId(reason) => {
+                button = button.tooltip(reason);
+                Some(reason)
+            }
+            _ => None,
+        };
+        // The wrapper tracks the action's focus, so its dialog gives focus
+        // back here (A2, A21), as the operation area's buttons do. Focused,
+        // it shows a ring, and Enter or Space opens the dialog again; Tab
+        // goes on to the Kit button inside. A pointer's click is the
+        // button's only.
+        let ring = cx.theme().ring;
+        let wrapper = div()
+            .id(LIFECYCLE_FOCUS)
+            .flex_none()
+            .rounded_sm()
+            .track_focus(&self.lifecycle_focus)
+            .focus(move |style| style.border_2().border_color(ring))
+            .on_click(cx.listener(|pane, event: &ClickEvent, window, cx| {
+                if event.is_keyboard() {
+                    pane.open_lifecycle(window, cx);
+                }
+            }));
+        let wrapper = match note {
+            Some(reason) => wrapper.child(
+                div()
+                    .id(LIFECYCLE_NOTE)
+                    .test_support()
+                    .aria_label(reason)
+                    .child(button),
+            ),
+            None => wrapper.child(button),
+        };
+        Some(wrapper.into_any_element())
+    }
+
+    /// Clean up…, for a closed ticket whose context is still on this
+    /// computer, once nothing holds the item (Part I item 3, LP6): no
+    /// lifecycle row is listed for it, locked or not, its repository's rows
+    /// have been read and the last read did not fail, and no retirement of it
+    /// is offered, queued or running.
+    fn cleanup_action(&self, item: Option<&ItemDto>, cx: &App) -> Option<&'static str> {
+        let id = item
+            .filter(|item| closed_with_context(Some(item)))?
+            .id
+            .as_deref()?;
+        self.services
+            .cleanup_open(self.repo(), ItemDtoKind::Ticket, id, cx)
+            .then_some(CLEAN_UP)
+    }
+
+    /// The header's lifecycle action's focus, where its dialog gives focus
+    /// back.
+    #[cfg(all(test, feature = "desktop-test-support"))]
+    pub(crate) fn lifecycle_focus(&self) -> gpui_kit::FocusHandle {
+        self.lifecycle_focus.clone()
+    }
+
+    /// What the lifecycle action acts on: the item as read, by its ID.
+    fn lifecycle_target(&self, cx: &App) -> LifecycleTarget {
+        if self.shows_new_item(cx) {
+            return LifecycleTarget::NoId(NOT_CREATED);
+        }
+        let Some(item) = self.model.item().rows() else {
+            return LifecycleTarget::NotRead;
+        };
+        let Some(id) = item.id.as_deref().and_then(|id| id.parse::<ItemId>().ok()) else {
+            return LifecycleTarget::NoId(NO_ID);
+        };
+        let root = PathBuf::from(self.repo());
+        let intent = match item.kind {
+            ItemDtoKind::Ticket if withdraws(Some(item), self.pull_request()) => {
+                Intent::TicketWithdrawClosure { root, id }
+            }
+            ItemDtoKind::Ticket if closed_with_context(Some(item)) => Intent::ContextCleanup {
+                root,
+                id,
+                kind: ItemDtoKind::Ticket,
+            },
+            ItemDtoKind::Ticket => Intent::TicketClose { root, id },
+            ItemDtoKind::Document => Intent::DocumentPromote { root, id },
+        };
+        let mut heading = Heading::of(
+            item,
+            item.id.as_deref().unwrap_or_default(),
+            repository_name(self.repo()),
+        );
+        // R-35: the dialog names the primary branch before a preview does.
+        heading.primary = self.primary_branch().map(str::to_owned);
+        LifecycleTarget::Ready {
+            intent: Box::new(intent),
+            heading,
+        }
+    }
+
+    /// Close ticket… or Approve and merge… pressed: the tab saves its
+    /// unsaved edits first, then the lifecycle dialog prepares (D5, A2). A
+    /// tab whose item has no ID opens nothing; neither does a save that
+    /// could not start, the tab saying why.
+    fn open_lifecycle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let LifecycleTarget::Ready { intent, heading } = self.lifecycle_target(cx) else {
+            return;
+        };
+        if self.lifecycle_busy(cx) {
+            return;
+        }
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let saving = match self.start_save_first(cx) {
+            Some(SaveFirst::Failed) => return,
+            Some(_) => Some(cx.entity().downgrade()),
+            None => None,
+        };
+        let origin = self.lifecycle_focus.clone();
+        let opening = Opening {
+            intent: *intent,
+            heading,
+            origin,
+            saving,
+            following: None,
+            repaired: false,
+        };
+        lifecycle::open(opening, &self.services, window, cx);
     }
 
     /// `folder-git-2`, then repository › section › file, at 12 px, with no

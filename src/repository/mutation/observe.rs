@@ -191,8 +191,10 @@ impl ObservedFile {
 /// the two are the same bytes only when this holds. For a stale token it
 /// is the "committed at its branch tip" of the already-applied rule.
 ///
-/// A repository whose attributes rewrite the file on checkout can differ
-/// although this holds; that is a stated limit.
+/// A file Git checked out through `core.autocrlf` or the attributes holds the
+/// image of its blob and is committed all the same (owner decision 19,
+/// 2026-12-19): the comparison is `disk_holds_blob`'s, the blob's own bytes or
+/// the image a checkout of it leaves.
 pub(crate) fn is_committed(
     directory: &Path,
     path: &str,
@@ -204,8 +206,8 @@ pub(crate) fn is_committed(
         git2::RepositoryOpenFlags::NO_SEARCH,
         &[] as &[&OsStr],
     )?;
-    let head = match repository.head() {
-        Ok(head) => head.peel_to_tree()?,
+    let commit = match repository.head() {
+        Ok(head) => head.peel_to_commit()?,
         Err(error)
             if matches!(
                 error.code(),
@@ -216,13 +218,19 @@ pub(crate) fn is_committed(
         }
         Err(error) => return Err(error),
     };
-    let entry = match head.get_path(Path::new(path)) {
+    let entry = match commit.tree()?.get_path(Path::new(path)) {
         Ok(entry) => entry,
         Err(error) if error.code() == git2::ErrorCode::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
     match repository.find_blob(entry.id()) {
-        Ok(blob) => Ok(blob.content() == bytes),
+        Ok(_) => Ok(super::super::integration::filtered::disk_holds_blob(
+            &repository,
+            commit.id(),
+            entry.id(),
+            path,
+            bytes,
+        )),
         // Something other than a file is committed there.
         Err(error) if error.code() == git2::ErrorCode::NotFound => Ok(false),
         Err(error) => Err(error),

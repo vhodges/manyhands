@@ -1,0 +1,68 @@
+{
+  "code": "ok",
+  "command": "conflict abandon",
+  "data": {
+    "command": "conflict abandon",
+    "confirmation_id": "<confirmation>",
+    "details": {
+      "comment_operation_id": null,
+      "files_changed": true,
+      "git_state_changed": true,
+      "item_id": null,
+      "operation_id": "<synchronization>",
+      "parent_operation_id": null,
+      "paths": [
+        {
+          "conflicted": true,
+          "path": "conflict"
+        }
+      ],
+      "request_id": "01ARZ3NDEKTSV4RRFFQ69G5FX1",
+      "root": "<root>",
+      "stage": "primary",
+      "worktree": ".",
+      "worktree_restored": true
+    },
+    "effects": [
+      {
+        "effect": "worktree_restored"
+      },
+      {
+        "effect": "conflict_closed"
+      },
+      {
+        "effect": "request_released"
+      }
+    ],
+    "expires_at": "<expires>",
+    "scope": {
+      "branch": null,
+      "item_id": null,
+      "remote": null,
+      "repository": "<root>",
+      "worktree": null
+    }
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "not_requested",
+    "commit_oid": null,
+    "discovery": "not_requested",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "not_requested"
+  },
+  "message": "The request completed.",
+  "operation_id": null,
+  "outcome": "success",
+  "recovery": [],
+  "request_id": null,
+  "schema_version": 1,
+  "scope": {
+    "branch": null,
+    "item_id": null,
+    "remote": null,
+    "repository": "<root>",
+    "worktree": null
+  }
+}

@@ -8,6 +8,7 @@ Created by: Manyhands Test <manyhands-test@example.invalid>
 Item id: 01ARZ3NDEKTSV4RRFFQ69G5FC0
 Parent id: none
 Pending reason: no_publication_remote
+Primary merge conflict: none
 Publication: pending
 Synchronization id: <synchronization-id>
 Type: comment

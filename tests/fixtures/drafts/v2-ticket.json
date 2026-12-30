@@ -1,5 +1,4 @@
 {
-  "future_field": true,
   "base": {
     "context": {
       "branch": "main",
@@ -8,11 +7,14 @@
       "worktree": "/home/u/work/project"
     },
     "fields": {
+      "assignee": null,
       "body": "Line one\nLine \"two\"\n",
       "deps": [],
       "kind": "ticket",
       "parent": null,
+      "priority": null,
       "project": null,
+      "queue": null,
       "status": "open",
       "team": "core",
       "title": "Old",
@@ -24,13 +26,16 @@
   },
   "created_at": "2026-10-14T17:46:40Z",
   "current": {
+    "assignee": "Ada Lovelace <ada@example.com>",
     "body": "Line one\nLine \"two\"\n",
     "deps": [
       "01M5B0Z6PNP7X4WH4JV3N0VQJ6"
     ],
     "kind": "ticket",
     "parent": null,
+    "priority": "2",
     "project": null,
+    "queue": "implementation",
     "status": "open",
     "team": "core",
     "title": "New",

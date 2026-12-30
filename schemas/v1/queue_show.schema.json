@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 queue show",
+  "description": "One queue's open tickets from every repository registered in the data directory in use, in ready order across them (no priority last, then priority, then ID), with the queue's owners per repository. A registration that cannot be read is listed with its code and the others are still given.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "tickets",
+    "repositories",
+    "unreadable"
+  ],
+  "properties": {
+    "name": {
+      "type": "string"
+    },
+    "tickets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "root",
+          "id",
+          "slug",
+          "title",
+          "status",
+          "readiness",
+          "priority",
+          "assignee",
+          "worker",
+          "closing"
+        ],
+        "properties": {
+          "root": {
+            "description": "The registration the ticket is in.",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "readiness": {
+            "description": "ready when every dependency is closed, blocked otherwise.",
+            "type": "string",
+            "enum": [
+              "ready",
+              "blocked"
+            ]
+          },
+          "priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "assignee": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worker": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "closing": {
+            "description": "True when only another copy of the ticket carries its closure, so the closure is not the primary's yet.",
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "repositories": {
+      "description": "The repositories whose covering workflows declare the queue or that have open tickets in it, in the order of their roots.",
+      "type": "array",
+      "items": {
+        "$ref": "queue_repository.schema.json"
+      }
+    },
+    "unreadable": {
+      "type": "array",
+      "items": {
+        "$ref": "queue_unreadable.schema.json"
+      }
+    }
+  }
+}

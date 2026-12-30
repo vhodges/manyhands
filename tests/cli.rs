@@ -48,6 +48,9 @@ mod documents;
 #[path = "cli/help.rs"]
 mod help;
 
+#[path = "cli/factory.rs"]
+mod factory;
+
 #[path = "cli/folders.rs"]
 mod folders;
 #[path = "cli/index.rs"]
@@ -59,15 +62,27 @@ mod exits;
 mod human;
 #[path = "cli/input_schemas.rs"]
 mod input_schemas;
+#[path = "cli/inventory.rs"]
+mod inventory;
 #[path = "cli/keys.rs"]
 mod keys;
+#[path = "cli/lifecycle.rs"]
+mod lifecycle;
+#[path = "cli/local_only.rs"]
+mod local_only;
+#[path = "cli/local_sync.rs"]
+mod local_sync;
 #[path = "cli/mutation.rs"]
 mod mutation;
+#[path = "cli/polling.rs"]
+mod polling;
 #[path = "cli/privacy.rs"]
 mod privacy;
 #[cfg(unix)]
 #[path = "cli/prompts.rs"]
 mod prompts;
+#[path = "cli/recovery_tables.rs"]
+mod recovery_tables;
 #[path = "cli/remotes.rs"]
 mod remotes;
 #[path = "cli/repair.rs"]
@@ -78,6 +93,10 @@ mod repository;
 mod republish;
 #[path = "cli/requests.rs"]
 mod requests;
+#[path = "cli/retirement.rs"]
+mod retirement;
+#[path = "cli/skills.rs"]
+mod skills;
 
 #[path = "cli/relationships.rs"]
 mod relationships;

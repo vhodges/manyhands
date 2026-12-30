@@ -6,22 +6,27 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::{TestAppContext, test::TestWindowExt};
-use manyhands::{repository::ItemDtoKind, results::ProblemCode};
+use gpui_kit::{Entity, TestAppContext, test::TestWindowExt};
+use manyhands::{
+    repository::{ItemDto, ItemDtoKind},
+    results::{ProblemCode, ResultCode},
+};
 
 use super::super::tickets::{LIFECYCLE_CLOSED, LIFECYCLE_OPEN};
 use crate::desktop::{
     model::{
+        item::ItemReads,
         navigation::OpenTarget,
         relationships::{
-            CANNOT_OPEN, CHILDREN, DEPENDENCIES, DEPENDENTS, NONE, PARENT, PROBLEMS, RESOLVED,
-            UNRESOLVED,
+            CANNOT_OPEN, CHILDREN, DEPENDENCIES, DEPENDENTS, NAMES_UNAVAILABLE, NONE, PARENT,
+            PROBLEMS, RESOLVED, UNRESOLVED,
         },
     },
-    services::{ReadKind, requests::Lane},
+    services::{ReadFailure, ReadKind, ReadResult, requests::Lane},
     test_support::fixtures::{Fixture, item_id},
     view::{
         harness::{Shell, key},
+        item::ItemPane,
         workspace::Region,
     },
 };
@@ -73,6 +78,21 @@ fn ticket(root: &Path, id: &str) -> OpenTarget {
         kind: ItemDtoKind::Ticket,
         id: item_id(id),
     }
+}
+
+/// The item `id` as the library reads it.
+fn shown(shell: &Shell, root: &Path, id: &str) -> ItemDto {
+    let service = shell.fixture.service();
+    let repo = service.resolve_repository(root).unwrap();
+    service.show_item(&repo, &item_id(id)).unwrap()
+}
+
+/// The shown tab's item pane.
+fn pane(shell: &Shell, cx: &mut TestAppContext) -> Entity<ItemPane> {
+    shell
+        .workspace
+        .read_with(cx, |workspace, _| workspace.item_pane())
+        .expect("an item tab is shown")
 }
 
 fn open(shell: &Shell, target: OpenTarget, cx: &mut TestAppContext) {
@@ -479,4 +499,45 @@ fn a_focused_row_keeps_its_ticket_when_a_reload_reorders_its_group(cx: &mut Test
 
     shell.press("enter", cx);
     assert_eq!(opened(&shell, cx), Some(ticket(&root, DEP_OPEN)));
+}
+
+/// When the dependents read fails, the dependencies, which that read
+/// names, are listed by ID and the group says why.
+#[gpui_kit::test]
+fn dependencies_say_why_they_have_no_names_when_the_dependents_read_failed(
+    cx: &mut TestAppContext,
+) {
+    let (shell, root) = shell(cx, graph);
+    open(&shell, ticket(&root, MAIN), cx);
+    details(&shell, cx);
+    assert!(!shell.present("dependencies-names-unavailable", cx));
+
+    let item = shown(&shell, &root, MAIN);
+    pane(&shell, cx).update(cx, |pane, cx| {
+        let stamp = pane.model.reload();
+        assert!(pane.model.apply_reads(
+            stamp,
+            ItemReads {
+                item: ReadResult::Ok(item),
+                comments: None,
+                dependents: Some(ReadResult::Failed(ReadFailure {
+                    code: ResultCode::InternalError,
+                    recovery: Vec::new(),
+                })),
+                children: None,
+                parent: None,
+            },
+        ));
+        cx.notify();
+    });
+    shell.run(cx);
+    assert_eq!(
+        shell.label("dependencies-names-unavailable", cx).as_deref(),
+        Some(NAMES_UNAVAILABLE)
+    );
+    assert!(shell.label(cell("dependency", 0, "title"), cx).is_none());
+    assert_eq!(
+        shell.label(cell("dependency", 0, "id"), cx).as_deref(),
+        Some(DEP_OPEN)
+    );
 }

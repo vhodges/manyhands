@@ -126,6 +126,9 @@ fn repository_verbs_are_confirmed_c2_mutations_with_exact_options() {
             ("--prepare", false),
             ("--confirm", false),
         ]);
+        if verb == "enable" {
+            expected.push(("--local-only", false));
+        }
         assert_eq!(
             spec.options
                 .iter()
