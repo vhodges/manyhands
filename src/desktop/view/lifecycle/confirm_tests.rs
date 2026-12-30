@@ -11,14 +11,14 @@ use std::path::{Path, PathBuf};
 use gpui_kit::{ElementId, TestAppContext};
 use manyhands::{
     repository::{
-        ItemDtoKind, LifecyclePlannedCleanupDto, LifecyclePlannedClosureDto,
-        LifecyclePlannedIntegration, LifecyclePlannedPublication, LifecyclePreviewDto,
-        LifecycleRecording, Mutation, PreviewDetailsDto, TicketCloseInput,
+        ItemDtoKind, LifecycleChangedFileDto, LifecyclePathChangeKind, LifecyclePlannedCleanupDto,
+        LifecyclePlannedClosureDto, LifecyclePlannedIntegration, LifecyclePlannedPublication,
+        LifecyclePreviewDto, LifecycleRecording, Mutation, PreviewDetailsDto, TicketCloseInput,
     },
     results::ResultCode,
 };
 
-use super::confirm::{git_line, steps, tidy_note};
+use super::confirm::{git_line, lines_label, steps, tidy_note};
 use super::tests::{
     TICKET, closes, code, dialog, open, pane, request, saved_ticket, shell, shown, ticket,
     until_present,
@@ -88,8 +88,8 @@ pub(super) async fn confirming(shell: &Shell, root: &Path, cx: &mut TestAppConte
 
 /// A19, real: the summary lists every path the ticket's branch changes,
 /// the ticket's own file, a comment, a Markdown file under `docs/` and code,
-/// each tagged by its path alone (R-2) with its change, and no line counts
-/// (R-3).
+/// and a binary file, each tagged by its path alone (R-2) with its change and
+/// its `+N −M` lines, none for the binary file.
 #[gpui_kit::test]
 async fn the_summary_lists_every_changed_path_with_its_tag(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -110,6 +110,9 @@ async fn the_summary_lists_every_changed_path_with_its_tag(cx: &mut TestAppConte
     shell
         .fixture
         .commit_file(&context, "src/main.rs", b"fn main() {}\n");
+    shell
+        .fixture
+        .commit_file(&context, "assets/logo.bin", b"\0\x01\x02");
 
     confirming(&shell, &root, cx).await;
     assert_eq!(
@@ -117,24 +120,35 @@ async fn the_summary_lists_every_changed_path_with_its_tag(cx: &mut TestAppConte
         [
             row(&comment, "comment", "added"),
             row(&ticket_path(TICKET), "ticket", "modified"),
+            row("assets/logo.bin", "code", "added"),
             row("docs/guide.md", "document", "added"),
             row("src/main.rs", "code", "added"),
         ]
     );
     assert_eq!(
         shell.label("lifecycle-paths-heading", cx).as_deref(),
-        Some("Files that will be merged into main (4)")
+        Some("Files that will be merged into main (5)")
     );
-    // No line counts (R-3): each row holds its change, path and tag, and
-    // nothing else.
-    for ix in 0..4 {
+    // Each row holds its change, path and tag, and its counts unless the
+    // file is binary.
+    for ix in 0..5 {
         let mut expected = vec![
             ElementId::from(("lifecycle-path", ix)),
             ElementId::from(("lifecycle-path-change", ix)),
             ElementId::from(("lifecycle-path-tag", ix)),
         ];
+        if ix != 2 {
+            expected.push(ElementId::from(("lifecycle-path-lines", ix)));
+        }
         expected.sort_by_key(|id| format!("{id:?}"));
         assert_eq!(row_elements(&shell, ix, cx), expected, "row {ix}");
+    }
+    for ix in [3_usize, 4] {
+        assert_eq!(
+            shell.label(("lifecycle-path-lines", ix), cx).as_deref(),
+            Some("+1 \u{2212}0"),
+            "row {ix}"
+        );
     }
     assert!(closes(&shell, cx).is_empty(), "nothing runs before Confirm");
 }
@@ -475,4 +489,20 @@ fn existing_closure_and_already_contained_read_already() {
         tidy_note(&only_remote, Some("upstream")),
         "Remove the branch on upstream."
     );
+}
+
+/// A file row shows its counts as `+N −M`, and a binary file's row none.
+#[test]
+fn a_file_row_has_its_line_counts_and_a_binary_file_none() {
+    let file = |added_lines, removed_lines| LifecycleChangedFileDto {
+        path: "a".to_owned(),
+        change: LifecyclePathChangeKind::Modified,
+        added_lines,
+        removed_lines,
+    };
+    assert_eq!(
+        lines_label(&file(Some(182), Some(12))).as_deref(),
+        Some("+182 \u{2212}12")
+    );
+    assert_eq!(lines_label(&file(None, None)), None);
 }

@@ -131,7 +131,7 @@ A changed observation (new path, new remote state) **invalidates** the confirmat
 
 *As built, Wave 04 Cycle 05b (2026-11-15):*
 - Steps in the library's order: Save your latest edits; Share with origin (or Keep on this computer); Mark as closed; Merge into main; Share main with origin, when there is a remote; Tidy up (Wave 03 D5 R-8). Approve and merge has no Mark as closed step, and its tile is `git-merge`.
-- Files show their change, path and tag (`ticket`, `document`, `comment`, `code`) and no line counts, which the library does not give; the count sits in parentheses in the heading.
+- Files show their change, path, `+N −M` line counts (none for a binary file) and tag (`ticket`, `document`, `comment`, `code`); the file count sits in parentheses in the heading. Counts came with vh-nkp8c (2026-12-30); the files of a cleanup's "primary lacks" list stay without them.
 - No "Becomes ready to start" before the close. A closure that reached main, done or failed, shows "Now ready to start".
 - "Closed by {name} · today" for a close to record, "Closed by {name}" for one already recorded. The confirmation's expiry is shown under the Git line.
 - The running step's description is the stage's words ("Sending your saved changes…"), not counts. A failed step's description is the library's message, which names no key.
