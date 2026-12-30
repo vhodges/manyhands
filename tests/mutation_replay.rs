@@ -344,10 +344,11 @@ fn already_applied() -> RequestResult {
     }
 }
 
-const REQUEST_TABLES: [&str; 4] = [
+const REQUEST_TABLES: [&str; 5] = [
     "confirmation_records",
     "local_context_sync_request_control",
     "request_operations",
+    "request_prune_state",
     "request_records",
 ];
 
@@ -416,6 +417,7 @@ fn the_migration_adds_the_request_tables_to_an_older_database_and_changes_nothin
     for table in [
         "local_context_sync_request_control",
         "request_operations",
+        "request_prune_state",
         "request_records",
         "confirmation_records",
     ] {
@@ -439,7 +441,13 @@ fn the_migration_adds_the_request_tables_to_an_older_database_and_changes_nothin
             .iter()
             .any(|(name, _, rows)| name == "repositories" && rows.len() == 1)
     );
-    assert!(!before.iter().any(|(name, _, _)| name.contains("request")));
+    // The request journal's tables; `pull_request_links` is the link record,
+    // which a registry holds from before the request tables too.
+    assert!(
+        !before
+            .iter()
+            .any(|(name, _, _)| name.contains("request") && name != "pull_request_links")
+    );
     drop(connection);
 
     RepositoryService::open_at(data.path()).unwrap();
@@ -2239,6 +2247,9 @@ mod slug_assign;
 #[path = "mutation_replay/documents.rs"]
 mod documents;
 
+#[path = "mutation_replay/comments.rs"]
+mod comments;
+
 #[path = "mutation_replay/live_calls.rs"]
 mod live_calls;
 
@@ -2259,6 +2270,9 @@ mod key_generation;
 
 #[path = "mutation_replay/resume.rs"]
 mod resume;
+
+#[path = "mutation_replay/definitions.rs"]
+mod definitions;
 
 #[path = "mutation_replay/conformance.rs"]
 mod conformance;

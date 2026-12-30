@@ -23,7 +23,10 @@ use manyhands::{
 use super::{DISMISS, state_label};
 use crate::desktop::{
     model::{
-        activity::rows::{ActivityAction, Kind, RowKey},
+        activity::{
+            lifecycle_lines::LifecyclePath,
+            rows::{ActivityAction, Kind, RowKey},
+        },
         navigation::{OpenTarget, Pane},
         operations::Operations,
     },
@@ -903,7 +906,8 @@ fn state_label_shows_stages() {
         "Running: Saving…"
     );
     for stage in ProgressStage::ALL {
-        let words = crate::desktop::model::operations::stage_words(stage, None);
+        let words =
+            crate::desktop::model::operations::stage_words(stage, None, LifecyclePath::Direct);
         for accepted in [false, true] {
             assert_eq!(
                 state_label(&running(Some(stage), accepted)),

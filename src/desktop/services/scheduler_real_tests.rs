@@ -143,11 +143,13 @@ async fn second_actor_busy(cx: &mut TestAppContext) {
     assert!(sent(&world).iter().all(|(op, _)| *op != held));
 }
 
-/// With a local operation pending, the poll answers `recovery_required`
-/// before any transport. The repository waits for an unfinished operation,
-/// and is polled at most once per R-4 step (5 s, 15 s, 60 s) and then once
-/// per interval, never at the stored deadline, which no attempt recorded and
-/// so is long past (R-35, A23).
+/// With a local operation of the whole repository pending, here a stranded
+/// refresh, the poll answers `recovery_required` before any transport. (A
+/// stranded save that owes only its hand-off holds its own item only, which
+/// a poll goes past: Table B.) The repository waits for an unfinished
+/// operation, and is polled at most once per R-4 step (5 s, 15 s, 60 s) and
+/// then once per interval, never at the stored deadline, which no attempt
+/// recorded and so is long past (R-35, A23).
 #[gpui_kit::test]
 async fn unfinished_operation_waits(cx: &mut TestAppContext) {
     let world = World::new(true, cx);
@@ -155,9 +157,7 @@ async fn unfinished_operation_waits(cx: &mut TestAppContext) {
     world
         .fixture
         .create_ticket(Path::new(&root), TICKET, "One", "open");
-    world
-        .fixture
-        .strand_ticket_save(Path::new(&root), TICKET, "Renamed");
+    world.fixture.strand_refresh(Path::new(&root));
 
     world.list(std::slice::from_ref(&root), cx);
     World::settle(cx, "the first poll's refusal", |cx| {
@@ -333,11 +333,11 @@ async fn reconfiguration_cancels_and_rearms(cx: &mut TestAppContext) {
         assert_eq!(retiring(cx), [false, false]);
     }
 
-    // R-11's twelve intents. The scheduler reacts to the scope an intent
+    // R-11's thirteen intents. The scheduler reacts to the scope an intent
     // reaches, not to the intent, so each kind of scope is run once with
     // the first intent that has it, and every other intent must map to a
     // scope of a kind already run.
-    let cases: [(&str, Make); 12] = [
+    let cases: [(&str, Make); 13] = [
         ("RemoteAdd", |root, _, _| Intent::RemoteAdd {
             root,
             name: "origin".to_owned(),
@@ -379,8 +379,16 @@ async fn reconfiguration_cancels_and_rearms(cx: &mut TestAppContext) {
             primary_branch: "main".to_owned(),
             identity: None,
             slug_prefix: None,
+            publication_remote: None,
+            integration: None,
+            forge: None,
         }),
         ("RepoRemove", |root, _, _| Intent::RepoRemove { root }),
+        // E-5b: a setup's cancel reaches its repository, and a first-time
+        // setup's that unregistered it drops the schedule too (E-15).
+        ("RepoSetupCancel", |root, _, _| Intent::RepoSetupCancel {
+            root,
+        }),
     ];
     let mut run = std::collections::HashSet::new();
     for (name, make) in cases {
@@ -398,8 +406,13 @@ async fn reconfiguration_cancels_and_rearms(cx: &mut TestAppContext) {
             Scope::Host { .. } => "host",
             Scope::Keys => "keys",
         };
-        // A removal that went through is the only one that drops a schedule.
-        assert_eq!(kind == "removal", name == "RepoRemove", "{name}");
+        // A removal that went through, and a first-time setup's cancel that
+        // unregistered the repository, are the only ones that drop a schedule.
+        assert_eq!(
+            kind == "removal",
+            matches!(name, "RepoRemove" | "RepoSetupCancel"),
+            "{name}"
+        );
         if run.insert(kind) {
             // `b` is on the same host as `a`, so a host change reaches it.
             finished(make, kind == "keys" || kind == "host", cx).await;

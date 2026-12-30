@@ -242,7 +242,7 @@ pub fn snapshot(root: &std::path::Path) -> Result<Vec<(PathBuf, Vec<u8>)>, Fixtu
     Ok(files)
 }
 fn wrong_passphrase_retry() -> Result<(), FixtureError> {
-    retry(secret("wrong"), SshTransportErrorKind::TransportUnavailable)
+    retry(secret("wrong"), SshTransportErrorKind::UnlockFailed)
 }
 fn cancelled_retry() -> Result<(), FixtureError> {
     retry(

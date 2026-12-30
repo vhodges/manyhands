@@ -7,10 +7,12 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{Entity, TestAppContext};
+#[cfg(unix)]
+use manyhands::drafts::{BaseContext, ContextKind};
 use manyhands::{
     drafts::{
-        BaseContext, ContextKind, Draft, DraftBase, DraftErrorKind, DraftFields, DraftId,
-        DraftStore, DraftTarget, Entry, ItemKind, Listing,
+        Draft, DraftBase, DraftErrorKind, DraftFields, DraftId, DraftStore, DraftTarget, Entry,
+        ItemKind, Listing,
     },
     repository::ItemDtoKind,
 };
@@ -44,6 +46,9 @@ fn ticket_fields() -> DraftFields {
         status: "open".to_owned(),
         project: None,
         team: None,
+        queue: None,
+        priority: None,
+        assignee: None,
         deps: Vec::new(),
         parent: None,
         body: "Draft body".to_owned(),
@@ -269,6 +274,9 @@ fn ticket_body(body: &str) -> DraftFields {
             status,
             project,
             team,
+            queue: None,
+            priority: None,
+            assignee: None,
             deps,
             parent,
             body: body.to_owned(),
@@ -278,6 +286,7 @@ fn ticket_body(body: &str) -> DraftFields {
 }
 
 /// The item as read when the draft began, titled `title`.
+#[cfg(unix)]
 fn ticket_base(title: &str) -> DraftBase {
     DraftBase {
         observation: Some("observation".to_owned()),
@@ -304,6 +313,9 @@ fn ticket_base(title: &str) -> DraftBase {
                 status,
                 project,
                 team,
+                queue: None,
+                priority: None,
+                assignee: None,
                 deps,
                 parent,
                 body: "Item body".to_owned(),
@@ -528,6 +540,9 @@ async fn a_failed_flush_shows_an_entry_with_retry_and_no_draft_text(cx: &mut Tes
             status,
             project,
             team,
+            queue: None,
+            priority: None,
+            assignee: None,
             deps,
             parent,
             body,

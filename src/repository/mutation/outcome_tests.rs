@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// Every repository error kind and the code a mutation reports for it.
-const KINDS: [(RepositoryErrorKind, ResultCode); 40] = [
+const KINDS: [(RepositoryErrorKind, ResultCode); 43] = [
     (
         RepositoryErrorKind::InvalidSharedKeyMetadata,
         ResultCode::InvalidInput,
@@ -144,12 +144,21 @@ const KINDS: [(RepositoryErrorKind, ResultCode); 40] = [
         ResultCode::InvalidInput,
     ),
     (RepositoryErrorKind::TicketClosed, ResultCode::TicketClosed),
+    (RepositoryErrorKind::PathNotFound, ResultCode::PathNotFound),
     (RepositoryErrorKind::Io, ResultCode::InternalError),
     (RepositoryErrorKind::Sqlite, ResultCode::InternalError),
     (RepositoryErrorKind::Git, ResultCode::InternalError),
     (
         RepositoryErrorKind::InjectedFailure,
         ResultCode::InternalError,
+    ),
+    (
+        RepositoryErrorKind::PublicationSettingDiffers,
+        ResultCode::InvalidInput,
+    ),
+    (
+        RepositoryErrorKind::PullRequestMode,
+        ResultCode::PullRequestMode,
     ),
 ];
 
@@ -194,11 +203,14 @@ fn kind_count(kind: RepositoryErrorKind) -> usize {
         | Kind::AmbiguousIdentity
         | Kind::InvalidItemSource
         | Kind::TicketClosed
+        | Kind::PathNotFound
         | Kind::RollbackIncomplete
         | Kind::Io
         | Kind::Sqlite
         | Kind::Git
-        | Kind::InjectedFailure => 40,
+        | Kind::InjectedFailure
+        | Kind::PublicationSettingDiffers
+        | Kind::PullRequestMode => 43,
     }
 }
 
@@ -672,6 +684,14 @@ fn synchronization_errors() -> Vec<(SynchronizationError, ResultCode)> {
             },
             Code::MergeRequired,
         ),
+        (
+            Error::PrimaryHasLocalCommits {
+                commits: Vec::new(),
+                complete: true,
+            },
+            Code::PrimaryHasLocalCommits,
+        ),
+        (Error::TicketClosed, Code::TicketClosed),
         (Error::PushRejected, Code::PushRejected),
         (Error::ExternalChange, Code::ExternalChange),
         (Error::RecoveryRequired, Code::RecoveryRequired),
@@ -697,9 +717,11 @@ fn synchronization_error_count(error: &SynchronizationError) -> usize {
         | Error::IdentityRequired { .. }
         | Error::ExternalResolutionRequired { .. }
         | Error::MergeRequired { .. }
+        | Error::PrimaryHasLocalCommits { .. }
+        | Error::TicketClosed
         | Error::PushRejected
         | Error::ExternalChange
-        | Error::RecoveryRequired => 19,
+        | Error::RecoveryRequired => 21,
     }
 }
 
@@ -1520,6 +1542,9 @@ fn a_resume_is_never_offered_again_for_what_only_the_original_request_can_do() {
         ResultCode::UnlockRequired,
         ResultCode::MergeRequired,
         ResultCode::PushRejected,
+        ResultCode::PrimaryHasLocalCommits,
+        ResultCode::RemotePrimaryMissing,
+        ResultCode::RemoteAlreadySetUp,
     ] {
         assert!(
             actions_of(Command::OperationResume, code, false).is_empty(),
@@ -1613,6 +1638,9 @@ fn a_synchronization_that_stopped_with_its_reservation_held_is_offered_the_same_
             ResultCode::MergeRequired,
             ResultCode::RemoteBranchDeleted,
             ResultCode::PushRejected,
+            ResultCode::PrimaryHasLocalCommits,
+            ResultCode::RemotePrimaryMissing,
+            ResultCode::RemoteAlreadySetUp,
             ResultCode::NoSelectedKey,
             ResultCode::KeyRejected,
             ResultCode::UnlockRequired,
@@ -1839,6 +1867,12 @@ fn a_host_that_is_not_trusted_is_offered_its_approval_before_the_same_request() 
         let twice = with_host_action(actions, code, Some("/repository"), Some("example.test:22"));
         assert_eq!(names(&twice), [action, "request.retry"]);
     }
+    // A rejected push is not of a host and offers no action of its own:
+    // only its request, which holds its reservation, is offered itself. A
+    // pull-only refusal always ends its row, so it is never held, and with
+    // nothing held it offers nothing, as
+    // `a_synchronization_that_stopped_with_its_reservation_held_is_offered_the_same_request`
+    // pins.
     assert_eq!(
         names(&offered(
             ResultCode::PushRejected,

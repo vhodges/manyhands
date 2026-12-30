@@ -57,7 +57,7 @@
       ]
     },
     "next_action": {
-      "description": "What the conflict needs next. resolve only when the set is not empty and every path is eligible canonical content; external_repair when the merge is finished in Git outside Manyhands; retry_resolution when the request named by request_id may continue its attempt; resume when operation resume finishes the operation; synchronize when a new synchronization publishes what a cancelled one left; none once it is published.",
+      "description": "What the conflict needs next. resolve only when the set is not empty and every path is eligible canonical content; external_repair when the merge is finished in Git outside Manyhands; retry_resolution when the request named by request_id may continue its attempt; resume when operation resume finishes the operation; synchronize when a new synchronization publishes what a cancelled one left; abandon when a configuration change (the remote's name, the primary branch or an endpoint) made the conflict impossible to resolve or resume, so that only conflict abandon takes it up; none once it is published.",
       "type": "string",
       "enum": [
         "resolve",
@@ -65,6 +65,7 @@
         "external_repair",
         "resume",
         "synchronize",
+        "abandon",
         "none"
       ]
     },

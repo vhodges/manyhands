@@ -388,21 +388,53 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if window.has_active_dialog(cx) {
-            return;
-        }
-        // The dialog takes focus before the next frame: the fallback is the
-        // caller's region.
-        self.last_region = Some(self.region_of(&restore, window));
-        confirm(
+        self.confirm_for_repository(
             Intent::RepoRemove {
                 root: PathBuf::from(root),
             },
             restore,
-            &self.services,
             window,
             cx,
         );
+    }
+
+    /// Cancel setup… on `root` (Wave 06 Cycle 06, Part C item 3): the
+    /// generic confirmation of `Intent::RepoSetupCancel`, whose preview shows
+    /// the setup that will end. Its answer reads the list again like any
+    /// finished request.
+    pub(in crate::desktop::view) fn cancel_setup(
+        &mut self,
+        root: RepoKey,
+        restore: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm_for_repository(
+            Intent::RepoSetupCancel {
+                root: PathBuf::from(root),
+            },
+            restore,
+            window,
+            cx,
+        );
+    }
+
+    /// The generic confirmation of `intent`, one of a repository's own (its
+    /// removal, its setup's cancel): it refuses only under a dialog, and the
+    /// dialog takes focus before the next frame, so the fallback is the
+    /// caller's region.
+    fn confirm_for_repository(
+        &mut self,
+        intent: Intent,
+        restore: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.last_region = Some(self.region_of(&restore, window));
+        confirm(intent, restore, &self.services, window, cx);
     }
 
     pub(in crate::desktop::view) fn cancel_request(
@@ -534,6 +566,34 @@ impl Workspace {
         self.last_region = Some(Region::Operations);
         confirm(
             Intent::OperationAbandon {
+                root: PathBuf::from(root),
+                operation_id,
+            },
+            origin,
+            &self.services,
+            window,
+            cx,
+        );
+    }
+
+    /// Opens the confirmation of `conflict abandon` for the conflict
+    /// `operation_id` names, which shows the paths the merge wrote and what
+    /// Manyhands will do to the worktree.
+    pub(in crate::desktop::view) fn give_up(
+        &mut self,
+        root: RepoKey,
+        operation_id: &str,
+        origin: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(operation_id) = OperationId::parse(operation_id) else {
+            return;
+        };
+        window.focus(&origin, cx);
+        self.last_region = Some(Region::Operations);
+        confirm(
+            Intent::ConflictAbandon {
                 root: PathBuf::from(root),
                 operation_id,
             },

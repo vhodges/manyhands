@@ -296,7 +296,7 @@ fn suspend(rig: &Rig, name: &str) {
         .execute(
             "UPDATE remote_polling_state SET recovery_suspended=1 WHERE repository_id IN \
              (SELECT id FROM repositories WHERE root_path LIKE ?1)",
-            [format!("%/{name}")],
+            [format!("%{}{name}", std::path::MAIN_SEPARATOR)],
         )
         .unwrap();
     assert_eq!(changed, 1, "{name} has a polling row");
@@ -307,7 +307,7 @@ fn suspended(rig: &Rig, name: &str) -> bool {
         .query_row(
             "SELECT recovery_suspended FROM remote_polling_state WHERE repository_id IN \
              (SELECT id FROM repositories WHERE root_path LIKE ?1)",
-            [format!("%/{name}")],
+            [format!("%{}{name}", std::path::MAIN_SEPARATOR)],
             |row| row.get::<_, i64>(0),
         )
         .unwrap()

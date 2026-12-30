@@ -63,7 +63,7 @@ pub(super) struct SaveRun {
     /// while the draft begins, and while D2 finishes the last save.
     pub(super) request: Option<DesktopRequestId>,
     /// D2 was asked to save, and has not yet answered with its request.
-    asked: bool,
+    pub(super) asked: bool,
     /// The attempt of `request` whose answer was taken.
     taken: u32,
     /// Sent with no D2 session: the fields sent.
@@ -289,8 +289,9 @@ impl ItemPane {
     }
 
     /// Whether the one gate stops the save now: a required field left
-    /// empty, or the relationships (`save_blocked`), ends it, saying why in
-    /// the toolbar, and the tab stays dirty.
+    /// empty, a value that is not valid, or the relationships
+    /// (`save_blocked`), ends it, saying why in the toolbar, and the tab
+    /// stays dirty.
     fn save_stopped(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(blocked) = self.save_blocked(cx) else {
             return false;

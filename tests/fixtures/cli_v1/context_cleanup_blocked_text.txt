@@ -1,0 +1,7 @@
+--- stderr
+error: Recovery is required before this can continue.
+code: recovery_required
+Blockers: not_done_on_primary
+next: repo.inspect root=<repository>
+note: the primary branch in this repository does not hold this item as done: a ticket with its closure, or a document by its ID. A merge reaches it once a poll fast-forwards it, with the root on a clean primary.
+--- exit 3

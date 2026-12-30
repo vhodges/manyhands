@@ -1,0 +1,61 @@
+{
+  "code": "ok",
+  "command": "repo inspect",
+  "data": {
+    "configuration": {
+      "forge": null,
+      "integration": "direct",
+      "primary_branch": "main",
+      "problems": [],
+      "publication_remote": null,
+      "state": "valid"
+    },
+    "head_branch": "main",
+    "identity_state": "available",
+    "local_branches": [
+      "main"
+    ],
+    "operations": [],
+    "publication": "on",
+    "pull_requests": [
+      {
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FC0",
+        "kind": "ticket",
+        "pull_request": {
+          "forge": "github",
+          "source": "manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FC0",
+          "target": "main",
+          "url": "https://github.com/example/repo/pull/new/manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FC0"
+        },
+        "slug": "mh-vh-k9x2b"
+      }
+    ],
+    "registered": true,
+    "remotes": [],
+    "root": "<repository>",
+    "selected_path": "<repository>",
+    "setup": null
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "not_requested",
+    "commit_oid": null,
+    "discovery": "not_requested",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "not_requested"
+  },
+  "message": "The request completed.",
+  "operation_id": null,
+  "outcome": "success",
+  "recovery": [],
+  "request_id": null,
+  "schema_version": 1,
+  "scope": {
+    "branch": null,
+    "item_id": null,
+    "remote": null,
+    "repository": "<repository>",
+    "worktree": null
+  }
+}

@@ -18,7 +18,7 @@ use crate::desktop::{
         operations::StopOffer,
         publication::{SyncOffer, SyncOutcome},
     },
-    services::requests::{Intent, RequestState},
+    services::requests::RequestState,
 };
 
 impl Row<'_> {
@@ -61,10 +61,7 @@ impl Row<'_> {
         // (offer, risky), in today's control order: Open…, Review changes,
         // then the share offers or the recovery actions.
         let mut ordered: Vec<(Offer, bool)> = Vec::new();
-        let lifecycle = matches!(
-            self.request.intent,
-            Intent::TicketClose { .. } | Intent::DocumentPromote { .. }
-        );
+        let lifecycle = self.request.intent.lifecycle_verb().is_some();
         let open = lifecycle.then(|| {
             ordered.push((offer(ActivityAction::Open(id), OPEN_LIFECYCLE, true), false));
             ordered.len() - 1
@@ -137,7 +134,7 @@ impl Row<'_> {
         let intent = &self.request.intent;
         let mut lines = vec![format!(
             "{} · {}",
-            intent.label_in(self.primary.as_deref()),
+            intent.label_in(self.primary.as_deref(), self.names.pull_request),
             scope_name(intent.root())
         )];
         match &self.request.state {

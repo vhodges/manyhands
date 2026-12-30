@@ -1,0 +1,17 @@
+---
+id: 01MASVGJAH4N0BGEJ3Y3H8Z0HG
+item_id: 01M4SDB38H9JTG77VMC9102W2F
+created_at: 2026-12-26T18:59:09.921759018Z
+created_by: Dijkstra <noreply@manyhands.invalid>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Re-reviewed the full branch diff, the ticket and implementation/review comments, focusing on commit 3ecfc9c0d and the direct enablement/CLI re-entry paths. The unsafe whole-file Git configuration restore remains removed. Prior finding I1 is addressed for the tested post-commit/pre-install window: the supplied identity is installed on retry while a subsequently added remote is preserved. No implementation files changed by this review.
+
+Important I2 — identity recovery also runs after installation is known to have finished (`src/repository.rs:7235-7250`, `install_missing_local_identity` at 13641ff). The new match includes `InitializationCommitted`, but that step is advanced only after `edit.install()` succeeds (7480-7503). If registration then fails, enablement returns `RegistrationPending` with that step recorded. Another program can legitimately change `user.name` or `user.email` before the caller retries the same operation. The retry now sees different values and unconditionally reinstalls the old supplied identity, silently erasing that later change; before this patch the registration retry did not touch Git configuration. This also contradicts the bound retry policy in `src/repository/mutation/bind/repo.rs:1772-1787`, which explicitly permits identity changes after `InitializationCommitted` because only registration/indexing remains. Please do not reinstall identity for a step that proves installation already completed. Add a deterministic test with successful installation, a pending registration at `InitializationCommitted`, an intervening identity change by another writer, and a same-operation retry: registration should complete without changing that identity (or unrelated settings). Preserve the new pre-install recovery test. I2 is established by source tracing; no new reproduction file was added.
+
+Verification, through Devenv with `MANYHANDS_REQUIRE_SANDBOX=0`: `cargo test --all-features --locked --test repository_enablement enable_retry_installs_identity_missed_after_the_commit_and_keeps_other_settings -- --exact` passed (1 passed). To assess the reported outstanding failure I also ran `cargo test --all-features --locked --test repository_enablement publication_selection_rejects_a_symlink_configuration_file_without_mutation -- --exact`: it fails with `Io` versus expected `DirtyConfigurationPath`, as the implementer reported and reproduced before their latest commit. That test enables without a supplied identity and exercises publication selection, so it does not exercise the changed identity writer; it is not an additional finding against this patch. Neither selected test skipped sandbox-dependent tests. Read the implementer's remaining test evidence; did not repeat green suites.
+
+Blocking findings: none. Important findings: I2. Setting `changes_requested`; next is a narrower identity recovery condition and its regression test, then re-review. Branch CI remains for the person authorizing merge to check.
+
+— reviewer, Dijkstra

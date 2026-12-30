@@ -1202,3 +1202,355 @@ fn ticket_optional_nonnullable_fields_and_id_errors_keep_values_private() {
     );
     assert_eq!(f.snapshot(), before);
 }
+
+#[test]
+fn metadata_sets_and_removes_keys_and_refusals_name_the_key_in_human_output_only() {
+    let f = Tickets::new();
+    let mut create = simple_create(NEW);
+    create["body"] = json!("Body stays.\n");
+    create["metadata"] = json!({"wave": "06", "cycle": "C6", "tags": ["a", "b"]});
+    f.call("create", None, REQUEST_1, &create, 0, "ok");
+    let before = f.show(NEW);
+    assert_eq!(
+        before["unknown_metadata"],
+        json!({"cycle": "C6", "tags": ["a", "b"], "wave": "06"})
+    );
+
+    // A save of only the token and `metadata`: one key goes, one changes.
+    let input =
+        json!({"observation": before["observation"], "metadata": {"cycle": null, "wave": "07"}});
+    f.save(REQUEST_2, &input, 0, "ok");
+    let after = f.show(NEW);
+    assert_eq!(
+        after["unknown_metadata"],
+        json!({"tags": ["a", "b"], "wave": "07"})
+    );
+    assert_eq!(after["title"], before["title"]);
+    assert_eq!(after["body"], before["body"]);
+    equal_values(&before, &after, &["unknown_metadata"]);
+
+    // A refused key is named in human output only, and nothing is written.
+    let snapshot = f.snapshot();
+    let refused =
+        json!({"observation": after["observation"], "metadata": {"wave": "08", "status": "x"}});
+    let value = f.save(REQUEST_3, &refused, 2, "invalid_input");
+    assert!(value["data"].is_null());
+    assert!(!value.to_string().contains("metadata.status"), "{value}");
+    let human = f.human("save", Some(NEW), REQUEST_3, &refused);
+    assert_eq!(human.status, 2);
+    assert!(human.stdout.is_empty());
+    let detail = String::from_utf8(human.stderr).unwrap();
+    assert!(detail.contains("metadata.status"), "{detail}");
+    assert_eq!(f.snapshot(), snapshot);
+    f.no_record(REQUEST_3);
+
+    // The check runs before the fill read: no such ticket, still the input.
+    let value = f.call("save", Some(OTHER), REQUEST_3, &refused, 2, "invalid_input");
+    assert!(value["data"].is_null());
+    assert_eq!(f.snapshot(), snapshot);
+    f.no_record(REQUEST_3);
+
+    // The whole field is an object or absent.
+    for bad in [Value::Null, json!([1])] {
+        let input = json!({"observation": after["observation"], "metadata": bad});
+        f.save(REQUEST_3, &input, 2, "invalid_input");
+        assert_eq!(f.snapshot(), snapshot);
+        f.no_record(REQUEST_3);
+    }
+    assert_eq!(f.show(NEW)["unknown_metadata"], after["unknown_metadata"]);
+}
+
+#[test]
+fn metadata_must_be_an_object_on_every_verb() {
+    let f = Tickets::new();
+    f.create();
+    let token = f.token(NEW);
+    let comment = "01ARZ3NDEKTSV4RRFFQ69G5FM0";
+    let snapshot = f.snapshot();
+    // Each verb with a valid input and the arguments that carry its item.
+    let verbs: [(&str, &str, Option<&str>, Value); 5] = [
+        ("ticket", "create", None, simple_create(OTHER)),
+        ("ticket", "save", Some(NEW), json!({"observation": token})),
+        (
+            "document",
+            "create",
+            None,
+            json!({"item_id": "01ARZ3NDEKTSV4RRFFQ69G5FDN", "path": "docs/new.md", "title": "T", "body": "B\n"}),
+        ),
+        (
+            "document",
+            "save",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FDN"),
+            json!({"observation": "v1:caller-observation"}),
+        ),
+        (
+            "comment",
+            "add",
+            Some(NEW),
+            json!({"comment_id": comment, "body": "Body.\n"}),
+        ),
+    ];
+    for (resource, verb, id, valid) in &verbs {
+        for bad in [Value::Null, json!([1])] {
+            let mut input = valid.clone();
+            input["metadata"] = bad;
+            let mut extra = vec!["--request-id", REQUEST_3, "--input", "-"];
+            if let Some(id) = id {
+                extra.extend(["--id", id]);
+            }
+            let value = f.0.checked(
+                resource,
+                verb,
+                &extra,
+                &serde_json::to_vec(&input).unwrap(),
+                2,
+                "invalid_input",
+            );
+            assert!(value["data"].is_null(), "{resource} {verb}");
+            assert_eq!(f.snapshot(), snapshot, "{resource} {verb}");
+            f.no_record(REQUEST_3);
+        }
+    }
+
+    // A comment's own keys are refused, and named in human output.
+    let input = json!({"comment_id": comment, "body": "Body.\n", "metadata": {"author": "x"}});
+    let human = mutation::run(
+        &f.0.args(
+            "comment",
+            "add",
+            &["--id", NEW, "--request-id", REQUEST_3, "--input", "-"],
+        ),
+        &f.0.env,
+        &serde_json::to_vec(&input).unwrap(),
+    );
+    assert_eq!(human.status, 2);
+    let detail = String::from_utf8(human.stderr).unwrap();
+    assert!(detail.contains("metadata.author"), "{detail}");
+    assert_eq!(f.snapshot(), snapshot);
+    f.no_record(REQUEST_3);
+
+    // A lifecycle-closed ticket refuses a save and an add that carry only
+    // metadata.
+    let closed = items::RELATED_A;
+    let snapshot = f.snapshot();
+    f.call(
+        "save",
+        Some(closed),
+        REQUEST_2,
+        &json!({"observation": f.token(closed), "metadata": {"wave": "06"}}),
+        3,
+        "ticket_closed",
+    );
+    f.0.checked(
+        "comment",
+        "add",
+        &["--id", closed, "--request-id", REQUEST_3, "--input", "-"],
+        &serde_json::to_vec(
+            &json!({"comment_id": comment, "body": "Late.\n", "metadata": {"reviewed": true}}),
+        )
+        .unwrap(),
+        3,
+        "ticket_closed",
+    );
+    assert_eq!(f.snapshot(), snapshot);
+}
+
+const ADA: &str = "Ada Lovelace <ada@example.com>";
+const GRACE: &str = "Grace Hopper <grace@example.com>";
+
+/// The three fields a read shows, which `equal_values` does not compare.
+fn assert_fields(item: &Value, queue: Value, priority: Value, assignee: Value) {
+    assert_eq!(item["queue"], queue, "queue");
+    assert_eq!(item["priority"], priority, "priority");
+    assert_eq!(item["assignee"], assignee, "assignee");
+    assert!(item["worker"].is_null());
+    assert!(item["worker_since"].is_null());
+}
+
+#[test]
+fn ticket_fields_are_set_cleared_and_kept() {
+    let f = Tickets::new();
+    let mut create = simple_create(NEW);
+    create["queue"] = json!("triage");
+    create["priority"] = json!(3);
+    create["assignee"] = json!(ADA);
+    f.call("create", None, REQUEST_1, &create, 0, "ok");
+    let created = f.show(NEW);
+    assert_fields(&created, json!("triage"), json!(3), json!(ADA));
+    assert_eq!(created["problems"], json!([]));
+
+    // Each save sets one field and keeps every other value.
+    let mut before = created;
+    let steps = [
+        (
+            json!({"queue": "build"}),
+            json!("build"),
+            json!(3),
+            json!(ADA),
+        ),
+        (json!({"priority": 7}), json!("build"), json!(7), json!(ADA)),
+        (
+            json!({"assignee": GRACE}),
+            json!("build"),
+            json!(7),
+            json!(GRACE),
+        ),
+        // The bounds of a priority are valid.
+        (
+            json!({"priority": 0}),
+            json!("build"),
+            json!(0),
+            json!(GRACE),
+        ),
+        (
+            json!({"priority": 2147483647}),
+            json!("build"),
+            json!(2147483647),
+            json!(GRACE),
+        ),
+    ];
+    for (index, (patch, queue, priority, assignee)) in steps.into_iter().enumerate() {
+        let mut input = json!({"observation": before["observation"]});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        let request = format!("01ARZ3NDEKTSV4RRFFQ69G5FB{index}");
+        f.save(&request, &input, 0, "ok");
+        let after = f.show(NEW);
+        assert_fields(&after, queue, priority, assignee);
+        equal_values(&before, &after, &[]);
+        assert_eq!(after["problems"], json!([]));
+        before = after;
+    }
+
+    // A save with the first observation, after another save changed the
+    // same key, is an external change.
+    let stale = f.token(NEW);
+    f.save(
+        "01ARZ3NDEKTSV4RRFFQ69G5FA3",
+        &json!({"observation": stale, "queue": "review"}),
+        0,
+        "ok",
+    );
+    let snapshot = f.snapshot();
+    f.save(
+        "01ARZ3NDEKTSV4RRFFQ69G5FA4",
+        &json!({"observation": stale, "queue": "release"}),
+        3,
+        "external_change",
+    );
+    assert_eq!(f.snapshot(), snapshot);
+
+    // Setting a queue to the value it has, with nothing else, changes nothing.
+    let current = f.show(NEW);
+    assert_eq!(current["queue"], "review");
+    f.save(
+        "01ARZ3NDEKTSV4RRFFQ69G5FA5",
+        &json!({"observation": current["observation"], "queue": "review"}),
+        0,
+        "already_applied",
+    );
+    assert_eq!(f.snapshot(), snapshot);
+
+    // `null` removes each one, and keeps every other value.
+    let before = f.show(NEW);
+    f.save(
+        "01ARZ3NDEKTSV4RRFFQ69G5FA6",
+        &json!({"observation": before["observation"], "queue": null, "priority": null, "assignee": null}),
+        0,
+        "ok",
+    );
+    let after = f.show(NEW);
+    assert_fields(&after, Value::Null, Value::Null, Value::Null);
+    equal_values(&before, &after, &[]);
+    let text = fs::read_to_string(f.path(NEW)).unwrap();
+    for key in ["queue:", "priority:", "assignee:"] {
+        assert!(!text.contains(key), "{key} in {text}");
+    }
+
+    // A value that is in the file and invalid stays as written, and its
+    // problem stays listed, when a save sets another field.
+    let f = Tickets::new();
+    f.create();
+    let path = f.path(NEW);
+    let text = fs::read_to_string(&path).unwrap();
+    let edited = text.replacen("\ntitle: ", "\nassignee: nobody\ntitle: ", 1);
+    assert_ne!(text, edited);
+    fs::write(&path, edited).unwrap();
+    let before = f.show(NEW);
+    assert!(before["assignee"].is_null());
+    assert!(before["problems"].to_string().contains("invalid_assignee"));
+    f.save(
+        REQUEST_2,
+        &json!({"observation": before["observation"], "queue": "triage"}),
+        0,
+        "ok",
+    );
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("\nassignee: nobody\n")
+    );
+    let after = f.show(NEW);
+    assert_eq!(after["queue"], "triage");
+    assert!(after["assignee"].is_null());
+    assert!(after["problems"].to_string().contains("invalid_assignee"));
+}
+
+#[test]
+fn ticket_field_inputs_are_refused() {
+    let f = Tickets::new();
+    f.create();
+    // (the members to add, whether only a create refuses them, the field
+    // that human stderr names)
+    let rows: [(Value, bool, &str); 13] = [
+        (json!({"queue": ""}), false, "queue"),
+        (json!({"queue": "a\u{1}b"}), false, "queue"),
+        (json!({"queue": 5}), false, "queue"),
+        (json!({"priority": "1"}), false, "priority"),
+        (json!({"priority": 1.5}), false, "priority"),
+        (json!({"priority": 1.0}), false, "priority"),
+        (json!({"priority": -1}), false, "priority"),
+        (json!({"priority": 2147483648u64}), false, "priority"),
+        (json!({"assignee": "nobody"}), false, "assignee"),
+        (json!({"queue": null}), true, "queue"),
+        (json!({"priority": null}), true, "priority"),
+        (json!({"worker": ADA}), false, "worker"),
+        (
+            json!({"worker_since": "2026-12-04T00:00:00Z"}),
+            false,
+            "worker_since",
+        ),
+    ];
+    let snapshot = f.snapshot();
+    for verb in ["create", "save"] {
+        for (patch, create_only, named) in &rows {
+            if *create_only && verb == "save" {
+                continue;
+            }
+            let mut input = if verb == "create" {
+                simple_create(OTHER)
+            } else {
+                json!({"observation": f.token(NEW)})
+            };
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            let id = (verb == "save").then_some(NEW);
+            let answer = f.call(verb, id, REQUEST_3, &input, 2, "invalid_input");
+            assert!(answer["data"].is_null());
+            assert_eq!(f.snapshot(), snapshot, "{verb} {patch}");
+            f.no_record(REQUEST_3);
+            // Human stderr names the field, never its value.
+            let human = f.human(verb, id, REQUEST_3, &input);
+            assert_eq!(human.status, 2, "{verb} {patch}");
+            assert!(human.stdout.is_empty());
+            let detail = String::from_utf8(human.stderr).unwrap();
+            assert!(detail.contains(named), "{verb} {patch}: {detail}");
+            assert_eq!(f.snapshot(), snapshot, "{verb} {patch}");
+            f.no_record(REQUEST_3);
+        }
+    }
+}

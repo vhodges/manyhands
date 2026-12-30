@@ -30,6 +30,16 @@ pub(crate) mod requests;
 pub(crate) mod rows;
 pub(crate) mod states;
 
+/// What a repository's configuration adds to the words of a share of its
+/// primary branch (Part A, R-2): "Update" in a pull-request repository,
+/// "Share" in a direct one, and the shared copy's name where a sentence says
+/// what the remote has.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SharingFacts {
+    pub pull_request: bool,
+    pub remote: Option<String>,
+}
+
 /// What the Workspace hands the derivation at each refresh (design A2): the
 /// model reads nothing else.
 pub(crate) struct Inputs<'a> {
@@ -43,6 +53,9 @@ pub(crate) struct Inputs<'a> {
     pub conflict_waits: &'a dyn Fn(&RepoKey, &str) -> bool,
     pub title: &'a dyn Fn(&RepoKey, AuthoringKind, &ItemId) -> Option<String>,
     pub primary: &'a dyn Fn(&RepoKey) -> Option<String>,
+    /// What a repository's mode and remote add to the words of a share of
+    /// its primary branch.
+    pub sharing: &'a dyn Fn(&RepoKey) -> SharingFacts,
     pub unlock_target: &'a dyn Fn(&KeyId) -> bool,
     pub lifecycle_running: &'a dyn Fn(&RepoKey, &ItemId) -> bool,
 }
@@ -55,6 +68,7 @@ pub(crate) fn derive(inputs: &Inputs<'_>) -> Vec<Derived> {
         requests: inputs.requests,
         title: inputs.title,
         primary: inputs.primary,
+        sharing: inputs.sharing,
     });
     rows.extend(state_rows(&StateInputs {
         operations: inputs.operations,
@@ -65,6 +79,7 @@ pub(crate) fn derive(inputs: &Inputs<'_>) -> Vec<Derived> {
         conflict_waits: inputs.conflict_waits,
         title: inputs.title,
         primary: inputs.primary,
+        sharing: inputs.sharing,
         unlock_target: inputs.unlock_target,
         lifecycle_running: inputs.lifecycle_running,
     }));

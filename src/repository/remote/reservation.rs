@@ -214,13 +214,21 @@ fn mismatch() -> RepositoryError {
 }
 
 /// The sole allowed local-ID coexistence is the exact authoritative action's
-/// ordinary refresh handoff. Check every row, including failed/in-progress rows.
+/// refresh handoff: a refresh with the synchronization's hand-off target at
+/// its authoritative commit (P-4), or with no target, as older builds and a
+/// lifecycle's child begin it. Check every row, including failed/in-progress
+/// rows.
 fn validate_index_identity(
     tx: &Transaction<'_>,
     id: i64,
-    operation_id: OperationId,
+    record: &state::StoredRemoteOperation,
 ) -> Result<(), RepositoryError> {
-    let unrelated: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM operation_records WHERE operation_ulid=?1 AND (repository_id IS NULL OR repository_id!=?2 OR root_path!=(SELECT root_path FROM repositories WHERE id=?2) OR action!='refresh' OR target IS NULL OR target!=''))",params![operation_id.to_string(),id],|row|row.get(0)).map_err(|_| state::recovery_required())?;
+    let hand_off = state::synchronization_target(&record.target)
+        .zip(record.authority)
+        .map(|(target, authority)| {
+            crate::repository::recovery::synchronization_index_target(&target, authority.oid())
+        });
+    let unrelated: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM operation_records WHERE operation_ulid=?1 AND (repository_id IS NULL OR repository_id!=?2 OR root_path!=(SELECT root_path FROM repositories WHERE id=?2) OR action!='refresh' OR target IS NULL OR (target!='' AND target IS NOT ?3)))",params![record.operation_id.to_string(),id,hand_off],|row|row.get(0)).map_err(|_| state::recovery_required())?;
     if unrelated { Err(mismatch()) } else { Ok(()) }
 }
 
@@ -314,7 +322,11 @@ pub(in super::super) fn owned(
                 owner.operation_id,
             )?;
         }
-        crate::repository::recovery::require_no_pending_local(tx, repository_id)?;
+        crate::repository::recovery::require_no_pending_local(
+            tx,
+            repository_id,
+            &crate::repository::recovery::CallScope::of_remote(&record.target),
+        )?;
     }
     Ok(record)
 }
@@ -339,6 +351,21 @@ fn owned_for_acknowledgement(
     }
 }
 
+/// Whether the generation of `record` is the repository's, or the row is a
+/// conflict that is carried into the repository's newer generation: its own
+/// remote is still the configured one (`state::conflict_generation_accepted`).
+/// A fence ends every active row, so an active row of an older generation
+/// exists only where a person's resolve or resume took a carried conflict up.
+fn current_or_carried(
+    tx: &Transaction<'_>,
+    repository_id: i64,
+    record: &state::StoredRemoteOperation,
+) -> Result<bool, RepositoryError> {
+    Ok(record.generation == state::generation(tx, repository_id)?
+        || state::has_conflict_history(tx, record.id)?
+            && state::conflict_generation_accepted(tx, repository_id, record.generation)?)
+}
+
 // Only verifies the immutable reservation token. Source sealing and the STOP
 // adapter independently apply the complete A0 ownership predicate afterward.
 fn owned_record(
@@ -354,7 +381,7 @@ fn owned_record(
         .ok_or_else(state::recovery_required)?;
     if repository_id != owner.repository_id
         || record.generation != owner.generation
-        || state::generation(tx, repository_id)? != owner.generation
+        || !current_or_carried(tx, repository_id, &record)?
         || record.owner_epoch != owner.epoch
         || !active(record.phase)
     {
@@ -411,17 +438,42 @@ fn publication_intent(
 
 /// C1, C9: from `closing` until retirement a ticket context may hold its
 /// closure checkpoint, which a synchronization of that context would push to
-/// the remote context branch. Such a reservation or restart is `Busy`.
+/// the remote context branch. Such a reservation or restart is `Busy`: but for
+/// the publication child of the branch record that holds the context, which
+/// is the one synchronization that publishes the closure the record wrote.
+/// `execution` is the validated attempt of a lifecycle child, when this is
+/// one; `operation_id` is the synchronization asked for. The record's own
+/// publication child is also the one `operation_id` names when `conflict
+/// resolve` continues it, which carries no attempt (R-5, R-17): exactly the
+/// record's `primary_sync_id`, and no other synchronization.
 fn closure_holds_context(
     tx: &Transaction<'_>,
     id: i64,
     target: &RemoteOperationTarget,
+    execution: Option<&crate::repository::promotion::record::ChildExecution>,
+    operation_id: OperationId,
 ) -> Result<bool, RepositoryError> {
+    use crate::repository::promotion::lifecycle::{LifecycleKind, RecordPath};
     match target.item() {
         Some((crate::repository::AuthoringKind::Ticket, item))
             if target.action() == RemoteOperationAction::SynchronizeContext =>
         {
-            crate::repository::closure::record::written_closure_unfinished(tx, id, item)
+            Ok(
+                match crate::repository::closure::record::written_closure_holder(tx, id, item)? {
+                    None => false,
+                    Some((holder, RecordPath::Branch)) => {
+                        !(execution.is_some_and(|execution| {
+                            execution.is_publication_of(LifecycleKind::TicketClosure, holder)
+                        }) || crate::repository::closure::record::is_publication_child(
+                            tx,
+                            id,
+                            holder,
+                            operation_id,
+                        )?)
+                    }
+                    Some((_, RecordPath::Direct | RecordPath::Cleanup)) => true,
+                },
+            )
         }
         _ => Ok(false),
     }
@@ -572,6 +624,7 @@ pub(in super::super) fn retains_promotion_child(
     for ordinal in 0..=1 {
         if let Some(step) =
             state::integration_step_in_window(db, record.id, window.number, ordinal)?
+            && step.phase != state::IntegrationStepPhase::GivenUp
             && (step.phase != state::IntegrationStepPhase::Applied
                 || state::integration_has_resolution_attempt(db, record, &step)?
                     && !state::integration_resolution_released(db, record, &step)?)
@@ -599,6 +652,108 @@ pub(in super::super) fn promotion_child_has_resolution(
         }
     }
     Ok(false)
+}
+
+/// The local moves the context child's operation `record` made, in the
+/// order it made them. First its envelope's fast-forward: from the head it
+/// began at (`expected_oid`) to `local_oid`, counted only when `local_oid`
+/// is a tip it fetched (`tracking_oid` or `primary_tracking_oid`), which a
+/// clean plan's fast-forward always ends at. A merge is never such a tip,
+/// though `checkpoint_synchronization_merge_applied` records it as
+/// `local_oid` at `local_fast_forwarded`. It is counted from `local_prepared`
+/// on: a process lost between `fast_forward` and `local_fast_forwarded`
+/// leaves `local_prepared` with the move made, and the only head the pair can
+/// add is the tip the child planned. Then each integration step it applied (a
+/// fast-forward, a merge, a resolution through the conflict verbs), from the
+/// head before it to the head it left. For a parent that tells its child's own
+/// moves from a commit the child did not make (Cycle 04 RR1, RR4).
+pub(in super::super) fn promotion_child_moves(
+    db: &rusqlite::Connection,
+    record: &state::StoredRemoteOperation,
+) -> Result<Vec<(git2::Oid, git2::Oid)>, RepositoryError> {
+    use state::SynchronizationCheckpoint as C;
+    let evidence = &record.sync_evidence;
+    let mut moves = Vec::new();
+    if let (Some(from), Some(to)) = (evidence.expected_oid, evidence.local_oid)
+        && from != to
+        && (Some(to) == evidence.tracking_oid || Some(to) == evidence.primary_tracking_oid)
+        && matches!(
+            record.sync_checkpoint,
+            Some(
+                C::LocalPrepared
+                    | C::LocalFastForwarded
+                    | C::PushPrepared
+                    | C::PushReturned
+                    | C::PushVerified
+            )
+        )
+    {
+        moves.push((from, to));
+    }
+    let mut steps = db
+        .prepare("SELECT local_oid,result_oid FROM remote_integration_steps WHERE operation_record_id=?1 AND phase='applied' ORDER BY window_number,ordinal")
+        .map_err(|_| state::recovery_required())?;
+    let rows = steps
+        .query_map([record.id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })
+        .map_err(|_| state::recovery_required())?;
+    for row in rows {
+        let (from, to) = row.map_err(|_| state::recovery_required())?;
+        // An applied step always has its result (`state.rs`, the table's CHECK).
+        let to = to.ok_or_else(state::recovery_required)?;
+        moves.push((
+            git2::Oid::from_str(&from).map_err(|_| state::recovery_required())?,
+            git2::Oid::from_str(&to).map_err(|_| state::recovery_required())?,
+        ));
+    }
+    Ok(moves)
+}
+
+/// The commit a context child's operation `record` is about to push at its
+/// `BeforePush` safe point: its push intent (`push_oid` at `push_prepared`),
+/// when it has no publication attempt; `None` otherwise.
+pub(in super::super) fn promotion_child_push_candidate(
+    db: &rusqlite::Connection,
+    record: &state::StoredRemoteOperation,
+) -> Result<Option<git2::Oid>, RepositoryError> {
+    Ok(
+        if state::latest_publication_attempt(db, record)?.is_none()
+            && record.sync_checkpoint == Some(state::SynchronizationCheckpoint::PushPrepared)
+        {
+            record.sync_evidence.push_oid
+        } else {
+            None
+        },
+    )
+}
+
+/// Whether the context child's operation `record` ended before its push: its
+/// cancellation was acknowledged at `BeforePush` (phase `cancelled`,
+/// `completed_step` `before_push`), with its intent at `push_prepared`, no
+/// publication attempt and no authority. `push_exact` comes only after that
+/// safe point lets the call go on, so nothing of the intent is on the remote.
+/// When the outcome is still `cancelled`, the intent is recorded answered, as
+/// a refused or an abandoned push is (`record_refused_push`). Then no later
+/// synchronization of the context counts it unanswered (`push_absence`).
+pub(in super::super) fn settle_unsent_promotion_push(
+    tx: &Transaction<'_>,
+    record: &state::StoredRemoteOperation,
+) -> Result<bool, RepositoryError> {
+    let settled = record.phase == RemoteOperationPhase::Cancelled
+        && record.completed_step == Some(RemoteOperationSafePoint::BeforePush)
+        && record.sync_checkpoint == Some(state::SynchronizationCheckpoint::PushPrepared)
+        && record.sync_evidence.push_oid.is_some()
+        && record.authority.is_none()
+        && state::latest_publication_attempt(tx, record)?.is_none()
+        && matches!(
+            record.outcome,
+            Some(RemoteOutcomeCategory::Cancelled | RemoteOutcomeCategory::ProtocolRejected)
+        );
+    if settled && record.outcome == Some(RemoteOutcomeCategory::Cancelled) {
+        record_refused_push(tx, record.id)?;
+    }
+    Ok(settled)
 }
 
 fn acknowledge(
@@ -1093,12 +1248,19 @@ pub(super) fn commit_observation_batch_with_capture<T>(
                 tx,
                 id,
                 plan,
-                owner.generation,
+                state::generation(tx, id)?,
                 observations,
                 observed_at,
             )?
         } else {
-            state::complete_batch(tx, id, plan, owner.generation, observations, observed_at)?
+            state::complete_batch(
+                tx,
+                id,
+                plan,
+                state::generation(tx, id)?,
+                observations,
+                observed_at,
+            )?
         };
         if let Some(execution) = &owner.retirement {
             execution.capture_advertisement(service, tx, id, &record, batch)?;
@@ -1189,6 +1351,16 @@ fn finish_at(
 
 /// SQL-only finalization. Retirement and parent completion belong to this same
 /// caller-owned transaction; promotion never updates automatic poll policy.
+///
+/// The parent's own reservation ends with its record's end, which the
+/// parent's table says: a promotion is complete, and its context retired at
+/// its merged context; a direct closure is complete and its ticket context
+/// retired at the adopted synchronization, else its checkpoint, else its
+/// synchronized context, the reservation `completed`; a new branch's
+/// retirement (the record at `retired`, its old context retired at its
+/// `retired_oid`) ends it `completed` as well, and a new branch abandoned
+/// under it, holding no pending ref, ends it `cancelled`, as a superseded
+/// parent's does.
 pub(in super::super) fn finish_parent(
     kind: LifecycleKind,
     service: &RepositoryService,
@@ -1203,18 +1375,18 @@ pub(in super::super) fn finish_parent(
     {
         return Err(state::recovery_required());
     }
-    // The parent is complete and its own kind's context is retired at the
-    // merged context: promotion's `context_oid`; a closure's adopted
-    // synchronization, else its checkpoint, else its synchronized context.
-    let complete: bool = match kind {
-        LifecycleKind::DocumentPromotion => tx.query_row("SELECT EXISTS(SELECT 1 FROM document_promotions p JOIN retired_contexts r ON r.repository_id=p.repository_id AND r.item_id=p.item_id AND r.kind='document' AND r.operation_id=p.operation_id AND r.retired_oid=p.context_oid WHERE p.repository_id=?1 AND p.operation_id=?2 AND p.step='complete')",params![id,owner.operation_id.to_string()],|r|r.get(0)),
-        LifecycleKind::TicketClosure => tx.query_row("SELECT EXISTS(SELECT 1 FROM ticket_closures c JOIN retired_contexts r ON r.repository_id=c.repository_id AND r.item_id=c.item_id AND r.kind='ticket' AND r.operation_id=c.operation_id AND r.retired_oid=coalesce(c.adopted_context_oid,c.closure_oid,c.context_oid) WHERE c.repository_id=?1 AND c.operation_id=?2 AND c.step='complete')",params![id,owner.operation_id.to_string()],|r|r.get(0)),
+    let end: Option<String> = match kind {
+        LifecycleKind::DocumentPromotion => tx
+            .query_row("SELECT CASE WHEN EXISTS(SELECT 1 FROM document_promotions p JOIN retired_contexts r ON r.repository_id=p.repository_id AND r.item_id=p.item_id AND r.kind='document' AND r.operation_id=p.operation_id AND r.retired_oid=p.context_oid WHERE p.repository_id=?1 AND p.operation_id=?2 AND p.step='complete') THEN 'completed' WHEN EXISTS(SELECT 1 FROM document_promotions p WHERE p.repository_id=?1 AND p.operation_id=?2 AND p.action='cleanup' AND p.step='abandoned') THEN 'cancelled' END",params![id,owner.operation_id.to_string()],|r|r.get(0)),
+        LifecycleKind::TicketClosure => tx
+            .query_row("SELECT CASE WHEN EXISTS(SELECT 1 FROM ticket_closures c JOIN retired_contexts r ON r.repository_id=c.repository_id AND r.item_id=c.item_id AND r.kind='ticket' AND r.operation_id=c.operation_id AND r.retired_oid=coalesce(c.adopted_context_oid,c.closure_oid,c.context_oid) WHERE c.repository_id=?1 AND c.operation_id=?2 AND c.step='complete') THEN 'completed' WHEN EXISTS(SELECT 1 FROM ticket_closures c JOIN retired_contexts r ON r.repository_id=c.repository_id AND r.item_id=c.item_id AND r.kind='ticket' AND r.operation_id=c.operation_id AND r.retired_oid=c.retired_oid WHERE c.repository_id=?1 AND c.operation_id=?2 AND c.action='new_branch' AND c.step='retired') THEN 'completed' WHEN EXISTS(SELECT 1 FROM ticket_closures c WHERE c.repository_id=?1 AND c.operation_id=?2 AND c.action='new_branch' AND c.step='abandoned' AND c.retired_oid IS NOT NULL AND c.pending_ref IS NULL) THEN 'cancelled' WHEN EXISTS(SELECT 1 FROM ticket_closures c WHERE c.repository_id=?1 AND c.operation_id=?2 AND c.action='cleanup' AND c.step='abandoned') THEN 'cancelled' END",params![id,owner.operation_id.to_string()],|r|r.get(0)),
     }
     .map_err(|_| state::recovery_required())?;
-    if !complete {
+    // No end is `recovery_required`, as a parent that is not complete is.
+    let Some(end) = end else {
         return Err(state::recovery_required());
-    }
-    tx.execute("UPDATE remote_operation_records SET phase='completed',outcome='completed',cancel_requested=0,yield_requested=0,updated_at=max(updated_at,?2) WHERE id=?1",params![record.id,now()]).map_err(|_|state::recovery_required())?;
+    };
+    tx.execute("UPDATE remote_operation_records SET phase=?3,outcome=?3,cancel_requested=0,yield_requested=0,updated_at=max(updated_at,?2) WHERE id=?1",params![record.id,now(),end]).map_err(|_|state::recovery_required())?;
     Ok(())
 }
 
@@ -1305,7 +1477,11 @@ impl RepositoryService {
             if record.generation != state::generation(tx, id)? {
                 return Err(state::recovery_required());
             }
-            crate::repository::recovery::require_no_pending_local(tx, id)?;
+            crate::repository::recovery::require_no_pending_local(
+                tx,
+                id,
+                &crate::repository::recovery::CallScope::of_remote(target),
+            )?;
             if let Some(other) = state::read_operation_rows(tx, id, true)?
                 .into_iter()
                 .find(|other| other.id != record.id)
@@ -1320,7 +1496,7 @@ impl RepositoryService {
                 .owner_epoch
                 .checked_add(1)
                 .ok_or_else(state::recovery_required)?;
-            tx.execute("UPDATE remote_operation_records SET phase='reserved',completed_step=NULL,outcome=NULL,cancel_requested=0,yield_requested=0,owner_epoch=?2,updated_at=max(updated_at,?3),host=?4,pid=?5 WHERE id=?1",params![record.id,epoch,now(),holder.host,holder.pid]).map_err(|_|state::recovery_required())?;
+            tx.execute("UPDATE remote_operation_records SET phase='reserved',completed_step=NULL,outcome=NULL,cancel_requested=0,yield_requested=0,owner_epoch=?2,updated_at=max(updated_at,?3),host=?4,pid=?5,installation=(SELECT id FROM registry_installation),pid_started=?6 WHERE id=?1",params![record.id,epoch,now(),holder.host,holder.pid,holder.pid_started]).map_err(|_|state::recovery_required())?;
             let record = state::read_operation(tx, id, operation_id)?
                 .ok_or_else(state::recovery_required)?;
             Ok(RemoteReservationOutcome::Reserved(token(self, id, &record)))
@@ -1343,6 +1519,7 @@ impl RepositoryService {
             priority,
             Some(state::PollKind::Update),
             None,
+            false,
         )
     }
 
@@ -1392,33 +1569,56 @@ impl RepositoryService {
             priority,
             kind,
             None,
+            false,
         )? {
             RemotePollReservationOutcome::Reservation(outcome) => Ok(outcome),
             RemotePollReservationOutcome::ConflictPending => Err(state::recovery_required()),
         }
     }
 
+    /// The reservation of a promotion's or a closure's child. A new child,
+    /// one with no row under its ID yet (`new`, as its caller read it before
+    /// this call, as a synchronization reads `existing`), always waits in
+    /// `reserving` for a live operation in its way, whatever refused it: a
+    /// live sync hand-off of its item or of the primary, which a close or a
+    /// promotion waits for (decision 34), a live holder of the reservation,
+    /// or a lease or the registry's lock held while an operation is at work.
+    /// Its parent holds nothing while it waits. A child whose row is there
+    /// makes one attempt and is answered at once, as a synchronization that
+    /// takes up its own row is.
     pub(in super::super) fn reserve_promotion_child(
         &self,
         root: &Path,
         operation_id: OperationId,
         target: &RemoteOperationTarget,
         execution: &crate::repository::promotion::record::ChildExecution,
+        new: bool,
     ) -> Result<RemoteReservationOutcome, RepositoryError> {
-        match self.reserve_remote_operation_kind(
+        let reserve = || match self.reserve_remote_operation_kind(
             root,
             operation_id,
             target,
             RemoteOperationPriority::Manual,
             None,
             Some(execution),
+            false,
         )? {
             RemotePollReservationOutcome::Reservation(outcome) => Ok(outcome),
             RemotePollReservationOutcome::ConflictPending => Err(state::recovery_required()),
+        };
+        if new {
+            self.reserving(root, operation_id, reserve)
+        } else {
+            reserve()
         }
     }
 
-    fn reserve_remote_operation_kind(
+    /// A new row stores `pull_only` in its INSERT, and nothing changes it
+    /// after (R-11): only a synchronization of the primary of its own, not
+    /// a poll and not a lifecycle's child, can be pull-only. A row already
+    /// there keeps what it stored, whatever `pull_only` says now.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn reserve_remote_operation_kind(
         &self,
         root: &Path,
         operation_id: OperationId,
@@ -1426,9 +1626,17 @@ impl RepositoryService {
         priority: RemoteOperationPriority,
         poll_kind: Option<state::PollKind>,
         execution: Option<&crate::repository::promotion::record::ChildExecution>,
+        pull_only: bool,
     ) -> Result<RemotePollReservationOutcome, RepositoryError> {
         if priority == RemoteOperationPriority::Poll
             && target.action() != RemoteOperationAction::Poll
+        {
+            return Err(mismatch());
+        }
+        if pull_only
+            && (target.action() != RemoteOperationAction::SynchronizePrimary
+                || poll_kind.is_some()
+                || execution.is_some())
         {
             return Err(mismatch());
         }
@@ -1543,7 +1751,7 @@ impl RepositoryService {
                     && record.phase == RemoteOperationPhase::Completed
                     && is_sync(target)
                 {
-                    validate_index_identity(tx, repository_id, operation_id)?;
+                    validate_index_identity(tx, repository_id, &record)?;
                 } else if local_id {
                     return Err(mismatch());
                 }
@@ -1554,8 +1762,20 @@ impl RepositoryService {
             if local_id {
                 return Err(mismatch());
             }
-            crate::repository::recovery::require_no_pending_local(tx, repository_id)?;
-            if closure_holds_context(tx, repository_id, target)? {
+            let call = crate::repository::recovery::CallScope::of_remote(target);
+            crate::repository::recovery::require_no_pending_local(tx, repository_id, &call)?;
+            // A new synchronization is held by a classified one of its own
+            // item, or of the primary (design decision 16), that has not yet
+            // begun its hand-off row (design decision 19, question 3). A
+            // poll, a promotion and a close are not.
+            if is_sync(target) {
+                crate::repository::recovery::require_no_remote_index_debt(
+                    tx,
+                    repository_id,
+                    &call,
+                )?;
+            }
+            if closure_holds_context(tx, repository_id, target, execution, operation_id)? {
                 return Ok(RemotePollReservationOutcome::Reservation(
                     RemoteReservationOutcome::Busy,
                 ));
@@ -1587,7 +1807,7 @@ impl RepositoryService {
                     RemoteReservationOutcome::Busy,
                 ));
             }
-            let inserted = if poll_kind == Some(state::PollKind::Update) {
+            let inserted = if poll_kind == Some(state::PollKind::Update) || pull_only {
                 state::insert_operation_with_kind(
                     tx,
                     repository_id,
@@ -1595,6 +1815,7 @@ impl RepositoryService {
                     target,
                     priority,
                     poll_kind,
+                    pull_only,
                     now(),
                 )?
             } else {
@@ -1967,7 +2188,11 @@ impl RepositoryService {
             ) {
                 return Ok(RemoteReservationOutcome::Replay(record.into()));
             }
-            crate::repository::recovery::require_no_pending_local(tx, id)?;
+            crate::repository::recovery::require_no_pending_local(
+                tx,
+                id,
+                &crate::repository::recovery::CallScope::of_remote(target),
+            )?;
             if record.generation != state::generation(tx, id)?
                 || target.action() != RemoteOperationAction::Poll
                 || poll_kind == state::PollKind::Observe
@@ -2001,8 +2226,8 @@ impl RepositoryService {
                     .owner_epoch
                     .checked_add(1)
                     .ok_or_else(state::recovery_required)?;
-                tx.execute("UPDATE remote_operation_records SET phase='reserved',completed_step=NULL,outcome=NULL,yield_requested=0,owner_epoch=?2,updated_at=max(updated_at,?3),host=?4,pid=?5 WHERE id=?1",
-                    params![record.id,epoch,now(),holder.host,holder.pid]).map_err(|_| state::recovery_required())?;
+                tx.execute("UPDATE remote_operation_records SET phase='reserved',completed_step=NULL,outcome=NULL,yield_requested=0,owner_epoch=?2,updated_at=max(updated_at,?3),host=?4,pid=?5,installation=(SELECT id FROM registry_installation),pid_started=?6 WHERE id=?1",
+                    params![record.id,epoch,now(),holder.host,holder.pid,holder.pid_started]).map_err(|_| state::recovery_required())?;
                 let restarted = state::read_operation(tx, id, operation_id)?
                     .ok_or_else(state::recovery_required)?;
                 // Normal P restart fences only its exact old source hold. It
@@ -2588,6 +2813,48 @@ impl RepositoryService {
         })
     }
 
+    /// Ends this process's hold of the reservation of the synchronization
+    /// `operation_id`, which stopped with an error that repeats, without
+    /// ending the operation: the row is `interrupted`, so that it is listed
+    /// as resumable and no longer excludes another synchronization. Its
+    /// evidence, checkpoint and any reconciliation it owes are kept. The
+    /// operation list then says why it stopped: failure code
+    /// `repository_unavailable`, the repository's tree failing its check,
+    /// and `detail`, the check's own words on what to fix (`operation
+    /// resume` takes it up once that tree is repaired). A row
+    /// that is not this process's, not holding the reservation or not past
+    /// its first checkpoint is left as it is.
+    pub(super) fn interrupt_stopped_synchronization(
+        &self,
+        root: &Path,
+        operation_id: OperationId,
+        detail: &str,
+    ) -> Result<(), RepositoryError> {
+        let holder = crate::repository::recovery::Holder::this_process();
+        state::with_transaction(self, root, |tx, id| {
+            let Some(record) = state::read_operation(tx, id, operation_id)? else {
+                return Ok(());
+            };
+            if !is_sync(&record.target) || record.sync_checkpoint.is_none() {
+                return Ok(());
+            }
+            let interrupted = tx.execute(
+                "UPDATE remote_operation_records SET phase='interrupted',outcome='repository_unavailable',yield_requested=0,updated_at=max(updated_at,?2) WHERE id=?1 AND host=?3 AND pid=?4 AND phase IN ('reserved','advertising','persisting','fetch_prepared','fetch_observed','local_prepared','local_fast_forwarded','push_prepared','push_returned','push_verified','reconciling')",
+                params![record.id, now(), holder.host, holder.pid],
+            )
+            .map_err(|_| state::recovery_required())?;
+            if interrupted == 1 {
+                let detail: String = detail.chars().take(1024).collect();
+                tx.execute(
+                    "INSERT OR REPLACE INTO remote_operation_failure_details(repository_id,operation_ulid,detail) VALUES(?1,?2,?3)",
+                    params![id, operation_id.to_string(), detail],
+                )
+                .map_err(|_| state::recovery_required())?;
+            }
+            Ok(())
+        })
+    }
+
     /// Reacquisition is deliberately separate from ordinary restart: it proves
     /// the exact durable operation, target, generation and conflict digest.
     #[cfg(test)] // Window-zero form, used by the journal tests only.
@@ -2632,7 +2899,7 @@ impl RepositoryService {
                     record.phase,
                     RemoteOperationPhase::Interrupted | RemoteOperationPhase::Reconciling
                 )
-                || record.generation != state::generation(tx, id)?
+                || !current_or_carried(tx, id, &record)?
                 || record.cancel_requested
             {
                 return Err(state::recovery_required());
@@ -2660,8 +2927,8 @@ impl RepositoryService {
                 .checked_add(1)
                 .ok_or_else(state::recovery_required)?;
             tx.execute(
-                "UPDATE remote_operation_records SET phase='reconciling',reconciliation_required=1,completed_step=NULL,yield_requested=0,owner_epoch=?2,updated_at=max(updated_at,?3),host=?4,pid=?5 WHERE id=?1",
-                params![record.id, epoch, now(), holder.host, holder.pid],
+                "UPDATE remote_operation_records SET phase='reconciling',reconciliation_required=1,completed_step=NULL,yield_requested=0,owner_epoch=?2,updated_at=max(updated_at,?3),host=?4,pid=?5,installation=(SELECT id FROM registry_installation),pid_started=?6 WHERE id=?1",
+                params![record.id, epoch, now(), holder.host, holder.pid, holder.pid_started],
             )
             .map_err(|_| state::recovery_required())?;
             let reacquired = state::read_operation(tx, id, operation_id)?
@@ -3032,7 +3299,13 @@ impl RepositoryService {
                 || checkpoint != C::FetchPrepared
                     && (evidence.expected_oid.is_none()
                         || evidence.local_oid.is_none()
-                        || evidence.primary_tracking_oid.is_none())
+                        || (evidence.primary_tracking_oid.is_none()
+                            && !(record.target.action()
+                                == RemoteOperationAction::SynchronizePrimary
+                                && matches!(
+                                    checkpoint,
+                                    C::PushPrepared | C::PushReturned | C::PushVerified
+                                ))))
                 || matches!(
                     checkpoint,
                     C::PushPrepared | C::PushReturned | C::PushVerified
@@ -3090,6 +3363,9 @@ impl RepositoryService {
     ) -> Result<RemoteReservationOutcome, RepositoryError> {
         self.restart_synchronization_guarded(root, operation_id, target, None)
     }
+    /// The restart of a promotion's or a closure's child, which takes up its
+    /// own row: answered at once, with no wait, as a synchronization's
+    /// restart is.
     pub(in super::super) fn restart_promotion_child(
         &self,
         root: &Path,
@@ -3126,7 +3402,7 @@ impl RepositoryService {
                 record.priority,
             )?;
             if record.authority.is_some() {
-                validate_index_identity(tx, id, operation_id)?;
+                validate_index_identity(tx, id, &record)?;
             } else if tx
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM operation_records WHERE operation_ulid=?1)",
@@ -3140,18 +3416,22 @@ impl RepositoryService {
             if record.authority.is_some() || record.phase == RemoteOperationPhase::Cancelled {
                 return Ok(RemoteReservationOutcome::Replay(record.into()));
             }
-            if closure_holds_context(tx, id, target)? {
+            if closure_holds_context(tx, id, target, execution, operation_id)? {
                 return Ok(RemoteReservationOutcome::Busy);
             }
             let foreign_conflict: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.repository_id=?1 AND operation.id!=?2 AND step.phase IN ('conflict_pending','resolution_prepared','commit_prepared'))",
+                "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.repository_id=?1 AND operation.id!=?2 AND step.phase IN ('conflict_pending','resolution_prepared','commit_prepared') AND NOT EXISTS(SELECT 1 FROM remote_conflict_give_ups given_up WHERE given_up.operation_ulid=operation.operation_ulid AND given_up.window_number=step.window_number AND given_up.ordinal=step.ordinal))",
                 params![id, record.id], |row| row.get(0),
             ).map_err(|_| state::recovery_required())?;
             if foreign_conflict {
                 return Err(state::recovery_required());
             }
-            crate::repository::recovery::require_no_pending_local(tx, id)?;
-            if record.generation != state::generation(tx, id)?
+            crate::repository::recovery::require_no_pending_local(
+                tx,
+                id,
+                &crate::repository::recovery::CallScope::of_remote(target),
+            )?;
+            if !current_or_carried(tx, id, &record)?
                 || record.sync_checkpoint.is_none()
                     && record.completed_step == Some(RemoteOperationSafePoint::BeforeLocalMutation)
             {
@@ -3181,7 +3461,12 @@ impl RepositoryService {
                 .owner_epoch
                 .checked_add(1)
                 .ok_or_else(state::recovery_required)?;
-            tx.execute("UPDATE remote_operation_records SET phase='reconciling',reconciliation_required=1,completed_step=NULL,outcome=NULL,yield_requested=0,owner_epoch=?2,updated_at=max(updated_at,?3),host=?4,pid=?5 WHERE id=?1",params![record.id,epoch,now(),holder.host,holder.pid]).map_err(|_| state::recovery_required())?;
+            tx.execute("UPDATE remote_operation_records SET phase='reconciling',reconciliation_required=1,completed_step=NULL,outcome=NULL,yield_requested=0,owner_epoch=?2,updated_at=max(updated_at,?3),host=?4,pid=?5,installation=(SELECT id FROM registry_installation),pid_started=?6 WHERE id=?1",params![record.id,epoch,now(),holder.host,holder.pid,holder.pid_started]).map_err(|_| state::recovery_required())?;
+            tx.execute(
+                "DELETE FROM remote_operation_failure_details WHERE repository_id=?1 AND operation_ulid=?2",
+                params![id, operation_id.to_string()],
+            )
+            .map_err(|_| state::recovery_required())?;
             let record = state::read_operation(tx, id, operation_id)?
                 .ok_or_else(state::recovery_required)?;
             Ok(RemoteReservationOutcome::Reserved(token(self, id, &record)))
@@ -3279,6 +3564,19 @@ impl RepositoryService {
                 state::consume_retirement_on_publication(tx, &record)?;
             }
             Ok(RemoteSafePointOutcome::Continue)
+        })
+    }
+
+    /// Whether the operation `owner` holds is pull-only: what its row's
+    /// INSERT stored (R-11), never the configuration as it is now.
+    pub(crate) fn synchronization_pull_only(
+        &self,
+        root: &Path,
+        owner: &RemoteReservation,
+    ) -> Result<bool, RepositoryError> {
+        state::with_transaction(self, root, |tx, id| {
+            let record = owned(self, tx, id, owner)?;
+            state::read_pull_only(tx, record.id)
         })
     }
 
@@ -3548,6 +3846,22 @@ impl RepositoryService {
         })
     }
 
+    /// Record the digest of each conflicted path's worktree file as the merge
+    /// just installed it, in the step that installed it.
+    pub(super) fn record_synchronization_written_paths(
+        &self,
+        root: &Path,
+        owner: &RemoteReservation,
+        window_number: u32,
+        ordinal: u8,
+        paths: &[(Vec<u8>, [u8; 32])],
+    ) -> Result<(), RepositoryError> {
+        state::with_transaction(self, root, |tx, id| {
+            let record = owned(self, tx, id, owner)?;
+            state::record_conflict_written_paths(tx, &record, window_number, ordinal, paths)
+        })
+    }
+
     pub(super) fn synchronization_merge_metadata(
         &self,
         root: &Path,
@@ -3640,7 +3954,7 @@ impl RepositoryService {
             if record.authority.is_none() || record.phase != RemoteOperationPhase::Completed {
                 return Err(state::recovery_required());
             }
-            validate_index_identity(tx, id, operation_id)?;
+            validate_index_identity(tx, id, &record)?;
             tx.execute("UPDATE remote_operation_records SET index_pending=0,updated_at=max(updated_at,?2) WHERE id=?1",params![record.id,now()]).map_err(|_| state::recovery_required())?;
             Ok(())
         })

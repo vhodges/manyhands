@@ -11,6 +11,8 @@ use super::{
 };
 use crate::repository::{
     ReadError, RepositoryError, RepositoryErrorKind, RepositoryOperation,
+    discovery::ContextKey,
+    mark_registered_contexts_dirty,
     recovery::{FinalKind, JournalRow, PendingOperation},
 };
 use crate::results::ResultCode;
@@ -153,6 +155,9 @@ pub(in super::super) fn migrate(transaction: &Transaction<'_>) -> Result<(), Rep
     }
     migrate_synchronization(transaction)?;
     migrate_merge_evidence(transaction)?;
+    transaction
+        .execute_batch(FAILURE_DETAIL_SCHEMA)
+        .map_err(|_| recovery_required())?;
     // Legacy poll envelopes have no kind. Null remains readable as observe for
     // old writers; service-created polls always store an explicit kind.
     let has_poll_kind = transaction
@@ -220,6 +225,8 @@ pub(in super::super) fn migrate(transaction: &Transaction<'_>) -> Result<(), Rep
     migrate_retired_contexts(transaction)?;
     migrate_context_publication_index(transaction)?;
     migrate_resolution_owners(transaction)?;
+    migrate_conflict_give_ups(transaction)?;
+    migrate_carried_generations(transaction)?;
     migrate_history_per_context(transaction, history_unknown)?;
     Ok(())
 }
@@ -330,6 +337,252 @@ const RESOLUTION_OWNERS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS remote_resolu
             request_ulid TEXT NOT NULL,
             input_digest BLOB NOT NULL CHECK(typeof(input_digest)='blob' AND length(input_digest)=32)
         )";
+
+/// Which conflict steps their person gave up (`conflict abandon`), and by which
+/// request and when. The step keeps its `conflict_pending` phase: its phases are
+/// a CHECK constraint of a table an older build validates exactly, so the
+/// give-up is a row of a table of its own, keyed by the operation, window and
+/// step ordinal the step is addressed by, with no foreign key, as the
+/// resolution owners above. A step that has a row here reads as
+/// `IntegrationStepPhase::GivenUp`, and the repository-wide queries leave it out.
+const CONFLICT_GIVE_UPS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS remote_conflict_give_ups (
+            operation_ulid TEXT NOT NULL,
+            window_number INTEGER NOT NULL CHECK(window_number BETWEEN 0 AND 4294967295),
+            ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 1),
+            request_ulid TEXT NOT NULL,
+            given_up_at INTEGER NOT NULL,
+            PRIMARY KEY(operation_ulid, window_number, ordinal)
+        );
+        CREATE TABLE IF NOT EXISTS remote_conflict_written_paths (
+            operation_ulid TEXT NOT NULL,
+            window_number INTEGER NOT NULL CHECK(window_number BETWEEN 0 AND 4294967295),
+            ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 1),
+            path_digest BLOB NOT NULL CHECK(typeof(path_digest)='blob' AND length(path_digest)=32),
+            worktree_digest BLOB NOT NULL CHECK(typeof(worktree_digest)='blob' AND length(worktree_digest)=32),
+            PRIMARY KEY(operation_ulid, window_number, ordinal, path_digest)
+        )";
+
+/// The give-up table's own migration step: a registry made before it gains
+/// the table, empty, on open, and one that has it is left as it is.
+fn migrate_conflict_give_ups(tx: &Transaction<'_>) -> Result<(), RepositoryError> {
+    tx.execute_batch(CONFLICT_GIVE_UPS_SCHEMA)
+        .map_err(|_| recovery_required())
+}
+
+/// The generations this build advanced with the evidence carried (a fence of
+/// the key or of an unreadable configuration: nothing about the remote
+/// changed). A conflict row of an older generation is carried into the current
+/// one only when every generation after its own is here. A fence that forgot
+/// (a change of the remote's name, the primary branch or an endpoint) writes
+/// no row, and neither does a build that does not know this table, so a gap
+/// reads as "the remote may have changed" and fails closed. A table of its
+/// own, as the give-ups above, so that no table an older build validates
+/// changes.
+const CARRIED_GENERATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS remote_carried_generations (
+            repository_id INTEGER NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+            generation INTEGER NOT NULL CHECK(generation >= 0),
+            PRIMARY KEY(repository_id, generation)
+        )";
+
+/// The carried-generations table's own migration step. A registry made before
+/// it has no record of its earlier fences, so it starts empty: a conflict
+/// pending then can be given up and not carried.
+fn migrate_carried_generations(tx: &Transaction<'_>) -> Result<(), RepositoryError> {
+    tx.execute_batch(CARRIED_GENERATIONS_SCHEMA)
+        .map_err(|_| recovery_required())
+}
+
+fn record_carried_generation(
+    tx: &Transaction<'_>,
+    repository_id: i64,
+    generation: i64,
+) -> Result<(), RepositoryError> {
+    tx.execute(
+        "INSERT OR IGNORE INTO remote_carried_generations(repository_id,generation) VALUES(?1,?2)",
+        params![repository_id, generation],
+    )
+    .map_err(|_| recovery_required())?;
+    Ok(())
+}
+
+/// Whether a conflict row of generation `row_generation` is accepted under the
+/// repository's current one: it is the current one, or every fence since
+/// carried the evidence (each later generation is recorded), so that the row's
+/// target is the configured one. Only the guards of a person's resolve or
+/// resume of a conflict ask this; every other reader of a generation keeps its
+/// equality.
+pub(in super::super) fn conflict_generation_accepted(
+    connection: &Connection,
+    repository_id: i64,
+    row_generation: i64,
+) -> Result<bool, RepositoryError> {
+    let current = generation(connection, repository_id)?;
+    if row_generation == current {
+        return Ok(true);
+    }
+    if row_generation > current {
+        return Ok(false);
+    }
+    let recorded: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM remote_carried_generations WHERE repository_id=?1 AND generation>?2 AND generation<=?3",
+            params![repository_id, row_generation, current],
+            |row| row.get(0),
+        )
+        .map_err(|_| recovery_required())?;
+    Ok(recorded == current - row_generation)
+}
+
+/// Whether the conflict of the operation `operation_ulid` is under a
+/// generation that is not carried: a fence since forgot the remote it was
+/// fetched from, so that only `conflict abandon` takes it up. False for a
+/// row that is not found.
+pub(in super::super) fn conflict_not_carried(
+    connection: &Connection,
+    repository_id: i64,
+    operation_ulid: &str,
+) -> Result<bool, RepositoryError> {
+    let row: Option<i64> = connection
+        .query_row(
+            "SELECT configuration_generation FROM remote_operation_records WHERE repository_id=?1 AND operation_ulid=?2",
+            params![repository_id, operation_ulid],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| recovery_required())?;
+    match row {
+        Some(generation) => Ok(!conflict_generation_accepted(
+            connection,
+            repository_id,
+            generation,
+        )?),
+        None => Ok(false),
+    }
+}
+
+/// Whether the operation row `record_id` ever held a conflict.
+pub(in super::super) fn has_conflict_history(
+    connection: &Connection,
+    record_id: i64,
+) -> Result<bool, RepositoryError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM remote_integration_steps WHERE operation_record_id=?1 AND conflict_digest IS NOT NULL)",
+            [record_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| recovery_required())
+}
+
+/// Whether the step `ordinal` of window `window_number` of the operation
+/// `operation_ulid` was given up.
+pub(in super::super) fn step_given_up(
+    connection: &Connection,
+    operation_ulid: &str,
+    window_number: u32,
+    ordinal: u8,
+) -> Result<bool, RepositoryError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM remote_conflict_give_ups WHERE operation_ulid=?1 AND window_number=?2 AND ordinal=?3)",
+            params![operation_ulid, i64::from(window_number), i64::from(ordinal)],
+            |row| row.get(0),
+        )
+        .map_err(|_| recovery_required())
+}
+
+/// The recorded worktree digests, by the digest of each path.
+pub(super) type WrittenDigests = Vec<([u8; 32], [u8; 32])>;
+
+/// The digest of a conflicted path's worktree file, by the path's bytes.
+pub(super) type WrittenPaths = Vec<(Vec<u8>, [u8; 32])>;
+
+/// Records the digest of each conflicted path's worktree file as the install
+/// of the merge wrote it, so that a give-up can prove the file is untouched.
+/// One record per step: a step that has one keeps it.
+pub(super) fn record_conflict_written_paths(
+    tx: &Transaction<'_>,
+    record: &StoredRemoteOperation,
+    window_number: u32,
+    ordinal: u8,
+    paths: &[(Vec<u8>, [u8; 32])],
+) -> Result<(), RepositoryError> {
+    let step = integration_step_in_window(tx, record.id, window_number, ordinal)?
+        .ok_or_else(recovery_required)?;
+    if step.phase != IntegrationStepPhase::Applying {
+        return Err(recovery_required());
+    }
+    let operation = record.operation_id.to_string();
+    for (path, digest) in paths {
+        tx.execute(
+            "INSERT OR IGNORE INTO remote_conflict_written_paths(operation_ulid,window_number,ordinal,path_digest,worktree_digest) VALUES(?1,?2,?3,?4,?5)",
+            params![operation, i64::from(window_number), i64::from(ordinal), blake3::hash(path).as_bytes().as_slice(), digest.as_slice()],
+        )
+        .map_err(|_| recovery_required())?;
+    }
+    Ok(())
+}
+
+/// The worktree digests the install recorded of a step's conflicted paths,
+/// by the digest of the path; empty for a conflict installed before they were recorded.
+pub(super) fn conflict_written_paths(
+    connection: &Connection,
+    operation_ulid: &str,
+    window_number: u32,
+    ordinal: u8,
+) -> Result<WrittenDigests, RepositoryError> {
+    connection
+        .prepare("SELECT path_digest,worktree_digest FROM remote_conflict_written_paths WHERE operation_ulid=?1 AND window_number=?2 AND ordinal=?3 ORDER BY path_digest")
+        .and_then(|mut statement| {
+            statement
+                .query_map(
+                    params![operation_ulid, i64::from(window_number), i64::from(ordinal)],
+                    |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
+                )?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|_| recovery_required())?
+        .into_iter()
+        .map(|(path, digest)| Ok((
+                path.try_into().map_err(|_| recovery_required())?,
+                digest.try_into().map_err(|_| recovery_required())?,
+            )))
+        .collect()
+}
+
+/// The step's recorded merge metadata is retired: its members were removed
+/// by the give-up, each with the digest the operation recorded of it.
+pub(super) fn retire_integration_merge_metadata(
+    tx: &Transaction<'_>,
+    operation_ulid: &str,
+    window_number: u32,
+    ordinal: u8,
+) -> Result<(), RepositoryError> {
+    tx.execute(
+        "UPDATE remote_integration_merge_metadata SET phase='retired' WHERE phase!='retired' AND integration_step_id=(SELECT step.id FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.operation_ulid=?1 AND step.window_number=?2 AND step.ordinal=?3)",
+        params![operation_ulid, i64::from(window_number), i64::from(ordinal)],
+    )
+    .map_err(|_| recovery_required())?;
+    Ok(())
+}
+
+/// Records that the conflict step was given up by `request_ulid` at `at`.
+/// Idempotent: a step already given up keeps its first record.
+pub(in super::super) fn record_conflict_give_up(
+    tx: &Transaction<'_>,
+    operation_ulid: &str,
+    window_number: u32,
+    ordinal: u8,
+    request_ulid: &str,
+    at: i64,
+) -> Result<(), RepositoryError> {
+    tx.execute(
+        "INSERT OR IGNORE INTO remote_conflict_give_ups(operation_ulid,window_number,ordinal,request_ulid,given_up_at) VALUES(?1,?2,?3,?4,?5)",
+        params![operation_ulid, i64::from(window_number), i64::from(ordinal), request_ulid, at],
+    )
+    .map_err(|_| recovery_required())?;
+    Ok(())
+}
 
 /// The association's own migration step: a registry made before it gains
 /// the table, empty, on open, and one that has it is left as it is.
@@ -463,9 +716,14 @@ const POLL_DISPOSITION_SCHEMA_16: &str = poll_disposition_catalog!(
 const POLL_DISPOSITION_SCHEMA_17: &str = poll_disposition_catalog!(
     "'current','fast_forwarded','local_ahead','diverged','dirty','conflicted','inaccessible','materialized','nonconforming','blocked_by_local_state','materialization_incomplete','malformed','remotely_deleted','closed','promoted','history_unknown','not_reached'"
 );
-const POLL_DISPOSITION_SCHEMA: &str = poll_disposition_catalog!(
+const POLL_DISPOSITION_SCHEMA_18: &str = poll_disposition_catalog!(
     "'current','fast_forwarded','local_ahead','diverged','dirty','conflicted','inaccessible','materialized','nonconforming','blocked_by_local_state','materialization_incomplete','malformed','remotely_deleted','closed','promoted','history_unknown','unpublished','not_reached'"
 );
+const POLL_DISPOSITION_SCHEMA: &str = poll_disposition_catalog!(
+    "'current','fast_forwarded','local_ahead','diverged','dirty','conflicted','inaccessible','materialized','nonconforming','blocked_by_local_state','materialization_incomplete','malformed','remotely_deleted','closed','promoted','history_unknown','unpublished','not_reached','merged','unheld'"
+);
+const POLL_DISPOSITION_UNPUBLISHED_MARKER: &str = "remote_poll_dispositions_unpublished_v1";
+const POLL_DISPOSITION_MERGED_MARKER: &str = "wave_06_poll_dispositions_merged_v1";
 const POLL_DISPOSITION_OBJECTS: &[(&str, &str)] = &[
     ("TABLE", "remote_poll_dispositions"),
     ("TRIGGER", "remote_poll_disposition_owner_immutable"),
@@ -585,15 +843,23 @@ fn migrate_poll_dispositions(tx: &Transaction<'_>) -> Result<(), RepositoryError
     if !((objects == 0 && columns == 0) || (objects == 2 && columns == 2)) {
         return Err(recovery_required());
     }
-    let marked = if super::super::recovery::has_table(tx, "registry_migrations")
-        .map_err(|_| recovery_required())?
-    {
-        tx.query_row("SELECT EXISTS(SELECT 1 FROM registry_migrations WHERE name='remote_poll_dispositions_unpublished_v1')", [], |r| r.get::<_,bool>(0)).map_err(|_| recovery_required())?
-    } else {
-        false
+    let has_markers = super::super::recovery::has_table(tx, "registry_migrations")
+        .map_err(|_| recovery_required())?;
+    let marker = |name: &str| -> Result<bool, RepositoryError> {
+        if !has_markers {
+            return Ok(false);
+        }
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM registry_migrations WHERE name=?1)",
+            [name],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(|_| recovery_required())
     };
+    let marked = marker(POLL_DISPOSITION_UNPUBLISHED_MARKER)?;
+    let merged_marked = marker(POLL_DISPOSITION_MERGED_MARKER)?;
     if objects == 0 {
-        if marked {
+        if marked || merged_marked {
             return Err(recovery_required());
         }
         validate_poll_disposition_dependencies(tx)?;
@@ -608,16 +874,20 @@ fn migrate_poll_dispositions(tx: &Transaction<'_>) -> Result<(), RepositoryError
         tx.execute("UPDATE remote_operation_records SET poll_completed_at=updated_at WHERE action='poll' AND poll_kind='update' AND phase IN ('completed','cancelled','failed','interrupted')",[]).map_err(|_|recovery_required())?;
     } else {
         validate_poll_time_columns(tx)?;
-        let (source, source_marked) = [
-            (POLL_DISPOSITION_SCHEMA, true),
-            (POLL_DISPOSITION_SCHEMA_15, false),
-            (POLL_DISPOSITION_SCHEMA_16, true),
-            (POLL_DISPOSITION_SCHEMA_17, false),
+        // Each frozen catalog with the pair of markers it carries: the
+        // `unpublished` marker came with 16 and 18, the `merged` marker only
+        // with the current catalog.
+        let (source, source_marked, source_merged) = [
+            (POLL_DISPOSITION_SCHEMA, true, true),
+            (POLL_DISPOSITION_SCHEMA_18, true, false),
+            (POLL_DISPOSITION_SCHEMA_15, false, false),
+            (POLL_DISPOSITION_SCHEMA_16, true, false),
+            (POLL_DISPOSITION_SCHEMA_17, false, false),
         ]
         .into_iter()
-        .find(|(schema, _)| validate_poll_disposition_envelope(tx, schema).is_ok())
+        .find(|(schema, _, _)| validate_poll_disposition_envelope(tx, schema).is_ok())
         .ok_or_else(recovery_required)?;
-        if marked != source_marked {
+        if marked != source_marked || merged_marked != source_merged {
             return Err(recovery_required());
         }
         // Only trusted frozen catalog text supplies this IN list. Match source
@@ -639,8 +909,14 @@ fn migrate_poll_dispositions(tx: &Transaction<'_>) -> Result<(), RepositoryError
     }
     tx.execute_batch("CREATE TABLE IF NOT EXISTS registry_migrations (name TEXT PRIMARY KEY);")
         .map_err(|_| recovery_required())?;
-    if !marked {
-        tx.execute("INSERT INTO registry_migrations(name) VALUES('remote_poll_dispositions_unpublished_v1')",[]).map_err(|_|recovery_required())?;
+    for (name, present) in [
+        (POLL_DISPOSITION_UNPUBLISHED_MARKER, marked),
+        (POLL_DISPOSITION_MERGED_MARKER, merged_marked),
+    ] {
+        if !present {
+            tx.execute("INSERT INTO registry_migrations(name) VALUES(?1)", [name])
+                .map_err(|_| recovery_required())?;
+        }
     }
     validate_poll_disposition_schema(tx)?;
     Ok(())
@@ -807,6 +1083,8 @@ fn disposition_name(d: super::poll::PollDisposition) -> &'static str {
         HistoryUnknown => "history_unknown",
         Unpublished => "unpublished",
         NotReached => "not_reached",
+        Merged => "merged",
+        Unheld => "unheld",
     }
 }
 fn disposition(value: &str) -> Result<super::poll::PollDisposition, RepositoryError> {
@@ -830,6 +1108,8 @@ fn disposition(value: &str) -> Result<super::poll::PollDisposition, RepositoryEr
         "history_unknown" => HistoryUnknown,
         "unpublished" => Unpublished,
         "not_reached" => NotReached,
+        "merged" => Merged,
+        "unheld" => Unheld,
         _ => return Err(recovery_required()),
     })
 }
@@ -961,7 +1241,7 @@ fn migrate_poll_materializations(tx: &Transaction<'_>) -> Result<(), RepositoryE
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum MaterializationStep {
+pub(in super::super) enum MaterializationStep {
     Intended,
     BranchCreated,
     Complete,
@@ -977,7 +1257,7 @@ impl MaterializationStep {
     }
 }
 
-pub(super) struct MaterializationIntent {
+pub(in super::super) struct MaterializationIntent {
     pub kind: AuthoringKind,
     pub item_id: ItemId,
     pub operation_id: crate::repository::OperationId,
@@ -1016,8 +1296,7 @@ fn parse_materialization(
     })
 }
 
-#[allow(dead_code)] // Task 6 calls this through materialization's local stage.
-pub(super) fn materialization_intents(
+pub(in super::super) fn materialization_intents(
     connection: &Connection,
     repository_id: i64,
     item_id: &ItemId,
@@ -1142,6 +1421,18 @@ const REMOTE_OPERATION_SCHEMA: &str = r#"        CREATE TABLE IF NOT EXISTS remo
             CHECK((context_ref IS NULL)=(kind IS NULL)), CHECK((kind IS NULL)=(item_id IS NULL)),
             CHECK((action IN ('poll','synchronize_primary'))=(context_ref IS NULL)),
             CHECK((action='poll')=(local_branch IS NULL))
+        );
+"#;
+/// What a synchronization that stopped on an error that repeats says to
+/// fix, kept beside its row so that the row's own envelope is unchanged.
+/// It goes with the row, and is dropped when the operation is taken up
+/// again.
+const FAILURE_DETAIL_SCHEMA: &str = r#"        CREATE TABLE IF NOT EXISTS remote_operation_failure_details (
+            repository_id INTEGER NOT NULL,
+            operation_ulid TEXT NOT NULL,
+            detail TEXT NOT NULL CHECK(length(detail) BETWEEN 1 AND 1024),
+            PRIMARY KEY(repository_id,operation_ulid),
+            FOREIGN KEY(repository_id,operation_ulid) REFERENCES remote_operation_records(repository_id,operation_ulid) ON DELETE CASCADE
         );
 "#;
 const REMOTE_OPERATION_INDEXES: &str = r#"        CREATE INDEX IF NOT EXISTS remote_operations_repository ON remote_operation_records(repository_id,phase,created_at);
@@ -2981,6 +3272,11 @@ fn configure_known(
         let plan = plan.ok_or_else(recovery_required)?;
         insert_unknown_context_rows(transaction, repository_id, plan)?;
     }
+    // A fence that carried the evidence says so: a conflict of the
+    // generations before it is still about the configured remote.
+    if carry {
+        record_carried_generation(transaction, repository_id, generation)?;
+    }
     transaction.execute("UPDATE remote_polling_state SET configuration_generation=?2,remote_name=?3,primary_branch=?4,automatic_backoff_seconds=NULL,latest_outcome=NULL WHERE repository_id=?1",
         params![repository_id,generation,plan.map(RemoteRefPlan::remote_name),plan.map(RemoteRefPlan::primary_branch)]).map_err(|_| recovery_required())?;
     // The endpoint digests belong to the remote forgotten here. Leaving them
@@ -3146,6 +3442,42 @@ pub(super) fn record_poll_attempt(
         return Err(recovery_required());
     }
     Ok(())
+}
+
+/// Records the attempt of a first-time setup's poll where the desktop reads
+/// it (design Part G): the outcome (`Completed` for any answered
+/// advertisement, `stopped_by` the transport's stop otherwise), the attempt's
+/// time and the next eligible time, as an ordinary poll's finish writes them.
+/// No remote row is reserved, so the rows of the poll are not touched.
+pub(in super::super) fn record_setup_poll_attempt(
+    transaction: &Transaction<'_>,
+    repository_id: i64,
+    stopped_by: Option<&crate::repository::transport::SshTransportErrorKind>,
+    invocation: super::RemotePollInvocation,
+    now: OffsetDateTime,
+) -> Result<(), RepositoryError> {
+    let category = stopped_by.map_or(
+        RemoteOutcomeCategory::Completed,
+        super::observation::transport_category,
+    );
+    let policy = read_snapshot(transaction, repository_id)?.polling().clone();
+    let next = super::poll::next_eligible(category, invocation, now, &policy);
+    // The backoff grows for an automatic stop the network may cure, is
+    // cleared by an answered advertisement and is kept otherwise.
+    let backoff = match category {
+        RemoteOutcomeCategory::Completed => None,
+        RemoteOutcomeCategory::TransportUnavailable | RemoteOutcomeCategory::ProtocolRejected
+            if invocation == super::RemotePollInvocation::Automatic =>
+        {
+            next.and_then(|at| u64::try_from((at - now).whole_seconds()).ok())
+                .and_then(|seconds| AutomaticBackoff::from_seconds(seconds).ok())
+        }
+        _ => policy
+            .automatic_backoff()
+            .and_then(|current| AutomaticBackoff::from_seconds(current.as_secs()).ok()),
+    };
+    record_outcome(transaction, repository_id, category, backoff)?;
+    record_poll_attempt(transaction, repository_id, now, next)
 }
 
 /// Invoke only with the complete result of a successful advertisement. Failed,
@@ -3322,6 +3654,11 @@ pub(super) enum IntegrationStepPhase {
     CommitPrepared,
     Applied,
     RecoveryRequired,
+    /// A step its person gave up (stored `applying` with its installed conflict
+    /// unrecorded, `conflict_pending`, `resolution_prepared` or `commit_prepared`): the stored phase is
+    /// unchanged and `remote_conflict_give_ups` holds the record. Only the
+    /// readers of a step produce it, and nothing writes it.
+    GivenUp,
 }
 
 impl IntegrationStepPhase {
@@ -3549,6 +3886,18 @@ fn operation_from_row(row: &rusqlite::Row<'_>) -> Result<StoredRemoteOperation, 
         SynchronizationCheckpoint::PushVerified => RemoteOperationPhase::PushVerified,
         SynchronizationCheckpoint::DiscoveryPending => RemoteOperationPhase::Completed,
     });
+    // The first publication of a primary the remote does not have yet has
+    // no fetched primary: its push checkpoints hold none.
+    let first_primary_publication = target.action() == RemoteOperationAction::SynchronizePrimary
+        && matches!(
+            sync_checkpoint,
+            Some(
+                SynchronizationCheckpoint::PushPrepared
+                    | SynchronizationCheckpoint::PushReturned
+                    | SynchronizationCheckpoint::PushVerified
+                    | SynchronizationCheckpoint::DiscoveryPending
+            )
+        );
     let effect_prepared = matches!(
         sync_checkpoint,
         Some(
@@ -3574,7 +3923,7 @@ fn operation_from_row(row: &rusqlite::Row<'_>) -> Result<StoredRemoteOperation, 
         || (effect_prepared
             && (sync_evidence.expected_oid.is_none()
                 || sync_evidence.local_oid.is_none()
-                || sync_evidence.primary_tracking_oid.is_none()))
+                || (sync_evidence.primary_tracking_oid.is_none() && !first_primary_publication)))
         || (push_prepared
             && (sync_evidence.push_oid.is_none()
                 || sync_evidence.local_oid != sync_evidence.push_oid))
@@ -3802,26 +4151,49 @@ pub(in super::super) fn lookup_fenced(
     root_path: &str,
     operation_id: crate::repository::OperationId,
 ) -> Result<bool, ReadError> {
-    Ok(connection
+    let row: Option<(i64, i64, i64)> = connection
         .query_row(
-            "SELECT operation.configuration_generation != polling.configuration_generation
+            "SELECT operation.id, operation.repository_id, operation.configuration_generation
                FROM remote_operation_records operation
                JOIN repositories repository ON repository.id = operation.repository_id
-               JOIN remote_polling_state polling ON polling.repository_id = operation.repository_id
               WHERE repository.root_path = ?1 AND operation.operation_ulid = ?2",
             params![root_path, operation_id.to_string()],
-            |row| row.get::<_, bool>(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
-        .optional()?
-        .unwrap_or(false))
+        .optional()?;
+    let Some((record_id, repository_id, row_generation)) = row else {
+        return Ok(false);
+    };
+    // A conflict carried into the newer generation is not fenced: its own
+    // remote is still the configured one.
+    let carried = has_conflict_history(connection, record_id)
+        .and_then(|history| {
+            Ok(history && conflict_generation_accepted(connection, repository_id, row_generation)?)
+        })
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    Ok(!carried
+        && row_generation
+            != generation(connection, repository_id).map_err(|_| rusqlite::Error::InvalidQuery)?)
 }
 
-/// The context child that the promotion or closure `operation_id` of the
-/// repository `repository_id` holds now (decision 34): the outer `None` when
+/// A closure record that is a branch record (Part D, R-3): any but the direct
+/// close, whose second child slot is the primary's. The one test every read
+/// of the slot that tells the two apart makes.
+const BRANCH_RECORD: &str = "NOT (integration_mode = 'direct' AND action = 'close')";
+
+/// The child that the promotion or closure `operation_id` of the repository
+/// `repository_id` holds now (decision 34): the outer `None` when
 /// `operation_id` is no lifecycle parent of it, the inner one when the parent
-/// has no context child yet. A plain read of the parent's own row, as
-/// `conflict show` and `conflict resolve` map a parent's ID to its child. A
-/// stored ID that isn't one is `recovery_required`, never "no child".
+/// has no child yet. A plain read of the parent's own row, as `conflict show`
+/// and `conflict resolve` map a parent's ID to its child.
+///
+/// A promotion's or a direct close's child is its context child. A branch
+/// record has two slots: once its publication child exists (`primary_attempt`
+/// above 0) every call of the record goes straight to it and the context
+/// child is done with, so the publication child is the current one; before
+/// that, the context child (a new branch never has one: its first slot stays
+/// empty). A stored ID that isn't one is `recovery_required`, never "no
+/// child".
 #[allow(clippy::result_large_err)] // `ReadError` carries its scope by value.
 pub(in super::super) fn lifecycle_context_child(
     connection: &Connection,
@@ -3830,12 +4202,17 @@ pub(in super::super) fn lifecycle_context_child(
 ) -> Result<Option<Option<crate::repository::OperationId>>, ReadError> {
     let row: Option<Option<String>> = connection
         .query_row(
-            "SELECT context_sync_id FROM document_promotions
-              WHERE repository_id = ?1 AND operation_id = ?2
-             UNION ALL
-             SELECT context_sync_id FROM ticket_closures
-              WHERE repository_id = ?1 AND operation_id = ?2
-             LIMIT 1",
+            &format!(
+                "SELECT context_sync_id FROM document_promotions
+                  WHERE repository_id = ?1 AND operation_id = ?2
+                 UNION ALL
+                 SELECT CASE WHEN {BRANCH_RECORD}
+                             THEN COALESCE(primary_sync_id, context_sync_id)
+                             ELSE context_sync_id END
+                   FROM ticket_closures
+                  WHERE repository_id = ?1 AND operation_id = ?2
+                 LIMIT 1"
+            ),
             params![repository_id, operation_id.to_string()],
             |row| row.get(0),
         )
@@ -3851,9 +4228,11 @@ fn stored_operation_id(text: &str) -> Result<crate::repository::OperationId, Rea
     crate::repository::OperationId::parse(text).map_err(|_| recovery_required().into())
 }
 
-/// The promotion or closure of the repository `repository_id` whose context
-/// child is `child` now, if one is (decision 34). A stored ID that isn't one
-/// is `recovery_required`.
+/// The promotion or closure of the repository `repository_id` whose child is
+/// `child` now, if one is (decision 34): a promotion's or a closure's context
+/// child, and a branch record's publication child (a direct close's primary
+/// child is no one's to map). A stored ID that isn't one is
+/// `recovery_required`.
 #[allow(clippy::result_large_err)] // `ReadError` carries its scope by value.
 pub(in super::super) fn lifecycle_parent_of(
     connection: &Connection,
@@ -3862,12 +4241,15 @@ pub(in super::super) fn lifecycle_parent_of(
 ) -> Result<Option<crate::repository::OperationId>, ReadError> {
     let row: Option<String> = connection
         .query_row(
-            "SELECT operation_id FROM document_promotions
-              WHERE repository_id = ?1 AND context_sync_id = ?2
-             UNION ALL
-             SELECT operation_id FROM ticket_closures
-              WHERE repository_id = ?1 AND context_sync_id = ?2
-             LIMIT 1",
+            &format!(
+                "SELECT operation_id FROM document_promotions
+                  WHERE repository_id = ?1 AND context_sync_id = ?2
+                 UNION ALL
+                 SELECT operation_id FROM ticket_closures
+                  WHERE repository_id = ?1
+                    AND (context_sync_id = ?2 OR (primary_sync_id = ?2 AND {BRANCH_RECORD}))
+                 LIMIT 1"
+            ),
             params![repository_id, child.to_string()],
             |row| row.get(0),
         )
@@ -4191,6 +4573,29 @@ pub(super) fn integration_window(
     Ok(Some(IntegrationWindowEvidence { number, intent }))
 }
 
+/// The primary side the integration validators check a ticket's closure
+/// against (R-12): the fetched primary a ticket context's pinned window
+/// froze. In its Context stage that is the window's `primary_oid`, and in its
+/// Primary stage the step's incoming commit, which is the same commit. A
+/// primary-target synchronization and window zero (the legacy envelope, which
+/// has no `primary_oid`) have none, and so keep the strict rule.
+pub(super) fn window_primary_side(
+    connection: &Connection,
+    record: &StoredRemoteOperation,
+    window_number: u32,
+) -> Result<Option<Oid>, RepositoryError> {
+    if !record
+        .target
+        .item()
+        .is_some_and(|(kind, _)| kind == AuthoringKind::Ticket)
+    {
+        return Ok(None);
+    }
+    Ok(integration_window(connection, record, window_number)?
+        .and_then(|window| window.intent)
+        .map(|intent| intent.primary_oid))
+}
+
 /// Active orchestration reads only the newest pass and its two fixed slots.
 /// Historical compatibility lookups remain explicitly bound to window zero.
 pub(super) fn latest_integration_window(
@@ -4464,6 +4869,67 @@ pub(super) fn prepare_integration_step_in_window(
     ).map_err(|_| recovery_required())?;
     integration_step_in_window(tx, record.id, window_number, intent.ordinal)?
         .ok_or_else(recovery_required)
+}
+
+/// The state a child that stopped mid-integration leaves, as its own
+/// reservation layer writes it: the first integration step of the child
+/// `operation` prepared and not applied, which the parent's child state reads
+/// as retained. For the parents' record tests.
+#[cfg(test)]
+pub(in super::super) fn prepare_step_for_test(
+    tx: &Transaction<'_>,
+    id: i64,
+    operation: crate::repository::OperationId,
+    oid: Oid,
+) -> Result<(), RepositoryError> {
+    let record = read_operation(tx, id, operation)?.ok_or_else(recovery_required)?;
+    prepare_integration_step(
+        tx,
+        &record,
+        &IntegrationStepIntent {
+            ordinal: 0,
+            stage: IntegrationStage::Context,
+            local_oid: oid,
+            incoming_oid: oid,
+            baseline_tree_oid: oid,
+            baseline_index_digest: [4; 32],
+        },
+    )?;
+    Ok(())
+}
+
+/// An integration step of the synchronization `operation`, applied: from the
+/// head `from` it began at to the head `to` it left, as the layer's own
+/// functions record it (the step is prepared, begun and observed). Ordinal 0 is
+/// the context stage, ordinal 1 the primary stage. For the parents' tests.
+#[cfg(test)]
+pub(in super::super) fn applied_step_for_test(
+    tx: &Transaction<'_>,
+    id: i64,
+    operation: crate::repository::OperationId,
+    ordinal: u8,
+    from: Oid,
+    to: Oid,
+) -> Result<(), RepositoryError> {
+    let record = read_operation(tx, id, operation)?.ok_or_else(recovery_required)?;
+    prepare_integration_step(
+        tx,
+        &record,
+        &IntegrationStepIntent {
+            ordinal,
+            stage: if ordinal == 0 {
+                IntegrationStage::Context
+            } else {
+                IntegrationStage::Primary
+            },
+            local_oid: from,
+            incoming_oid: to,
+            baseline_tree_oid: from,
+            baseline_index_digest: [4; 32],
+        },
+    )?;
+    begin_integration_effect(tx, &record, ordinal, Some(to))?;
+    observe_integration_effect(tx, &record, ordinal, to, to)
 }
 
 pub(super) fn begin_integration_effect(
@@ -5075,6 +5541,15 @@ pub(super) fn integration_step_in_window(
     window_number: u32,
     ordinal: u8,
 ) -> Result<Option<IntegrationStepEvidence>, RepositoryError> {
+    let operation_ulid: String = connection
+        .query_row(
+            "SELECT operation_ulid FROM remote_operation_records WHERE id=?1",
+            [operation_record_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| recovery_required())?
+        .unwrap_or_default();
     connection.query_row(
         "SELECT ordinal,stage,local_oid,incoming_oid,baseline_tree_oid,baseline_index_digest,phase,candidate_oid,result_oid,observed_tree_oid,conflict_digest FROM remote_integration_steps WHERE operation_record_id=?1 AND ordinal=?2 AND window_number=?3",
         params![operation_record_id,i64::from(ordinal),i64::from(window_number)],
@@ -5102,7 +5577,17 @@ pub(super) fn integration_step_in_window(
             ))
         },
     ).optional().map_err(|_| recovery_required())?.map(|(intent, phase, candidate, result, tree, conflict)| {
-        let phase = IntegrationStepPhase::parse(&phase)?;
+        let mut phase = IntegrationStepPhase::parse(&phase)?;
+        if matches!(
+            phase,
+            IntegrationStepPhase::Applying
+                | IntegrationStepPhase::ConflictPending
+                | IntegrationStepPhase::ResolutionPrepared
+                | IntegrationStepPhase::CommitPrepared
+        ) && step_given_up(connection, &operation_ulid, window_number, ordinal)?
+        {
+            phase = IntegrationStepPhase::GivenUp;
+        }
         let candidate_oid = oid(candidate)?;
         let result_oid = oid(result)?;
         let observed_tree_oid = oid(tree)?;
@@ -5259,12 +5744,25 @@ fn audit_merge_evidence(
     Ok(())
 }
 
+/// Whether the operation `operation_ulid` stands at a conflict that is
+/// pending and not given up: the row `operation list` shows as a conflict.
+pub(in super::super) fn operation_has_pending_conflict(
+    connection: &Connection,
+    operation_ulid: &str,
+) -> Result<bool, RepositoryError> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.operation_ulid=?1 AND step.phase='conflict_pending' AND NOT EXISTS(SELECT 1 FROM remote_conflict_give_ups given_up WHERE given_up.operation_ulid=operation.operation_ulid AND given_up.window_number=step.window_number AND given_up.ordinal=step.ordinal))",
+        [operation_ulid],
+        |row| row.get(0),
+    ).map_err(|_| recovery_required())
+}
+
 pub(in super::super) fn has_pending_conflict(
     connection: &Connection,
     repository_id: i64,
 ) -> Result<bool, RepositoryError> {
     connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.repository_id=?1 AND step.phase='conflict_pending')",
+        "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.repository_id=?1 AND step.phase='conflict_pending' AND NOT EXISTS(SELECT 1 FROM remote_conflict_give_ups given_up WHERE given_up.operation_ulid=operation.operation_ulid AND given_up.window_number=step.window_number AND given_up.ordinal=step.ordinal))",
         [repository_id],
         |row| row.get(0),
     ).map_err(|_| recovery_required())
@@ -5280,7 +5778,7 @@ pub(in super::super) fn has_pending_context_conflict(
     item_id: &str,
 ) -> Result<bool, RepositoryError> {
     connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.repository_id=?1 AND operation.action='synchronize_context' AND operation.kind=?2 AND operation.item_id=?3 AND step.phase IN ('conflict_pending','resolution_prepared','commit_prepared'))",
+        "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.repository_id=?1 AND operation.action='synchronize_context' AND operation.kind=?2 AND operation.item_id=?3 AND step.phase IN ('conflict_pending','resolution_prepared','commit_prepared') AND NOT EXISTS(SELECT 1 FROM remote_conflict_give_ups given_up WHERE given_up.operation_ulid=operation.operation_ulid AND given_up.window_number=step.window_number AND given_up.ordinal=step.ordinal))",
         rusqlite::params![repository_id, kind, item_id],
         |row| row.get(0),
     ).map_err(|_| recovery_required())
@@ -5717,7 +6215,8 @@ fn conflict_step_state(phase: IntegrationStepPhase) -> ConflictStepState {
         IntegrationStepPhase::Applied => ConflictStepState::Applied,
         IntegrationStepPhase::Prepared
         | IntegrationStepPhase::Applying
-        | IntegrationStepPhase::RecoveryRequired => ConflictStepState::Other,
+        | IntegrationStepPhase::RecoveryRequired
+        | IntegrationStepPhase::GivenUp => ConflictStepState::Other,
     }
 }
 
@@ -6526,11 +7025,21 @@ pub(super) fn observe_resolution_checkpoint(
     )
     .map_err(|_| recovery_required())?;
     tx.execute("UPDATE remote_integration_steps SET phase='applied',result_oid=?2,observed_tree_oid=?3 WHERE id=(SELECT integration_step_id FROM remote_resolution_attempts WHERE id=?1) AND phase='commit_prepared'",params![attempt_id,checkpoint_oid.to_string(),observed_tree_oid.to_string()]).map_err(|_| recovery_required())?;
-    tx.execute(
-        "UPDATE repositories SET refresh_required=1 WHERE id=(SELECT repository_id FROM remote_operation_records WHERE id=?1)",
-        [record.id],
-    )
-    .map_err(|_| recovery_required())?;
+    // The checkpoint is in the context the synchronization resolved: an
+    // item's, or the primary's.
+    let repository_id: i64 = tx
+        .query_row(
+            "SELECT repository_id FROM remote_operation_records WHERE id=?1",
+            [record.id],
+            |row| row.get(0),
+        )
+        .map_err(|_| recovery_required())?;
+    let resolved = match record.target.item() {
+        Some((_, item_id)) => ContextKey::Item(item_id.clone()),
+        None => ContextKey::Primary,
+    };
+    mark_registered_contexts_dirty(tx, repository_id, &[resolved])
+        .map_err(|_| recovery_required())?;
     Ok(())
 }
 
@@ -6587,10 +7096,15 @@ pub(in super::super) fn insert_operation(
         target,
         priority,
         (target.action() == RemoteOperationAction::Poll).then_some(PollKind::Observe),
+        false,
         created_at,
     )
 }
 
+/// `insert_operation`, with the row's poll kind and its mode: `pull_only`
+/// is stored here, in the INSERT, and a trigger refuses any later change
+/// (R-11).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn insert_operation_with_kind(
     transaction: &Transaction<'_>,
     repository_id: i64,
@@ -6598,6 +7112,7 @@ pub(super) fn insert_operation_with_kind(
     target: &RemoteOperationTarget,
     priority: RemoteOperationPriority,
     poll_kind: Option<PollKind>,
+    pull_only: bool,
     created_at: i64,
 ) -> Result<i64, RepositoryError> {
     read_snapshot(transaction, repository_id)?;
@@ -6624,7 +7139,7 @@ pub(super) fn insert_operation_with_kind(
         PollKind::Observe => "observe",
         PollKind::Update => "update",
     });
-    transaction.execute("INSERT INTO remote_operation_records(repository_id,operation_ulid,configuration_generation,remote_name,primary_branch,primary_ref,primary_tracking_ref,context_ref,context_tracking_ref,kind,item_id,local_branch,action,priority,phase,created_at,updated_at,poll_kind) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,'reserved',?15,?15,?16)",params![repository_id,operation_id.to_string(),policy.generation,target.remote_name(),plan.primary_branch(),target.primary_ref().remote_ref(),target.primary_ref().tracking_ref(),target.context_ref().map(RemoteRefTarget::remote_ref),target.context_ref().map(RemoteRefTarget::tracking_ref),target.item().map(|(kind,_)|match kind {AuthoringKind::Document=>"document",AuthoringKind::Ticket=>"ticket"}),target.item().map(|(_,id)|id.to_string()),target.local_branch(),action,priority,created_at,poll_kind]).map_err(|_| recovery_required())?;
+    transaction.execute("INSERT INTO remote_operation_records(repository_id,operation_ulid,configuration_generation,remote_name,primary_branch,primary_ref,primary_tracking_ref,context_ref,context_tracking_ref,kind,item_id,local_branch,action,priority,phase,created_at,updated_at,poll_kind,pull_only) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,'reserved',?15,?15,?16,?17)",params![repository_id,operation_id.to_string(),policy.generation,target.remote_name(),plan.primary_branch(),target.primary_ref().remote_ref(),target.primary_ref().tracking_ref(),target.context_ref().map(RemoteRefTarget::remote_ref),target.context_ref().map(RemoteRefTarget::tracking_ref),target.item().map(|(kind,_)|match kind {AuthoringKind::Document=>"document",AuthoringKind::Ticket=>"ticket"}),target.item().map(|(_,id)|id.to_string()),target.local_branch(),action,priority,created_at,poll_kind,i64::from(pull_only)]).map_err(|_| recovery_required())?;
     let record_id = transaction.last_insert_rowid();
     if matches!(
         target.action(),
@@ -6633,6 +7148,25 @@ pub(super) fn insert_operation_with_kind(
         transaction.execute("INSERT INTO remote_integration_windows(operation_record_id,number,configuration_generation,owner_epoch,kind) VALUES(?1,0,?2,0,'legacy')", params![record_id, policy.generation]).map_err(|_| recovery_required())?;
     }
     Ok(record_id)
+}
+
+/// Whether the row `record_id` is pull-only, as its INSERT stored it.
+pub(super) fn read_pull_only(
+    connection: &Connection,
+    record_id: i64,
+) -> Result<bool, RepositoryError> {
+    match connection
+        .query_row(
+            "SELECT pull_only FROM remote_operation_records WHERE id=?1",
+            [record_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(|_| recovery_required())?
+    {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(recovery_required()),
+    }
 }
 
 struct StoredPolicy {
@@ -7287,6 +7821,38 @@ pub(in super::super) fn update_remote_polling(
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The roots whose registry cache lock a test holds for this thread's
+    /// transactions (`hold_registry_for_testing`).
+    static HELD_REGISTRIES: std::cell::RefCell<std::collections::BTreeSet<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+/// Holds (`held`) or lets go of the registry cache lock of `root` for this
+/// thread's `with_transaction` calls: while held, each answers as
+/// `cache_read_guard` does once its wait for a writer that holds the lock is
+/// spent, `RepositoryBusy` naming no operation. Reads that are not
+/// transactions of a remote operation, as a waiting call's look at who is at
+/// work, are not held.
+#[cfg(test)]
+pub(in super::super) fn hold_registry_for_testing(root: &Path, held: bool) {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+    HELD_REGISTRIES.with(|roots| {
+        if held {
+            roots.borrow_mut().insert(root);
+        } else {
+            roots.borrow_mut().remove(&root);
+        }
+    });
+}
+
+/// Lets go of every registry cache lock this thread's test holds.
+#[cfg(test)]
+pub(in super::super) fn release_registries_for_testing() {
+    HELD_REGISTRIES.with(|roots| roots.borrow_mut().clear());
+}
+
 /// A short cache-recovery-guarded transaction, never held across Git or network
 /// work. The registry is an observation cache, not a repository mutation lock.
 pub(in super::super) fn with_transaction<T>(
@@ -7298,6 +7864,15 @@ pub(in super::super) fn with_transaction<T>(
     let operation = RepositoryOperation::RepositorySnapshot;
     service.require_index_available(operation, Some(root))?;
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+    #[cfg(test)]
+    if HELD_REGISTRIES.with(|roots| roots.borrow().contains(&root)) {
+        return Err(RepositoryError::new(
+            operation,
+            Some(root),
+            RepositoryErrorKind::RepositoryBusy,
+            "another repository operation is in progress",
+        ));
+    }
     let _guard = cache_read_guard(&service.registry_path, &root, operation)?;
     let mut connection =
         open_registry(&service.registry_path, &mut |_| {}).map_err(|_| recovery_required())?;

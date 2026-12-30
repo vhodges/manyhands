@@ -94,6 +94,16 @@ const ROWS: &[Row] = &[
         2,
         "a_malformed_operation_id_is_invalid_id_for_both_verbs",
     ),
+    // `repo sync` meets a pending first-time setup (Wave 06 Cycle 02).
+    binary(
+        "setup_pending",
+        3,
+        "a_pull_request_enable_without_a_key_stops_with_no_selected_key",
+    ),
+    // `item sync`, `repo sync`, `item republish`, `conflict resolve` and
+    // `operation resume` meet a registration with publication off (Wave 07
+    // Cycle 03).
+    binary("publication_off", 3, "the_local_only_journey"),
     binary(
         "invalid_input",
         2,
@@ -203,18 +213,14 @@ const ROWS: &[Row] = &[
         3,
         "repo_sync_refuses_a_remote_or_key_it_cannot_use_before_connecting",
     ),
-    remote(
-        "host_approval_required",
-        3,
-        "c4_interruption_transport_refusals",
-    ),
+    remote("host_approval_required", 3, "c4_exits_transport_refusals"),
     remote(
         "host_replacement_required",
         3,
-        "c4_interruption_transport_refusals",
+        "c4_exits_transport_refusals",
     ),
-    remote("unlock_required", 3, "c4_interruption_transport_refusals"),
-    remote("key_rejected", 3, "c4_interruption_transport_refusals"),
+    remote("unlock_required", 3, "c4_exits_transport_refusals"),
+    remote("key_rejected", 3, "c4_exits_transport_refusals"),
     binary(
         "index_unavailable",
         3,
@@ -230,18 +236,11 @@ const ROWS: &[Row] = &[
         "remote_branch_deleted",
         "c4_collaboration_comment_meets_a_deleted_branch",
     ),
-    partial(
-        "discovery_pending",
-        "c4_interruption_index_hand_off_refused",
-    ),
+    partial("discovery_pending", "c4_exits_index_hand_off_refused"),
     // Task 12b: a `busy` republish carries the `operation_id` of its last
     // attempt in its envelope, yet keeps no request record.
     remote("busy", 5, "c4_conflicts_republish_busy_then_confirmed"),
-    remote(
-        "poll_yielding",
-        5,
-        "c4_interruption_poll_holds_the_reservation",
-    ),
+    remote("poll_yielding", 5, "c4_exits_poll_holds_the_reservation"),
     remote(
         "transport_unavailable",
         5,
@@ -288,6 +287,11 @@ const REASONS: &[Row] = &[
         3,
         "A republish or abandon confirmation expires after ten minutes (src/repository/mutation/confirm.rs); the clock is the library's, which an isolated CLI child cannot advance, as C2 and C3 record.",
     ),
+    reason(
+        "primary_has_local_commits",
+        3,
+        "Only a pull-request repository refuses a local primary commit, and the C4 binary table has no pull-request repository: its publication remote must be SSH, so the case is the library's SSH case in tests/mutation_remote.rs, which writes the golden repo_sync_primary_has_local_commits.",
+    ),
     #[cfg(not(unix))]
     reason(
         "unlock_failed",
@@ -322,9 +326,9 @@ fn union() -> BTreeSet<&'static str> {
 #[test]
 fn the_c4_table_and_reasons_account_for_every_code_of_the_audit() {
     let library = union();
-    assert_eq!(library.len(), 48);
+    assert_eq!(library.len(), 51);
     let expected = set(library.iter().copied().chain(CLI_ONLY.iter().copied()));
-    assert_eq!(expected.len(), 50);
+    assert_eq!(expected.len(), 53);
     let covered = set(ROWS.iter().map(|row| row.code));
     let reasons = set(REASONS.iter().map(|row| row.code));
     assert_eq!(covered.len(), ROWS.len(), "a code appears twice");
@@ -999,7 +1003,8 @@ fn c5_poll_once_with_an_unopenable_data_directory_is_internal_error() {
 
 /// The CLI's own codes beside C5's library union: `usage_error` and
 /// `invalid_id`, which the union does not hold, and `command_unavailable`,
-/// which no verb reaches once nothing is planned (R-8).
+/// which only a planned verb or flag reaches, and none of the catalog is
+/// planned now (`factory run --once` and `--until-idle` were, until Cycle 07).
 const C5_CLI_ONLY: &[&str] = &["usage_error", "invalid_id", "command_unavailable"];
 
 /// C5's library union, expanded from the audit's C5 result-set table
@@ -1073,10 +1078,25 @@ fn c5_union() -> BTreeSet<&'static str> {
 /// target, or a `c5_` SSH case of `cli_remote`.
 const C5_ROWS: &[Row] = &[
     remote("ok", 0, "c5_lifecycle_walk_primary_ahead_close"),
+    // `ticket close --prepare` meets a pending setup (Wave 06 Cycle 02).
+    binary(
+        "setup_pending",
+        3,
+        "a_pull_request_enable_without_a_key_stops_with_no_selected_key",
+    ),
     binary(
         "already_applied",
         0,
         "a_contained_primary_is_already_applied_and_equal_too",
+    ),
+    // The definition writes (Wave 07 Cycle 04), each through the binary.
+    binary("wrong_branch", 3, "every_write_refusal_answers_its_code"),
+    binary("occupied_path", 2, "every_write_refusal_answers_its_code"),
+    binary("path_not_found", 2, "every_write_refusal_answers_its_code"),
+    binary(
+        "pull_request_mode",
+        3,
+        "every_write_refusal_answers_its_code",
     ),
     binary(
         "usage_error",
@@ -1176,6 +1196,9 @@ const C5_ROWS: &[Row] = &[
         "a_closed_ticket_is_ticket_closed_at_prepare",
     ),
     remote("publication_remote_required", 3, "c5_polling_no_remote"),
+    // `ticket close`, `ticket withdraw-closure`, `document promote` and
+    // `poll once` meet a registration with publication off (Wave 07 Cycle 03).
+    binary("publication_off", 3, "the_local_only_journey"),
     binary(
         "no_selected_key",
         3,
@@ -1266,9 +1289,14 @@ const C5_REASONS: &[Row] = &[
         "Needs an index hand-off that fails after the work; the CLI child takes no failure point, so tests/cli/local_sync.rs discovery_pending_is_finished_by_the_same_request stages the answer in its own process and the binary's same request finishes it; the library's made-ready tables pin IndexPending.",
     ),
     reason(
+        "already_closing",
+        0,
+        "A pull-request close answers it after its context child has synchronized a branch that already holds a closure, which needs a reachable publication remote, and no CLI fixture's remote is one; the library tests and the SSH case a_pull_request_close_publishes_only_the_ticket_branch (tests/mutation_remote/c5_lifecycle.rs) reach it through the mutation boundary and write the golden mutation_v1/ticket_close_already_closing.json.",
+    ),
+    reason(
         "command_unavailable",
         2,
-        "No verb stays planned once poll once is bound (R-8, E-21); startup_tests.rs pins its answer on a test-only planned spec.",
+        "Only a planned verb or flag reaches it, and none of the catalog is planned now (`factory run --once` and `--until-idle` were, until Cycle 07); startup_tests.rs pins its answer on a test-only planned spec.",
     ),
     #[cfg(not(unix))]
     reason(
@@ -1281,9 +1309,9 @@ const C5_REASONS: &[Row] = &[
 #[test]
 fn the_c5_table_and_reasons_account_for_every_code_of_the_audit() {
     let library = c5_union();
-    assert_eq!(library.len(), 46);
+    assert_eq!(library.len(), 53);
     let expected = set(library.iter().copied().chain(C5_CLI_ONLY.iter().copied()));
-    assert_eq!(expected.len(), 49);
+    assert_eq!(expected.len(), 56);
     let covered = set(C5_ROWS.iter().map(|row| row.code));
     let reasons = set(C5_REASONS.iter().map(|row| row.code));
     assert_eq!(covered.len(), C5_ROWS.len(), "a code appears twice");

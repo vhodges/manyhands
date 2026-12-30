@@ -5,7 +5,7 @@ use manyhands::{
     repository::{
         ClosureDto, ClosureFilter, ClosureState, IndexState, IndexStateDto, ItemContextDto,
         ItemContextKind, ItemDto, ItemDtoKind, ProblemDto, ReadinessDto, ReadinessFilter,
-        ReadinessReasonCode, ReadinessReasonDto, ReadinessState,
+        ReadinessReasonCode, ReadinessReasonDto, ReadinessState, TicketFieldsDto,
     },
     results::ProblemCode,
 };
@@ -13,7 +13,7 @@ use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::desktop::model::{
     markers::RowContext,
-    tickets::{SortColumn, TicketQuery, TicketRow, TicketSort},
+    tickets::{FieldChoice, SortColumn, TicketQuery, TicketRow, TicketSort},
     unreadable::UnreadableFile,
 };
 
@@ -61,6 +61,7 @@ pub(super) fn item(spec: &Spec) -> ItemDto {
         status: Some(spec.status.to_owned()),
         project: None,
         team: None,
+        fields: TicketFieldsDto::default(),
         closure: Some(ClosureDto {
             state: if spec.closed {
                 ClosureState::Closed
@@ -69,6 +70,8 @@ pub(super) fn item(spec: &Spec) -> ItemDto {
             },
             closed_at: None,
             closed_by: None,
+            merged_at: None,
+            publication: None,
         }),
         slug: spec.slug.map(str::to_owned),
         parent: None,
@@ -85,6 +88,8 @@ pub(super) fn item(spec: &Spec) -> ItemDto {
                 .into_iter()
                 .collect(),
         }),
+        pull_request: None,
+        merged_at: None,
         unknown_metadata: serde_json::Map::new(),
         body: None,
         source: None,
@@ -128,8 +133,39 @@ pub(super) fn nonconforming() -> TicketRow {
         code: ProblemCode::MalformedFrontMatter,
         path: None,
         target_id: None,
+        reason: None,
     }];
     TicketRow::from_item(&broken)
+}
+
+/// A ticket only its branch holds, whose worktree needs repair, as the
+/// library lists it: its ID, the broken folder as its path, and nothing read.
+pub(super) fn needs_repair(id: &str) -> TicketRow {
+    let mut entry = item(&Spec {
+        id: ID_A,
+        slug: None,
+        ticket_type: "",
+        title: "",
+        status: "",
+        closed: false,
+        blocked_by: None,
+        minutes_old: None,
+    });
+    entry.id = Some(id.to_owned());
+    entry.path = format!(".manyhands/worktrees/{id}");
+    entry.title = None;
+    entry.ticket_type = None;
+    entry.status = None;
+    entry.slug = None;
+    entry.closure = None;
+    entry.readiness = None;
+    entry.context = ItemContextDto {
+        kind: ItemContextKind::Invalid,
+        branch: Some(format!("manyhands/ticket/{id}")),
+        worktree: "/repo".to_owned(),
+        head_oid: None,
+    };
+    TicketRow::from_item(&entry)
 }
 
 /// A file the library could not read, in an item worktree.
@@ -231,6 +267,8 @@ pub(super) fn query(
         readiness,
         text: text.to_owned(),
         sort: TicketSort::default(),
+        queue: FieldChoice::Any,
+        assignee: FieldChoice::Any,
     }
 }
 

@@ -9,7 +9,8 @@
 //! file… of a generated key through the confirmation dialog, with Escape
 //! and a stale preview. A form is filled once its button shows it (Wave
 //! 04 Cycle 04, C2.2). The key rows and forms of C2 are tested in `rows`
-//! and `forms`.
+//! and `forms`, and Browse… beside the Import form's key file fields in
+//! `browse`.
 
 use std::{fs, path::Path};
 
@@ -43,6 +44,8 @@ use crate::desktop::{
     },
 };
 
+#[path = "keys_tests/browse.rs"]
+mod browse;
 #[path = "keys_tests/forms.rs"]
 mod forms;
 #[path = "keys_tests/rows.rs"]

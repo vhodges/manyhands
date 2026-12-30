@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 
 use crate::human_admin;
-use manyhands::results::{Envelope, FailureClass, RecoveryAction, ResultCode};
+use manyhands::results::{Envelope, FailureClass, RecoveryAction, RecoveryActionKind, ResultCode};
 use manyhands::{
     repository::{ItemDtoKind, MutationDataDto, PrepareDataDto},
     results::Outcome,
@@ -254,6 +254,141 @@ pub(super) fn field(value: &str) -> String {
     escaped
 }
 
+/// `field`, and also the Unicode format characters (category Cf: tag
+/// characters, zero-width and bidirectional controls, the soft hyphen, the
+/// byte order mark), escaped as `\u{..}`. They are not controls, yet they
+/// hide text from an operator who reads a diff or a prompt to approve it, so
+/// the renderers of definition content use this and not `field`.
+pub(super) fn definition_field(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        if character.is_control() || is_format(character) {
+            escaped.extend(character.escape_default());
+        } else {
+            escaped.push(character);
+        }
+    }
+    escaped
+}
+
+/// Whether `character` is in Unicode's general category Cf.
+fn is_format(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
+}
+
+/// The hint that says to send a request again, as its own command line
+/// cannot be named here.
+pub fn resend_hint(request: &str) -> String {
+    format!(
+        "hint: send request {} again with its original command and input\n",
+        field(request)
+    )
+}
+
+/// The line a recovery action is printed as. `request.retry` means "send the
+/// same command again with the same `--request-id`", which no command line
+/// says, so it is a hint. For a `busy` result the actions that name what
+/// holds the reservation are runnable `manyhands-cli` commands, when the
+/// result names its repository. Any other action is printed as it is.
+pub fn action_line(action: &RecoveryAction, root: Option<&str>, runnable: bool) -> String {
+    if action.action == RecoveryActionKind::RequestRetry
+        && let Some(request) = action.arguments.get("request_id").and_then(|v| v.as_str())
+    {
+        return resend_hint(request);
+    }
+    // The conflict's actions are runnable commands wherever they are offered:
+    // the way on from a pending conflict is the same whatever it refused.
+    if runnable
+        || matches!(
+            action.action,
+            RecoveryActionKind::ConflictShow | RecoveryActionKind::ConflictAbandon
+        )
+    {
+        let request = action.arguments.get("request_id").and_then(|v| v.as_str());
+        let mut cancel_then_resend = None;
+        let command = match (action.action, action.operation_id.as_deref(), request) {
+            (RecoveryActionKind::RequestCancel, _, Some(request)) => {
+                cancel_then_resend = Some(request);
+                Some(format!("request cancel --request-id {}", field(request)))
+            }
+            (RecoveryActionKind::OperationShow, Some(operation), _) if root.is_some() => {
+                Some(format!(
+                    "operation show --repo {} --operation-id {}",
+                    quoted(root.unwrap_or_default()),
+                    field(operation)
+                ))
+            }
+            (RecoveryActionKind::ConflictShow, Some(operation), _) if root.is_some() => {
+                Some(format!(
+                    "conflict show --repo {} --operation-id {}",
+                    quoted(root.unwrap_or_default()),
+                    field(operation)
+                ))
+            }
+            (RecoveryActionKind::ConflictAbandon, Some(operation), _) if root.is_some() => {
+                Some(format!(
+                    "conflict abandon --repo {} --operation-id {} --prepare",
+                    quoted(root.unwrap_or_default()),
+                    field(operation)
+                ))
+            }
+            (RecoveryActionKind::OperationResume, Some(operation), _) if root.is_some() => {
+                Some(format!(
+                    "operation resume --repo {} --operation-id {}",
+                    quoted(root.unwrap_or_default()),
+                    field(operation)
+                ))
+            }
+            _ => None,
+        };
+        if let Some(command) = command {
+            let mut line = format!("next: manyhands-cli {command}\n");
+            // A cancelled holder keeps the reservation until it is sent
+            // again, so the line to cancel it says so.
+            if let Some(holder) = cancel_then_resend {
+                line.push_str(&format!(
+                    "hint: after it, send request {} again with its original command and input, which ends it cancelled and releases the reservation\n",
+                    field(holder)
+                ));
+            }
+            return line;
+        }
+    }
+    let mut line = format!("next: {}", action.action.as_str());
+    for (key, value) in &action.arguments {
+        line.push_str(&format!(" {key}="));
+        match value.as_str() {
+            Some(text) => line.push_str(&field(text)),
+            None => line.push_str(&value.to_string()),
+        }
+    }
+    line.push('\n');
+    line
+}
+
 fn human_failure<T>(envelope: &Envelope<T>, extra: Option<&str>) -> Output {
     let mut stderr = format!(
         "error: {}\ncode: {}\n",
@@ -265,16 +400,11 @@ fn human_failure<T>(envelope: &Envelope<T>, extra: Option<&str>) -> Output {
         stderr.push('\n');
     }
     for recovery in &envelope.recovery {
-        stderr.push_str("next: ");
-        stderr.push_str(recovery.action.as_str());
-        for (key, value) in &recovery.arguments {
-            stderr.push_str(&format!(" {key}="));
-            match value.as_str() {
-                Some(text) => stderr.push_str(&field(text)),
-                None => stderr.push_str(&value.to_string()),
-            }
-        }
-        stderr.push('\n');
+        stderr.push_str(&action_line(
+            recovery,
+            envelope.scope.repository.as_deref(),
+            envelope.code == ResultCode::Busy,
+        ));
     }
     Output {
         stdout: Vec::new(),

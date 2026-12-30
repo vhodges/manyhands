@@ -11,7 +11,7 @@ use super::{CHANGED, EARLIER_USED, NOT_SENT_AGAIN, ResolveSheet, SheetSource};
 use crate::desktop::{
     model::conflict::ConflictModel,
     services::{
-        requests::{DesktopRequestId, Intent, Lane, PathResolution, RequestState},
+        requests::{DesktopRequestId, Intent, Lane, LifecycleVerb, PathResolution, RequestState},
         resolutions::{Followed, Followup, KeptSet, ResolutionStore, ResolutionStoreError},
     },
     view::{
@@ -193,9 +193,8 @@ impl ResolveSheet {
     /// applied, whether or not this sheet is still open (R-10, I-3): the
     /// drain runs it.
     fn register(&mut self, request: RequestId) {
-        let lifecycle = match self.source {
-            SheetSource::Close(lifecycle) | SheetSource::Merge(lifecycle) => lifecycle,
-            SheetSource::Share | SheetSource::Post | SheetSource::Local => return,
+        let Some((_, lifecycle)) = self.source.lifecycle() else {
+            return;
         };
         // Watched until the sheet closes (`ResolveSheet::new`).
         if !self.watching.contains(&request) {
@@ -385,14 +384,19 @@ impl ResolveSheet {
             return;
         }
         let followed = self.services.followups().take_followed(resolution);
-        if let (Some(Followed::Resumed(resume)), SheetSource::Close(_) | SheetSource::Merge(_)) =
-            (followed, self.source)
-        {
-            let (root, id) = (self.root.clone(), self.item.clone());
-            let intent = match self.source {
-                SheetSource::Close(_) => Intent::TicketClose { root, id },
-                _ => Intent::DocumentPromote { root, id },
-            };
+        if let (Some(Followed::Resumed(resume)), Some(intent)) = (
+            followed,
+            self.source.lifecycle().map(|(verb, held)| {
+                // A source that holds no request, a pending row's, reads
+                // as its kind's close or promote; the verb is the listed
+                // row's, by its command (LP11).
+                let verb = match held {
+                    None => self.listed_verb(cx).unwrap_or(verb),
+                    Some(_) => verb,
+                };
+                verb.request(self.root.clone(), self.item.clone(), self.heading.kind)
+            }),
+        ) {
             follow_resume(
                 intent,
                 self.heading.clone(),
@@ -404,10 +408,8 @@ impl ResolveSheet {
             );
             return;
         }
-        let (
-            Some(Followed::Resent),
-            SheetSource::Close(Some(lifecycle)) | SheetSource::Merge(Some(lifecycle)),
-        ) = (followed, self.source)
+        let (Some(Followed::Resent), Some((_, Some(lifecycle)))) =
+            (followed, self.source.lifecycle())
         else {
             return;
         };
@@ -429,11 +431,47 @@ impl ResolveSheet {
         }
     }
 
+    /// The verb of the lifecycle row the sheet's operation is, as the rows
+    /// last read list it (`LifecycleVerb::of_row`), when it is listed.
+    fn listed_verb(&self, cx: &App) -> Option<LifecycleVerb> {
+        self.services
+            .operations()
+            .read(cx)
+            .locks()
+            .verb_of(self.root.to_str()?, &self.operation_id.to_string())
+    }
+
     /// Resume: the synchronization goes on with no input (P15), and the
     /// sheet closes.
     pub(super) fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.resume_operation();
         self.close(window, cx);
+    }
+
+    /// Give up: the sheet closes, and the workspace opens the confirmation of
+    /// `conflict abandon` of the conflict, which shows the paths the merge
+    /// wrote and what Manyhands will do to the worktree. A local
+    /// synchronization's conflict is no such conflict, and has none.
+    pub(super) fn give_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.source == SheetSource::Local {
+            return;
+        }
+        let (root, operation, origin) = (
+            self.root.to_str().map(str::to_owned),
+            self.operation_id.to_string(),
+            self.origin.clone(),
+        );
+        let Some(root) = root else {
+            return;
+        };
+        if !self.close(window, cx) {
+            return;
+        }
+        if let Some(workspace) = window_workspace(window, cx) {
+            workspace.update(cx, |workspace, cx| {
+                workspace.give_up(root, &operation, origin, window, cx)
+            });
+        }
     }
 
     /// Sends `operation resume` of the operation the conflict was read by.

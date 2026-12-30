@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 definition governance",
+  "description": "What governs one registration among the registrations of the data directory in use, judged from the tips of the primary branches alone, without approvals: a hub in pull-request mode covers no other repository.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "root",
+    "state",
+    "sources",
+    "code",
+    "complete",
+    "unreadable"
+  ],
+  "properties": {
+    "root": {
+      "description": "The registration's root.",
+      "type": "string"
+    },
+    "state": {
+      "description": "none: no definition set covers it. governed: one does. conflict: two or more do, all named in sources. unreadable: its own set could not be read, code says why, and it covers nothing.",
+      "type": "string",
+      "enum": [
+        "none",
+        "governed",
+        "conflict",
+        "unreadable"
+      ]
+    },
+    "sources": {
+      "description": "The sources that cover it, each named by its first root in byte order.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "code": {
+      "description": "The result code of an unreadable registration; null otherwise.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "complete": {
+      "description": "False while any registration of the data directory is unreadable: the judgement may then be missing a source.",
+      "type": "boolean"
+    },
+    "unreadable": {
+      "description": "The roots of the data directory that could not be read.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
