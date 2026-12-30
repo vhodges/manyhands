@@ -6,9 +6,6 @@
   "additionalProperties": false,
   "required": ["id", "path", "adopted"],
   "properties": {
-    "reason": {
-      "$ref": "busy_lock.schema.json"
-    },
     "id": {
       "description": "The ID the corrected source carries.",
       "type": "string"

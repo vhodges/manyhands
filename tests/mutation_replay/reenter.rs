@@ -1292,12 +1292,12 @@ fn a_writer_held_off_by_a_lease_with_no_row_is_answered_at_once_with_the_lease_r
     assert_eq!(recovery_actions(&second), ["request.retry"]);
     // The reason is beside the ticket's own data, and no row is named.
     assert_eq!(data_of(&second)["reason"], "repository_lease");
+    assert!(data_of(&second)["data"]["id"].is_string());
     assert!(data_of(&second).get("blocker").is_none());
     assert_eq!(clock.slept(), 0, "nothing was waited for");
     assert_eq!(journal_rows(&world), rows);
     assert!(world.record(REQUEST_2).is_none());
-    crate::support::schema::check_published("ticket_mutation.schema.json", &data_of(&second))
-        .unwrap();
+    crate::support::schema::check_published("busy_reason.schema.json", &data_of(&second)).unwrap();
 
     drop(lease);
     let retried = world.execute(REQUEST_2, earlier_save(&world, &token));
@@ -1386,7 +1386,10 @@ fn a_request_held_off_by_the_index_lock_with_no_live_peer_gives_the_index_lock_r
         ),
         "{busy:?}"
     );
-    assert_eq!(data_of(&busy), serde_json::json!({"reason": "index_lock"}));
+    assert_eq!(
+        data_of(&busy),
+        serde_json::json!({"reason": "index_lock", "data": null})
+    );
     crate::support::schema::check_published("busy_reason.schema.json", &data_of(&busy)).unwrap();
     assert_eq!(recovery_actions(&busy), ["request.retry"]);
     assert_eq!(clock.slept(), 0);
@@ -1427,7 +1430,10 @@ fn a_reentered_request_held_off_by_the_index_lock_stays_accepted_and_says_why() 
 
     let busy = world.execute(REQUEST_1, world.save(TICKET_A, &token));
     assert_eq!(busy.code, ResultCode::Busy, "{busy:?}");
-    assert_eq!(data_of(&busy), serde_json::json!({"reason": "index_lock"}));
+    assert_eq!(
+        data_of(&busy),
+        serde_json::json!({"reason": "index_lock", "data": null})
+    );
     assert_eq!(clock.slept(), 0);
     let record = world.record(REQUEST_1).unwrap();
     assert_eq!((record.state, record.attempt), (RequestState::Accepted, 1));
@@ -3814,45 +3820,33 @@ fn a_lock_with_no_row_is_answered_with_its_reason_for_every_kind_of_command() {
     )
     .unwrap();
     let root = world.root.clone();
-    type Build<'a> = (&'a str, Mutation, &'a str, bool);
+    type Build<'a> = (&'a str, Mutation, bool);
     let cases: [Build<'_>; 4] = [
-        (
-            "ticket create",
-            world.create(TICKET_NEW),
-            "ticket_mutation.schema.json",
-            true,
-        ),
+        ("ticket create", world.create(TICKET_NEW), true),
         (
             "document create",
             world.document_create(TICKET_NEW, "docs/lease.md"),
-            "document_mutation.schema.json",
             true,
         ),
         (
             "index refresh",
             Mutation::IndexRefresh(IndexRefreshInput { root: root.clone() }),
-            "busy_reason.schema.json",
             false,
         ),
         (
             "index rebuild",
             Mutation::IndexRebuild(IndexRebuildInput { root: root.clone() }),
-            "busy_reason.schema.json",
             false,
         ),
     ];
-    for (case, mutation, schema, has_own_data) in cases {
+    for (case, mutation, has_own_data) in cases {
         let busy = world.execute(REQUEST_2, mutation);
         assert_eq!(busy.code, ResultCode::Busy, "{case}: {busy:?}");
         let data = data_of(&busy);
         assert_eq!(data["reason"], "repository_lease", "{case}: {data}");
         assert!(data.get("blocker").is_none(), "{case}: {data}");
-        assert_eq!(
-            data.as_object().unwrap().len() > 1,
-            has_own_data,
-            "{case}: {data}"
-        );
-        crate::support::schema::check_published(schema, &data).expect(case);
+        assert_eq!(data["data"].is_object(), has_own_data, "{case}: {data}");
+        crate::support::schema::check_published("busy_reason.schema.json", &data).expect(case);
         assert_eq!(clock.slept(), 0, "{case}");
     }
     drop(lease);
@@ -3873,6 +3867,9 @@ fn a_lock_with_no_row_is_answered_with_its_reason_for_every_kind_of_command() {
         matches!(preview.data, Some(PrepareDataDto::Busy(_))),
         "{value}"
     );
-    assert_eq!(value, serde_json::json!({"reason": "index_lock"}));
+    assert_eq!(
+        value,
+        serde_json::json!({"reason": "index_lock", "data": null})
+    );
     drop(writer);
 }

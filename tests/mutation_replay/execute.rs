@@ -627,7 +627,7 @@ fn a_rejected_request_leaves_nothing_and_its_id_can_be_used_again() {
     assert_eq!(recovery_actions(&busy), ["request.retry"]);
     // A lease no operation row stands behind: the answer says which lock,
     // beside the ticket's own data (an addition within v1 by vh-n8e0g).
-    world.assert_golden_with_data("ticket_save_busy", "ticket_mutation.schema.json", &busy);
+    world.assert_golden_with_data("ticket_save_busy", "busy_reason.schema.json", &busy);
     // A command with no data of its own gives the reason alone.
     let refresh = world.execute(
         REQUEST_3,

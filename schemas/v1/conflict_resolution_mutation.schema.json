@@ -6,9 +6,6 @@
   "additionalProperties": false,
   "required": ["type", "operation_id", "commit_oid", "publication", "conflict"],
   "properties": {
-    "reason": {
-      "$ref": "busy_lock.schema.json"
-    },
     "type": {
       "description": "The one value that tells this data apart.",
       "type": "string",

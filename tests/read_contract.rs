@@ -475,8 +475,10 @@ fn every_published_schema_uses_only_the_checked_keywords() {
 /// comment's `unknown_metadata`, whose keys are the file's own; a
 /// recovery action's `arguments`, which each action defines; and the
 /// `data` of a request's stored result, which is the envelope's `data` of
-/// the command the request made.
-const OPEN_OBJECTS: [(&str, &str); 5] = [
+/// the command the request made; and the `data` of a busy answer, which is
+/// the command's own.
+const OPEN_OBJECTS: [(&str, &str); 6] = [
+    ("busy_reason.schema.json", "/properties/data"),
     ("comment.schema.json", "/properties/unknown_metadata"),
     ("envelope.schema.json", "/properties/data"),
     ("item.schema.json", "/properties/unknown_metadata"),

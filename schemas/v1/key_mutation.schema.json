@@ -6,9 +6,6 @@
   "additionalProperties": false,
   "required": ["id", "label", "fingerprint", "generation", "deletion"],
   "properties": {
-    "reason": {
-      "$ref": "busy_lock.schema.json"
-    },
     "id": {
       "description": "The key the request is about: the one it generated, registered, selected, removed or deleted, or was refused for, and for a key import of a source that is already registered, the key that holds it. A key generate names its key from the moment it reserves the key's ID, which is before the key is registered. Null for key clear, which names none, and for a key generate or a key import that got no key.",
       "type": ["string", "null"]

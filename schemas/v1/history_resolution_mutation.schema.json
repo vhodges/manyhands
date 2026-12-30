@@ -9,9 +9,6 @@
     "marker"
   ],
   "properties": {
-    "reason": {
-      "$ref": "busy_lock.schema.json"
-    },
     "cache_loss_cleared": {
       "description": "Whether this resolution cleared the cache-loss flag: the last context that read unknown was resolved, or remote resolve-history found none.",
       "type": "boolean"

@@ -6,9 +6,6 @@
   "additionalProperties": false,
   "required": ["type", "error_kind"],
   "properties": {
-    "reason": {
-      "$ref": "busy_lock.schema.json"
-    },
     "type": {
       "description": "Always poll_failure: the tag that tells this data from every other command's.",
       "type": "string",

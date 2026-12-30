@@ -6,9 +6,6 @@
   "additionalProperties": false,
   "required": ["name", "email", "initials"],
   "properties": {
-    "reason": {
-      "$ref": "busy_lock.schema.json"
-    },
     "name": {
       "description": "user.name in the repository's own Git configuration.",
       "type": ["string", "null"]

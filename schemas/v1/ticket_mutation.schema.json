@@ -6,9 +6,6 @@
   "additionalProperties": false,
   "required": ["id", "path", "slug", "unresolved", "rejected"],
   "properties": {
-    "reason": {
-      "$ref": "busy_lock.schema.json"
-    },
     "id": {
       "type": "string"
     },

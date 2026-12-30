@@ -1721,6 +1721,7 @@ fn a_row_left_pending_by_a_live_process_is_not_named_the_holder_of_a_lease_it_do
     let data = serde_json::to_value(&left).unwrap()["data"].clone();
     assert_eq!(data["reason"], "repository_lease");
     assert!(data.get("blocker").is_none(), "{data}");
+    crate::support::schema::check_published("busy_reason.schema.json", &data).unwrap();
     assert_eq!(clock.slept(), 0, "a row not at work is not waited for");
     drop(lease);
 }

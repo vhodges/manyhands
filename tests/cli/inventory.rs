@@ -233,7 +233,10 @@ const DATA: &[(&str, &[&str])] = &[
         &["blocked", "repair_preview", "repair_mutation"],
     ),
     ("ticket create", &["blocked", "ticket_mutation"]),
-    ("ticket save", &["blocked", "ticket_mutation"]),
+    (
+        "ticket save",
+        &["blocked", "busy_reason", "ticket_mutation"],
+    ),
     (
         "ticket repair",
         &["blocked", "repair_preview", "repair_mutation"],

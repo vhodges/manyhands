@@ -1310,34 +1310,13 @@ pub struct BlockedDto {
 /// repository's lease or the index's lock, held by a call that has no
 /// operation to show, or an index that is degraded. The locks record no
 /// holder, so none is named: the answer says which lock was in the way
-/// (`busy_reason.schema.json`). The command's own data, when the answer has
-/// any, stays beside the reason, in the same object (`reason` is a member
-/// of each command's data schema); a refusal with none is `{"reason": …}`
-/// alone. It is never stored.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// (`busy_reason.schema.json`). `data` is the command's own data, when the
+/// answer has any, as it would have been without the lock, and null when it
+/// has none. It is never stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BusyDto {
     pub reason: crate::repository::BusyReason,
     pub data: Option<Box<MutationDataDto>>,
-}
-
-impl Serialize for BusyDto {
-    /// The command's own data, with `reason` among its members.
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::{Error, SerializeMap};
-        let inner = match &self.data {
-            Some(data) => serde_json::to_value(data).map_err(S::Error::custom)?,
-            None => serde_json::Value::Object(serde_json::Map::new()),
-        };
-        let serde_json::Value::Object(members) = inner else {
-            return Err(S::Error::custom("a command's data is an object"));
-        };
-        let mut map = serializer.serialize_map(Some(members.len() + 1))?;
-        for (key, value) in &members {
-            map.serialize_entry(key, value)?;
-        }
-        map.serialize_entry("reason", &self.reason)?;
-        map.end()
-    }
 }
 
 /// The `data` of a mutation's envelope: the shape of the command's family.
@@ -4819,9 +4798,9 @@ mod busy_reason_tests {
     use crate::repository::BusyReason;
 
     /// A lock's reason rides beside the command's own data, whatever the
-    /// answer did, and alone when the command has none.
+    /// answer did, and the data is null when the command has none.
     #[test]
-    fn a_reason_is_a_member_of_the_commands_own_data_or_alone() {
+    fn a_reason_rides_beside_the_commands_own_data_or_none() {
         let own = MutationDataDto::Ticket(TicketMutationDto {
             id: "01ARZ3NDEKTSV4RRFFQ69G5FC0".to_owned(),
             path: "t.md".to_owned(),
@@ -4834,7 +4813,7 @@ mod busy_reason_tests {
             data: Some(Box::new(own.clone())),
         });
         let value = serde_json::to_value(&with_data).unwrap();
-        assert_eq!(value["id"], "01ARZ3NDEKTSV4RRFFQ69G5FC0");
+        assert_eq!(value["data"]["id"], "01ARZ3NDEKTSV4RRFFQ69G5FC0");
         assert_eq!(value["reason"], "index_lock");
         assert_eq!(with_data.command_data(), &own);
         let alone = MutationDataDto::Busy(BusyDto {
@@ -4843,7 +4822,7 @@ mod busy_reason_tests {
         });
         assert_eq!(
             serde_json::to_value(&alone).unwrap(),
-            serde_json::json!({"reason": "repository_lease"})
+            serde_json::json!({"reason": "repository_lease", "data": null})
         );
         assert_eq!(alone.command_data(), &alone);
     }

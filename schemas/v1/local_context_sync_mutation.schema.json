@@ -5,9 +5,6 @@
   "type": "object", "additionalProperties": false,
   "required": ["type","item_id","kind","operation_id","resolution_request_id","required_request_id","result_oid","state","reason","next_action","eligibility","cancel_acknowledged"],
   "properties": {
-    "reason": {
-      "$ref": "busy_lock.schema.json"
-    },
     "type": {"type":"string","enum":["local_context_sync"]},
     "item_id": {"type":"string"},
     "kind": {"type":"string","enum":["document","ticket"]},

@@ -2,6 +2,7 @@
   "code": "busy",
   "command": "index refresh",
   "data": {
+    "data": null,
     "reason": "repository_lease"
   },
   "effects": {

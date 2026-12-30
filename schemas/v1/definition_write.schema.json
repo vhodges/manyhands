@@ -6,9 +6,6 @@
   "additionalProperties": false,
   "required": ["type", "path", "name", "source", "change", "digest", "approval"],
   "properties": {
-    "reason": {
-      "$ref": "busy_lock.schema.json"
-    },
     "type": {
       "description": "Always definition_write: the tag that tells this data from every other command's.",
       "type": "string",

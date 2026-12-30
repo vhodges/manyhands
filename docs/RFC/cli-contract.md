@@ -1433,18 +1433,17 @@ Amended 2026-12-30 by vh-n8e0g (owner decision: give reasons, record no
 holders): a `busy` names its blocker in `data.blocker` only when another
 operation's row shows one. The repository's write lease and the index's lock
 record no holder, so a request held back by one with no operation at work is
-answered `busy`, exit 5, with `data.reason` (`busy_reason.schema.json` and
-`busy_lock.schema.json`, an addition within v1; `data.blocker` keeps its
-shape): `repository_lease` for a lease whose holder has no row, answered at
-once; `index_lock` for the index's lock, which a request's acceptance and
-re-entry wait for as a lease is waited for, naming a live operation in
-`data.blocker` when one is at work and giving this reason when none is;
-`index_unavailable` for a degraded index, which is not waited for and is not
-retried by the command line until the index is rebuilt. `reason` is a member
-of the command's own data when its answer has any (an optional member of each
-mutation data schema), and the whole of `data` when it has none; a lifecycle's
-list of blockers and a partial answer keep their data. A preview refused for
-a lock gives the reason alone. Human output prints `reason:` and a `hint:`
+answered `busy`, exit 5, with `data.reason` (`busy_reason.schema.json`, an
+addition within v1; `data.blocker` keeps its shape): `repository_lease` for a
+lease whose holder has no row, answered at once; `index_lock` for the index's
+lock, which a request's acceptance and re-entry wait for as a lease is waited
+for, naming a live operation in `data.blocker` when one is at work and giving
+this reason when none is; `index_unavailable` for a degraded index, which is
+not waited for and is not retried by the command line until the index is
+rebuilt. `data` is `{"reason": …, "data": …}`: the inner `data` is the
+command's own data when its answer has any (a lifecycle's list of blockers, what
+a partial answer did) and null when it has none. A preview refused for a lock
+gives `{"reason": …, "data": null}`. Human output prints `Reason:` and a `hint:`
 saying which lock it was. A lease or lock with no operation is answered with a
 reason, not a name.
 
