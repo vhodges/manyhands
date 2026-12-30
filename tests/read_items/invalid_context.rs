@@ -303,6 +303,43 @@ fn a_directory_no_branch_names_is_no_item() {
     );
 }
 
+/// Create made the item's branch and worktree and nothing is saved yet: the
+/// primary's files, even ones that are no managed item, are not the new
+/// item's, so no read presents it.
+#[test]
+fn a_context_made_for_a_new_document_is_no_item_whatever_the_primary_holds() {
+    let fixture = support::born_repository();
+    let enabled = support::enabled_repository(&fixture);
+    let root = &fixture.root;
+    items::write(root, "docs/plain.md", "Plain Markdown, no front matter.\n");
+    items::commit(&fixture, &["docs/plain.md"], 0);
+    let id = items::DOCUMENT_A;
+    let made = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["worktree", "add", "-b", &format!("manyhands/document/{id}")])
+        .arg(worktree(root, id))
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    items::rebuild(&enabled.service, root);
+    let repo = enabled.service.resolve_repository(root).unwrap();
+
+    let error = enabled
+        .service
+        .show_item(&repo, &items::item_id(id))
+        .unwrap_err();
+    assert_eq!(error.code(), ResultCode::ItemNotFound);
+    let listed = enabled.service.list_documents(&repo).unwrap();
+    assert!(
+        listed
+            .items
+            .iter()
+            .all(|item| item.id.as_deref() != Some(id)),
+        "{:?}",
+        listed.items
+    );
+}
+
 fn branch_only_ticket(
     break_it: Break,
 ) -> (

@@ -1319,7 +1319,7 @@ fn read_item_context(
     }
     let mut sources = Vec::new();
     let mut kept = InvalidProblems::default();
-    let fork_tree = fork_point_tree(root_repository, &repository, head.oid);
+    let fork = fork_point_commit(root_repository, &repository, head.oid);
     collect_authoring_item_sources(
         &expected_path,
         kind,
@@ -1329,9 +1329,8 @@ fn read_item_context(
         &AuthoringScan {
             ignores: GitIgnores::of(&repository),
             inherited: &|path, source| {
-                fork_tree
-                    .as_ref()
-                    .is_some_and(|tree| file_unchanged_since_fork(&repository, tree, path, source))
+                fork.as_ref()
+                    .is_some_and(|fork| file_unchanged_since_fork(&repository, fork, path, source))
             },
         },
         recording,
@@ -1764,23 +1763,25 @@ fn invalid_item_kind(
     }
 }
 
-/// The tree of the commit where the branch at `head` left the repository
-/// root's checked-out history, if it can be found.
-fn fork_point_tree<'a>(
+/// The commit where the branch at `head` left the repository root's
+/// checked-out history, if it can be found.
+fn fork_point_commit<'a>(
     root_repository: &Repository,
     repository: &'a Repository,
     head: Option<git2::Oid>,
-) -> Option<git2::Tree<'a>> {
+) -> Option<git2::Commit<'a>> {
     let primary = root_repository.head().ok()?.target()?;
     let base = repository.merge_base(head?, primary).ok()?;
-    repository.find_commit(base).ok()?.tree().ok()
+    repository.find_commit(base).ok()
 }
 
-/// Whether the file at `relative` (a path under the worktree) holds `source` in `tree`: the context
-/// inherited it from where its branch was cut and has not touched it.
+/// Whether the file at `relative` (a path under the worktree) holds `source`
+/// as `fork`'s tree has it, or as a checkout of it leaves it through
+/// `core.autocrlf`: the context inherited it from where its branch was cut
+/// and has not touched it.
 fn file_unchanged_since_fork(
     repository: &Repository,
-    tree: &git2::Tree<'_>,
+    fork: &git2::Commit<'_>,
     relative: &Path,
     source: &str,
 ) -> bool {
@@ -1790,10 +1791,18 @@ fn file_unchanged_since_fork(
         .map(|part| part.to_string_lossy())
         .collect::<Vec<_>>()
         .join("/");
-    tree.get_path(Path::new(&relative))
+    fork.tree()
         .ok()
-        .and_then(|entry| repository.find_blob(entry.id()).ok())
-        .is_some_and(|blob| blob.content() == source.as_bytes())
+        .and_then(|tree| tree.get_path(Path::new(&relative)).ok())
+        .is_some_and(|entry| {
+            super::integration::filtered::disk_holds_blob(
+                repository,
+                fork.id(),
+                entry.id(),
+                &relative,
+                source.as_bytes(),
+            )
+        })
 }
 
 /// Whether the item `item_id` was ever held by the branch of its worktree:
@@ -6826,8 +6835,33 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
             fn(&Path, &Repository),
             Option<AuthoringKind>,
         );
-        let rows: [Row; 7] = [
+        let rows: [Row; 9] = [
             ("no other file", &[], |_, _| {}, None),
+            (
+                "a plain file checked out with CRLF endings",
+                &[("docs/plain.md", PLAIN)],
+                |worktree, linked| {
+                    linked
+                        .config()
+                        .unwrap()
+                        .set_str("core.autocrlf", "true")
+                        .unwrap();
+                    fs::write(worktree.join("docs/plain.md"), PLAIN.replace('\n', "\r\n")).unwrap();
+                },
+                None,
+            ),
+            (
+                "a plain file the branch changed",
+                &[("docs/plain.md", PLAIN)],
+                |worktree, _| {
+                    fs::write(
+                        worktree.join("docs/plain.md"),
+                        "Changed, no front matter.\n",
+                    )
+                    .unwrap();
+                },
+                Some(AuthoringKind::Document),
+            ),
             ("a plain file", &[("docs/plain.md", PLAIN)], |_, _| {}, None),
             (
                 "a plain file and a managed file with a missing field",
