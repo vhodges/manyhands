@@ -1,5 +1,7 @@
 ---
 slug: vh-ymjt9
+queue: implementation
+priority: 20
 id: 01M6K0600RYRT2KXG632QY1P39
 title: Advance tracking after a push when fetch and push endpoints differ
 type: gap
