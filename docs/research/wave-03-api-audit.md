@@ -22,6 +22,335 @@ id: "01M48VZ76MZ72AQY9C7R4ZAWQV"
 
 ## Authority, revision and limits
 
+### Wave 07 Cycle 07 refresh (2026-12-10)
+
+Amended 2026-12-10 by Wave 07 Cycle 07 (vh-pwd36): the factory's sandbox host and worker stages add one verb, `factory check`, and one result code. The verb is not one of C5's request verbs: it is a read with no request record, the C5 table below gains no row and its counts do not change, so `tests/cli/collaboration_exits.rs` still counts 53 library codes and 56 CLI-inclusive codes for C5, `tests/cli/exits.rs` still reads its published C2 union of 55 codes, and `tests/cli/recovery_tables.rs` still reads fifteen verbs. No recovery-table family gains the verb, as the factory's other verbs are in none. The CLI contract's counts become 100 verbs, 52 of them mutating, 28 of them input-taking (`tests/cli/inventory.rs`).
+
+**New code.** `sandbox_unavailable`: blocked, exit 3, message "The sandbox's tools are missing or cannot start.", no recovery action. It is the answer of `factory run`, unless `--dry-run`, when the sandbox's start check fails, after the checks of the directory and its folders and before the lock, with `factory_run`'s data (`code`, `path` null, `reason`, `problems`) and nothing created; its reason names only the check that failed, and its `problems` are the `invalid_sandbox_path` problems of `factory.toml` when `sandbox_paths` is the cause. It is appended after `factory_running` in every ordered list, and a `factory_run` golden (`factory_run_sandbox_unavailable`) produces it, so `tests/mutation_contract.rs` lists it in `CODES_NO_MUTATION_GOLDEN_HAS` and not in `CODES_NO_FIXTURE_CAN_PRODUCE`. `platform_unsupported` is also the answer of `factory check` off Linux, with `factory_run`'s data.
+
+**New verb.** `factory check`: a read, refusing `--repo`, with no options, answering `ok` with the data `factory_check` (`ready` and `checks`, each with a `name`, a `state` of `ok`, `failed`, `missing` or `skipped`, and a `reason`) whatever the checks find; `invalid_path` and `invalid_configuration` as `factory run` answers them. Two enumerations grow with it: the `paused` reasons of `factory_status` gain `harness_unavailable` (twelve in all), and the `factory.toml` problem codes of `factory_run`, `factory_setup` and `factory_status` gain `invalid_sandbox_path` (twenty-one in all). `tests/read_contract.rs` pins `factory_check`'s `state` among the enumerations, and `tests/mutation_contract.rs` lists `factory_check` among the data roots.
+
+### Wave 07 Cycle 06 refresh (2026-12-07)
+
+Amended 2026-12-07 by Wave 07 Cycle 06 (vh-eqzn3): the factory's dispatcher foundations add four verbs, `factory setup`, `factory run`, `factory stop` and `factory status`, and two result codes. The verbs are not C5's request verbs: the C5 table below gains no row and its counts do not change, so `tests/cli/collaboration_exits.rs` still counts 53 library codes and 56 CLI-inclusive codes for C5, `tests/cli/exits.rs` still reads its published C2 union of 55 codes, and `tests/cli/recovery_tables.rs` still reads fifteen verbs. No recovery-table family gains the verbs, as Cycle 04's writes did not.
+
+**New codes.** `platform_unsupported` and `factory_running`: each blocked, exit 3, no recovery action. Their `data`: `factory setup`'s `factory_running` answer carries its report (the `factory_setup` data, whose `stop.code` is `factory_running`), as every answer of `factory setup` once setup has begun does, while its `platform_unsupported` answer, given before setup begins, carries `data` null; both of `factory run`'s answers carry the `factory_run` data (`code`, `path`, `reason`, `problems`), as does every answer of `factory run` before the dispatcher starts, a usage error from the parser apart. `platform_unsupported` ("The factory runs only on Linux in this release.") is the answer of `factory setup` and `factory run` off Linux. `factory_running` ("A factory dispatcher is already running on this machine.") is the answer of the same two when the machine's lock is held or the factory's store shows a dispatcher running. Both are appended after `pull_request_mode` in every ordered list. The CLI contract's amendment paragraph says where they are pinned.
+
+### Wave 07 Cycle 04 refresh (2026-12-06)
+
+Amended 2026-12-06 by Wave 07 Cycle 04 (vh-r0fxr): the factory's definitions (ticket `01M91AM397WJBTKNPQ4TMS3ZZ5`) add four verbs that write definition files, `agent add`, `agent save`, `queue add` and `queue save`, and one result code. The C5 table below gains a row for each, with its result set and exact count (design R-38), which brings four codes into the C5 union: `wrong_branch`, `occupied_path`, `path_not_found` and `pull_request_mode`. `tests/cli/collaboration_exits.rs` counts 53 library codes and 56 CLI-inclusive codes for C5 and names each new code's case in `tests/cli/factory.rs`; `tests/cli/recovery_tables.rs` reads fifteen verbs. No recovery-table family gains the writes, whose rows sit apart as `context cleanup`'s do.
+
+**New code.** `pull_request_mode`: blocked, exit 3, message "This repository works by pull requests; the command needs a direct repository.", no recovery action, no data. The four writes answer it before the request is accepted, from the configuration committed at HEAD (nothing is recorded), and again under the repository lease when the mode was changed since acceptance (the request is then finished with the answer, and nothing is committed). It is appended after `publication_off` in every ordered list.
+
+**New verbs.** The four writes: F2(`AgentAdd`, `AgentAddInput`), F2(`AgentSave`, `AgentSaveInput`), F2(`QueueAdd`, `QueueAddInput`) and F2(`QueueSave`, `QueueSaveInput`), one `DefinitionWriteBinding` in `bind/definition.rs` over `write_definition`, unconfirmed, with the setup gate `Refused` and the publication gate `Carries`. The data is `definition_write`; the new operation action is `write_definition`.
+
+### Wave 07 Cycle 03 refresh (2026-12-04)
+
+Amended 2026-12-04 by Wave 07 Cycle 03 (vh-fz92n): local-only registrations (ticket `01M91AM0JEM7MB1FCV6CQ8P1WB`) add one verb, one result code, one setting and a publication gate, and this section says what each verb newly answers. The union blocks and result-set rows below are amended where the CLI audit tests read them.
+
+**New code.** `publication_off`: blocked, exit 3, no recovery action, no data, every effect `not_requested`, nothing written and no request recorded. A registration made with `repo enable --local-only` has the setting `repositories.publication` `off`, and every command that would reach the publication remote or reserve the remote row answers it. It joins the code sets of the verbs that have a recovery row, as an explicit term and not as a new group: the C5 table's `ticket close`, `ticket withdraw-closure`, `document promote` and `poll once`; C4's `item sync`, `repo sync`, `item republish`, `conflict resolve` and `operation resume`; and C2's `remote select`, `host approve`, `host replace` and `host observe`. Four more verbs answer it with no row and no change to a count: `context cleanup`, `context retire`, `item resolve-history` and `remote history`, which are in no family of the recovery tables and are in no audit set.
+
+**New verb.** `context materialize`: F2(`ContextMaterialize`, `ContextMaterializeInput { root, id }`), no JSON input, unconfirmed. It creates the worktree of an item whose local branch exists. It answers within the codes already in the sets (`ok`, `already_applied`, `discovery_pending`, `item_not_found`, `recovery_required`, `ticket_closed`), so it is in no union and has no row of the C5 table.
+
+**What each verb newly answers.** Each is an upper bound, as the rows are.
+
+| Verb | Newly answers | Why |
+| --- | --- | --- |
+| `remote select`, `host approve`, `host replace`, `host observe` | `publication_off` | The gate refuses the first three before they write; `host observe` is a read and refuses in its own code, before it reads the configuration or connects |
+| `item sync`, `repo sync`, `item republish`, `conflict resolve` | `publication_off` | The gate |
+| `operation resume` | `publication_off` | After it names its target, for a comment, a lifecycle record, a synchronization or a remote row |
+| `ticket close`, `ticket withdraw-closure`, `document promote`, `poll once` | `publication_off` | The gate |
+| `comment add` | no new code | Its publication is `not_requested`, with no pending reason, and nothing is left pending |
+| `repo enable` | no new code | `--local-only` registers a configured clone without the remote eligibility checks; the other setting on a registered root is `invalid_input` |
+| `repo list`, `repo inspect` | no new code | The `publication` field |
+
+C3's counts do not change: no authoring verb answers `publication_off`. The C5 table keeps its eleven verbs, so `tests/cli/recovery_tables.rs`'s `codes_of` reads the same table.
+
+### Wave 06 Cycle 02 refresh (2026-11-25)
+
+Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): onboarding and setting changes on a setup branch (ticket `01M84H84WQYE8J2WJWEDGJ45W4`) add one verb, three result codes, one problem code, one operation action and three data shapes, and give a pending setup a gate that every write meets. This section says what each verb of C2 to C5 answers that it did not before, and the union blocks and result-set rows below are amended where the CLI audit tests read them (`tests/cli/exits.rs`, `tests/cli/authoring_exits.rs`, `tests/cli/collaboration_exits.rs`, `tests/cli/recovery_tables.rs`). The sources are the Cycle's design (`docs/plans/2026-11-25-wave-06-cycle-02-pull-request-onboarding-design.md`, Parts B to K) and its execution ledger, which records the rulings where the delivered code differs from the design. The historical C2 to C5 rows keep their original scope otherwise.
+
+**New codes.**
+
+- `setup_pending`: class blocked, exit 3, recovery action `repo.inspect`, no data, nothing written. The repository's Manyhands setup has not merged yet.
+- `remote_primary_missing`: blocked, exit 3, no recovery action. The setup's remote advertises no primary branch to set up from. It ends the setup.
+- `remote_already_set_up`: blocked, exit 3, no recovery action. A first-time setup's remote primary already holds a Manyhands configuration. It ends the setup. No fixture of the CLI produces it (a library test, `setup::publish_tests`, pins it).
+- `setup_unreadable` is a problem code of `repo inspect` and `repo list` (in `data.configuration.problems`), not a result code, as `operations_unreadable` is: a setup record that cannot be read degrades `setup` to null. `repo remove` clears it.
+
+**New verb.** `repo setup-cancel`: F2(`RepoSetupCancel`, `RepoSetupCancelInput { root }`), no JSON input, confirmed, with a local operation row whose action is the new `cancel_setup` (`operation list`, `operation show` and `operation abandon` name it). It stops at no safe point, so `request cancel` asks nothing of it. Its preview is `setup_cancel_preview` and its data is `setup_cancel`. Its codes are C2's, with `push_rejected` for a delete the server refused or lost and `recovery_required` for a setup the primary already holds. It is not gated.
+
+**Changed inputs.** `repo enable` gains optional `publication_remote`, `integration` and `forge`. `remote select` gains optional `integration` and `forge` (null removes the `[forge]` table). `repo create` is unchanged.
+
+**New data.** Mutation data `setup` (`setup_mutation`: the setup a pull-request `repo enable` or `remote select` recorded, with its state), `setup_poll` (a first-time setup's `poll once`) and `setup_cancel`; previews `setup_preview` and `setup_cancel_preview`; reads `repository_setup` (the `setup` of `repo list` and `repo inspect`, nullable) and `pull_request` (`source`, `target`, `forge`, `url`, nullable at the top level so Cycle 03 shares the file).
+
+**The gate.** One exhaustive table on the library's command type decides what a pending setup does to each command. A first call, an acceptance and a prepare are gated; a re-entry of the setup's own request is not. A complete setup (the local primary already holds it) refuses nothing and is finished first.
+
+| Gate | Verbs |
+| --- | --- |
+| Refused while any setup is pending | `ticket close`, `document promote`, `remote select`, `remote remove`, `repo enable` |
+| Refused while a first-time setup is pending | `document create`, `document save`, `document move`, `document repair`, `ticket create`, `ticket save`, `ticket slug-assign`, `ticket repair`, `folder create`, `comment add`, `item sync`, `repo sync`, `item republish`, `item resolve-history`, `remote resolve-history`, `conflict resolve`, `context sync-local`, `context resolve-local` and the desktop's context prepare, release and retire |
+| Not gated | `repo create`, `repo remove`, `repo identity-set`, `repo setup-cancel`, `remote add`, the key and host verbs, `operation resume`, `operation abandon`, `poll once`, `poll configure`, `poll pause`, `poll resume`, `index refresh`, `index rebuild`, and every read |
+
+**What each verb newly answers.** The codes are additions to the verb's row, and each is an upper bound as the rows are.
+
+| Verb | Newly answers | Why |
+| --- | --- | --- |
+| `repo enable` | `setup_pending`, `remote_primary_missing`, `remote_already_set_up`, `primary_has_local_commits`, `host_approval_required`, and its key, unlock, host-replacement, network, `busy`, `recovery_required` and `external_change` answers after the setup is recorded | A pull-request enable registers the repository as setup pending and then publishes, so it reaches the transport. A stop after recording is `partial`, exit 4, with the `setup` data, and the same request continues it. The three refusals end the setup. A second enable while a setup is pending is `setup_pending`, or `busy` first while the first holds the lease |
+| `remote select` | `setup_pending`, `remote_primary_missing`, `primary_has_local_commits`, `host_approval_required`, and the same transport and recovery answers; `external_change` also when a direct change meets a primary that turned pull-request mode under the lease | The setup path of a change of mode, forge or remote; `remote_already_set_up` is for a first-time setup only |
+| `remote remove` | `setup_pending` | Refused while any setup is pending |
+| `repo setup-cancel` | `host_approval_required`, the key, unlock and network stops, `push_rejected`, `busy`, `recovery_required`, `external_change`, `already_applied` | It connects only for a setup that was published; a setup with no commit needs no connection |
+| `repo remove` | no new code | It finishes an accepted setup request as `cancelled` (an accepted cancel as `already_applied`) and clears an unreadable record, with the root present or gone |
+| `host observe`, `host approve`, `host replace` | no new code | They take a setup's remote when the configuration has none; a setup's host stop offers `host.approve` and `host.replace` |
+| `poll once` | no new code | A first-time setup's poll answers `setup_poll` data, every outcome `ok` and final; the attempt is recorded in the polling state |
+| `operation resume` | no new code | A setup request's operation is `original_request_required`, naming the request |
+| C3's writing verbs, C4's `comment add`, `item sync`, `repo sync`, `item republish`, `conflict resolve`, C5's `ticket close`, `document promote`, `context sync-local`, `context resolve-local` | `setup_pending` | The gate; the unions and rows below hold it |
+
+### Wave 06 Cycle 03 refresh (2026-11-25)
+
+Amended 2026-11-25 by Wave 06 Cycle 03 (vh-gy8gz): the pull-request close, the closing state and withdraw (ticket `01M87683QK8E34EYY8KS4VQG9Y`) add one verb and one result code, and amend the answers of `ticket close`, `item sync`, `operation resume` and the conflict verbs. The sources are the Cycle's design (`docs/plans/2026-11-25-wave-06-cycle-03-pull-request-close-design.md`, Parts A to H) and its execution ledger, which records the rulings where the delivered code differs from the design. The historical C2 to C5 rows keep their original scope otherwise.
+
+**New code.** `already_closing`: class none, exit 0, outcome `success`, no recovery action. The ticket's branch already holds a closure. It is appended after `already_applied`, and answered by a pull-request `ticket close` only; `ticket withdraw-closure` never answers it.
+
+**New verb.** `ticket withdraw-closure`: F2(`TicketWithdrawClosure`, `TicketWithdrawClosureInput { root, id }`), no JSON input, confirmed, delivered under the label `C5`, with an operation (a branch record of the ticket-closure lifecycle, listed by `operation list` as a `close`) that stops at safe points and finishes as a synchronization. Its row is in the C5 result-set table below, and the gate refuses it for any pending setup as it refuses `ticket close`.
+
+**What each verb newly answers.** Each is an upper bound, as the rows are.
+
+| Verb | Newly answers | Why |
+| --- | --- | --- |
+| `ticket close` | `already_closing` | A pull-request close whose branch already holds a closure. Its data is `pull_request_closure`, and a blocked prepare may name the new blocker `remote_context_unmaterialized` |
+| `ticket withdraw-closure` | the codes of `ticket close` except `already_closing` | Its prepare answers `already_applied` for a ticket with no closure, `ticket_closed` when the primary holds it, `publication_remote_required` without a publication remote and `recovery_required` while a record holds the ticket |
+| `item sync` | no new code | A ticket context's synchronization of either mode answers `ticket_closed` for a head that lacks a closure the fetched primary holds, and in a pull-request repository answers with the data `pull_request_link` when it publishes or finds current a closing ticket's branch |
+| `operation resume` | `already_closing` | It gains the union of `ticket close`; a branch record that its accepted request holds answers `original_request_required` |
+| `conflict show`, `conflict resolve` | no new code | A branch record's ID maps to its current child, in either child slot |
+
+The C5 result-set table and the unions below are amended where the CLI audit tests read them (`tests/cli/recovery_tables.rs`, `tests/cli/collaboration_exits.rs`): the C5 union grows from 47 to 48 codes by `already_closing`, and the table has eleven verbs.
+
+### Wave 06 Cycle 04 refresh (2026-11-27)
+
+Amended 2026-11-27 by Wave 06 Cycle 04 (vh-rphcs): the pull-request `document promote` (ticket `01M87684C9GM9BJP5QQ429KMAK`) adds no verb and no result code, and amends the answers of `document promote`, `item sync`, `document show`, `operation resume` and the two retirement verbs. The sources are the Cycle's design (`docs/plans/2026-11-26-wave-06-cycle-04-pull-request-promote-design.md`, Parts A to F) and its execution ledger (`docs/plans/2026-11-26-wave-06-cycle-04-pull-request-promote-execution.md`), which records the rulings where the delivered code differs from the design. The historical C2 to C5 rows keep their original scope otherwise.
+
+**New codes.** None. **New verb.** None.
+
+**What each verb newly answers.** Each is an upper bound, as the rows are.
+
+| Verb | Newly answers | Why |
+| --- | --- | --- |
+| `document promote` | no new code | In a pull-request repository: `already_applied` at prepare, with no data, for a document the primary holds; at confirm, with the same link, for a repeated promote, and with `primary_holds` for a document the primary came to hold; `remote_branch_deleted` and `recovery_required` (blocker `history_unresolved`) as finished answers, with the data `pull_request_promotion`; a child's stop with the synchronization's own code and data. Group Y already holds these codes, so the row's codes and count are unchanged |
+| `item sync` | no new code | A document context in a pull-request repository that has a link row, while the primary does not hold the document, answers with the data `pull_request_link` |
+| `document show` | no new code | `pull_request` is filled for a document read from its active context, while the primary does not hold it |
+| `operation resume` | no new code | A pull-request promote that its accepted request holds answers `original_request_required`; one that finishes answers with the data `pull_request_promotion` |
+| `context retire`, `poll once` | no new code | A document with an unfinished pull-request promote is refused by `context retire` with `recovery_required` and skipped by the poll's retirement |
+
+No union grows and the C5 table keeps its eleven verbs, so `tests/cli/recovery_tables.rs` and `tests/cli/collaboration_exits.rs`, which read them, need no edit.
+
+### Wave 06 Cycle 05 refresh (2026-11-28)
+
+Amended 2026-11-28 by Wave 06 Cycle 05 (vh-ssepw): after the merge (ticket `01M876851FT3NPSH9KDXKXR1AJ`) adds one verb and no result code, one blocker, two problem codes, two poll dispositions and two data shapes, and amends the answers of `poll once`, `operation abandon`, `operation list`, `operation resume`, `ticket show`, `document show`, `repo inspect`, `repo sync`, `ticket close`, `document promote`, `context retire` and the setting verbs. The sources are the Cycle's design (`docs/plans/2026-11-27-wave-06-cycle-05-after-the-merge-design.md`, Parts A to G) and its execution ledger (`docs/plans/2026-11-27-wave-06-cycle-05-after-the-merge-execution.md`), which records the rulings where the delivered code differs from the design. The historical C2 to C5 rows keep their original scope otherwise.
+
+**New codes.** None. `context cleanup` answers within the codes that `ticket close` and `document promote` already hold.
+
+**New verb.** `context cleanup`: F2(`ContextCleanup`, `ContextCleanupInput { root, id }`), no JSON input, confirmed, delivered under the label `C5`. The item's kind is the library's to find, so the input has none (an ID that is no item answers `item_not_found`, with nothing recorded). It is one verb over two lifecycles: `Command::ContextCleanup` binds a `CleanupTicket` or a `CleanupDocument` lifecycle verb by the item's kind, over a record of the action `cleanup` in `ticket_closures` or `document_promotions`. It has an operation, listed by `operation list` as a `close` (a ticket) or a `promote` (a document) with the attribution's command `context cleanup`, which stops at safe points, where `request cancel` and Ctrl-C are honoured (a cancellation the run reaches no safe point with is not honoured: a delete that stops for another cause answers its own stop, and one that arrives after the last step's check lets the cleanup finish, `ok` or, when its index step is owed, `discovery_pending`). The gate refuses it for any pending setup, as it refuses `ticket close`. Its preview is `context_cleanup_preview` and its data is `context_cleanup`. It has no row in the C5 result-set table of this audit, which keeps its eleven verbs: the codes it answers are held by the union of the `ticket close` and `document promote` rows, and its recoverable answers use the request finality table of the CLI contract, as `context retire`'s do.
+
+**New blocker, problems, dispositions and data.** The blocker `not_done_on_primary` (`LifecycleBlocker`, and the blocker enums of `lifecycle_blocked`, `lifecycle_mutation`, `pull_request_closure_mutation` and `pull_request_promotion_mutation`). The problem codes `primary_not_checked_out` and `primary_dirty`, read-only, in `repo inspect`'s `configuration.problems` (`problem.schema.json`, `index_problem.schema.json`). The poll dispositions `merged` and `unheld`, whose guidance is fixed. The poll's data gains `merged` (`poll_mutation.schema.json`), `item.schema.json` gains `merged_at` on a ticket's closure and on a document, the mutation data gains `context_cleanup` and the preview details `context_cleanup_preview`, and the `action` enums of `operation_abandon_preview.schema.json` and `operation_mutation.schema.json` gain `close` and `promote`. A closed ticket's `pull_request` is null.
+
+**What each verb newly answers.** Each is an upper bound, as the rows are.
+
+| Verb | Newly answers | Why |
+| --- | --- | --- |
+| `context cleanup` | no new code | `ok` with `remote_branch` `deleted`, `absent` or `none`, and `discovery_pending` while its index step is owed; a blocked prepare is `recovery_required` with `data.blockers` (the lifecycle's and `not_done_on_primary`) and a proof that cannot be decided is `recovery_required`; `item_not_found`, `setup_pending`, `external_change` (a refusal before the delete, with the record and its reservation ended), `busy` and `poll_yielding` (nothing held), `cancelled`, `push_rejected` (a delete not seen) and the synchronization's own transport, key and host stops, each with the record left for the same request; `recovery_required` for a configuration fence, a stopped local removal after the delete and a held item or repository; the confirmation and replay codes of every confirmed verb |
+| `poll once` | no new code | The data gains `merged`; a context may be `merged` or `unheld`, and a ticket's `closed` needs the content proof; the human output warns when the root is not on a clean primary; a setup's activation and every other Manyhands move of the primary record `merged_at` |
+| `operation abandon` | no new code | It reaches a cleanup record at `confirmed` or `remote_deleting` (the preview and the answer name `close` or `promote` and the step), answers `busy` while a live process holds the row and `recovery_required` from `remote_deleted` on, which the same request finishes, and the abandoned request answers `external_change`; no other lifecycle record becomes abandonable and `reservation::abandonable` is unchanged |
+| `operation list`, `operation resume` | no new code | An unfinished cleanup record is listed, with or without a reservation row, and an abandoned one whose row is stranded in a reservation phase too; a resume continues it as the same request would |
+| `ticket show`, `document show` | no new code | `closure.merged_at` and `merged_at`; a closed ticket's `pull_request` is null |
+| `repo inspect` | no new code | The two problem codes, for a repository whose registry records a publication remote or which has a pending setup |
+| `repo sync`, `ticket close`, `document promote` | no new code | A move of the primary records `merged_at` and reports no arrivals |
+| `context retire`, `poll once --retire-completed`, the desktop's retirement | no new code | An unfinished cleanup of the item holds it: refused naming the holder, or skipped by the poll |
+| `remote select`, `remote remove` | no new code | A pull-request setup change by `remote select` is refused while a cleanup is unfinished, and `remote select` and `remote remove` while a cleanup holds its reservation |
+
+The gate table of the Cycle 02 refresh gains `context cleanup` in its first row (refused while any setup is pending). No union grows and the C5 table keeps its eleven verbs, so `tests/cli/recovery_tables.rs` and `tests/cli/collaboration_exits.rs`, which read them, need no edit.
+
+### Completed-context retirement delivery (2026-11-06)
+
+**Integration re-grounding, 2026-11-07 UTC:** the retirement branch now
+integrates approved/closed D5 from incoming main
+`1e5616af22630b08a84dc0fb42037135b385f81d`. Its lifecycle-only way-out API,
+unfinished-parent resume listing and four progress stages are preserved beside
+retirement's separate data/recovery routes and required-nullable abandon
+metadata. The audit checkpoint below remains historical at its named SHA;
+merge-delta reviews and final gates are still owed, and D6's Retire action is
+not delivered by either this integration or the generic abandon display.
+
+**Current source audit at `76a852a7d5d4fcd757a95451601cdbb407b99bcc`**, ticket
+`01M6KHVD6D0DB8KYT6VGQP10Y0`, main `79c3931b` already merged by the controller.
+This supersedes proposed-API/undelivered-binding claims for this follow-up, not
+the historical C2–C5 tables or their test scopes below. Owner D1–D14 were
+approved on 2026-11-04, D15 on 2026-11-06. The governing
+[Cycle](../Cycles/wave-03-completed-context-retirement.md),
+[design](../plans/2026-11-04-completed-context-retirement-design.md),
+[CLI contract](../RFC/cli-contract.md#completed-context-retirement) and
+[execution ledger](../plans/2026-11-04-completed-context-retirement-execution.md)
+retain the contract and evidence. This is **branch delivery**, not a claim that
+the follow-up is merged, final-gated, accepted or available in another checkout.
+
+Bounded implementation approvals: Task 3 ordinary/preserving recovery through
+`989a5807`; Task 4 production live pass and corrections through `c514d160`;
+Tasks 5–6 CLI/acceptance SPEC `ses_e4d1d87e4ffeVpP18HBE3BO07B` through
+`1619e100`, QUALITY `ses_e4d03572cffevY6wt8W3WDb3nC` through `37b64d17`
+(including the assertion-strengthening delta at `4df41831`). These do not
+approve the whole feature or complete the retained 44-row safety register.
+
+#### Actual exports and mutation consumers
+
+Public names below are exported through `manyhands::repository`
+(`src/repository.rs`, `context_retirement/mod.rs`, `mutation/mod.rs`). The
+shipping front-end boundary remains `RepositoryService::execute(MutationCall,
+credentials, progress, cancel) -> Envelope<MutationDataDto>`, not public receipt
+construction, direct SQL, or a second front-end cleanup engine.
+
+| Delivered interface / source | Contract and consumer |
+| --- | --- |
+| `Mutation::ContextRetire(ContextRetireInput)`; `ContextRetireInput { root: PathBuf, kind: AuthoringKind, id: ItemId }`; [bind/retire.rs](../../src/repository/mutation/bind/retire.rs) | `Command::ContextRetire`, `context retire`; ordinary unconfirmed, noncheckpoint, stoppable local operation. Kind/target/root bind intent. Stable final refusal/success replay, not release's run-as-new. Uses the configured selected-key session for fresh read-only Fetch observation; no supplied receipt/input/force. |
+| `Mutation::PollOnceRetiring(PollOnceInput { root })`; [bind/poll_retirement.rs](../../src/repository/mutation/bind/poll_retirement.rs) | Same `Command::PollOnce` / `poll once`, adds only `retire_completed=true` to opted-in digest. Ordinary `PollOnceInput`, default digest, `PollPublicationRemoteRequest` and automatic/default behavior unchanged. Original live poll supplies sealed private `handoff::InitialInput` to ordinary children. No public receipt/capability API or durable resumed loop. |
+| `RetireContextRequest { root, kind, item_id, operation_id }`; `RepositoryService::retire_context_authenticated<P>(&self, request, approval: Option<HostApproval>, session: &mut SessionCredentials<P>) -> Result<ContextRetirementOutcome, RepositoryError>`; [run.rs](../../src/repository/context_retirement/run.rs) | Existing domain fresh authenticated executor. Present or branch-only cleanup uses guarded `ContextCleanup`; standalone observation transfers no objects/refs and does not update primary. Front ends use F2 above for request ownership, cancellation and replay. |
+| `ReenterContextRetirementRequest { retirement: RetireContextRequest, expected_owner_epoch: i64 }`; `RepositoryService::reenter_context_retirement_authenticated<P>(…, approval, session)` with the same outcome/error; [reentry.rs](../../src/repository/context_retirement/reentry.rs) | Expected-epoch domain reentry does not bypass a request-bound fence. Original present worktree may reacquire fresh O/proof with exact nonce; surviving branch-only/tokenless state cannot be deleted after restart (R-7). Authoritative absence/M/index paths do no new deletion. |
+| `RepositoryService::retire_context(&self, RetireContextRequest) -> Result<ContextRetirementOutcome, RepositoryError>`; [execution.rs](../../src/repository/context_retirement/execution.rs) | Local initial-absence/authoritative index settlement only; **not** a nonauthenticated present-context cleanup entrypoint. Initial absence is `already_absent`, no owned-removal claim or network. |
+| `ContextRetirementOutcome::{Final(ContextRetirementReport), IndexPending, CleanupPending { worktree_removal, branch_removal }}`; `ContextRetirementReport`, `RetirementDisposition`, `RetirementRemoval` | Domain report exposes `code`, `outcome`, both removal flags and `materialization_settled`; disposition `already_absent`, `retired`, `refused`, `preserved`; removal `none`, `possible`, `observed`. The private report version is audited, not a new CLI field. |
+| Existing `OperationResume` / [bind/resume.rs](../../src/repository/mutation/bind/resume.rs), `retire::resume_handoff` | Destructive work names the ordinary original request through `original_request_required`; I-only handoff takes up that item's current F2/index claim. Never advances the old parent or resumes a batch. |
+| Existing confirmed `OperationAbandon` / [bind/abandon.rs](../../src/repository/mutation/bind/abandon.rs), [preserve.rs](../../src/repository/context_retirement/preserve.rs) | Retirement-specific preserving/index escape, retaining old request identity and all residual resources. Metadata preview/display only in existing CLI/desktop confirmation. Atomic receipt/journal/old result/exact Z before blocker release. No generic release of retirement's request ID and no completed-child whole-pass handle. |
+
+Private `request_scope.rs`/`progress.rs` bind exact current request attempt F2
+to the sole ordinary local operation. Local executor, remote-source and index
+epochs are independent. Initial pass association is provenance/report metadata,
+not part of the child digest or permanent parent ownership; child recovery
+after parent Final does not require original process capture/current P ownership.
+Accepted-but-proved-never-claimed settlement is metadata-only. A durably selected
+original present worktree is distinct and retains ordinary fresh-O recovery
+where lifetime/proof allow; missing companions never prove never-claimed.
+
+#### DTOs, CLI, effects and recovery
+
+- [mutation/dto.rs](../../src/repository/mutation/dto.rs) exports
+  `ContextRetirementMutationDto`, `ContextRetirementMutationType`,
+  `ContextRetirementState`, `PollRetirementMutationDto`,
+  `PollRetirementMutationType`, `PollRetirementCompletion`,
+  `PollRetirementItemDto`, `PollRetirementItemState`, `PollRetirementDebt`.
+  Their `MutationDataDto` variants are `ContextRetirement` and `PollRetirement`.
+  Closed tags are `context_retirement` and `poll_retirement`; ordinary
+  `PollMutationDto` remains the **untagged five-field** root. The
+  [CLI field table](../RFC/cli-contract.md#closed-output-data) gives every
+  required/nullable field and enum, checked against actual structs/decoders and
+  `schemas/v1/{context_retirement_mutation,poll_retirement_mutation}.schema.json`.
+  Separate roots, no optional old fields, `oneOf` or schema-interpreter change.
+- `OperationAbandonPreviewDto.retirement: Option<RetirementAbandonMetadata>`
+  serializes as required-nullable `details.retirement`; null on old generic
+  previews. The closed object contains old ordinary `request_id`, phase,
+  local/index epochs, removal flags, conservative retained-resource booleans
+  and `index_pending`. `request_released` is not a retirement preview effect.
+- CLI [retirement.rs](../../src/bin/manyhands-cli/retirement.rs) and
+  [polling.rs](../../src/bin/manyhands-cli/polling.rs) use the ordinary driver,
+  session/transport and safe-point Ctrl-C window. `context retire --repo --kind
+  ticket|document --id ULID` takes no input or force; common prepare/confirm is
+  `not_confirmable`/2. Flag default false. Catalog/inventory: **78 total,
+  42 mutating, 24 input-taking**, both prepare/release exemptions unchanged.
+- Result/action registries in `src/results.rs` are unchanged. Detailed removals
+  are `none`/`possible`/`observed`; generic write/checkpoint/integration/publication/
+  cleanup remain `not_requested`, commit OID null, discovery independently true
+  to observed progress. Non-none removal sets `local_change`; failure is exit
+  **4**, cancellation **130**, stable before-effect recovery refusal **3**,
+  busy/yield/transport **5** before effects, ordinary input error **2**, unexpected
+  internal failure **1**, settled success/no-op **0**. `ContextBranchReleased`,
+  `ContextRetirementAbsent` and `ContextRetirementPreserved` are **noncheckpoint**.
+  Materialization settlement is not discovery freshness or proof of removal.
+- A live failed-host opted-in poll may keep the existing
+  `SynchronizationMutationDto` host root, precise live error and sanitized
+  Approve/Replace recovery. The original boundary answer is retained; only its
+  genuine loss permits the coarse stored-journal-category fallback. No implicit
+  host approval or raw remote diagnostic is persisted. Standalone without host
+  data uses explicit `host observe`/trust actions and a new request after Final.
+- Parent `data` is an immutable as-of-cut report. Ordinary current child actions
+  can change without rewriting it. Human output preserves actual boundary action
+  order and action-owned operation ID/root (not frozen P/K or invocation-root
+  guesses); preserving guidance prepares first. The
+  [Q1 numeric/recovery table](../RFC/cli-contract.md#request-finality-numeric-exits-and-current-recovery)
+  distinguishes standalone Final replay, retryable/Owed item debt, destructive
+  original-request routing, M/I-only resume, original P recovery and new-pass
+  remainder. Wire poll `completed` alone is not discovery success: durable
+  original P phase **and** successful outcome are required after cut/copy loss.
+
+#### Production provenance, report and migration boundaries
+
+Task 4 is delivered, not a proposed producer. `source.rs`, `handoff.rs`,
+`pass.rs`/`pass_report.rs` and the opted-in binding capture the original report,
+fixed candidate image and reserved child IDs during owned original P finalization.
+Only its original live successful handoff grants initial input. Each child uses
+ordinary acceptance before effects and settles its index before the next;
+settled refusals continue, real item cleanup/index/integration debt stops later
+items, no prior success rolls back. Every selected same-pass success/refusal
+settled plus all handoffs settled gives mixed-complete exit 0, never a prefix
+with not-reached items. The parent may be Final stopped while a child is Owed.
+
+Stop revokes live starts/effects and atomically persists an immutable cut with
+child result/debt and not-reached snapshots before parent Final. Old selected
+parent recovery copies/settles only; it cannot observe, reselect, accept another
+child or restart cleanup. First no-cut reconciliation uses then-durable states;
+all-selected lost-final-copy completion requires original eligible handoff and
+no prior stopped cut. A new explicit pass handles the remainder. Shared-token
+or durable parent cancellation is checked even after the last child/empty image;
+a child-only cancellation does not automatically cancel P. Missing/corrupt
+companions refuse, never fall through into new P or reconstructed authority.
+
+The current exact catalog is marked `context_retirement_consumers_v1` with
+`context_retirement_preserving_v2` and the retained `context_retirement_v1`,
+`context_retirement_v2`, `context_retirement_index_v1` history. One P/source-epoch
+provenance has separate exact consumer receipts, unique by repository/consumer
+kind/operation/local epoch, not provenance alone. Immutable
+`poll_retirement_child_sources` proves initial pass membership/R_i/K_i/receipt
+lineage. Ordinary O-source request equality remains; initial poll children use
+that exact different lineage. Per-holder pin/release Z checks neither release
+another child/pass obligation nor repin settled history.
+
+`record.rs`, `consumer_migration.rs`, `historical.rs` and `preserve.rs` implement
+strict versioned catalog recognition and the audited whole known dependency
+closure migration, preserving original receipt IDs, references and supported
+history in one transaction. Frozen historical catalogs include the supported
+pre-consumer `preserving_v2`, not current DDL relabeled as old. Reopen validates
+the exact current consumers/preserving envelope. Synthetic published v1/v2/index
+and exact installed-**empty** obsolete-gap upgrades preserve data or roll back;
+unknown incoming FKs/catalog objects, partial/substituted envelopes, nonempty
+obsolete-gap authority and unsupported **unpublished preserving-v1** refuse
+unchanged. No automatic profile repair, deletion or authority reconstruction.
+No real application profile was opened for this audit.
+
+#### Evidence and remaining consumers
+
+The ledger keeps Tasks 3/4 exact tables and the original **19 distinct** Tasks
+5–6 exact results at their source SHAs, plus only changed render/SSH assertion
+reruns. Latest single SSH E2E `retirement_cli_authenticated_live_pass` passed at
+`4df41831` (**1 case, 42.31 s total**), with strict Clippy and clean serialized
+fmt there. The no-GPUI check stays at its original CLI chunk scope. Local
+table-driven API/draft/M/fault rows use disposable registries/Git and injected
+advertisements; binary replay/index/preserving rows prove their persisted
+boundary, not live file-transport authentication. One new SSH case connects
+authentication/trust/Fetch to both entrypoints, default preservation, corrected
+reads/readiness after retirement, no push/privacy and replay. It compares default
+and two-child opted-in Fetch's two upload-pack cost and proves ONE authoritative
+provenance/no child O, **not one total wire command or connection**.
+
+Task 7 prose/inventory checks do not rerun or promote that evidence. Task 8
+whole-tree static/fast/changed-path SSH gates, whole-feature SPEC/QUALITY and
+classification of essential remaining retained-44 fault/platform permutations
+against actual coverage are still owed. No blanket completion or waiver of
+uncovered required behavior, broad new test matrix, native Windows/macOS runtime
+claim or real second-machine cleanup follows. Native CI is post-merge and
+separately authorized.
+
+D6 still owes explicit desktop Retire, keyboard/recovery/editor/draft journeys;
+only existing generic abandonment metadata display shipped here. Reads retain
+own-worktree precedence; latest-copy ticket `01M6K04YQM2JF6SBGPB1ZT6R8T` remains
+open/separate, as does remote-deletion gap `01M6K06B7H8V7347SRM3XGV7CB`.
+Existing promotion/closure materialization-intent cleanup omission is neither
+fixed nor filed in this scope. No D6/sibling ticket/worktree change is implied.
+
 ### Closure Recovery Library Amendment (2026-10-27)
 
 Source-audited at **`03a27cbb7252062429aabfed31ae6c35e2f143fb`** on ticket
@@ -301,20 +630,29 @@ Variant names marked *planned* follow the design and may be settled by the task
 that binds them. Groups **S**, **M**, **P**, **R**, **U**, **C**, **I**, **T** and
 **Y** are the [C4 refresh's](#c4-signatures-inputs-and-result-set-key). Each row is
 an upper bound, not a promise that a fixture can force the path. C5 adds no
-`ResultCode`.
+`ResultCode`; the one that joined later is `pull_request_mode`, added by Wave 07
+Cycle 04 for the four definition writes below, and `platform_unsupported` and
+`factory_running` joined after it with Wave 07 Cycle 06's factory verbs, and
+`sandbox_unavailable` after those with Wave 07 Cycle 07's start check of
+`factory run`; the factory's verbs are in no row of this table.
 
 | Verb | Codes | Count | Design anchor |
 | --- | --- | --- | --- |
-| `document promote` | M + R + C + I + T + Y | 41 | Answers table; Identity; Cache loss |
-| `ticket close` | M + R + C + I + T + Y + `ticket_closed` | 42 | The same, and Made-Ready Report |
-| `poll once` | M + R + U + T + `poll_yielding discovery_pending` | 30 | Polling Verbs, frozen table |
+| `document promote` | M + R + C + I + T + Y + `setup_pending publication_off` | 43 | Answers table; Identity; Cache loss. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. Amended 2026-11-27 by Wave 06 Cycle 04 (vh-rphcs): in a pull-request repository the verb answers `already_applied` (at prepare with no data, and at confirm), the synchronization's own stops, and `recovery_required` with the blocker `history_unresolved` and `remote_branch_deleted` as finished answers with the data `pull_request_promotion`. Group Y already holds each of these codes, so the row's codes and its count of 42 do not change. |
+| `ticket close` | M + R + C + I + T + Y + `ticket_closed setup_pending already_closing publication_off` | 45 | The same, and Made-Ready Report. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. Amended 2026-11-25 by Wave 06 Cycle 03 (vh-gy8gz): `already_closing` is added: a pull-request close of a ticket whose branch already holds a closure answers it. |
+| `ticket withdraw-closure` | M + R + C + I + T + Y + `ticket_closed setup_pending publication_off` | 44 | Wave 06 Cycle 03's design, Part E. Added 2026-11-25 by Wave 06 Cycle 03 (vh-gy8gz): the verb is new and answers `ticket close`'s codes except `already_closing`; `already_applied` (a ticket with no closure) and `publication_remote_required` are in the groups. |
+| `poll once` | M + R + U + T + `poll_yielding discovery_pending publication_off` | 31 | Polling Verbs, frozen table |
 | `poll configure` | S + R + U + `request_mismatch invalid_input already_applied` | 15 | Policy verbs |
 | `poll pause` | S + R + U + `request_mismatch already_applied` | 14 | Policy verbs |
 | `poll resume` | S + R + U + `request_mismatch already_applied` | 14 | Policy verbs |
 | `context observe-local` | S + P + `repository_not_registered item_not_found` | 11 | Local-Sync Verbs, required outcomes |
 | `context show-local` | S + P + `repository_not_registered operation_not_found invalid_input` | 12 | The same |
-| `context sync-local` | M + R + U + I + `already_applied discovery_pending invalid_input external_change worktree_not_clean identity_required recovery_required original_request_required` | 23 | The same |
-| `context resolve-local` | M + R + U + `operation_not_found invalid_input external_change worktree_not_clean recovery_required original_request_required identity_required discovery_pending` | 22 | The same |
+| `context sync-local` | M + R + U + I + `already_applied discovery_pending invalid_input external_change worktree_not_clean identity_required recovery_required original_request_required setup_pending` | 24 | The same. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
+| `context resolve-local` | M + R + U + `operation_not_found invalid_input external_change worktree_not_clean recovery_required original_request_required identity_required discovery_pending setup_pending` | 23 | The same. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
+| `agent add` | M + R + U + `setup_pending invalid_input pull_request_mode invalid_configuration wrong_branch worktree_not_clean occupied_path external_change identity_required already_applied discovery_pending recovery_required` | 26 | Wave 07 Cycle 04's design, Part D, and the Cycle document's K-8 table. Added 2026-12-06 by Wave 07 Cycle 04 (vh-r0fxr): the verb is new, unconfirmed, and commits one definition file to the primary branch. |
+| `agent save` | M + R + U + `setup_pending invalid_input pull_request_mode invalid_configuration wrong_branch worktree_not_clean occupied_path external_change identity_required already_applied discovery_pending recovery_required path_not_found` | 27 | The same; `path_not_found` is an absent agent, `external_change` an observation that no longer matches the file. |
+| `queue add` | M + R + U + `setup_pending invalid_input pull_request_mode invalid_configuration wrong_branch worktree_not_clean occupied_path external_change identity_required already_applied discovery_pending recovery_required path_not_found` | 27 | The same; `path_not_found` is a repository with no `workflow.toml`, `occupied_path` a queue the workflow has with another owner. |
+| `queue save` | M + R + U + `setup_pending invalid_input pull_request_mode invalid_configuration wrong_branch worktree_not_clean occupied_path external_change identity_required already_applied discovery_pending recovery_required path_not_found` | 27 | The same; `path_not_found` is no `workflow.toml` or a queue the workflow lacks. |
 
 `operation resume` keeps its C4 row, and gains the union of the `document promote`
 and `ticket close` rows for the lifecycle routes (Task 3), with
@@ -504,13 +842,13 @@ force the path. The groups are:
 
 | Verb | Codes | Count | Design anchor |
 | --- | --- | --- | --- |
-| `comment add` | M + R + U + I + T + Y + A | 41 | Comment Submission, required outcomes; Exit Statuses |
-| `item sync` | M + R + U + I + T + Y | 37 | Merging Synchronization, required outcomes |
-| `repo sync` | M + R + U + T + Y | 37 | the same table |
-| `item republish` | M + R + C + I + T + Y + `ticket_closed` | 42 | Republish, required outcomes; decision 17 |
+| `comment add` | M + R + U + I + T + Y + A + `setup_pending` | 42 | Comment Submission, required outcomes; Exit Statuses. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
+| `item sync` | M + R + U + I + T + Y + `setup_pending publication_off` | 39 | Merging Synchronization, required outcomes. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
+| `repo sync` | M + R + U + T + Y + `primary_has_local_commits setup_pending publication_off` | 40 | the same table. Amended 2026-11-24 by Wave 06 Cycle 01 (vh-c2dtj): `primary_has_local_commits` is added. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
+| `item republish` | M + R + C + I + T + Y + `ticket_closed setup_pending publication_off` | 44 | Republish, required outcomes; decision 17. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
 | `conflict show` | P + S + `repository_not_registered operation_not_found invalid_input` | 12 | Conflict Inspection, required outcomes; R-12 (`busy`). Amended 2026-10-30 by C4 (Task 0's review): this row read R and counted 13. A read answers a never-enabled root as `repository_not_registered` (`read/mod.rs`, `repository_error_code`), so `repository_not_enabled` is not one of its codes. The union is unchanged |
-| `conflict resolve` | M + R + U + T + Y + `operation_not_found invalid_input external_change recovery_required original_request_required identity_required` | 40 | Conflict Resolution steps 1–7; interrupted-resolution table |
-| `operation resume` | M + R + U + T + Y + `operation_not_found invalid_input original_request_required recovery_required already_applied external_change invalid_path` | 40 | Resume (R-20); `bind/resume.rs:104-483` |
+| `conflict resolve` | M + R + U + T + Y + `operation_not_found invalid_input external_change recovery_required original_request_required identity_required setup_pending publication_off` | 42 | Conflict Resolution steps 1–7; interrupted-resolution table. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
+| `operation resume` | M + R + U + T + Y + `operation_not_found invalid_input original_request_required recovery_required already_applied external_change invalid_path primary_has_local_commits publication_off` | 42 | Resume (R-20); `bind/resume.rs:104-483`. Amended 2026-11-24 by Wave 06 Cycle 01 (vh-c2dtj): the code is added, because a resume of a pull-only `repo sync` can answer it. Amended 2026-12-04 by Wave 07 Cycle 03 (vh-fz92n): `publication_off` is added, for the resume of a comment, a lifecycle record, a synchronization or a remote row of a registration with publication off. |
 | `operation abandon` | M + R + C + `operation_not_found invalid_input already_applied recovery_required invalid_path` | 23 | `bind/abandon.rs:104-413` (unchanged); decision 6 |
 
 Notes on the sets, from the source:
@@ -555,12 +893,12 @@ operation's *local* row, not by its publication:
 
 #### C4 exit-coverage union
 
-The eight row sets expand to these **48 library codes**. `tests/cli/collaboration_exits.rs`
+The eight row sets expand to these **48 library codes** (49 since 2026-11-24, 50 since 2026-11-25; see the amendments below the block). `tests/cli/collaboration_exits.rs`
 (Task 13) asserts set equality with this block (R-27), mapping each code to a
 binary row or to an individually justified reason that no fixture reaches it.
 
 ```text
-already_applied bare_repository busy cancelled confirmation_expired confirmation_mismatch confirmation_not_found confirmation_required confirmation_used discovery_pending external_change host_approval_required host_replacement_required identity_required index_unavailable internal_error invalid_configuration invalid_input invalid_path invalid_remote item_not_found key_rejected key_unavailable no_selected_key not_confirmable not_repository not_repository_root occupied_path ok operation_not_found original_request_required poll_yielding publication_remote_required push_rejected recovery_required remote_branch_deleted remote_unavailable repository_inaccessible repository_not_enabled repository_not_registered request_mismatch ticket_closed transport_unavailable unlock_failed unlock_required worktree_conflicted worktree_not_clean wrong_branch
+already_applied bare_repository busy cancelled confirmation_expired confirmation_mismatch confirmation_not_found confirmation_required confirmation_used discovery_pending external_change host_approval_required host_replacement_required identity_required index_unavailable internal_error invalid_configuration invalid_input invalid_path invalid_remote item_not_found key_rejected key_unavailable no_selected_key not_confirmable not_repository not_repository_root occupied_path ok operation_not_found original_request_required poll_yielding primary_has_local_commits publication_off publication_remote_required push_rejected recovery_required remote_branch_deleted remote_unavailable repository_inaccessible repository_not_enabled repository_not_registered request_mismatch setup_pending ticket_closed transport_unavailable unlock_failed unlock_required worktree_conflicted worktree_not_clean wrong_branch
 ```
 
 Three exclusions, each deliberate:
@@ -576,10 +914,16 @@ Three exclusions, each deliberate:
 - **`host_mismatch`, `request_not_found` and the key-registry codes.** Only the
   host-approval, request-read and key bindings return them.
 
+Amended 2026-11-24 by Wave 06 Cycle 01 (vh-c2dtj): `repo sync` can answer the new code `primary_has_local_commits` in a pull-request repository, so the block above now holds it, and the union is **49 library codes** and **51 CLI-inclusive codes**. `tests/cli/collaboration_exits.rs` counts 49 and 51, and records the code with a reason, because the C4 binary table has no pull-request repository. The code's golden is `tests/fixtures/mutation_v1/repo_sync_primary_has_local_commits.json`, and the CLI contract's recovery tables hold its row.
+
+Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `comment add`, `item sync`, `repo sync`, `item republish` and `conflict resolve` answer `setup_pending` while a first-time setup of their repository has not merged, so the block holds it: the union is **50 library codes** and **52 CLI-inclusive codes**, and `tests/cli/collaboration_exits.rs` counts 50 and 52, with a binary row for it (`a_pull_request_enable_without_a_key_stops_with_no_selected_key`, which sends `repo sync` to a repository whose setup is recorded). `operation resume` and `operation abandon` are not gated.
+
+Amended 2026-12-04 by Wave 07 Cycle 03 (vh-fz92n): `item sync`, `repo sync`, `item republish`, `conflict resolve` and `operation resume` answer `publication_off` for a registration with publication off, so the block above now holds it and the union is **51 library codes**, **53 CLI-inclusive codes**. `comment add` does not answer it: its publication is `not_requested`. `tests/cli/collaboration_exits.rs` counts 51 and 53 and records the code in its exit table.
+
 The CLI-only additions are unchanged from C3: `usage_error`, `invalid_input`,
 `invalid_id`, `invalid_path`, `cancelled` and `internal_error`. Only
 `usage_error` and `invalid_id` extend the library union, giving **50
-CLI-inclusive codes**. The C5 verbs still answer `command_unavailable`, a
+CLI-inclusive codes** (52 since 2026-11-25, with the code above). The C5 verbs still answer `command_unavailable`, a
 C2 code that C4 neither adds nor removes. `noop` is an outcome, not a code: its
 code is `already_applied`.
 
@@ -627,7 +971,8 @@ relative to `src/repository/`.
   `schemas/input/v1/`: `comment_add` and `conflict_resolve`, with examples
   under `tests/fixtures/cli_input_v1/`.
 - **Codes.** The union above is unchanged: 48 library codes, 50 with the
-  CLI's own. `tests/cli/collaboration_exits.rs` reads it and asserts set
+  CLI's own (49 and 51 since 2026-11-24, as the amendment after the union
+  says). `tests/cli/collaboration_exits.rs` reads it and asserts set
   equality. Each code is reached through the binary by a C4 verb, or has a
   reason: `remote_unavailable` and `confirmation_expired`, and off Unix also
   `unlock_failed` and `original_request_required`.
@@ -823,19 +1168,22 @@ are unchanged.
 #### C3 exit-coverage union
 
 The thirteen row sets expand to these **40 F1/F2 codes**, unchanged from
-Task 0. `tests/cli/authoring_exits.rs` covers this exact set plus CLI_ONLY
+Task 0 (41 since 2026-11-25; see the amendment below the block).
+`tests/cli/authoring_exits.rs` covers this exact set plus CLI_ONLY
 with **39 binary rows / 3 individually justified reasons** on Unix (38/4
-otherwise). The Unix reasons are `discovery_pending`, `registration_pending`
+otherwise); the 41st code is a 40th binary row on Unix. The Unix reasons are `discovery_pending`, `registration_pending`
 and `confirmation_expired`; non-Unix also retains prompt cancellation as a
 reason. C2's audit block and tests are unchanged.
 
 ```text
-already_applied bare_repository busy cancelled confirmation_expired confirmation_mismatch confirmation_not_found confirmation_required confirmation_used discovery_pending external_change identity_ambiguous identity_required index_unavailable initials_required internal_error invalid_configuration invalid_input invalid_path invalid_relationship invalid_slug_configuration item_not_found not_confirmable not_repairable not_repository not_repository_root occupied_path ok path_not_found recovery_required registration_pending relationship_cycle repository_inaccessible repository_not_enabled repository_not_registered request_mismatch slug_already_assigned ticket_closed worktree_not_clean wrong_branch
+already_applied bare_repository busy cancelled confirmation_expired confirmation_mismatch confirmation_not_found confirmation_required confirmation_used discovery_pending external_change identity_ambiguous identity_required index_unavailable initials_required internal_error invalid_configuration invalid_input invalid_path invalid_relationship invalid_slug_configuration item_not_found not_confirmable not_repairable not_repository not_repository_root occupied_path ok path_not_found recovery_required registration_pending relationship_cycle repository_inaccessible repository_not_enabled repository_not_registered request_mismatch setup_pending slug_already_assigned ticket_closed worktree_not_clean wrong_branch
 ```
+
+Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): every authoring verb that writes (`folder create`, `document create`, `document save`, `document move`, `document repair`, `ticket create`, `ticket save`, `ticket slug-assign` and `ticket repair`) answers `setup_pending` while a first-time setup of its repository has not merged, so the block above holds it: the union is **41 F1/F2 codes** and **43 CLI-inclusive codes**, and `tests/cli/authoring_exits.rs` counts 41 and 43 with `setup_pending` as a binary row (`tests/cli/repository.rs`, `a_pull_request_enable_without_a_key_stops_with_no_selected_key`, which sends `ticket create` to a repository whose setup is recorded). `index refresh` and `index rebuild` are not gated. The answer is the gate's, before the verb reads anything, and it writes nothing.
 
 The design's explicit `CLI_ONLY` inventory is `usage_error invalid_input
 invalid_id invalid_path cancelled internal_error`. Only `usage_error` and
-`invalid_id` extend the library union, giving **42 CLI-inclusive codes**.
+`invalid_id` extend the library union, giving **42 CLI-inclusive codes** (43 since 2026-11-25).
 `noop` is an outcome, not a code: its code is `already_applied`.
 Partial-outcome precedence is authoritative (`src/results.rs:273–288`):
 the interrupted repair's `internal_error` with `partial` maps to **exit 4**,
@@ -1092,7 +1440,7 @@ unpinned observation stops at host verification, before any unlock prompt.
 
 #### C2 exit-coverage union
 
-The eighteen F2 row sets expand to the following **49 codes**. C2's exit
+The eighteen F2 row sets expand to the following **49 codes** (54 since 2026-11-25; see the amendment below the block). C2's exit
 table plus its individually justified `REASONS` account for this union;
 SSH cases may supply the designated coverage. A code's inclusion is not a
 claim that a normal CLI fixture can force every defensive/race/backend path.
@@ -1101,22 +1449,28 @@ claim that a normal CLI fixture can force every defensive/race/backend path.
 already_applied bare_repository busy cancelled
 confirmation_expired confirmation_mismatch confirmation_not_found
 confirmation_required confirmation_used discovery_pending external_change
-host_mismatch host_replacement_required identity_required index_unavailable
+host_approval_required host_mismatch host_replacement_required identity_required index_unavailable
 internal_error invalid_configuration invalid_input invalid_path invalid_remote
 key_not_deletable
 key_not_found key_rejected key_unavailable no_selected_key not_confirmable
-not_repository not_repository_root occupied_path ok publication_remote_in_use
+not_repository not_repository_root occupied_path ok primary_has_local_commits
+publication_off publication_remote_in_use
 publication_remote_required push_rejected recovery_required registration_pending
-remote_name_conflict remote_unavailable repository_inaccessible
+remote_already_set_up remote_name_conflict remote_primary_missing remote_unavailable
+repository_inaccessible
 repository_not_enabled repository_not_registered request_mismatch request_not_found
-selected_key_in_use transport_unavailable unlock_failed unlock_required
+selected_key_in_use setup_pending transport_unavailable unlock_failed unlock_required
 worktree_conflicted worktree_not_clean wrong_branch
 ```
+
+Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): the block above now holds five codes that C2's verbs answer on a setup branch: `host_approval_required`, `primary_has_local_commits`, `remote_already_set_up`, `remote_primary_missing` and `setup_pending`, so the union is **54 codes** and **57 CLI-inclusive codes**, and `tests/cli/exits.rs` counts 54 and 57. `repo enable` and `remote select` answer all of them but `remote_already_set_up`, which only a first-time setup meets; `remote remove` answers `setup_pending`; and `repo setup-cancel`, which C2's tests list among its verbs, answers `host_approval_required` when it must connect. The exclusion of `host_approval_required` from C2 held while no C2 verb connected for anything but a host verification, whose observe answers a missing pin as data. The exit table records the five with their reasons, because its fixtures hold no pending setup and no SSH server; the CLI contract's recovery tables hold their rows and reasons.
+
+Amended 2026-12-04 by Wave 07 Cycle 03 (vh-fz92n): the block above now holds `publication_off`, which `remote select`, `host approve`, `host replace` and `host observe` answer for a registration with publication off, so the union is **55 codes** and **58 CLI-inclusive codes**, and `tests/cli/exits.rs` counts 55 and 58. Its exit table records the code with its row: blocked, exit 3, no recovery action, reached through the binary by a local-only registration.
 
 Additionally, the CLI owns the eight codes in design R-6: `usage_error`,
 `command_unavailable`, `invalid_path`, `invalid_input`, `invalid_id`,
 `cancelled`, `unlock_required`, `internal_error`. Their union with the F2 set
-is **52 codes**. Keep the three CLI-only additions explicit when building the
+is **52 codes** (57 since 2026-11-25). Keep the three CLI-only additions explicit when building the
 coverage table: `command_unavailable` covers the pre-delivery catalog guard,
 not a delivered C2 F2 call. Startup errors remain C1's. Library cancellation
 and prompt cancellation have different origins but share exit 130; a
@@ -1693,14 +2047,14 @@ may have the application-local bookkeeping effects explicitly recorded in C0.
 | `repo list` — C1/D1 | F1 `list_repositories() -> R<RepositoryListDto>` (`read/admin.rs:210`); codes S | All registrations ordered by root; stored accessibility/configuration/index state | Read session: yes; registry loss cannot infer unknown registrations | No consent/refresh; complete stored list | Fixed problems; no unlock or network | F1 baseline verified; CLI pending | F1 read; C1 Task 4; R-read |
 | `repo inspect` — C1/D1 | F1 `inspect_repository(path: &Path) -> R<RepositoryInspectionDto>` (`read/admin.rs:273`); codes S + P | Exact root or linked worktree owner; registration optional; no separate resolver | Read session: yes, registration lookup; Git inspection itself needs none; no enable/scan | No consent, progress or cancellation | Remotes redacted by F1; fixed errors | F1 baseline verified; CLI pending | F1 read; C1 Task 4; R-read |
 | `repo create` — C2 | F2(RepoCreate, RepoCreateInput); `root: PathBuf, primary_branch: String, identity: Option<CommitIdentity>, slug_prefix: Option<String>`; `mutation/bind/repo.rs:76–86` | Empty/absent root; **codes M + C + P0 +** `already_applied, invalid_input, occupied_path, identity_required, wrong_branch, worktree_not_clean, worktree_conflicted, invalid_configuration, invalid_remote, recovery_required, registration_pending, discovery_pending` | Request digest, preview observation, init/config/index/registration; replay checks commit reachability; create delegates enablement after initialization | Yes; `prepare` is local and initializes nothing | Supplied/effective identity, repository-local writes; no SSH; input `ticket_slug_prefix` maps to `slug_prefix` | CLI evidence closed: `tests/cli/repository.rs`, `tests/cli/prompts.rs`, `tests/cli_remote/journeys.rs` | F2; C2 Tasks 5–6, 11; R-admin |
-| `repo enable` — C2 | F2(RepoEnable, RepoEnableInput); `root: PathBuf, primary_branch: String, identity: Option<CommitIdentity>, slug_prefix: Option<String>`; `mutation/bind/repo.rs:91–101` | Existing root; **codes M + C + P0 +** `already_applied, invalid_input, identity_required, wrong_branch, worktree_not_clean, worktree_conflicted, invalid_configuration, invalid_remote, recovery_required, registration_pending, discovery_pending` | Exact preview and request digest; registration-only path from `01M5CVB2`; configuration index from `01M5B0Z6`; no second commit on replay | Yes; identity required if preview has none to display, even registration-only | No global identity write; no SSH; prefix checked by library | CLI evidence closed: `tests/cli/repository.rs`, `tests/cli/prompts.rs`, `tests/cli_remote/journeys.rs` | F2; C2 Tasks 6, 11; R-admin |
+| `repo enable` — C2 | F2(RepoEnable, RepoEnableInput); `root: PathBuf, primary_branch: String, identity: Option<CommitIdentity>, slug_prefix: Option<String>`; `mutation/bind/repo.rs:91–101` | Existing root; **codes M + C + P0 +** `already_applied, invalid_input, identity_required, wrong_branch, worktree_not_clean, worktree_conflicted, invalid_configuration, invalid_remote, recovery_required, registration_pending, discovery_pending` | Exact preview and request digest; registration-only path from `01M5CVB2`; configuration index from `01M5B0Z6`; no second commit on replay | Yes; identity required if preview has none to display, even registration-only | No global identity write; no SSH; prefix checked by library | CLI evidence closed: `tests/cli/repository.rs`, `tests/cli/prompts.rs`, `tests/cli_remote/journeys.rs` | F2; C2 Tasks 6, 11; R-admin Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): input and codes are in the [Wave 06 Cycle 02 refresh](#wave-06-cycle-02-refresh-2026-11-25). |
 | `repo remove` — C2 | F2(RepoRemove, RepoRemoveInput); `root: PathBuf`; `mutation/bind/repo_remove.rs:30–32` | Exact stored root also supports missing directory/`.git`; **codes M + C + P +** `already_applied, recovery_required` | Guarded registration removal; receipts survive; matching replay works without disk; files/drafts/key/trust state preserved | Yes; registry-only cleanup; binding `73–115,139–187,209–239` | No SSH or key access; fixed public errors | CLI evidence closed: `tests/cli/repository.rs`, `tests/cli/exits.rs`, `tests/cli/privacy.rs` | F2; C2 Tasks 6, 11; [missing-root evidence](../plans/2026-10-19-missing-repository-registration-removal-execution.md); R-admin |
 | `repo identity` — C1/D1 | F1 `repository_identity(repo: &ResolvedRepository) -> R<IdentityDto>` (`read/admin.rs:325`); `ok`, `repository_inaccessible`, `internal_error` | Resolved repository; effective name/email/source/initials | Read session: no in method; yes in CLI resolution; no identity write | No consent/progress | Non-secret Git identity, not SSH identity | F1 baseline verified; CLI pending | F1 read; C1 Task 4; R-read |
 | `repo identity-set` — C2 | F2(RepoIdentitySet, RepoIdentitySetInput); `root: PathBuf, name: String, email: String, initials: InitialsChange`; `mutation/bind/repo_identity.rs:74–81` | Root need not be registered; **codes M + C + P +** `already_applied, invalid_input, recovery_required` | Exact local identity observation; atomic local config replacement; no operation journal; `InitialsChange::{Unchanged, Clear, Set(String)}` | Yes; `observe`, `call`, `preview` at `182–209,239–274,420–459` | Non-secret identity only; never global Git config | CLI evidence closed: `tests/cli/mutation.rs`, `tests/cli/prompts.rs`, `tests/cli/human.rs` | F2; C2 Tasks 5, 11; R-admin |
 | `remote list` — C1/D1 | F1 `list_remotes_redacted(repo: &ResolvedRepository) -> R<RemoteListDto>` (`read/admin.rs:360`); `ok`, `repository_inaccessible`, `internal_error` | Resolved root; sorted names, selection and publication eligibility | Read session: no in method; yes in CLI resolution; local Git/config only | No consent/refresh | F1 redacts URLs and whole remote-helper locations | F1 baseline verified; CLI pending | F1 read; C1 Task 4; R-read |
 | `remote add` — C2 | F2(RemoteAdd, RemoteAddInput); `root: PathBuf, name: String, url: String`; `mutation/bind/remote.rs:50–54` | Registered root and valid name/URL; **codes M + U + R +** `already_applied, invalid_remote, remote_name_conflict, recovery_required, external_change, discovery_pending` | Request binds raw URL digest; config change and index handoff; no implicit select; `167–175,212–249,294–307,320–398` | No; prepare/confirmation supplied answer `not_confirmable` | No network; DTO location redacted, no backend text | CLI evidence closed: `tests/cli/mutation.rs`, `tests/cli/remotes.rs`, `tests/cli/privacy.rs`, `tests/cli_remote/journeys.rs` | F2; C2 Tasks 5, 11; R-admin |
 | `remote remove` — C2 | F2(RemoteRemove, RemoteRemoveInput); `root: PathBuf, name: String`; `mutation/bind/remote.rs:757–760` | Registered root; **codes M + C + R +** `already_applied, invalid_remote, publication_remote_in_use, recovery_required, discovery_pending` | Preview covers remote/tracking refs/upstreams; publication remote refused; `923–1211,1232–1270,1384–1556` | Yes; preview's `publication_affected` remains false | No network; preserves unrelated refs/config under F2's removal rules | CLI evidence closed: `tests/cli/remotes.rs`, `tests/cli/exits.rs`, `tests/cli/privacy.rs` | F2; C2 Tasks 7, 11; R-admin; existing removal defect remains separate |
-| `remote select` — C2 | F2(RemoteSelect, RemoteSelectInput); `root: PathBuf, name: Option<String>`; `mutation/bind/remote.rs:410–413` | Registered root, primary, clean configuration, eligible SSH endpoints; **codes M + U + R +** `already_applied, invalid_remote, identity_required, wrong_branch, worktree_not_clean, invalid_configuration, recovery_required, external_change, registration_pending, discovery_pending` | `None` clears selection; configuration checkpoint and registration/index handoff; shared `bind/save.rs`; `468–475,522–560,678–704` | No; prepare answers `not_confirmable` | Commit identity required, no SSH unlock/network | CLI evidence closed: `tests/cli/remotes.rs`, `tests/cli/exits.rs`, `tests/cli_remote/journeys.rs` | F2; C2 Tasks 7, 11; R-admin |
+| `remote select` — C2 | F2(RemoteSelect, RemoteSelectInput); `root: PathBuf, name: Option<String>`; `mutation/bind/remote.rs:410–413` | Registered root, primary, clean configuration, eligible SSH endpoints; **codes M + U + R +** `already_applied, invalid_remote, identity_required, wrong_branch, worktree_not_clean, invalid_configuration, recovery_required, external_change, registration_pending, discovery_pending` | `None` clears selection; configuration checkpoint and registration/index handoff; shared `bind/save.rs`; `468–475,522–560,678–704` | No; prepare answers `not_confirmable` | Commit identity required, no SSH unlock/network | CLI evidence closed: `tests/cli/remotes.rs`, `tests/cli/exits.rs`, `tests/cli_remote/journeys.rs` | F2; C2 Tasks 7, 11; R-admin Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): input and codes are in the [Wave 06 Cycle 02 refresh](#wave-06-cycle-02-refresh-2026-11-25). |
 | `key list` — C1/D1 | F1 `list_keys() -> R<KeyListDto>` (`read/credentials.rs:190`); codes S | Application-global registrations, selection, ownership, fingerprint and source states | Read session: yes; stored metadata only | No consent/progress | Opens no key file; public DTO fields only | F1 baseline verified; CLI pending | F1 read; C1 Task 4; R-read |
 | `key show` — C1/D1 | F1 `show_key(id: SharedKeyId) -> R<KeyDto>` (`read/credentials.rs:203`); codes S + `key_not_found` | Exact canonical key ULID; application-global | Read session: yes; stored registration only | No consent/progress | No private-key parsing or bytes | F1 baseline verified; CLI pending | F1 read; C1 Task 4; R-read |
 | `key generate` — C2 | F2(KeyGenerate, KeyGenerateInput); `store: KeyStore, label: String, protection: KeyProtection`; `mutation/bind/key.rs:610–614` | Application-global; **codes M + U +** `invalid_input, key_unavailable, key_not_found, key_not_deletable, external_change, recovery_required` | Request binds label/protection mode, never passphrase; own completed generation reports `ok`, not `already_applied`; `776–859,906–991`; material/storage errors via `outcome.rs:157–190` | No; prepare reads no protection, answers `not_confirmable` | Protected generation requires terminal in C2 (`unlock_required` is CLI-built); key-file tests Unix-only; no secret persisted | CLI evidence closed: `tests/cli/keys.rs`, `tests/cli/prompts.rs`, `tests/cli/privacy.rs`, `tests/cli_remote/journeys.rs` | F2; C2 Tasks 9, 11; R-admin |

@@ -673,6 +673,8 @@ fn pause_survives_the_remote_s_removal() -> Result<(), FixtureError> {
         Mutation::RemoteSelect(RemoteSelectInput {
             root: local.root.clone(),
             name: name.map(str::to_owned),
+            integration: None,
+            forge: None,
         })
     };
     let ok = |envelope: Envelope<MutationDataDto>| {
@@ -1035,13 +1037,14 @@ fn resume_does_not_lift_the_suspension() -> Result<(), FixtureError> {
 }
 
 /// The policy row goes after `prepare`, and neither a record nor a write stands.
-/// `read_policy` isn't reached: opening the index refuses a registration with no
-/// policy row (`state::migrate`), and `write_records` converts that as a read.
-///
-/// It answers `internal_error`, by the controller's ruling: a registration with
-/// no policy row is refused at open, and `write_records` keeps its conversion.
-/// `policy_row_unreadable_inside_the_path` pins `recovery_required` where `write`
-/// is reached.
+/// Only registry open migrates (design decision 9, R-5), so `write_records`
+/// doesn't run `state::migrate`'s check for a registration with no policy row
+/// on a registry this service has opened. `read_policy` finds no row, and the
+/// binding's `write` keeps its code, `recovery_required`, as
+/// `policy_row_unreadable_inside_the_path` pins for a row it refuses (E-85).
+/// A new service's registry open still refuses the registration, as
+/// `remote_observation` pins in
+/// `reopening_does_not_repair_deleted_policy_or_partial_remote_schema`.
 fn policy_row_gone_inside_the_path() -> Result<(), FixtureError> {
     let local = Local::empty()?;
     let registry = local.directory.path().join("data").join(REGISTRY_FILE);
@@ -1052,7 +1055,7 @@ fn policy_row_gone_inside_the_path() -> Result<(), FixtureError> {
             .expect("the policy row is removed");
     });
     let refused = called(&local.service, FIRST, pause(&local.root));
-    assert_eq!(refused.code, ResultCode::InternalError);
+    assert_eq!(refused.code, ResultCode::RecoveryRequired);
     assert_eq!(refused.data, None);
     assert_eq!(request_rows(&local)?, 0);
     Ok(())
@@ -1269,7 +1272,18 @@ fn local_primary(w: &World) -> Result<git2::Oid, FixtureError> {
 
 /// A golden of a poll's answer, with what differs from run to run replaced.
 fn golden_once(w: &World, name: &str, envelope: &Envelope<MutationDataDto>) {
-    let mut replaced: Vec<(String, &str)> = Vec::new();
+    golden_once_with(w, name, envelope, &[]);
+}
+
+/// `golden_once`, with more values to replace by their placeholders, such as
+/// the operation ID of a holder the envelope offers.
+fn golden_once_with(
+    w: &World,
+    name: &str,
+    envelope: &Envelope<MutationDataDto>,
+    also: &[(String, &'static str)],
+) {
+    let mut replaced: Vec<(String, &str)> = also.to_vec();
     let schema = match envelope.data.as_ref() {
         Some(MutationDataDto::Poll(data)) => {
             for target in &data.targets {
@@ -1286,6 +1300,7 @@ fn golden_once(w: &World, name: &str, envelope: &Envelope<MutationDataDto>) {
             }
             Some(REPORT)
         }
+        Some(MutationDataDto::PollFailure(_)) => Some("poll_failure.schema.json"),
         Some(_) => panic!("{name}: use the host's golden"),
         None => None,
     };
@@ -1900,7 +1915,10 @@ fn once_transport_stop_is_final() -> Result<(), FixtureError> {
     assert_eq!(first.code, ResultCode::TransportUnavailable);
     assert_eq!(first.outcome, Outcome::Error);
     assert!(first.recovery.is_empty(), "{:?}", first.recovery);
-    assert_eq!(first.data, None);
+    assert_eq!(
+        serde_json::to_value(&first.data).expect("data serializes"),
+        serde_json::json!({"type": "poll_failure", "error_kind": "transport_unavailable"})
+    );
     golden_once(&w, "poll_once_transport_unavailable", &first);
     let operation = first.operation_id.as_deref().ok_or(FixtureError)?;
     assert_eq!(
@@ -2185,13 +2203,30 @@ fn reserve_another(w: &World, priority: RemoteOperationPriority) -> Result<(), F
 fn once_busy() -> Result<(), FixtureError> {
     let (w, _) = behind()?;
     reserve_another(&w, RemoteOperationPriority::Manual)?;
+    let holder = fixed(w.service.active_remote_operation(&w.root))?
+        .ok_or(FixtureError)?
+        .operation_id()
+        .to_string();
     let opened = connections(&w);
     let envelope = execute_once(&w, FIRST);
     assert_eq!(envelope.code, ResultCode::Busy);
-    assert_eq!(actions(&envelope), [RecoveryActionKind::RequestRetry]);
+    // The reservation is another's, with no request: its show is offered, and
+    // no cancel.
+    assert_eq!(
+        actions(&envelope),
+        [
+            RecoveryActionKind::RequestRetry,
+            RecoveryActionKind::OperationShow
+        ]
+    );
     assert!(record(&w, FIRST).is_none());
     assert_eq!(connections(&w), opened);
-    golden_once(&w, "poll_once_busy", &envelope);
+    golden_once_with(
+        &w,
+        "poll_once_busy",
+        &envelope,
+        &[(holder, "<holder_operation>")],
+    );
     Ok(())
 }
 
@@ -2283,7 +2318,15 @@ fn once_conflict_pending() -> Result<(), FixtureError> {
     let envelope = execute_once(&w, FIRST);
     assert_eq!(envelope.code, ResultCode::RecoveryRequired);
     assert_eq!(envelope.data, None);
-    assert_eq!(actions(&envelope), [RecoveryActionKind::RepoInspect]);
+    // The conflict that holds the repository is named, to show or give up.
+    assert_eq!(
+        actions(&envelope),
+        [
+            RecoveryActionKind::RepoInspect,
+            RecoveryActionKind::ConflictShow,
+            RecoveryActionKind::ConflictAbandon
+        ]
+    );
     assert!(record(&w, FIRST).is_none());
     assert_eq!(connections(&w), opened);
     Ok(())
@@ -2784,7 +2827,16 @@ fn once_busy_beside_a_lifecycle_child() -> Result<(), FixtureError> {
     let opened = connections(&w);
     let envelope = execute_once(&w, FIRST);
     assert_eq!(envelope.code, ResultCode::Busy);
-    assert_eq!(actions(&envelope), [RecoveryActionKind::RequestRetry]);
+    // The child's lifecycle request holds the reservation: its show and its
+    // cancel are offered after the retry.
+    assert_eq!(
+        actions(&envelope),
+        [
+            RecoveryActionKind::RequestRetry,
+            RecoveryActionKind::OperationShow,
+            RecoveryActionKind::RequestCancel
+        ]
+    );
     assert!(record(&w, FIRST).is_none());
     assert_eq!(connections(&w), opened);
     assert_eq!(row_of(&w, &child)?, phase, "the child is left");

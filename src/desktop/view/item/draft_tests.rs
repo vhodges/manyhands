@@ -10,13 +10,21 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::{Entity, TestAppContext};
 use manyhands::{
-    drafts::{DraftFields, DraftId, Held},
+    drafts::{DraftBase, DraftFields, DraftId, DraftTarget, Held, ItemKind},
     repository::ItemDtoKind,
 };
 
 use super::{ANOTHER_OPEN, DRAFT_KEPT, NO_LONGER_KEPT, NOT_YET_SAVED, RESTORE, SAVED_FOR_RECOVERY};
 use crate::desktop::{
-    model::{drafts::IDLE, navigation::OpenTarget, tabs::TabKey},
+    model::{
+        drafts::IDLE,
+        edit::{
+            Phase,
+            fields::{Field, PRIORITY_NOT_VALID},
+        },
+        navigation::OpenTarget,
+        tabs::TabKey,
+    },
     services::{ReadKind, drafts::DraftRegistry},
     test_support::{
         drafts::{Actor, SOMEONE_ELSES_TITLE, held, second_actor, store_draft, stored_body},
@@ -26,6 +34,7 @@ use crate::desktop::{
     view::{
         draft_comparison::{CHANGED, CURRENT, ITEM_NOW, YOUR_DRAFT},
         harness::{Shell, key},
+        item::ChipField,
     },
 };
 
@@ -362,4 +371,169 @@ fn a_restore_that_lands_after_its_tab_closed_lets_the_draft_go(cx: &mut TestAppC
         shell.present("draft-banner", cx),
         "the draft is offered again"
     );
+}
+
+/// Stores a draft of the ticket over the item as it reads now, its current
+/// fields as `change` leaves them, and lets go of it. The body is changed
+/// too, so the draft is not the item's own.
+fn store_changed_draft(
+    fixture: &Fixture,
+    root: &Path,
+    change: impl FnOnce(&mut DraftFields),
+) -> DraftId {
+    let service = fixture.service();
+    let repo = service.resolve_repository(root).unwrap();
+    let shown = service.show_item(&repo, &item_id(TICKET)).unwrap();
+    let mut current = DraftFields::of(&shown).expect("a conforming item");
+    if let DraftFields::Ticket { body, .. } = &mut current {
+        *body = "Draft body".to_owned();
+    }
+    change(&mut current);
+    let target = DraftTarget {
+        repository: root.to_str().unwrap().to_owned(),
+        item_kind: ItemKind::Ticket,
+        item_id: item_id(TICKET),
+        comment: None,
+    };
+    match fixture
+        .draft_store()
+        .create(target, DraftBase::of(&shown), current)
+    {
+        Ok(claim) => claim.draft().id,
+        Err(error) => panic!("the draft must be stored: {error}"),
+    }
+}
+
+/// Opens the shown tab's sheet on All details, and gives what the control
+/// of `field` holds.
+fn sheet_holds(shell: &Shell, field: Field, cx: &mut TestAppContext) -> String {
+    shell.click(ChipField::All.id(), cx);
+    shell.frame(cx, |_, _| ());
+    let pane = shell
+        .workspace
+        .read_with(cx, |workspace, _| workspace.item_pane())
+        .expect("an item tab is shown");
+    let input = pane
+        .read_with(cx, |pane, _| pane.sheet_input(field))
+        .expect("the control is made");
+    input.read_with(cx, |input, _| input.value().to_string())
+}
+
+/// A restored draft that holds a queue, a priority and an assignee lists
+/// them, and Continue editing puts them in the sheet's controls exactly as
+/// they were typed: the priority is not valid as `01`, so it says so and
+/// Save is blocked.
+#[gpui_kit::test]
+async fn a_restored_draft_brings_back_the_three_as_typed(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let ada = "Ada Lovelace <ada@example.com>";
+    let fixture = Fixture::new();
+    let root = with_ticket(&fixture);
+    let id = store_changed_draft(&fixture, &root, |fields| {
+        if let DraftFields::Ticket {
+            queue,
+            priority,
+            assignee,
+            ..
+        } = fields
+        {
+            *queue = Some("implementation".to_owned());
+            *priority = Some("01".to_owned());
+            *assignee = Some(ada.to_owned());
+        }
+    });
+    let shell = Shell::open(fixture, cx);
+    open(&shell, ticket(&root), cx);
+    let before = RepositorySnapshot::take(&root);
+
+    restore(&shell, cx);
+    assert_eq!(attached(&shell, &ticket(&root), cx), Some(id));
+    let fields = shell.rows("draft-field", cx);
+    for line in [
+        "Queue: implementation",
+        "Priority: 01",
+        &format!("Assignee: {ada}"),
+    ] {
+        assert!(fields.contains(&line.to_owned()), "{line}: {fields:?}");
+    }
+    assert_eq!(RepositorySnapshot::take(&root), before, "nothing written");
+
+    shell.click("draft-continue-button", cx);
+    shell.until_editing(cx).await;
+    for (field, typed) in [
+        (Field::Queue, "implementation"),
+        (Field::Priority, "01"),
+        (Field::Assignee, ada),
+    ] {
+        assert_eq!(sheet_holds(&shell, field, cx), typed, "{field:?}");
+        shell.keys("escape", cx);
+    }
+    sheet_holds(&shell, Field::Queue, cx);
+    assert_eq!(
+        shell.label("sheet-priority-required", cx).as_deref(),
+        Some(PRIORITY_NOT_VALID)
+    );
+    let pane = shell
+        .workspace
+        .read_with(cx, |workspace, _| workspace.item_pane())
+        .expect("an item tab is shown");
+    assert_eq!(
+        pane.read_with(cx, |pane, cx| pane.save_blocked(cx)),
+        Some(PRIORITY_NOT_VALID),
+        "Save is blocked"
+    );
+}
+
+/// A draft file of the earlier version, written before drafts held a queue,
+/// of a ticket that has one: its base and current take the queue from the
+/// base's source, so the item is not read as changed, and Continue editing
+/// opens no review.
+#[gpui_kit::test]
+async fn a_version_1_draft_of_a_ticket_with_a_queue_restores_without_a_review(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let root = fixture.create_repository("a");
+    fixture.commit_ticket(&root, TICKET, "One", "queue: implementation\n");
+    fixture.refresh(&root);
+    let id = store_changed_draft(&fixture, &root, |_| ());
+    // As a build of that version wrote it: version 1, without the three.
+    let file = fixture.data_dir().join("drafts").join(format!("{id}.json"));
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    value["version"] = serde_json::json!(1);
+    for pointer in ["/current", "/base/fields"] {
+        let keys = value
+            .pointer_mut(pointer)
+            .and_then(|fields| fields.as_object_mut())
+            .expect("fields are an object");
+        for key in ["queue", "priority", "assignee"] {
+            assert!(keys.remove(key).is_some(), "{key} was written");
+        }
+    }
+    std::fs::write(&file, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    let shell = Shell::open(fixture, cx);
+    open(&shell, ticket(&root), cx);
+
+    restore(&shell, cx);
+    assert_eq!(attached(&shell, &ticket(&root), cx), Some(id));
+    let fields = shell.rows("draft-field", cx);
+    assert!(
+        fields.contains(&"Queue: implementation".to_owned()),
+        "{fields:?}"
+    );
+    shell.click("draft-continue-button", cx);
+    shell.until_editing(cx).await;
+    shell.run(cx);
+    let pane = shell
+        .workspace
+        .read_with(cx, |workspace, _| workspace.item_pane())
+        .expect("an item tab is shown");
+    assert_eq!(
+        pane.read_with(cx, |pane, _| pane.edit_phase()),
+        Phase::Editing,
+        "no review opens"
+    );
+    assert_eq!(sheet_holds(&shell, Field::Queue, cx), "implementation");
 }

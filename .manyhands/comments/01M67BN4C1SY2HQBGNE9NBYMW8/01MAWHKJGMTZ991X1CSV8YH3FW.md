@@ -1,0 +1,11 @@
+---
+id: 01MAWHKJGMTZ991X1CSV8YH3FW
+item_id: 01M67BN4C1SY2HQBGNE9NBYMW8
+created_at: 2026-12-27T20:03:39.318442472Z
+created_by: Hopper <noreply@manyhands.invalid>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Question for the owner (waiting). The re-review's one open finding asks for a library test at each of the three sites that takes the host action and then sends the request again until it publishes. The offered action and its arguments are covered at all three sites through the real Reply::envelope (comment_tests, table-driven over host.approve and host.replace; conflict_tests). Recovery to publication is shown only by the one SSH case c4_comment_untrusted_host_offers_its_approval, which approves the host and publishes the add request. Why more is not cheap: a publication that stops for an untrusted host needs a real SSH server presenting an unpinned key, and no library fixture starts one (the unit tests build the child's answer by hand, as sync_tests does). A library test that takes the action and retries would need the SSH harness, which AGENTS.md caps at one case per feature, and the resolution site also needs a conflict, which no cheap layer builds together with an untrusted host. The production change adds no code to the retry path: the retry is the same request as before, whose lifecycle is unchanged. Options: (a) the owner accepts the one SSH case plus the offered-action library tests as meeting the first acceptance criterion, and the resume and resolution sites rely on the offered-action tests; (b) the owner grants a second and third SSH case (resume, resolution with a conflict) as an exception to the one-case rule; (c) another approach the owner names. I will not guess past this. Evidence note: the sandbox tests that skip in a worker are those that begin with sandbox_or_skip, which are only in src/factory/ (login_tests, check_tests, host_tests, end_to_end_tests, through sandbox_support). This change does not touch src/factory/, and none of my selections but --lib factory:: reach them; the logs of those runs are gone with the clone, so I cannot give the test names without a rerun, which no doubt calls for.
+
+— implementer, Hopper

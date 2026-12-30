@@ -1,6 +1,6 @@
-//! `document promote` and `ticket close`: C2's confirmed flow around one
+//! `document promote`, `ticket close`, `ticket withdraw-closure` and `context cleanup`: C2's confirmed flow around one
 //! library mutation, in the Ctrl-C window (`mutate.rs`), with C2's bounded
-//! retry. Neither takes input, and neither reads the item first: the library
+//! retry. None takes input, and none reads the item first: the library
 //! answers an unknown ID or a wrong kind. Results are rendered by
 //! `human_lifecycle`.
 
@@ -10,7 +10,8 @@ use clap::ArgMatches;
 use manyhands::{
     canonical::ItemId,
     repository::{
-        DocumentPromoteInput, ItemDtoKind, Mutation, RepositoryService, TicketCloseInput,
+        ContextCleanupInput, DocumentPromoteInput, ItemDtoKind, Mutation, RepositoryService,
+        RequestId, TicketCloseInput, TicketWithdrawClosureInput,
     },
 };
 
@@ -33,7 +34,7 @@ pub fn document_promote(
         session,
         spec,
         args,
-        ItemDtoKind::Document,
+        Some(ItemDtoKind::Document),
         |root, id| Mutation::DocumentPromote(DocumentPromoteInput { root, id }),
     )
 }
@@ -49,9 +50,38 @@ pub fn ticket_close(
         session,
         spec,
         args,
-        ItemDtoKind::Ticket,
+        Some(ItemDtoKind::Ticket),
         |root, id| Mutation::TicketClose(TicketCloseInput { root, id }),
     )
+}
+
+pub fn ticket_withdraw_closure(
+    service: &RepositoryService,
+    session: &mut Session,
+    spec: &'static CommandSpec,
+    args: &ArgMatches,
+) -> Output {
+    run(
+        service,
+        session,
+        spec,
+        args,
+        Some(ItemDtoKind::Ticket),
+        |root, id| Mutation::TicketWithdrawClosure(TicketWithdrawClosureInput { root, id }),
+    )
+}
+
+/// `context cleanup`: the item's kind is the library's to find, so its
+/// output is worded for neither.
+pub fn context_cleanup(
+    service: &RepositoryService,
+    session: &mut Session,
+    spec: &'static CommandSpec,
+    args: &ArgMatches,
+) -> Output {
+    run(service, session, spec, args, None, |root, id| {
+        Mutation::ContextCleanup(ContextCleanupInput { root, id })
+    })
 }
 
 fn run(
@@ -59,7 +89,7 @@ fn run(
     session: &mut Session,
     spec: &'static CommandSpec,
     args: &ArgMatches,
-    kind: ItemDtoKind,
+    kind: Option<ItemDtoKind>,
     build: fn(PathBuf, ItemId) -> Mutation,
 ) -> Output {
     let selected = || -> Result<_, Output> {
@@ -84,8 +114,26 @@ fn run(
     mutate::finish(
         session.json,
         driven,
-        |envelope| human_lifecycle::prepare(kind, envelope),
-        human_lifecycle::output,
+        |envelope| {
+            // The command of the request that holds the item, which a
+            // request ID is only ever sent again under: a read of its record.
+            let holder = |request: &str| {
+                let request = RequestId::parse(request).ok()?;
+                service
+                    .request_record(request)
+                    .ok()
+                    .flatten()
+                    .map(|record| record.command)
+            };
+            match kind {
+                Some(kind) => human_lifecycle::prepare(kind, envelope, &holder),
+                None => human_lifecycle::cleanup_prepare(envelope, &holder),
+            }
+        },
+        |envelope, supplied| match kind {
+            Some(_) => human_lifecycle::output(envelope, supplied),
+            None => human_lifecycle::cleanup_output(envelope, supplied),
+        },
     )
 }
 

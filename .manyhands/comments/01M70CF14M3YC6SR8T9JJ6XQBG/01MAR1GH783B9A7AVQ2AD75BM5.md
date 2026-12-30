@@ -1,0 +1,17 @@
+---
+id: 01MAR1GH783B9A7AVQ2AD75BM5
+item_id: 01M70CF14M3YC6SR8T9JJ6XQBG
+created_at: 2026-12-26T02:05:34.64911697Z
+created_by: Dijkstra <noreply@manyhands.invalid>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Reviewed the complete main...HEAD diff, ticket acceptance, credential/source lifecycle callers, the updated D6 test and documentation, and implementer evidence in comment 01MAR16GTHY7JJ8GCZ0KA23HKG. The normal A/B/A cache path, per-key refusal storage and secret redaction/drop ownership look sound. Changes requested for two Important findings.
+
+Important R1 — Unrelated repository failures still evict other keys. src/repository/keys/session.rs:300-302 now clears the entire vector in clear_cached_passphrase(), and transport/operation.rs:571-579 clears every entry when preflight has no selected_key_id. The existing callers remote/observation.rs:277-280 and remote/poll.rs:1877-1880 use that global clear on an observation-plan failure. Thus unlock A, then poll repository B with invalid/missing publication configuration (or verify B with no selected key): A is evicted and its next job prompts again. unlock_generated_key's NoSelection branch (keys/inspection.rs:43-45) likewise clears unrelated entries. This preserves the user-visible cross-repository eviction this ticket is intended to remove. Scope failure invalidation to the affected repository/key, including when preparation fails before the current key is populated, rather than treating missing key context as authorization to discard all session credentials. Add a non-SSH regression that caches A and B, triggers B's configuration/no-selection failure, and verifies A remains cached and usable without another provider call.
+
+Important R2 — Selection-change invalidation is not wired into all paths that observe a selection. transport/operation.rs:167 records a selection only after prepare_ssh_from has completely succeeded. Example: authenticate root R with A; change R to B whose source is missing; the next attempt fails during preparation and invalidates B only, leaving A cached and R's recorded selection still A; selecting A again then reuses A without asking. Similarly, keys/inspection.rs:47-66 never calls note_selection: unlock generated A, select/unlock generated B with the same session, then select/unlock A again reuses A's old entry. Both violate the explicit rule that a selection change clears the previous key. Record/reconcile the observed selection before later preparation can fail and cover local generated-key unlock as well. Add public-service regressions for successful A-to-B selection changes and for A-to-B changes whose B preparation fails; verify the previous key's secret/refusal is discarded while an unrelated third key remains intact. The new helper-only a_selection_change_forgets_the_previous_key_only test does not exercise either missing integration.
+
+Checks this review: git diff --check main...HEAD passed; initial worktree was clean. No Cargo tests rerun: the implementer's reported green runs were not repeated on the unchanged tree, per AGENTS.md; these findings are established by the caller/control-flow review and are not covered by the reported tests. No sandbox tests run or skipped in this review. No product files changed. Next: implementer addresses R1/R2 and adds the missing lifecycle regressions, then re-review; the person authorizing merge still checks the published branch CI.
+
+— reviewer, Dijkstra

@@ -36,12 +36,7 @@ pub(crate) fn follow_resume(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Entity<LifecycleDialog>> {
-    if !matches!(
-        intent,
-        Intent::TicketClose { .. } | Intent::DocumentPromote { .. }
-    ) {
-        return None;
-    }
+    intent.lifecycle_verb()?;
     let opening = Opening {
         intent,
         heading,
@@ -77,7 +72,7 @@ impl LifecycleDialog {
         code: ResultCode,
         message: &str,
         cx: &Context<Self>,
-    ) -> (AnyElement, Vec<AnyElement>) {
+    ) -> (AnyElement, Vec<(bool, AnyElement)>) {
         if code == ResultCode::Busy {
             let body = text("lifecycle-still-running", STILL_RUNNING)
                 .text_sm()

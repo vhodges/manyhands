@@ -154,6 +154,13 @@ impl ItemPane {
             )
             .children(time)
             .children(answers);
+        // What does not stop it being a comment, shown as the library says
+        // it, since nothing else would show it.
+        let problems = (!comment.problems.is_empty()).then(|| {
+            text(("comment-problem", ix), problem_reason(comment))
+                .text_size(px(SMALL_SIZE))
+                .text_color(colors.page_amber_text)
+        });
         let body = self.discussion.bodies.get(id).map(|body| {
             div()
                 .id(("comment-body", ix))
@@ -175,6 +182,7 @@ impl ItemPane {
                     .min_w_0()
                     .gap(px(3.))
                     .child(line)
+                    .children(problems)
                     .children(body)
                     .children(self.comment_marks(id, cx))
                     .children(self.reply_control(ix, id, window, cx)),
@@ -226,16 +234,21 @@ impl ItemPane {
     }
 }
 
-/// A file among the comments that is no comment: its path and the
-/// library's reason, never hidden.
-fn malformed(ix: usize, comment: &CommentDto, cx: &App) -> AnyElement {
-    let colors = item_colors(cx);
-    let reason = comment
+/// The library's guidance for each of the comment's problems, in one line.
+fn problem_reason(comment: &CommentDto) -> String {
+    comment
         .problems
         .iter()
         .map(ProblemDto::guidance)
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" ")
+}
+
+/// A file among the comments that is no comment: its path and the
+/// library's reason, never hidden.
+fn malformed(ix: usize, comment: &CommentDto, cx: &App) -> AnyElement {
+    let colors = item_colors(cx);
+    let reason = problem_reason(comment);
     v_flex()
         .id(("comment", ix))
         .test_support()

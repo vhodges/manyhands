@@ -6,8 +6,16 @@ description: Use when implementing or resuming an approved Manyhands Cycle plan,
 # Implementing a Cycle
 
 Complete the approved Cycle in its ticket branch/worktree, with evidence that
-survives session changes and a clear distinction between local and native CI
-verification.
+survives session changes and a clear distinction between local checks, the
+branch's CI run and Build's dispatched platform runs.
+
+**Required:** follow [Manyhands operations](references/manyhands-operations.md).
+Load `manyhands-overview` first; use `manyhands-finding-work` for ticket reads,
+`manyhands-tickets` for saves and closure, and `manyhands-comments` for
+checkpoint comments. Use `manyhands-sharing-and-sync` for item publication
+and `manyhands-recovery` for blocked or interrupted CLI operations. The shared
+reference distinguishes ticket-owned Cycle artifacts from independently
+managed documents, which use `manyhands-documents`.
 
 ## 1. Resume from evidence
 
@@ -48,8 +56,9 @@ Avoid duplicate broad test runs without a changed tree, failure, or concrete dou
 If a worker stalls, retrieve its diff and command state and resume or reassign the
 remaining work; do not silently abandon it or redo verified tasks.
 
-At plan checkpoints update the ticket/comments using supported CLI operations,
-or the canonical filesystem schema while those commands are unavailable. Record
+At plan checkpoints update the ticket with `manyhands-tickets` and add comments
+with `manyhands-comments` from the registered main checkout. Do not fall back
+to canonical filesystem writes when the CLI is blocked or unavailable. Record
 progress, decisions, blockers, test evidence, and review readiness. Keep the ticket
 open through implementation and unresolved review findings.
 
@@ -59,17 +68,21 @@ Follow [verification and delivery](references/verification-and-delivery.md).
 Run the required Devenv checks for Rust changes, exercise supported front ends,
 and obtain independent final review of the complete branch and deferred findings.
 
-A Cycle is review-ready and mergeable on its local Devenv gates. Native CI is
-not a gate before merge: it runs after merge, on main, and only when the owner
-approves dispatching it.
+A Cycle is review-ready when its local gates pass (AGENTS.md's local CI tier
+and the area's own tests) and the latest CI run that covers its last change CI
+does not ignore is green. The regression suite runs nightly on main; Build
+runs on other platforms only when dispatched, with the owner's approval each
+time.
 
-- A native failure found after merge is follow-on work in a separate session.
-  Do not hold or reopen the merged Cycle for it.
-- Report native limitations honestly. Workflow YAML and Linux success do not
+- A red nightly run, or a Build failure, found after merge is follow-on work
+  in a separate session. Do not hold or reopen the merged Cycle for it.
+- Report platform limitations honestly. Workflow YAML and Linux success do not
   prove Windows or macOS behavior.
 
-Carry authorized work through review fixes. Push/create a PR,
-merge, close the ticket, and remove the worktree only at their applicable
-authorization/lifecycle stages. Skill invocation or plan approval alone does not
-grant those permissions; existing explicit authorization need not be requested
-again. End with concrete links, verified results, and any remaining gates.
+Carry authorized work through review fixes. Push/create a PR only at its
+authorization stage. Close through `manyhands-tickets` after review approval
+and lifecycle preview approval; the close performs the merge and cleanup, not
+a separate PR merge or worktree removal. Skill invocation or plan approval
+alone does not grant those permissions; existing explicit authorization need
+not be requested again. End with concrete links, verified results, and any
+remaining gates.

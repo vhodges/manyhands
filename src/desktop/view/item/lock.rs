@@ -1,7 +1,8 @@
 //! The lifecycle lock in an item's tab (D5 design, A2 "Read-only while
 //! unfinished"; rulings R-21 to R-23). While the item's close or merge is
 //! unfinished (`model::lifecycle_lock`), the tab is read-only and says
-//! "Closing…" or "Merging…": Edit, Continue editing, Save, Share, Move…,
+//! what the lifecycle does, "Closing…", "Merging…", "Approving…",
+//! "Withdrawing…" or "Cleaning up…" (design Part K, LP4): Edit, Continue editing, Save, Share, Move…,
 //! Repair… and a comment's Submit wait, while typing in a composer goes on.
 //! So do the sends that would commit into the item's context again: a
 //! failed comment's Retry and Post as a new comment, a chip's Retry sharing
@@ -30,10 +31,11 @@ use manyhands::repository::ItemDtoKind;
 use super::{ItemPane, banners::Banner, text};
 use crate::desktop::{
     model::{
-        lifecycle_lock::{LockSource, LockState, Untidied},
+        lifecycle_lock::{Held, LockSource, LockState, Untidied},
         operations::primary_name,
         tabs::TabKey,
     },
+    services::requests::LifecycleVerb,
     view::lifecycle::cleanup_reason,
 };
 
@@ -41,18 +43,71 @@ use crate::desktop::{
 pub(crate) const CLOSING: &str = "Closing\u{2026}";
 /// What a document's tab says while its merge is unfinished.
 pub(crate) const MERGING: &str = "Merging\u{2026}";
+/// What a tab says while a pull-request repository's document is approved
+/// (no merge into the primary happens there).
+pub(crate) const APPROVING: &str = "Approving\u{2026}";
+/// What a tab says while its ticket's recorded closure is withdrawn.
+pub(crate) const WITHDRAWING: &str = "Withdrawing\u{2026}";
+/// What a tab says while its item's merged context is cleaned up.
+pub(crate) const CLEANING_UP: &str = "Cleaning up\u{2026}";
+/// What a tab says of a cleanup the record lists as stopped: it runs no
+/// more, and is not offered as running.
+pub(crate) const CLEANUP_STOPPED: &str = "Cleanup stopped";
+/// What a tab says while its item's local copy is being retired (D6
+/// decision 19), of either kind.
+pub(crate) const RETIRING: &str = "Retiring\u{2026}";
 /// The note around a control that waits for the lock, carrying its words.
 pub(crate) const LOCKED_NOTE: &str = "item-locked-note";
 /// Share's note while it waits for the lock.
 pub(crate) const SHARE_LOCKED: &str = "item-share-locked";
 pub(crate) const CHECK_AGAIN: &str = "Check again";
 
-/// The words of an item of `kind` while its lifecycle is unfinished.
-pub(crate) fn lock_words(kind: ItemDtoKind) -> &'static str {
-    match kind {
-        ItemDtoKind::Ticket => CLOSING,
-        ItemDtoKind::Document => MERGING,
+/// The words of an item of `kind` while its lifecycle, held as `held` says,
+/// is unfinished (design Part K, LP4): by the verb when a source knows it; a
+/// cleanup the record lists as stopped says so; else by the item's kind and
+/// mode, as for a close or a promote.
+pub(crate) fn lock_words_of(kind: ItemDtoKind, held: Held) -> &'static str {
+    let promotion = || {
+        if held.pull_request {
+            APPROVING
+        } else {
+            MERGING
+        }
+    };
+    match held.verb {
+        _ if held.stopped => CLEANUP_STOPPED,
+        Some(LifecycleVerb::Close) => CLOSING,
+        Some(LifecycleVerb::Promote) => promotion(),
+        Some(LifecycleVerb::Withdraw) => WITHDRAWING,
+        Some(LifecycleVerb::Cleanup) => CLEANING_UP,
+        None => match kind {
+            ItemDtoKind::Ticket => CLOSING,
+            ItemDtoKind::Document => promotion(),
+        },
     }
+}
+
+/// The words of an item of `kind` that `state` locks, held as `held` says:
+/// "Retiring…" for a retirement of its local copy, else its lifecycle's.
+/// The tab, the drafts row and the workspace's Activity all say these.
+pub(crate) fn locked_text_of(state: LockState, kind: ItemDtoKind, held: Held) -> &'static str {
+    match state {
+        LockState::Locked(LockSource::Retiring) => RETIRING,
+        _ => lock_words_of(kind, held),
+    }
+}
+
+/// The words of an item of `kind` whose lifecycle no source names a verb
+/// of, in a direct repository: a close for a ticket, a merge for a document.
+#[cfg(test)]
+pub(crate) fn lock_words(kind: ItemDtoKind) -> &'static str {
+    lock_words_of(kind, Held::default())
+}
+
+/// `locked_text_of` with no verb known, in a direct repository.
+#[cfg(test)]
+pub(crate) fn locked_text(state: LockState, kind: ItemDtoKind) -> &'static str {
+    locked_text_of(state, kind, Held::default())
 }
 
 /// "Merged, but not tidied up: {reason}", naming the primary branch
@@ -91,7 +146,7 @@ impl ItemPane {
     /// tab, which has no lifecycle.
     pub(crate) fn lock_state(&self, cx: &App) -> LockState {
         match self.tab_key() {
-            TabKey::Item { repo, id, .. } => self.services.lifecycle_lock(&repo, &id, cx),
+            TabKey::Item { repo, kind, id } => self.services.lock(&repo, kind, &id, cx),
             TabKey::Inspect { .. } => LockState::Open,
         }
     }
@@ -109,15 +164,38 @@ impl ItemPane {
         }
     }
 
+    /// Who holds the tab's item, for its words (LP4).
+    fn lock_held(&self, cx: &App) -> Held {
+        match self.tab_key() {
+            TabKey::Item { repo, id, .. } => self.services.lock_held(&repo, &id, cx),
+            TabKey::Inspect { .. } => Held::default(),
+        }
+    }
+
     /// What the tab says while a source locks it; none while nothing is
     /// known yet (R-21) or nothing locks it.
     pub(super) fn locked_words(&self, cx: &App) -> Option<&'static str> {
-        matches!(self.lock_state(cx), LockState::Locked(_)).then(|| lock_words(self.lock_kind()))
+        let state = self.lock_state(cx);
+        matches!(state, LockState::Locked(_))
+            .then(|| locked_text_of(state, self.lock_kind(), self.lock_held(cx)))
     }
 
     /// What a refused action says: the item's words, whatever locks it.
-    pub(super) fn refused_words(&self) -> &'static str {
-        lock_words(self.lock_kind())
+    pub(super) fn refused_words(&self, cx: &App) -> &'static str {
+        locked_text_of(self.lock_state(cx), self.lock_kind(), self.lock_held(cx))
+    }
+
+    /// Whether the item's local copy is being retired (D6 decision 19): the
+    /// tab says "Retiring…" and starts nothing, and a composer takes no new
+    /// text.
+    pub(in crate::desktop::view::item) fn retiring(&self, cx: &App) -> bool {
+        self.lock_state(cx) == LockState::Locked(LockSource::Retiring)
+    }
+
+    /// Whether a run of the item, its record or a retirement of its local
+    /// copy says so in the header's pill.
+    pub(super) fn shows_lock_progress(&self, cx: &App) -> bool {
+        self.run_locks(cx) || self.retiring(cx)
     }
 
     /// `control` inside the lock's note while a source locks the tab;
@@ -153,7 +231,10 @@ impl ItemPane {
     /// record, locks it ends if clean and is kept otherwise (R-23). The
     /// dialog's own lock waits for its save first.
     pub(super) fn lock_changed(&mut self, cx: &mut Context<Self>) {
-        if self.run_locks(cx) {
+        // A retirement of the item's local copy ends a clean session too:
+        // Retire… marked it after it checked that no text is unkept (E4
+        // step 4), and the loop never retires an item with a session.
+        if self.run_locks(cx) || self.retiring(cx) {
             self.lock_session(cx);
         }
     }

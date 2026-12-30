@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 definition write mutation",
+  "description": "The data of an agent add, agent save, queue add or queue save: the definition file the request committed to the primary branch, or found committed. The commit is in the envelope's effects. A write that changed nothing (already_applied) has a null change and a null approval.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "path", "name", "source", "change", "digest", "approval"],
+  "properties": {
+    "type": {
+      "description": "Always definition_write: the tag that tells this data from every other command's.",
+      "type": "string",
+      "enum": ["definition_write"]
+    },
+    "path": {
+      "description": "The definition file's path in the repository: the workflow for a queue write, the agent's file for an agent write.",
+      "type": "string"
+    },
+    "name": {
+      "description": "The agent's or the queue's name.",
+      "type": "string"
+    },
+    "source": {
+      "description": "The normalised URL (host, optional port, path) the approval is keyed by. Null when the registration has no publication remote with a URL.",
+      "type": ["string", "null"]
+    },
+    "change": {
+      "description": "added when the file was not there, changed when it was (a new queue in a workflow that exists changes the workflow file). Null for a write that changed nothing.",
+      "type": ["string", "null"],
+      "enum": ["added", "changed", null]
+    },
+    "digest": {
+      "description": "The digest of the file as it stands after the write: 64 lowercase hexadecimal digits.",
+      "type": "string"
+    },
+    "approval": {
+      "description": "recorded: the store holds the digest as approved, because the file the write replaced was the approved version or absent. waiting: the replaced file was not the approved version, so the file waits for factory approve. unrecorded: the store could not be written; the commit stands. not_applicable: no factory directory, or no URL to key the approval by. Null for a write that changed nothing.",
+      "type": ["string", "null"],
+      "enum": ["recorded", "waiting", "unrecorded", "not_applicable", null]
+    }
+  }
+}

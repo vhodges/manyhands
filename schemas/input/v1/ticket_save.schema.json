@@ -10,8 +10,12 @@
     "body": { "type": "string" },
     "project": { "type": ["string", "null"] },
     "team": { "type": ["string", "null"] },
+    "queue": { "type": ["string", "null"] },
+    "priority": { "type": ["integer", "null"], "minimum": 0 },
+    "assignee": { "type": ["string", "null"] },
     "deps": { "type": ["array", "null"], "items": { "type": "string" } },
-    "parent": { "type": ["string", "null"] }
+    "parent": { "type": ["string", "null"] },
+    "metadata": { "type": "object" }
   },
   "required": ["observation"],
   "additionalProperties": false

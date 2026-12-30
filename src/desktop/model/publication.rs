@@ -306,6 +306,9 @@ pub(crate) enum SyncOutcome {
         next: ConflictNextDto,
     },
     BranchDeleted,
+    /// `recovery_required` with a `remote.history` action: the same request
+    /// would refuse again until the history is resolved outside the app.
+    HistoryUnresolved,
     NeedsUnlock,
     NeedsKey,
     /// The host the recovery names, when it names one (K-3).
@@ -316,10 +319,26 @@ pub(crate) enum SyncOutcome {
     /// Another request holds the repository; the views look for a
     /// possible holder among this session's requests.
     Busy,
+    /// A pending conflict holds the repository (`busy`, with `conflict.show`
+    /// offered): the share waits until it is resolved or given up. The
+    /// operation is the conflict's synchronization.
+    HeldByConflict {
+        operation: String,
+    },
     /// The repository has no publication remote.
     NoRemote,
     /// Share on an item that has nothing saved (`NOTHING_TO_SHARE`).
     NothingToShare,
+    /// `repo sync` of a pull-request repository refused
+    /// (`primary_has_local_commits`): the local primary has commits the
+    /// remote does not, which a pull-only sync never merges or pushes. The
+    /// summaries are the newest commits, newest first; `complete` says
+    /// whether that is all of them. Retrying cannot succeed until the
+    /// commits move, so no retry is offered (R-3).
+    PrimaryAhead {
+        commits: Vec<String>,
+        complete: bool,
+    },
     /// Any other failure; `retry` when the same request can still get
     /// past it.
     Failed {
@@ -351,6 +370,9 @@ pub(crate) enum SyncOffer {
     /// The request that may hold the repository, or the pending
     /// operations list.
     ShowHolder,
+    /// The conflict that holds the repository, opened: where it is resolved
+    /// or given up.
+    ShowConflict,
     /// The repository's Remotes page.
     SetUpSharing,
     /// Republish… (D5 Part C): `item republish`, confirmed.
@@ -388,15 +410,42 @@ fn classify_sync(envelope: &Envelope<MutationDataDto>, attempt: ShareAttempt) ->
             next: conflict.conflict.clone(),
         };
     }
+    if let (ResultCode::PrimaryHasLocalCommits, Some(MutationDataDto::PrimaryLocalCommits(ahead))) =
+        (code, &envelope.data)
+    {
+        return SyncOutcome::PrimaryAhead {
+            commits: ahead
+                .local_commits
+                .iter()
+                .map(|commit| commit.summary.clone())
+                .collect(),
+            complete: ahead.complete,
+        };
+    }
     match code {
         ResultCode::RemoteBranchDeleted => SyncOutcome::BranchDeleted,
+        ResultCode::RecoveryRequired
+            if envelope
+                .recovery
+                .iter()
+                .any(|action| action.action == RecoveryActionKind::RemoteHistory) =>
+        {
+            SyncOutcome::HistoryUnresolved
+        }
         ResultCode::UnlockRequired | ResultCode::UnlockFailed => SyncOutcome::NeedsUnlock,
         code if KEY_CODES.contains(&code) => SyncOutcome::NeedsKey,
         code if HOST_CODES.contains(&code) => SyncOutcome::NeedsHost {
             authority: host_authority(envelope),
         },
         ResultCode::IdentityRequired => SyncOutcome::NeedsIdentity,
-        ResultCode::Busy => SyncOutcome::Busy,
+        ResultCode::Busy => envelope
+            .recovery
+            .iter()
+            .find(|action| action.action == RecoveryActionKind::ConflictShow)
+            .and_then(|action| action.operation_id.clone())
+            .map_or(SyncOutcome::Busy, |operation| SyncOutcome::HeldByConflict {
+                operation,
+            }),
         ResultCode::PublicationRemoteRequired => SyncOutcome::NoRemote,
         ResultCode::ItemNotFound if attempt.target == ShareTarget::Item => {
             SyncOutcome::NothingToShare
@@ -447,13 +496,16 @@ impl SyncResult {
             | SyncOutcome::Current
             | SyncOutcome::Conflict { .. }
             | SyncOutcome::BranchDeleted
-            | SyncOutcome::NothingToShare => Vec::new(),
+            | SyncOutcome::HistoryUnresolved
+            | SyncOutcome::NothingToShare
+            | SyncOutcome::PrimaryAhead { .. } => Vec::new(),
             SyncOutcome::Stopped { .. } => vec![O::Share],
             SyncOutcome::NeedsUnlock => vec![resend(O::Unlock)],
             SyncOutcome::NeedsKey => fix(O::OpenSharingAndKeys),
             SyncOutcome::NeedsHost { .. } => fix(O::CheckHost),
             SyncOutcome::NeedsIdentity => vec![O::SetIdentity, resend(O::Retry)],
             SyncOutcome::Busy => vec![O::ShowHolder, O::Retry],
+            SyncOutcome::HeldByConflict { .. } => vec![O::ShowConflict, O::Retry],
             SyncOutcome::NoRemote => vec![O::SetUpSharing],
             SyncOutcome::Failed { retry: true, .. } => vec![O::Retry],
             SyncOutcome::Failed { retry: false, .. } => vec![O::Share],
