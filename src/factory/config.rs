@@ -12,6 +12,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},
     path::{Component, Path, PathBuf},
+    sync::OnceLock,
     time::Duration,
 };
 
@@ -86,7 +87,7 @@ pub const CONFIG_TEMPLATE: &str = "\
 ## Whether a worker's sandbox may reach the Nix daemon, so that a harness can run `nix build`. A user the daemon trusts is as powerful as root over Nix builds, so leave it off unless you need it. The default is false.
 # nix_daemon = false
 ##
-## One table per repository. The name is lower case letters, digits and `-`, starting with a letter. The url is an SSH URL. The optional `path` is an absolute path to an existing clone of the repository for the factory to work in, for example the checkout you started it from; without it the clone is `clones/<name>` in the factory directory.
+## One table per repository. The name is lower case letters, digits and `-`, starting with a letter. The url is an SSH URL. The optional `path` is an absolute path to an existing clone of the repository for the factory to work in, for example the checkout you started it from. Without it, a file with one repository works in the directory the command was started from (`factory run` warns that it does), and with several each clone is `clones/<name>` in the factory directory.
 # [[repository]]
 # name = \"hub\"
 # url = \"git@example.com:org/hub.git\"
@@ -878,8 +879,12 @@ pub struct RepositoryEntry {
     pub url: RepositoryUrl,
     /// The URL as the file wrote it.
     pub url_text: String,
-    /// The existing clone to work in, absolute, when the file names one.
+    /// The existing clone to work in, absolute: the file's `path`, or the
+    /// directory the factory was started from when the file gives none and
+    /// this is its only repository.
     pub path: Option<PathBuf>,
+    /// Whether `path` is that default and not the file's.
+    pub path_defaulted: bool,
 }
 
 impl RepositoryEntry {
@@ -1041,7 +1046,34 @@ pub fn valid_worker_name(name: &str) -> bool {
 /// FIFO is ever read or waited on.
 pub fn read_factory_config(directory: &Path) -> Result<FactoryConfig, Vec<ConfigProblem>> {
     let text = read_text(&directory.join(CONFIG_FILE)).map_err(|code| vec![file_problem(code)])?;
-    parse_factory_config(&text)
+    let mut config = parse_factory_config(&text)?;
+    if let Some(started_in) = STARTED_IN.get() {
+        default_clone_to(&mut config, started_in);
+    }
+    Ok(config)
+}
+
+/// The directory the factory's command was started from, set once by the
+/// command line. When it is set, a file with one repository and no `path`
+/// works in that directory, as the owner decided (ticket vh-142bn): the
+/// checkout the factory was started from is its clone.
+static STARTED_IN: OnceLock<PathBuf> = OnceLock::new();
+
+/// Records the directory the factory was started from; the first call wins.
+pub fn start_factory_in(directory: PathBuf) {
+    let _ = STARTED_IN.set(directory);
+}
+
+/// Gives the only repository of `config`, when it has no `path`, the clone
+/// `started_in`. Several repositories cannot share one directory, so with
+/// more than one each keeps `clones/<name>` unless it names a `path`.
+pub fn default_clone_to(config: &mut FactoryConfig, started_in: &Path) {
+    if let [entry] = config.repositories.as_mut_slice()
+        && entry.path.is_none()
+    {
+        entry.path = Some(started_in.to_owned());
+        entry.path_defaulted = true;
+    }
 }
 
 fn file_problem(code: ConfigProblemCode) -> ConfigProblem {
@@ -1382,6 +1414,7 @@ impl Reader {
             url,
             url_text,
             path,
+            path_defaulted: false,
         })
     }
 

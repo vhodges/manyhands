@@ -10,6 +10,7 @@ use super::harness::built_in_harnesses;
 use super::RefusedRoots;
 #[cfg(unix)]
 use super::config::refuse_with;
+use super::default_clone_to;
 use super::{
     AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, ConfigProblemCode, ErrorEvent,
     FactoryConfig, HarnessSpec, Login, Rails, RepositoryEntry, RepositoryUrl, parse_factory_config,
@@ -47,6 +48,7 @@ fn entry(name: &str, url: &str) -> RepositoryEntry {
         url: RepositoryUrl::parse(url).expect("a valid URL"),
         url_text: url.to_owned(),
         path: None,
+        path_defaulted: false,
     }
 }
 
@@ -2391,4 +2393,38 @@ fn runnable_harnesses_need_a_mounted_program() {
         wrong.push(format!("with no logins folder: {got:?}"));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The directory the factory was started from is the clone of its only
+/// repository that names no `path`; with several, each keeps `clones/<name>`.
+#[test]
+fn the_only_repository_without_a_path_works_where_the_factory_started() {
+    let started_in = Path::new("/home/ada/hub");
+    let directory = Path::new("/factory");
+    let mut one = FactoryConfig {
+        repositories: vec![entry("hub", "host:o/hub")],
+        ..parse_factory_config(&format!("{OPERATOR}{REPOSITORY}")).unwrap()
+    };
+    default_clone_to(&mut one, started_in);
+    assert!(one.repositories[0].path_defaulted);
+    assert_eq!(one.repositories[0].clone_path(directory), started_in);
+
+    let mut named = one.clone();
+    named.repositories[0].path = Some("/elsewhere".into());
+    named.repositories[0].path_defaulted = false;
+    default_clone_to(&mut named, started_in);
+    assert!(!named.repositories[0].path_defaulted);
+    assert_eq!(
+        named.repositories[0].clone_path(directory),
+        Path::new("/elsewhere")
+    );
+
+    let mut two = one.clone();
+    two.repositories = vec![entry("a", "host:o/a"), entry("b", "host:o/b")];
+    default_clone_to(&mut two, started_in);
+    assert!(two.repositories.iter().all(|entry| !entry.path_defaulted));
+    assert_eq!(
+        two.repositories[1].clone_path(directory),
+        Path::new("/factory/clones/b")
+    );
 }

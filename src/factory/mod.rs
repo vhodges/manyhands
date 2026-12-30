@@ -83,8 +83,8 @@ pub use clear::{ClearRefusal, ClearRequested, request_clear};
 pub use config::{
     AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, ConfigProblemCode, ErrorEvent,
     FactoryConfig, HarnessSpec, HomeSource, Login, Rails, RefusedRoots, RepositoryEntry,
-    parse_factory_config, read_factory_config, refuse_home_sources, refuse_sandbox_paths,
-    runnable_harnesses, valid_worker_name,
+    default_clone_to, parse_factory_config, read_factory_config, refuse_home_sources,
+    refuse_sandbox_paths, runnable_harnesses, start_factory_in, valid_worker_name,
 };
 pub use diff::unified_diff;
 pub use digest::DefinitionDigest;

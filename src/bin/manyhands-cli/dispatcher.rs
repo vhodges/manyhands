@@ -784,6 +784,19 @@ fn answer_run(
         Ok(config) => config,
         Err(output) => return output,
     };
+    // The JSON form keeps stderr empty (its contract): the warning is for the
+    // human form.
+    for entry in config
+        .repositories
+        .iter()
+        .filter(|entry| entry.path_defaulted && !json)
+    {
+        eprintln!(
+            "warning: repository {} has no `path` in factory.toml; working in the current directory {}",
+            entry.name,
+            entry.clone_path(directory).display()
+        );
+    }
     // Before the lock (K-14, R-12): a sandbox that cannot start is refused
     // while no dispatcher state has been touched, and a dry run asks nothing
     // of it. Both the host and a dry run are given the harnesses this
