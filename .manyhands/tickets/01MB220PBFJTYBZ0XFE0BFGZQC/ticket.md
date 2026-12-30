@@ -7,7 +7,7 @@ worker_since: 2026-12-30T00:07:29Z
 id: 01MB220PBFJTYBZ0XFE0BFGZQC
 title: A new document reads as needing repair until its first save when the primary holds a nonconforming file
 type: defect
-status: implementing
+status: review_ready
 manyhands_managed: true
 manyhands_kind: ticket
 ---
