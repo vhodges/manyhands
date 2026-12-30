@@ -2,10 +2,12 @@
 slug: vh-nkp8c
 queue: implementation
 priority: 20
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2026-12-30T19:06:28Z
 id: 01M7FBRBN04QACSCZV6KX0WMR3
 title: 'Library data for the close and promote preview: line counts per changed file'
 type: gap
-status: changes_requested
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
