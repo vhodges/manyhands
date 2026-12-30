@@ -7,7 +7,7 @@ worker_since: 2026-12-30T20:32:18Z
 id: 01M70CF1VBHJAX6MK39FY5W2RY
 title: End a dead desktop poll's row whatever the repository's eligibility
 type: gap
-status: merge_approved
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
