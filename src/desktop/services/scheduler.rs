@@ -134,17 +134,20 @@ pub(crate) fn begin_retirement(
 /// `model::polling::status`'s.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Holding {
-    /// Checking is off for the repository: it finishes once checking is on.
+    /// Checking is off for the repository: the row ends with the next
+    /// operation on it, or once checking is on.
     Off,
-    /// Checking is paused: turn checking on to finish it.
+    /// Checking is paused: the row ends with the next operation, or once
+    /// checking is turned on.
     Paused,
-    /// Held until recovery: Resume checking to finish it.
+    /// Held until recovery: the row ends with the next operation, or once
+    /// checking resumes.
     Held,
     /// A key, host or configuration needs the person first; the repository's
     /// attention row says which. Not in the L-2 table: the repository is
     /// eligible, and only the model parks it, so Task 7 words it.
     Attention,
-    /// Not due: it finishes at the next check.
+    /// Not due: the row ends with the next operation, or at the next check.
     NotDue,
 }
 

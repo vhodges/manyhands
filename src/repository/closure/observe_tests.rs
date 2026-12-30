@@ -1606,6 +1606,7 @@ fn closure_digest_golden_vector() {
                 change: crate::repository::PromotionPathChange {
                     path: PathBuf::from(ticket()),
                     change: PathChange::Modified,
+                    lines: None,
                 },
                 entry: PromotionChangeEntry {
                     oid: Some(oid('1')),
@@ -1616,6 +1617,7 @@ fn closure_digest_golden_vector() {
                 change: crate::repository::PromotionPathChange {
                     path: PathBuf::from("gone.txt"),
                     change: PathChange::Deleted,
+                    lines: None,
                 },
                 entry: PromotionChangeEntry { oid: None, mode: 0 },
             },
