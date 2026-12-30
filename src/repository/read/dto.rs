@@ -1019,7 +1019,10 @@ contract_enum!(
     /// operation with a null `operation_id` was recorded before operations
     /// had IDs and is always a refresh or a rebuild: asking for that action
     /// again under any ID takes it up. The other three are what
-    /// key-material recovery offers.
+    /// key-material recovery offers. A synchronization that holds the
+    /// repository's reservation with no process working under it, and
+    /// that `operation abandon` would take, is listed `resume` too, as
+    /// one left by a restart.
     OperationNextAction {
         Resume => "resume",
         RetryGeneration => "retry_generation",
