@@ -2,8 +2,6 @@
 slug: vh-5bqdq
 queue: implementation
 priority: 10
-worker: Dijkstra <noreply@manyhands.invalid>
-worker_since: 2026-12-30T00:23:08Z
 id: 01MB220PBFJTYBZ0XFE0BFGZQC
 title: A new document reads as needing repair until its first save when the primary holds a nonconforming file
 type: defect
