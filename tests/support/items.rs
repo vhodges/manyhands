@@ -13,7 +13,7 @@ use manyhands::{
         AuthoringKind, AuthoringTarget, ContextIntent, DocumentDraft, EnableRepositoryOutcome,
         ExpectedPathObservation, FailurePoint, OperationId, RebuildRepositoryRequest,
         RefreshOutcome, RefreshRepositoryRequest, RepositoryService, SaveDocumentRequest,
-        SaveOutcome,
+        SaveOutcome, SaveTicketRequest, TicketDraft,
     },
 };
 use rusqlite::Connection;
@@ -146,6 +146,14 @@ pub fn rebuild_as(service: &RepositoryService, root: &Path, operation_id: Operat
         .unwrap();
 }
 
+/// Writes `path` again with the bytes it holds. Its context has then moved
+/// since it was stored, so a refresh's first step observes it, and a change
+/// the observation hook makes between the refresh's two steps is met as a
+/// race.
+pub fn write_again(path: &Path) {
+    fs::write(path, fs::read(path).unwrap()).unwrap();
+}
+
 /// A writable connection to the index, for arranging what no public call
 /// can and for asserting what is stored.
 pub fn index(data_directory: &Path) -> Connection {
@@ -174,6 +182,39 @@ pub fn create_document_context(service: &RepositoryService, root: &Path, id: &st
         })
         .unwrap();
     assert!(!matches!(outcome, SaveOutcome::IdentityRequired { .. }));
+}
+
+/// Creates the item worktree for a new ticket and saves it there.
+pub fn create_ticket_context(service: &RepositoryService, root: &Path, id: &str) {
+    service
+        .save_ticket(SaveTicketRequest {
+            target: AuthoringTarget {
+                root: root.to_owned(),
+                kind: AuthoringKind::Ticket,
+                item_id: item_id(id),
+                intent: ContextIntent::Create,
+                operation_id: super::new_operation_id(),
+            },
+            draft: TicketDraft {
+                title: "Branch only".to_owned(),
+                ticket_type: "task".to_owned(),
+                status: "open".to_owned(),
+                project: None,
+                team: None,
+                body: "Body.\n".to_owned(),
+            },
+            expected_path: ExpectedPathObservation::Missing,
+        })
+        .unwrap();
+}
+
+/// Makes the worktree of the item `id` an invalid context: its HEAD is
+/// detached, so no authoring branch is checked out there. Rebuild or refresh
+/// for the index to see it.
+pub fn detach_context(root: &Path, id: &str) {
+    let repository = git2::Repository::open(root.join(".manyhands/worktrees").join(id)).unwrap();
+    let head = repository.head().unwrap().target().unwrap();
+    repository.set_head_detached(head).unwrap();
 }
 
 pub fn context_worktree(root: &Path, id: &str) -> PathBuf {

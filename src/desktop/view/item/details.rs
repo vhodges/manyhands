@@ -1,6 +1,7 @@
 //! D1's identity details, provenance, named fields, problems and unknown
 //! metadata. An item tab shows them in its details sheet (`sheet`); a
-//! file read by its path has no sheet, so its page keeps them, and names
+//! file read by its path has no such sheet, so its page keeps them (a
+//! nonconforming file's provenance is in its Git details sheet), and names
 //! the file by its kind and ID, or as nonconforming when it has no ID. The
 //! title is the header's, and a context problem the recovery banner's.
 
@@ -14,22 +15,20 @@ use gpui_kit::{
     },
     div, px,
 };
-use manyhands::repository::{ClosureState, ItemDto, ItemDtoKind, ProblemDto};
+use manyhands::repository::{ItemDto, ItemDtoKind, ProblemDto};
 
 use super::{COPY_ID, COPY_SLUG, ItemPane, NONCONFORMING_FILE, banners};
 use crate::desktop::{
     model::{
         item::{
-            CONTEXT_PROBLEMS, NOT_REPRESENTABLE, context_kind_label, context_problems,
+            CONTEXT_PROBLEMS, MERGED_AT, NOT_REPRESENTABLE, context_kind_label, context_problems,
             metadata_value, provenance_label,
         },
         navigation::OpenTarget,
         relationships::RELATIONSHIP_PROBLEMS,
+        tickets::Lifecycle,
     },
-    view::{
-        scroll::ContentScroll,
-        tickets::{LIFECYCLE_CLOSED, LIFECYCLE_OPEN},
-    },
+    view::{scroll::ContentScroll, tickets::lifecycle_label},
 };
 
 /// Shared with relationship rows through the parent view's stable path.
@@ -194,12 +193,11 @@ impl ItemPane {
             .into_any_element()
     }
 
-    /// The lifecycle, as D1 named it: Open or Closed.
+    /// The lifecycle, as D1 named it: Open, Closing or Closed.
     pub(super) fn lifecycle(item: &ItemDto) -> Option<&'static str> {
-        item.closure.as_ref().map(|closure| match closure.state {
-            ClosureState::Closed => LIFECYCLE_CLOSED,
-            _ => LIFECYCLE_OPEN,
-        })
+        item.closure
+            .as_ref()
+            .map(|closure| lifecycle_label(Lifecycle::of_closure(closure.state)))
     }
 
     pub(super) fn fields(
@@ -218,9 +216,16 @@ impl ItemPane {
             if let Some(at) = closure.closed_at.clone() {
                 fields = fields.child(field("item-closed-at", "Closed at", at, cx));
             }
+            if let Some(at) = closure.merged_at.clone() {
+                fields = fields.child(field("item-merged-at", MERGED_AT, at, cx));
+            }
             if let Some(by) = closure.closed_by.clone() {
                 fields = fields.child(field("item-closed-by", "Closed by", by, cx));
             }
+        }
+        // A document's own time, on its own (Part H).
+        if let Some(at) = item.merged_at.clone() {
+            fields = fields.child(field("item-merged-at", MERGED_AT, at, cx));
         }
         for (id, name, value) in [
             ("item-status", "Status", &item.status),

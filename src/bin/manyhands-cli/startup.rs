@@ -24,6 +24,17 @@ pub trait Startup {
 }
 
 pub fn data_directory(var: Option<OsString>, cwd: &Path) -> Result<Option<PathBuf>, ReadError> {
+    directory_variable(var, cwd)
+}
+
+/// `MANYHANDS_FACTORY_DIR`, resolved as `MANYHANDS_DATA_DIR` is: `None` when
+/// absent, `invalid_path` when empty, a relative path joined to the working
+/// directory. The caller uses the platform default for `None`.
+pub fn factory_directory(var: Option<OsString>, cwd: &Path) -> Result<Option<PathBuf>, ReadError> {
+    directory_variable(var, cwd)
+}
+
+fn directory_variable(var: Option<OsString>, cwd: &Path) -> Result<Option<PathBuf>, ReadError> {
     let Some(var) = var else { return Ok(None) };
     if var.is_empty() {
         return Err(ReadError::invalid_path());
@@ -81,7 +92,15 @@ pub fn run(invocation: Invocation, startup: &mut dyn Startup) -> Output {
         Action::Run { command, args } => {
             // Read commands may have no clap arguments at all. Check their kind
             // before looking up the prompting-only flag.
-            let terminal = if command.prompts() && !json && !args.get_flag("non-interactive") {
+            // Their prompts never go to standard output, so `--json` keeps them
+            // for the factory's two verbs; only `--non-interactive` turns
+            // them off (decision 11).
+            let asks_under_json =
+                command.resource == "factory" && matches!(command.verb, "setup" | "run" | "login");
+            let terminal = if command.prompts()
+                && (!json || asks_under_json)
+                && !args.get_flag("non-interactive")
+            {
                 startup.open_terminal()
             } else {
                 None

@@ -19,6 +19,7 @@ use crate::desktop::test_support::drafts::{FolderMode, superuser};
 
 const KEPT: &str = "Viewing \u{b7} unsaved changes kept";
 const VIEWING_PRIVATE: &str = "Viewing your private copy";
+const VIEWING_SHARED: &str = "Viewing the shared copy";
 const KEPT_WORDS: &str = "Your unsaved changes are kept as a draft on this computer.";
 const DISCARDED_WORDS: &str = "The draft was discarded.";
 const CHANGED_WORDS: &str = "Someone changed this file outside Manyhands. Your edits are kept.";
@@ -77,6 +78,22 @@ fn body(shell: &Shell, id: DraftId) -> Option<String> {
 fn done(shell: &Shell, cx: &mut TestAppContext) {
     shell.click("item-done", cx);
     shell.run(cx);
+}
+
+/// Waits until the pill says `words`. A tab whose session ended hands its
+/// item over (`release_on_leave`, or the registry's report of a discard from
+/// the Drafts page), and the real service's release and the re-read after it
+/// land at a time the test does not choose: until then the pill still says
+/// "Viewing your private copy". The test waits for the re-read before it
+/// asserts.
+async fn until_pill(shell: &Shell, words: &'static str, cx: &mut TestAppContext) {
+    shell
+        .until_drawn(
+            cx,
+            "the release's re-read and its pill",
+            move |shell, cx| pill(shell, cx).as_deref() == Some(words),
+        )
+        .await;
 }
 
 /// Undoes in `editor`, at most three times, until it holds `before`:
@@ -536,7 +553,8 @@ async fn done_after_typing_and_undoing_discards_the_stored_draft(cx: &mut TestAp
     );
     assert!(stored_bodies(&shell).is_empty());
     assert_eq!(attached(&shell, &root, TICKET, cx), None);
-    assert_eq!(pill(&shell, cx).as_deref(), Some(VIEWING_PRIVATE));
+    until_pill(&shell, VIEWING_SHARED, cx).await;
+    assert_eq!(pill(&shell, cx).as_deref(), Some(VIEWING_SHARED));
     assert!(!shell.present("item-kept", cx), "nothing is kept");
 }
 
@@ -607,6 +625,7 @@ async fn a_drafts_page_discard_ends_the_kept_session_and_says_so(cx: &mut TestAp
     assert_eq!(session(&shell, cx), Some(true), "kept");
 
     discard_from_the_drafts_page(&shell, &root, id, cx);
+    until_pill(&shell, VIEWING_SHARED, cx).await;
     assert!(
         held(&shell.fixture.draft_store(), id).is_none(),
         "discarded"
@@ -618,7 +637,7 @@ async fn a_drafts_page_discard_ends_the_kept_session_and_says_so(cx: &mut TestAp
         Some(DISCARDED_WORDS)
     );
     assert!(!shell.present("item-kept", cx));
-    assert_eq!(pill(&shell, cx).as_deref(), Some(VIEWING_PRIVATE));
+    assert_eq!(pill(&shell, cx).as_deref(), Some(VIEWING_SHARED));
     assert!(
         text(&read_editor(&shell, cx), cx) == original,
         "the saved copy"
@@ -879,6 +898,7 @@ async fn a_drafts_page_discard_ends_a_live_session_and_says_so(cx: &mut TestAppC
     assert_eq!(session(&shell, cx), Some(false), "editing");
 
     discard_from_the_drafts_page(&shell, &root, id, cx);
+    until_pill(&shell, VIEWING_SHARED, cx).await;
     assert!(
         held(&shell.fixture.draft_store(), id).is_none(),
         "discarded"
@@ -895,7 +915,7 @@ async fn a_drafts_page_discard_ends_a_live_session_and_says_so(cx: &mut TestAppC
         text(&read_editor(&shell, cx), cx) == original,
         "the saved copy"
     );
-    assert_eq!(pill(&shell, cx).as_deref(), Some(VIEWING_PRIVATE));
+    assert_eq!(pill(&shell, cx).as_deref(), Some(VIEWING_SHARED));
 }
 
 /// R-71: a discard from the Drafts page ends a never-created item's
@@ -1448,6 +1468,7 @@ fn done_follows_the_designs_order() {
 // Part C fix 1, M2: true words on close.
 
 const DRAFT_TITLE: &str = "Close a tab with a draft";
+#[cfg(unix)]
 const UNSAVED_TITLE: &str = "Close a tab with unsaved changes";
 #[cfg(unix)]
 const KEEP_FAILED_WORDS: &str = "Your newest changes could not be kept as a draft on this \

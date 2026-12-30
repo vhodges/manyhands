@@ -1,0 +1,134 @@
+{
+  "code": "ok",
+  "command": "agent list",
+  "data": {
+    "agents": [
+      {
+        "harness": "claude",
+        "model": null,
+        "name": "a",
+        "valid": true
+      },
+      {
+        "harness": "claude",
+        "model": null,
+        "name": "b",
+        "valid": true
+      },
+      {
+        "harness": "claude",
+        "model": null,
+        "name": "c",
+        "valid": true
+      },
+      {
+        "harness": null,
+        "model": null,
+        "name": "d",
+        "valid": false
+      }
+    ],
+    "covers": [
+      {
+        "root": "<repository>",
+        "state": "governed"
+      }
+    ],
+    "files": [
+      {
+        "digest": "6e40a5c964bb7b62bd8efe0b21f531bc085d2c542e9107adeac74b4702155942",
+        "path": ".manyhands/factory/agents/a.md",
+        "problems": [],
+        "published": true
+      },
+      {
+        "digest": "6aaa63ead81f89d5afee4f542d4447e04448cfe9e6d8d84ce659e42bd459ec47",
+        "path": ".manyhands/factory/agents/b.md",
+        "problems": [],
+        "published": false
+      },
+      {
+        "digest": "a47e79ec70cd65aa7544fa1acd4f779e281c15ae5a85a3257acd88161d9ce1b6",
+        "path": ".manyhands/factory/agents/c.md",
+        "problems": [],
+        "published": false
+      },
+      {
+        "digest": "a6ede6c47881a0596d8802db41b9e2812f4e44373e86e7b6c93ca1591f40ab68",
+        "path": ".manyhands/factory/agents/d.md",
+        "problems": [
+          {
+            "code": "missing_key",
+            "key": "take",
+            "path": ".manyhands/factory/agents/d.md"
+          }
+        ],
+        "published": false
+      },
+      {
+        "digest": "13f7530312d36e8b76c6060084ec92b013fc914141f67f3be6e250922302e0bd",
+        "path": ".manyhands/factory/workflow.toml",
+        "problems": [],
+        "published": true
+      }
+    ],
+    "governance": {
+      "code": null,
+      "complete": true,
+      "root": "<repository>",
+      "sources": [
+        "<repository>"
+      ],
+      "state": "governed",
+      "unreadable": []
+    },
+    "workflow": {
+      "actions": [
+        {
+          "action": "close",
+          "status": "open"
+        },
+        {
+          "action": "notify",
+          "status": "review"
+        }
+      ],
+      "approval": "review",
+      "queues": [
+        {
+          "name": "build",
+          "owner": "Alice <a@x.io>"
+        }
+      ],
+      "reserved_fields": [],
+      "reserved_statuses": [],
+      "serves": [],
+      "statuses": [
+        "open",
+        "review"
+      ]
+    }
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "not_requested",
+    "commit_oid": null,
+    "discovery": "not_requested",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "not_requested"
+  },
+  "message": "The request completed.",
+  "operation_id": null,
+  "outcome": "success",
+  "recovery": [],
+  "request_id": null,
+  "schema_version": 1,
+  "scope": {
+    "branch": null,
+    "item_id": null,
+    "remote": null,
+    "repository": "<repository>",
+    "worktree": null
+  }
+}

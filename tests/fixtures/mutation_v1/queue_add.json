@@ -1,0 +1,35 @@
+{
+  "code": "ok",
+  "command": "queue add",
+  "data": {
+    "approval": "not_applicable",
+    "change": "changed",
+    "digest": "ed85bd909bf025147105111acd77a0f37e1165333689baeda361dd5db8786b04",
+    "name": "docs",
+    "path": ".manyhands/factory/workflow.toml",
+    "source": null,
+    "type": "definition_write"
+  },
+  "effects": {
+    "checkpoint": "committed",
+    "cleanup": "not_requested",
+    "commit_oid": "<commit>",
+    "discovery": "current",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "written"
+  },
+  "message": "The request completed.",
+  "operation_id": "<operation>",
+  "outcome": "success",
+  "recovery": [],
+  "request_id": "01ARZ3NDEKTSV4RRFFQ69G5FX3",
+  "schema_version": 1,
+  "scope": {
+    "branch": "main",
+    "item_id": null,
+    "remote": null,
+    "repository": "<root>",
+    "worktree": null
+  }
+}

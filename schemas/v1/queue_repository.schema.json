@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 queue in a repository",
+  "description": "One queue in one registered repository: the owners the workflows covering the repository give it, and its count of open tickets.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "root",
+    "owners",
+    "declared",
+    "open"
+  ],
+  "properties": {
+    "root": {
+      "description": "The registration's root.",
+      "type": "string"
+    },
+    "owners": {
+      "description": "The owner each covering workflow that declares the queue gives it, sorted and each once: one when the repository is governed, several in a conflict, none when no covering workflow declares it.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "declared": {
+      "description": "True when owners is not empty. False marks the queue undeclared here: open tickets name it and no covering workflow declares it.",
+      "type": "boolean"
+    },
+    "open": {
+      "description": "The count of tickets in the queue that are not closed, the closing ones included.",
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

@@ -126,10 +126,11 @@ impl ItemPane {
         self.missing_field(cx).or_else(|| self.relations_blocked())
     }
 
-    /// The message of a required field left empty (design, Named controls
-    /// in the details sheet): the session's fields, kept or not, or, with
-    /// no session, those of the draft restored here, leave a Title, Type
-    /// or Status empty. Every save waits until it is filled.
+    /// The message of a field that blocks a save (design, Named controls in
+    /// the details sheet): the session's fields, kept or not, or, with no
+    /// session, those of the draft restored here, leave a Title, Type or
+    /// Status empty, or hold a Queue, Priority or Assignee that is not
+    /// valid. Every save waits until it is filled or corrected.
     fn missing_field(&self, cx: &App) -> Option<&'static str> {
         if let Some(session) = &self.edit.session {
             return missing(&session.meta);
@@ -197,11 +198,14 @@ impl ItemPane {
         // no review opens while a save is kept for its Retry (I2).
         let reviewing = self.edit.phase() == Phase::Review;
         let kept = self.edit.save.run.is_some();
+        // Retry and Resume wait while the item's close or merge is
+        // unfinished (R-23).
+        let waits = self.edits_wait(cx);
         if !reviewing && !self.saves_directly() {
             let state = before_save(false);
             let action = match kept {
                 true => None,
-                false => action("item-save-review", state, cx, |this, cx| {
+                false => action("item-save-review", state, false, cx, |this, cx| {
                     this.open_review(cx)
                 }),
             };
@@ -241,7 +245,7 @@ impl ItemPane {
             SaveState::DiscoveryPending => {
                 let resume = match reviewing {
                     true => None,
-                    false => action("item-save-resume", state, cx, |this, cx| {
+                    false => action("item-save-resume", state, waits, cx, |this, cx| {
                         this.resume_save(cx)
                     }),
                 };
@@ -253,7 +257,9 @@ impl ItemPane {
             SaveState::CheckpointFailed => {
                 let retry = match reviewing {
                     true => None,
-                    false => action("item-save-retry", state, cx, |this, cx| this.retry_save(cx)),
+                    false => action("item-save-retry", state, waits, cx, |this, cx| {
+                        this.retry_save(cx)
+                    }),
                 };
                 banners.push((
                     Banner::CheckpointFailed,
@@ -321,10 +327,12 @@ fn row(id: &'static str, state: SaveState, action: Option<Button>) -> AnyElement
         .into_any_element()
 }
 
-/// The action `state` offers, as the button `id`, doing `act`.
+/// The action `state` offers, as the button `id`, doing `act`; disabled
+/// while `waits`.
 fn action(
     id: &'static str,
     state: SaveState,
+    waits: bool,
     cx: &mut Context<ItemPane>,
     act: impl Fn(&mut ItemPane, &mut Context<ItemPane>) + 'static,
 ) -> Option<Button> {
@@ -333,6 +341,7 @@ fn action(
         Button::new(id)
             .label(label)
             .small()
+            .disabled(waits)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| act(this, cx))),
     )
 }

@@ -2,7 +2,9 @@ use super::*;
 use crate::mutate::stops_on_ctrl_c;
 use manyhands::canonical::ItemId;
 use manyhands::repository::{
-    CommentAddInput, ConflictResolveInput, IndexRefreshInput, ItemRepublishInput,
+    AuthoringKind, CommentAddInput, ConflictResolveInput, DocumentPromoteInput, IndexRefreshInput,
+    ItemRepublishInput, LocalContextResolveInput, LocalContextSyncInput, PollConfigureInput,
+    PollOnceInput, PollPauseInput, PollResumeInput, TicketCloseInput,
 };
 
 const ITEM: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
@@ -13,7 +15,7 @@ fn item() -> ItemId {
 }
 
 #[test]
-fn the_window_covers_exactly_the_six_stoppable_verbs() {
+fn the_window_covers_exactly_the_stoppable_verbs() {
     let root = PathBuf::from("/r");
     let operation_id = OperationId::new();
     let kind = AuthoringKind::Ticket;
@@ -47,6 +49,7 @@ fn the_window_covers_exactly_the_six_stoppable_verbs() {
                 parent_id: None,
                 body: String::new(),
                 created_by: None,
+                metadata: Default::default(),
             }),
             true,
         ),
@@ -74,7 +77,70 @@ fn the_window_covers_exactly_the_six_stoppable_verbs() {
             false,
         ),
         (
+            Mutation::DocumentPromote(DocumentPromoteInput {
+                root: root.clone(),
+                id: item(),
+            }),
+            true,
+        ),
+        (
+            Mutation::TicketClose(TicketCloseInput {
+                root: root.clone(),
+                id: item(),
+            }),
+            true,
+        ),
+        (
             Mutation::IndexRefresh(IndexRefreshInput { root: root.clone() }),
+            false,
+        ),
+        (
+            Mutation::PollOnce(PollOnceInput { root: root.clone() }),
+            true,
+        ),
+        (
+            Mutation::PollOnceRetiring(PollOnceInput { root: root.clone() }),
+            true,
+        ),
+        (
+            Mutation::ContextRetire(manyhands::repository::ContextRetireInput {
+                root: root.clone(),
+                kind,
+                id: item(),
+            }),
+            true,
+        ),
+        (
+            Mutation::LocalContextSync(LocalContextSyncInput {
+                root: root.clone(),
+                kind: AuthoringKind::Ticket,
+                id: item(),
+                observation: String::new(),
+            }),
+            true,
+        ),
+        (
+            Mutation::LocalContextResolve(LocalContextResolveInput {
+                root: root.clone(),
+                operation_id: OperationId::parse(REQUEST).unwrap(),
+                observation: String::new(),
+                resolutions: Vec::new(),
+            }),
+            true,
+        ),
+        (
+            Mutation::PollConfigure(PollConfigureInput {
+                root: root.clone(),
+                interval_seconds: 600,
+            }),
+            false,
+        ),
+        (
+            Mutation::PollPause(PollPauseInput { root: root.clone() }),
+            false,
+        ),
+        (
+            Mutation::PollResume(PollResumeInput { root: root.clone() }),
             false,
         ),
     ] {
@@ -198,6 +264,30 @@ fn only_a_resume_s_original_request_and_a_resolve_s_stale_or_deleted_result_read
     ] {
         let envelope = refusal(command, code, OTHER_REQUEST, &named);
         assert_eq!(wants_conflict(&envelope), wanted, "{command} {code:?}");
+    }
+}
+
+#[test]
+fn only_a_resolve_that_failed_after_writing_a_path_is_marked_stopped_after_write() {
+    use ResultCode::*;
+    use manyhands::results::WriteEffect;
+    for (command, code, written, stopped) in [
+        ("conflict resolve", InternalError, true, true),
+        // Nothing durable: no path was written, so there is nothing to retry.
+        ("conflict resolve", InternalError, false, false),
+        ("conflict resolve", ExternalChange, true, false),
+        ("operation resume", InternalError, true, false),
+        ("comment add", InternalError, true, false),
+    ] {
+        let mut envelope = refusal(command, code, REQUEST, &[]);
+        if written {
+            envelope.effects.write = WriteEffect::Written;
+        }
+        assert_eq!(
+            stopped_after_write(&envelope),
+            stopped,
+            "{command} {code:?}"
+        );
     }
 }
 
