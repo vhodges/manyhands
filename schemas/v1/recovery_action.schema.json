@@ -17,12 +17,14 @@
         "request.prepare",
         "request.cancel",
         "operation.abandon",
+        "conflict.show",
+        "conflict.abandon",
         "repo.identity_set",
         "host.approve",
         "host.replace",
         "remote.history"
       ],
-      "description": "What to do next. An action carries exactly the arguments it registers, or, when one of them is root and the result names no repository, none. index.rebuild, index.refresh, repo.inspect, remote.history, operation.abandon and repo.identity_set take root, the repository's root. host.approve and host.replace take root and authority. request.retry and request.cancel take request_id. request.cancel asks the request to stop; the request is then submitted once more, which ends it cancelled. operation.resume, operation.show and request.prepare take none. operation.resume, operation.show and operation.abandon set operation_id; operation.show names the operation a busy or recovery_required result was refused for, which its data names as blocker."
+      "description": "What to do next. An action carries exactly the arguments it registers, or, when one of them is root and the result names no repository, none. index.rebuild, index.refresh, repo.inspect, remote.history, operation.abandon, conflict.show, conflict.abandon and repo.identity_set take root, the repository's root. host.approve and host.replace take root and authority. request.retry and request.cancel take request_id. request.cancel asks the request to stop; the request is then submitted once more, which ends it cancelled. operation.resume, operation.show and request.prepare take none. operation.resume, operation.show, operation.abandon, conflict.show and conflict.abandon set operation_id (for the conflict actions, the synchronization whose conflict holds the repository); operation.show names the operation a busy or recovery_required result was refused for, which its data names as blocker."
     },
     "operation_id": {
       "type": ["string", "null"]

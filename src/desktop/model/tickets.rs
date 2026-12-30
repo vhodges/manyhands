@@ -275,6 +275,10 @@ pub(crate) struct TicketRow {
     /// which the details sheet suggests as people (R-6).
     pub assignee: Option<String>,
     pub closed_by: Option<String>,
+    /// The factory worker holding it and since when, as the worker record
+    /// gives them; `None` for a ticket no worker holds.
+    pub worker: Option<String>,
+    pub worker_since: Option<String>,
     /// `None` for a nonconforming entry, which has no closure.
     pub lifecycle: Option<Lifecycle>,
     pub changed_at: Option<String>,
@@ -296,6 +300,14 @@ pub(crate) struct TicketRow {
 }
 
 impl TicketRow {
+    /// Whether the ticket's own worktree or branch is broken and only its
+    /// branch holds it: the library gives its ID and kind and the problem,
+    /// and nothing of a ticket's fields. It is no conforming ticket, and it
+    /// opens by its ID to the recovery view.
+    pub(crate) fn needs_repair(&self) -> bool {
+        self.id.is_some() && self.context.kind == ItemContextKind::Invalid
+    }
+
     pub(crate) fn from_item(item: &ItemDto) -> Self {
         let id = item.id.as_deref().and_then(|id| id.parse().ok());
         Self {
@@ -313,6 +325,8 @@ impl TicketRow {
             team: item.team.clone(),
             queue: item.fields.queue.clone(),
             assignee: item.fields.assignee.clone(),
+            worker: item.fields.worker.clone(),
+            worker_since: item.fields.worker_since.clone(),
             closed_by: item
                 .closure
                 .as_ref()
@@ -349,6 +363,8 @@ impl TicketRow {
             team: None,
             queue: None,
             assignee: None,
+            worker: None,
+            worker_since: None,
             closed_by: None,
             lifecycle: None,
             changed_at: None,

@@ -18,7 +18,7 @@ use super::{
 use crate::{
     canonical::{ItemId, RepositoryConfig},
     repository::{
-        AuthoringKind, CommitIdentity, ConfirmedCommitIdentity, ExpectedConfiguration,
+        AuthoringKind, ClosureTips, CommitIdentity, ConfirmedCommitIdentity, ExpectedConfiguration,
         IndexPending, OperationId, RemoteOperationAction, RemoteOperationSafePoint,
         RepositoryError, RepositoryService, SynchronizationError, SynchronizationOutcome,
         SynchronizationTarget,
@@ -125,6 +125,10 @@ pub(in super::super) struct LifecycleRequest<E> {
     pub(in super::super) approval: Option<HostApproval>,
     pub(in super::super) confirmed_identity: Option<ConfirmedCommitIdentity>,
     pub(in super::super) probe: Option<CancellationProbe>,
+    /// The commits a close for the dispatcher closes against: none for every
+    /// other request. With tips, the run never merges into the ticket's
+    /// branch or the primary what moved after them.
+    pub(in super::super) tips: Option<ClosureTips>,
     /// The time a record that stores one is given: the builders default it
     /// to the wall clock, and a test injects its own.
     pub(in super::super) clock: fn() -> OffsetDateTime,
@@ -276,10 +280,14 @@ pub(in super::super) trait LifecycleRecord: Clone {
     /// The OID the guarded remote context delete expects, given the context
     /// child's verified publication (`None`: no context child ran, its child
     /// state is absent; any other unpublished state is refused by the runner).
-    /// Promotion always runs a child before a delete, so the default is that
-    /// publication (T7-1); a lifecycle that may skip the child overrides it.
+    /// A promotion that ran a child guards it with that publication (T7-1);
+    /// one that ran none (a contained context) with the tip its context step
+    /// recorded: the tracking ref's, else its newest proven push's.
     fn remote_delete_guard(&self, published: Option<Oid>) -> Option<Oid> {
-        published
+        published.or_else(|| {
+            self.remote_context_oid()
+                .filter(|_| self.context_sync_id().is_none())
+        })
     }
     /// Cleanup deletes the remote context branch under the parent's own
     /// reservation. Promotion's Cycle 09 rule: with a remote, unless the
@@ -484,6 +492,13 @@ pub(in super::super) trait Lifecycle {
         op: OperationId,
     ) -> Result<(), RepositoryError>;
     fn reset_context_after_primary_advance(
+        tx: &Transaction<'_>,
+        id: i64,
+        op: OperationId,
+    ) -> Result<Self::Record, RepositoryError>;
+    /// Steps a record at `integrating` back to its integration's preparation
+    /// when the primary moved past its base and never took its candidate.
+    fn reset_integration_after_primary_advance(
         tx: &Transaction<'_>,
         id: i64,
         op: OperationId,
@@ -1050,6 +1065,13 @@ impl Lifecycle for DocumentPromotionLifecycle {
         op: OperationId,
     ) -> Result<PromotionRecord, RepositoryError> {
         record::reset_context_after_primary_advance(tx, id, op)
+    }
+    fn reset_integration_after_primary_advance(
+        tx: &Transaction<'_>,
+        id: i64,
+        op: OperationId,
+    ) -> Result<PromotionRecord, RepositoryError> {
+        lifecycle_record::reset_integration_after_primary_advance(tx, id, op)
     }
     fn child_state(
         db: &Connection,

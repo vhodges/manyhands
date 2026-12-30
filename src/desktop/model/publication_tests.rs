@@ -117,6 +117,7 @@ fn comment(
         publication,
         pending_reason,
         conflict,
+        primary_merge_conflict: None,
     })
 }
 

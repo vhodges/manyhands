@@ -12,7 +12,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Found, HOP_LIMIT, Lookups, device, locate_with};
+#[cfg(unix)]
+use super::HOP_LIMIT;
+use super::{Found, Lookups, device, locate_with};
 
 /// The filesystem, recording the paths it is given.
 #[derive(Default)]
@@ -52,6 +54,7 @@ enum Seen {
 /// folder beside it, in the system's spelling (see `resources_tests`).
 struct Trees {
     _dir: tempfile::TempDir,
+    #[cfg(unix)]
     outer: PathBuf,
     root: PathBuf,
 }
@@ -64,6 +67,7 @@ fn trees() -> Trees {
     fs::create_dir_all(outer.join("outside")).unwrap();
     Trees {
         _dir: dir,
+        #[cfg(unix)]
         outer,
         root,
     }
@@ -126,6 +130,7 @@ fn look(root: &Path, written: &str) -> (Seen, Recorder) {
 
 /// `written` is refused by the walk itself: before anything was made
 /// canonical.
+#[cfg(unix)]
 fn refused_unfollowed(root: &Path, written: &str) {
     let (seen, recorder) = look(root, written);
     assert_eq!(seen, Seen::Refused, "{written}");
@@ -137,6 +142,7 @@ fn refused_unfollowed(root: &Path, written: &str) {
 }
 
 /// `path`'s canonical path, as `Contained` holds it.
+#[cfg(unix)]
 fn contained_at(path: &Path) -> Seen {
     Seen::Contained(path.canonicalize().unwrap())
 }

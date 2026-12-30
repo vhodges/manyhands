@@ -630,3 +630,26 @@ fn permission_denial_is_inaccessible_and_never_registry_only_removal() {
     );
     assert_eq!(f.count("repositories"), 1);
 }
+
+#[test]
+fn a_refresh_records_whether_the_registered_root_can_be_opened() {
+    use crate::repository::{Accessibility, RefreshRepositoryRequest};
+    let f = Fixture::new();
+    let listed = |f: &Fixture| f.service.list_repositories().unwrap().items[0].accessibility;
+    let refresh = |f: &Fixture| {
+        f.service.refresh_repository(RefreshRepositoryRequest {
+            root: f.root.clone(),
+            operation_id: OperationId::new(),
+        })
+    };
+    assert_eq!(listed(&f), Accessibility::Accessible);
+    f.missing();
+    // Reads do not probe: the stored value stands until a refresh observes.
+    assert_eq!(listed(&f), Accessibility::Accessible);
+    assert!(refresh(&f).is_err());
+    assert_eq!(listed(&f), Accessibility::Inaccessible);
+    fs::rename(f.displaced.path().join("repository"), &f.root).unwrap();
+    assert_eq!(listed(&f), Accessibility::Inaccessible);
+    refresh(&f).unwrap();
+    assert_eq!(listed(&f), Accessibility::Accessible);
+}

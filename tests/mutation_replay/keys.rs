@@ -1074,7 +1074,7 @@ fn all_but_the_requests(world: &KeyWorld) -> Vec<(String, Vec<String>)> {
     let tables: Vec<String> = connection
         .prepare(
             "SELECT name FROM sqlite_master WHERE type = 'table'
-                AND name NOT IN ('request_records', 'request_operations')
+                AND name NOT IN ('request_records', 'request_operations', 'request_prune_state')
               ORDER BY name",
         )
         .unwrap()

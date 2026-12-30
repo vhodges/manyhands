@@ -46,6 +46,17 @@ pub enum PollDisposition {
     Unheld,
 }
 impl PollDisposition {
+    /// The guidance for a target that is the primary (`primary`) or a
+    /// context. Only `Unpublished` differs: the primary is published by
+    /// `repo sync`, a context by item sync.
+    pub fn guidance_for(self, primary: bool) -> &'static str {
+        match self {
+            Self::Unpublished if primary => {
+                "The primary branch is not published yet; repo sync publishes it."
+            }
+            _ => self.guidance(),
+        }
+    }
     pub fn guidance(self) -> &'static str {
         match self {
             Self::Current => "Local state is current.",
@@ -102,6 +113,14 @@ pub(super) enum PollRelation {
 pub(super) enum PollTrackingState {
     Present(git2::Oid),
     RemotelyDeleted,
+    /// `RemotelyDeleted`, with the commit a fetch last found on the branch.
+    RemotelyDeletedAt(git2::Oid),
+    /// `RemotelyDeleted`, with the stale tip `R` the local tracking ref still
+    /// holds and, when known, the commit a fetch last found on the branch.
+    RemotelyDeletedStale {
+        last_shared: Option<git2::Oid>,
+        stale: git2::Oid,
+    },
     HistoryUnknown,
     Unpublished,
 }
@@ -154,25 +173,24 @@ fn poll_materialized_target(
     }
     .canonicalize()
     .map_err(|_| invalid())?;
-    if linked
-        .workdir()
-        .and_then(|p| p.canonicalize().ok())
-        .as_ref()
-        != Some(&expected_path)
-    {
+    if !linked.workdir().is_some_and(|workdir| {
+        super::super::path_identity::is_at(workdir, &expected_path).unwrap_or(false)
+    }) {
         return Err(invalid());
     }
     if let SynchronizationTarget::Context { item_id, .. } = target {
         let owner = git2::Repository::open(root).map_err(|_| invalid())?;
         let common = owner.commondir().canonicalize().map_err(|_| invalid())?;
-        if !linked.is_worktree() || linked.commondir().canonicalize().ok().as_ref() != Some(&common)
+        if !linked.is_worktree()
+            || !super::super::path_identity::is_at(linked.commondir(), &common).unwrap_or(false)
         {
             return Err(invalid());
         }
         let name = item_id.to_string();
         let registered = owner.find_worktree(&name).map_err(|_| invalid())?;
         if registered.name() != Some(name.as_str())
-            || registered.path().canonicalize().ok().as_ref() != Some(&expected_path)
+            || !super::super::path_identity::is_at(registered.path(), &expected_path)
+                .unwrap_or(false)
         {
             return Err(invalid());
         }
@@ -185,7 +203,7 @@ fn poll_materialized_target(
             }
         }
         let admin = admin.canonicalize().map_err(|_| invalid())?;
-        if linked.path().canonicalize().ok().as_ref() != Some(&admin) {
+        if !super::super::path_identity::is_at(linked.path(), &admin).unwrap_or(false) {
             return Err(invalid());
         }
         let gitfile = expected_path.join(".git");
@@ -208,9 +226,7 @@ fn poll_materialized_target(
         } else {
             admin.join(backlink)
         };
-        if backlink.canonicalize().map_err(|_| invalid())?
-            != gitfile.canonicalize().map_err(|_| invalid())?
-        {
+        if !super::super::path_identity::same(&backlink, &gitfile).map_err(|_| invalid())? {
             return Err(invalid());
         }
     }
@@ -249,17 +265,44 @@ pub fn root_checkout(root: &Path, primary: &str) -> RootCheckout {
     }
 }
 
-/// What an unadvertised target means, from its previous fetch evidence. The
-/// primary (no evidence) stays unknown.
+/// What an unadvertised target means, from the evidence of its publication:
+/// a context's previous fetch evidence. The primary is
+/// classified by `absent_target_state`.
 pub(super) fn absent_tracking_state(
-    evidence: Option<super::RemotePublicationEvidence>,
+    evidence: super::RemotePublicationEvidence,
 ) -> PollTrackingState {
     match evidence {
-        Some(super::RemotePublicationEvidence::ObservedPublished) => {
-            PollTrackingState::RemotelyDeleted
+        super::RemotePublicationEvidence::ObservedPublished => PollTrackingState::RemotelyDeleted,
+        super::RemotePublicationEvidence::NeverPublished => PollTrackingState::Unpublished,
+        super::RemotePublicationEvidence::HistoryUnknown => PollTrackingState::HistoryUnknown,
+    }
+}
+
+impl RepositoryService {
+    /// What a target the remote does not advertise is: a context's from its
+    /// previous fetch evidence, the primary's from what this clone has seen
+    /// of it (`primary_publication_evidence`, as `repo sync` reads it).
+    pub(super) fn absent_target_state(
+        &self,
+        root: &Path,
+        plan: &RemoteRefPlan,
+        previous: &state::RemoteSnapshot,
+        context: Option<(AuthoringKind, &canonical::ItemId)>,
+    ) -> PollTrackingState {
+        match context {
+            Some((kind, item)) => {
+                absent_tracking_state(previous.fetch_publication_evidence_for(kind, item))
+            }
+            // Only a main this clone never saw published changes its answer:
+            // one published and since absent, and evidence that cannot be
+            // read, stay unknown as they were.
+            None => match self.primary_publication_evidence(root, plan) {
+                Ok(super::RemotePublicationEvidence::NeverPublished) => {
+                    PollTrackingState::Unpublished
+                }
+                _ => PollTrackingState::HistoryUnknown,
+            },
         }
-        Some(super::RemotePublicationEvidence::NeverPublished) => PollTrackingState::Unpublished,
-        _ => PollTrackingState::HistoryUnknown,
     }
 }
 
@@ -301,9 +344,19 @@ pub(super) fn classify_local_target(
     };
     let incoming = match tracking {
         PollTrackingState::Present(oid) => oid,
-        PollTrackingState::RemotelyDeleted => {
+        PollTrackingState::RemotelyDeleted
+        | PollTrackingState::RemotelyDeletedAt(_)
+        | PollTrackingState::RemotelyDeletedStale { .. } => {
+            let (last_shared, stale) = match tracking {
+                PollTrackingState::RemotelyDeletedAt(oid) => (Some(oid), None),
+                PollTrackingState::RemotelyDeletedStale { last_shared, stale } => {
+                    (last_shared, Some(stale))
+                }
+                _ => (None, None),
+            };
             return Ok(unchanged(
-                completed_deleted_context(root, primary, target)
+                completed_deleted_context(root, primary, target, stale)
+                    .or_else(|| edited_after_merge(root, primary, target, last_shared))
                     .unwrap_or(PollDisposition::RemotelyDeleted),
                 None,
             ));
@@ -335,10 +388,49 @@ pub(super) fn classify_local_target(
     })
 }
 
+/// A context whose remote branch is gone after a merge, edited since:
+/// `Unpublished` when the primary holds the commit a fetch last found on the
+/// branch and the local branch has moved past it. What the primary lacks is
+/// then not shared yet, rather than deleted. A branch the forge deleted while
+/// it held commits the primary never had fails the first test.
+fn edited_after_merge(
+    root: &Path,
+    primary: &str,
+    target: &SynchronizationTarget,
+    last_shared: Option<git2::Oid>,
+) -> Option<PollDisposition> {
+    let SynchronizationTarget::Context { kind, item_id } = target else {
+        return None;
+    };
+    let repository = git2::Repository::open(root).ok()?;
+    let primary = direct_oid(&repository, &format!("refs/heads/{primary}"))?;
+    let local = direct_oid(
+        &repository,
+        &format!(
+            "refs/heads/manyhands/{}/{item_id}",
+            crate::repository::authoring_kind_segment(kind)
+        ),
+    )?;
+    edited_past_merged_tip(&repository, primary, local, last_shared?)
+        .then_some(PollDisposition::Unpublished)
+}
+
+/// Whether `primary` holds `shared` and `local` is strictly past it.
+pub(super) fn edited_past_merged_tip(
+    repository: &git2::Repository,
+    primary: git2::Oid,
+    local: git2::Oid,
+    shared: git2::Oid,
+) -> bool {
+    let holds = primary == shared || repository.graph_descendant_of(primary, shared) == Ok(true);
+    holds && local != shared && repository.graph_descendant_of(local, shared) == Ok(true)
+}
+
 fn completed_deleted_context(
     root: &Path,
     primary: &str,
     target: &SynchronizationTarget,
+    stale: Option<git2::Oid>,
 ) -> Option<PollDisposition> {
     use crate::repository::context_retirement::proof::{self, ProofRefusal};
     let SynchronizationTarget::Context { kind, item_id } = target else {
@@ -353,6 +445,17 @@ fn completed_deleted_context(
             crate::repository::authoring_kind_segment(kind)
         ),
     );
+    // The tips the retirement would leave unreferenced: `L`, and the stale
+    // remote tip `R` of a branch observed deleted at another tip, whose
+    // commits the tracking ref's deletion drops (R-43). An `R` whose proof
+    // cannot be decided is no proof: it reads neither `closed` nor `promoted`.
+    let stale = stale.filter(|stale| Some(*stale) != local);
+    let stale_proof =
+        stale.map(|stale| proof::preservation(&repository, stale, primary, *kind, item_id));
+    if matches!(&stale_proof, Some(Err(refusal)) if *refusal != ProofRefusal::ContentMismatch) {
+        return None;
+    }
+    let stale_unheld = stale_proof.is_some_and(|proof| proof.is_err());
     match kind {
         AuthoringKind::Ticket => {
             proof::completion(&repository, primary, *kind, item_id).ok()?;
@@ -365,13 +468,18 @@ fn completed_deleted_context(
                     .map(|local| proof::preservation(&repository, local, primary, *kind, item_id))
                 {
                     Some(Err(ProofRefusal::ContentMismatch)) => PollDisposition::Unheld,
+                    _ if stale_unheld => PollDisposition::Unheld,
                     _ => PollDisposition::Closed,
                 },
             )
         }
         AuthoringKind::Document => {
             proof::preservation(&repository, local?, primary, *kind, item_id).ok()?;
-            Some(PollDisposition::Promoted)
+            Some(if stale_unheld {
+                PollDisposition::Unheld
+            } else {
+                PollDisposition::Promoted
+            })
         }
     }
 }
@@ -1880,7 +1988,7 @@ impl RepositoryService {
         let plan = match super::observation::observation_plan(&root) {
             Ok(plan) => plan,
             Err(error) => {
-                session.clear_cached_passphrase();
+                session.clear_cached_passphrase_for_root(&root);
                 state::with_transaction(self, &root, |tx, id| {
                     crate::repository::context_retirement::record::require_update_poll_id_available(
                         tx,
@@ -2335,9 +2443,33 @@ impl RepositoryService {
                             PollTrackingState::Present(o.advertised_oid())
                         }
                         Some(_) => return Err(RemotePollError::Interrupted),
-                        None => absent_tracking_state(row.kind.zip(row.item_id.as_ref()).map(
-                            |(kind, item)| previous.fetch_publication_evidence_for(kind, item),
-                        )),
+                        None => {
+                            let context = row.kind.zip(row.item_id.as_ref());
+                            let state = self.absent_target_state(root, plan, &previous, context);
+                            let last_shared = match (state, context) {
+                                (PollTrackingState::RemotelyDeleted, Some((kind, item))) => {
+                                    state::with_transaction(self, root, |tx, id| {
+                                        super::sync::merged_tip_in(tx, id, root, plan, kind, item)
+                                    })?
+                                }
+                                _ => None,
+                            };
+                            let stale = match state {
+                                PollTrackingState::RemotelyDeleted => {
+                                    repository.refname_to_id(reference.tracking_ref()).ok()
+                                }
+                                _ => None,
+                            };
+                            match (state, last_shared, stale) {
+                                (PollTrackingState::RemotelyDeleted, last_shared, Some(stale)) => {
+                                    PollTrackingState::RemotelyDeletedStale { last_shared, stale }
+                                }
+                                (PollTrackingState::RemotelyDeleted, Some(oid), None) => {
+                                    PollTrackingState::RemotelyDeletedAt(oid)
+                                }
+                                _ => state,
+                            }
+                        }
                     };
                     let target = match (row.kind, row.item_id.as_ref()) {
                         (Some(kind), Some(item)) => SynchronizationTarget::Context {

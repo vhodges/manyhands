@@ -40,6 +40,7 @@ mod credentials;
 mod dto;
 mod factory;
 mod graph;
+mod invalid_contexts;
 mod items;
 mod local_sync;
 pub(crate) mod pending_setup;
@@ -59,14 +60,15 @@ pub use dto::{
     InitialsSource, ItemContextDto, ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, KeyDto,
     KeyListDto, KeyOwnership, KeyPrivateSourceState, KeyPublicMetadataState, MetadataConditionDto,
     NewIdDto, OperationAction, OperationAttributionDto, OperationDto, OperationFamily,
-    OperationListDto, OperationNextAction, OperationOwner, PathObservationDto, PlanBatchDto,
-    PlanDto, PollingOutcome, PollingStatusDto, ProblemDto, PublicKeyDto, PullRequestDto,
-    QueueListDto, QueueRepositoryDto, QueueShowDto, QueueSummaryDto, QueueTicketDto, ReadinessDto,
-    ReadinessReasonCode, ReadinessReasonDto, ReadinessState, RelationshipCheckDto,
-    RelationshipRejectionDto, RemoteDto, RemoteListDto, RepositoryInspectionDto, RepositoryListDto,
-    RepositorySetupDto, RepositorySummaryDto, TakeAlternativeDto, TicketFieldsDto,
-    UnplannableReasonCode, UnplannableReasonDto, UnplannableTicketDto, UnreadableRegistrationDto,
-    WorkflowActionDto, WorkflowQueueDto, WorkflowSummaryDto,
+    OperationListDto, OperationNextAction, OperationOwner, OutstandingPullRequestDto,
+    PathObservationDto, PlanBatchDto, PlanDto, PollingOutcome, PollingStatusDto, ProblemDto,
+    PublicKeyDto, PullRequestDto, QueueListDto, QueueRepositoryDto, QueueShowDto, QueueSummaryDto,
+    QueueTicketDto, ReadinessDto, ReadinessReasonCode, ReadinessReasonDto, ReadinessState,
+    RelationshipCheckDto, RelationshipRejectionDto, RemoteDto, RemoteListDto,
+    RepositoryInspectionDto, RepositoryListDto, RepositorySetupDto, RepositorySummaryDto,
+    TakeAlternativeDto, TicketFieldsDto, UnplannableReasonCode, UnplannableReasonDto,
+    UnplannableTicketDto, UnreadableRegistrationDto, WorkflowActionDto, WorkflowQueueDto,
+    WorkflowSummaryDto,
 };
 pub use factory::DefinitionTip;
 pub use items::{
@@ -74,8 +76,8 @@ pub use items::{
     TicketFilter, TicketOrder,
 };
 pub(crate) use items::{
-    invalid_context_problem_path, is_in_item_directories, is_plain_relative, observe_in_context,
-    presents_context, presents_item_contexts,
+    Presentation, ProblemPlacement, invalid_context_problem_path, is_plain_relative,
+    observe_in_context,
 };
 pub use local_sync::{
     LocalContextConflictContentDto, LocalContextConflictEntryDto, LocalContextSyncDataType,

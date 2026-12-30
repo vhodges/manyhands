@@ -214,6 +214,9 @@ async fn sharing_and_keys_by_keyboard(cx: &mut TestAppContext) {
         Region::Content,
         cx,
     );
+    // One Tab from a key file field reaches its Browse….
+    walk.keys("tab", cx);
+    walk.on("key-import-private-browse", Region::Content, cx);
     walk.type_into(
         "key-import-public",
         public.to_str().unwrap(),
@@ -221,6 +224,8 @@ async fn sharing_and_keys_by_keyboard(cx: &mut TestAppContext) {
         cx,
     );
     // Browse… after its field opens the chooser; a dismissal leaves it.
+    walk.keys("tab", cx);
+    walk.on("key-import-public-browse", Region::Content, cx);
     press_by_keys(&walk, "key-import-public-browse", cx);
     assert!(cx.did_prompt_for_paths(), "Browse… opened the chooser");
     cx.simulate_path_prompt_response(|_| None);

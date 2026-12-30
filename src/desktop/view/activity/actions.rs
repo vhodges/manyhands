@@ -147,6 +147,9 @@ impl Workspace {
             ActivityAction::Abandon { root, operation } => {
                 self.abandon(root.clone(), operation, origin, window, cx)
             }
+            ActivityAction::GiveUp { root, operation } => {
+                self.give_up(root.clone(), operation, origin, window, cx)
+            }
             ActivityAction::RetryPendingList(root) => self.load_pending(root.clone(), cx),
             ActivityAction::RetryFlush(draft) => self.retry_draft_flush(*draft, cx),
             ActivityAction::ReviewDrafts => self.open_drafts(None, window, cx),

@@ -41,7 +41,8 @@
           "type": "string"
         },
         "identity": {
-          "type": "object",
+          "description": "Null when the request only registers a repository that is already enabled: no identity is involved.",
+          "type": ["object", "null"],
           "additionalProperties": false,
           "required": ["name", "email", "source", "written_locally"],
           "properties": {

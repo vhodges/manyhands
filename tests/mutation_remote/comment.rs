@@ -99,6 +99,10 @@ pub(crate) const CASES: &[ssh_harness::Case] = &[
     ),
     ("c4_comment_lost_output", c4_comment_lost_output),
     (
+        "c4_comment_untrusted_host_offers_its_approval",
+        c4_comment_untrusted_host_offers_its_approval,
+    ),
+    (
         "c4_comment_merges_a_divergent_context",
         c4_comment_merges_a_divergent_context,
     ),
@@ -612,13 +616,18 @@ fn c4_comment_another_item_s_conflict() -> Result<(), FixtureError> {
     assert_eq!(busy.outcome, Outcome::Partial);
     let checkpoint = checkpoint_of(&w, CONTEXT, COMMENT)?;
     assert_eq!(busy.effects, saved(checkpoint, PublicationEffect::Pending));
-    let data = data(&busy)?;
+    // The pending conflict that holds the repository is named, as the
+    // blocker a `busy` answer carries in place of the comment's data.
+    assert!(matches!(busy.data, Some(MutationDataDto::Blocked(_))));
     assert_eq!(
-        data.pending_reason,
-        Some(CommentPendingReason::Synchronization)
+        actions(&busy),
+        [
+            RecoveryActionKind::RequestRetry,
+            RecoveryActionKind::OperationShow,
+            RecoveryActionKind::ConflictShow,
+            RecoveryActionKind::ConflictAbandon
+        ]
     );
-    assert_eq!(data.conflict, None);
-    assert_eq!(actions(&busy), [RecoveryActionKind::RequestRetry]);
     assert_eq!(state(&w, REQUEST_1), Some(RequestState::Accepted));
     assert_eq!(accepted(&w.server), pushes);
     assert!(!served(&w, COMMENT)?);
@@ -1264,6 +1273,54 @@ fn c4_comment_remote_added_later_resumed() -> Result<(), FixtureError> {
     assert_eq!(accepted(&w.server), pushes + 1);
     // The finished request still says what it did.
     assert_eq!(execute(&w, REQUEST_1, add(&w)), saved_only);
+    Ok(())
+}
+
+/// A world whose server's host the service does not trust, with the
+/// item's editing context.
+fn untrusted_world() -> Result<(World, ItemContext), FixtureError> {
+    let mut w = World::new()?;
+    let context = w.context()?;
+    w.probes.push(COMMENT_BODY.trim_end().as_bytes().to_vec());
+    w.privacy()?;
+    Ok((w, context))
+}
+
+/// The approval of the server's host a stopped answer offers, first, with
+/// the host and the repository it takes.
+fn assert_offers_the_host(w: &World, stopped: &Envelope<MutationDataDto>) {
+    assert_eq!(stopped.code, ResultCode::HostApprovalRequired);
+    assert_eq!(
+        actions(stopped).first(),
+        Some(&RecoveryActionKind::HostApprove)
+    );
+    let offered = &stopped.recovery[0];
+    assert_eq!(
+        offered.arguments.get("authority").and_then(|v| v.as_str()),
+        Some(format!("127.0.0.1:{}", w.server.address().port()).as_str())
+    );
+    assert_eq!(
+        offered.arguments.get("root").and_then(|v| v.as_str()),
+        stopped.scope.repository.as_deref()
+    );
+}
+
+fn c4_comment_untrusted_host_offers_its_approval() -> Result<(), FixtureError> {
+    let (w, _) = untrusted_world()?;
+    let stopped = added(&w, REQUEST_1, add(&w));
+    assert_offers_the_host(&w, &stopped);
+    assert_eq!(state(&w, REQUEST_1), Some(RequestState::Accepted));
+    assert!(!served(&w, COMMENT)?);
+    // A resume of the comment's publication offers the same host.
+    let comment = stopped.operation_id.clone().ok_or(FixtureError)?;
+    let resumed = execute(&w, REQUEST_2, resume(&w, &comment));
+    assert_offers_the_host(&w, &resumed);
+    // With the host approved, the same request publishes.
+    approve(&w)?;
+    let published = added(&w, REQUEST_1, add(&w));
+    assert_eq!(published.code, ResultCode::Ok);
+    assert_eq!(data(&published)?.publication, PublicationEffect::Published);
+    assert!(served(&w, COMMENT)?);
     Ok(())
 }
 

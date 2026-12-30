@@ -1333,6 +1333,41 @@ fn queue_show_merges_two_repositories_in_ready_order() {
     assert!(text.contains("\\u{1b}[31m"), "{text}");
 }
 
+/// The human `queue show` row of a ticket is pinned whole, so that a change
+/// to its text fails here and is made here with it.
+#[test]
+fn queue_show_human_ticket_row_is_pinned() {
+    let world = World::new();
+    world.tickets(
+        &world.fixture.repo,
+        &[(
+            items::TICKET_A,
+            "Pinned",
+            "queue: build\npriority: 3\nassignee: Ada Lovelace <ada@example.invalid>\nworker: Hopper <noreply@manyhands.invalid>\nworker_since: 2026-12-14T00:31:35Z\n",
+        )],
+    );
+    let human = run(
+        &["queue", "show", "--name", "build"],
+        &world.fixture.env,
+        &[],
+    );
+    assert_eq!(human.status, 0);
+    let text = cli::stdout(&human);
+    let row = text
+        .lines()
+        .find(|line| line.starts_with("ticket  "))
+        .unwrap_or_else(|| panic!("no ticket row in {text}"));
+    let root = canonical(&world.fixture.repo.root);
+    assert_eq!(
+        row,
+        format!(
+            "ticket  {}  -  open  ready  priority=3  assignee=Ada Lovelace <ada@example.invalid>  worker=Hopper <noreply@manyhands.invalid>  {root}  Pinned",
+            items::TICKET_A
+        ),
+        "{text}"
+    );
+}
+
 /// Each queue appears once with, per repository, the owners the covering
 /// workflows give it (several in a conflict, none when nothing declares it)
 /// and its count of open tickets.
@@ -2013,12 +2048,14 @@ fn tree_bytes(directory: &std::path::Path, skip: &str) -> BTreeMap<String, Vec<u
         for found in entries {
             let found = found.unwrap();
             let path = found.path();
+            // Joined with `/` on every platform: the callers name `data/...`.
             let name = path
                 .strip_prefix(base)
                 .unwrap()
-                .to_str()
-                .unwrap()
-                .to_owned();
+                .components()
+                .map(|part| part.as_os_str().to_str().unwrap())
+                .collect::<Vec<_>>()
+                .join("/");
             if name == skip {
                 continue;
             }
@@ -2215,24 +2252,20 @@ fn factory_status_without_a_directory() {
     );
 }
 
-/// The two flags the watching status takes are catalogued and answer
-/// `command_unavailable` until Cycle 06b, before anything is read.
+/// `factory status --id` of a ticket the store does not hold, here with no
+/// factory directory at all, answers `item_not_found` for that ticket and
+/// creates nothing (K-11, R-26).
 #[test]
-fn factory_status_watch_is_not_available_yet() {
+fn factory_status_id_answers_item_not_found() {
     let own = tempfile::tempdir().unwrap();
     let env = CliEnv::new(own.path().to_owned());
-    for extra in [&["--watch"][..], &["--id", "01M4CC0VMTTNKVYS6XWQG4CK2A"]] {
-        let refused = factory_status_cli(&env, extra, 2, "command_unavailable");
-        assert_eq!(refused["data"], Value::Null, "{refused}");
-    }
-    let text = run(&["factory", "status", "--watch"], &env, &[]);
-    assert_eq!(text.status, 2);
-    assert!(
-        String::from_utf8_lossy(&text.stderr).contains("arrives with Cycle 06b"),
-        "{}",
-        String::from_utf8_lossy(&text.stderr)
-    );
-    assert!(!env.home.path().join("no-factory-directory").exists());
+    let absent = env.home.path().join("no-factory-directory");
+    let ticket = "01M4CC0VMTTNKVYS6XWQG4CK2A";
+    let refused = factory_status_cli(&env, &["--id", ticket], 2, "item_not_found");
+    assert_eq!(refused["command"], "factory status", "{refused}");
+    assert_eq!(refused["data"], Value::Null, "{refused}");
+    assert_eq!(refused["scope"]["item_id"], ticket, "{refused}");
+    assert!(!absent.exists(), "the directory was created");
 }
 
 /// With no factory directory there is no dispatcher to stop: `factory stop`
@@ -2263,7 +2296,7 @@ fn factory_verbs_refuse_repo() {
     let env = CliEnv::new(own.path().to_owned());
     let repository = env.home.path().join("repository");
     let repository = repository.to_str().unwrap();
-    for verb in ["setup", "run", "stop", "status"] {
+    for verb in ["setup", "run", "stop", "status", "check", "login", "follow"] {
         let refused = factory_verb_cli(
             &env,
             verb,
@@ -2361,50 +2394,6 @@ fn factory_setup_writes_the_template() {
     assert!(stderr.contains("problem key="), "{stderr}");
 }
 
-/// `--once` and `--until-idle` are catalogued and answer `command_unavailable`
-/// until Cycle 06b, before the directory is read: nothing is created.
-#[cfg(target_os = "linux")]
-fn factory_run_flag_is_not_available_yet(flag: &str) {
-    let own = tempfile::tempdir().unwrap();
-    let env = CliEnv::new(own.path().to_owned());
-    let absent = env.home.path().join("no-factory-directory");
-    let refused = checked(
-        &["factory", "run", flag, "--json"],
-        &env,
-        &[],
-        2,
-        "command_unavailable",
-        Some("factory_run.schema.json"),
-    );
-    assert_eq!(refused["command"], "factory run", "{refused}");
-    assert_eq!(refused["data"]["code"], "command_unavailable", "{refused}");
-    assert!(
-        refused["data"]["reason"].as_str().unwrap().contains(flag),
-        "{refused}"
-    );
-    let text = run(&["factory", "run", flag], &env, &[]);
-    assert_eq!(text.status, 2);
-    assert!(text.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&text.stderr).contains("arrives with Cycle 06b"),
-        "{}",
-        String::from_utf8_lossy(&text.stderr)
-    );
-    assert!(!absent.exists(), "the factory directory was made");
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn factory_run_once_is_not_available_yet() {
-    factory_run_flag_is_not_available_yet("--once");
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn factory_run_until_idle_is_not_available_yet() {
-    factory_run_flag_is_not_available_yet("--until-idle");
-}
-
 /// With no `factory.toml`, `factory run` answers `invalid_configuration` in
 /// one envelope: no event is written, and nothing is created, in a directory
 /// that is there or one that is not. It stops before the lock.
@@ -2448,6 +2437,207 @@ fn factory_run_without_a_configuration() {
     }
 }
 
+/// `factory run` with a `PATH` that holds no sandbox tool (Wave 07 Cycle 07,
+/// K-14) answers `sandbox_unavailable` in one envelope of `factory_run`'s
+/// data, naming the check and no path, before the lock: no event is written
+/// and nothing is created. The answer is the golden of the code. (A dry run is
+/// not tried here: it would reach the machine's lock.)
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_run_without_the_sandbox_tools() {
+    let own = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let parent = fs::canonicalize(parent.path()).unwrap();
+    let directory = parent.join("factory");
+    manyhands::factory::prepare_directory(&directory).unwrap();
+    fs::write(
+        directory.join("factory.toml"),
+        "operator = \"Ada Lovelace <ada@example.com>\"\n\n[[repository]]\nname = \"hub\"\nurl = \"git@example.com:org/hub.git\"\n",
+    )
+    .unwrap();
+    let env = CliEnv::new(own.path().to_owned()).with_factory_dir(directory.clone());
+    let empty = env.home.path().join("no-tools");
+    fs::create_dir(&empty).unwrap();
+    let before = listing(&directory);
+    let command = |json: bool| {
+        let mut arguments = vec![std::ffi::OsStr::new("factory"), std::ffi::OsStr::new("run")];
+        if json {
+            arguments.push(std::ffi::OsStr::new("--json"));
+        }
+        let mut command = cli::cli_command(&arguments, &env);
+        command.env("PATH", &empty);
+        cli::collect_cli(command.spawn().unwrap())
+    };
+    let out = command(true);
+    let answered = cli::json(&out);
+    assert_eq!(out.status, 3, "{answered}");
+    assert_eq!(answered["code"], "sandbox_unavailable", "{answered}");
+    assert_eq!(answered["command"], "factory run", "{answered}");
+    assert_eq!(answered["outcome"], "blocked", "{answered}");
+    support::schema::check_published("envelope.schema.json", &answered).unwrap();
+    support::schema::check_published("factory_run.schema.json", &answered["data"]).unwrap();
+    assert_eq!(
+        answered["data"],
+        json!({
+            "code": "sandbox_unavailable",
+            "path": null,
+            "reason": "bwrap was not found on PATH",
+            "problems": [],
+        }),
+        "{answered}"
+    );
+    assert_eq!(out.stdout.iter().filter(|b| **b == b'\n').count(), 1);
+    assert_eq!(listing(&directory), before, "the run created something");
+    cli::assert_cli_golden("factory_run_sandbox_unavailable", &answered, &[]);
+
+    let text = command(false);
+    assert_eq!(text.status, 3);
+    assert!(text.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert!(stderr.contains("code: sandbox_unavailable\n"), "{stderr}");
+    assert!(stderr.contains("bwrap was not found on PATH"), "{stderr}");
+    assert!(
+        stderr.contains("repository hub has no `path`") && stderr.contains("current directory"),
+        "{stderr}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains("warning"),
+        "--json keeps stderr empty"
+    );
+    assert_eq!(listing(&directory), before, "the run created something");
+
+    // A repository with a `path` of its own draws no warning.
+    fs::write(
+        directory.join("factory.toml"),
+        "operator = \"Ada Lovelace <ada@example.com>\"\n\n[[repository]]\nname = \"hub\"\nurl = \"git@example.com:org/hub.git\"\npath = \"/srv/hub\"\n",
+    )
+    .unwrap();
+    let named = command(false);
+    let stderr = String::from_utf8_lossy(&named.stderr);
+    assert!(stderr.contains("code: sandbox_unavailable\n"), "{stderr}");
+    assert!(!stderr.contains("warning"), "{stderr}");
+}
+
+/// `factory login` with a `PATH` that holds no sandbox tool answers
+/// `sandbox_unavailable` in one envelope of `factory_login`'s data (the
+/// harness, the kind of its login and `kept` false), before a terminal is
+/// asked for and with nothing created (K-7, decision 13). The answer is the
+/// golden of the verb.
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_login_without_the_sandbox_tools() {
+    let own = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let parent = fs::canonicalize(parent.path()).unwrap();
+    let directory = parent.join("factory");
+    manyhands::factory::prepare_directory(&directory).unwrap();
+    let env = CliEnv::new(own.path().to_owned()).with_factory_dir(directory.clone());
+    let empty = env.home.path().join("no-tools");
+    fs::create_dir(&empty).unwrap();
+    let before = listing(&directory);
+    let command = |json: bool| {
+        let mut arguments = vec![
+            std::ffi::OsStr::new("factory"),
+            std::ffi::OsStr::new("login"),
+            std::ffi::OsStr::new("--harness"),
+            std::ffi::OsStr::new("claude"),
+        ];
+        if json {
+            arguments.push(std::ffi::OsStr::new("--json"));
+        }
+        let mut command = cli::cli_command(&arguments, &env);
+        command.env("PATH", &empty);
+        cli::collect_cli(command.spawn().unwrap())
+    };
+    let out = command(true);
+    let answered = cli::json(&out);
+    assert_eq!(out.status, 3, "{answered}");
+    assert_eq!(answered["code"], "sandbox_unavailable", "{answered}");
+    assert_eq!(answered["command"], "factory login", "{answered}");
+    assert_eq!(answered["outcome"], "blocked", "{answered}");
+    support::schema::check_published("envelope.schema.json", &answered).unwrap();
+    support::schema::check_published("factory_login.schema.json", &answered["data"]).unwrap();
+    assert_eq!(
+        answered["data"],
+        json!({"harness": "claude", "kind": "token", "kept": false}),
+        "{answered}"
+    );
+    assert_eq!(out.stdout.iter().filter(|b| **b == b'\n').count(), 1);
+    assert_eq!(listing(&directory), before, "the login created something");
+    cli::assert_cli_golden("factory_login", &answered, &[]);
+
+    let text = command(false);
+    assert_eq!(text.status, 3);
+    assert!(text.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert!(stderr.contains("code: sandbox_unavailable\n"), "{stderr}");
+    assert!(stderr.contains("bwrap was not found on PATH"), "{stderr}");
+    assert_eq!(listing(&directory), before, "the login created something");
+}
+
+/// `factory login --non-interactive` at a terminal, with the three sandbox
+/// tools on `PATH` (as empty executables: nothing is started), answers
+/// `usage_error` and asks for nothing: the terminal is not opened, no sign-in
+/// starts and the factory directory is not made (K-7).
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_login_without_a_terminal_to_ask_at_is_a_usage_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let own = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let parent = fs::canonicalize(parent.path()).unwrap();
+    let tools = parent.join("tools");
+    fs::create_dir(&tools).unwrap();
+    for tool in ["bwrap", "pasta", "ip"] {
+        let file = tools.join(tool);
+        fs::write(&file, "").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let directory = parent.join("factory");
+    let env = CliEnv::new(own.path().to_owned())
+        .with_factory_dir(directory.clone())
+        .with_path(tools.into_os_string());
+    for json in [false, true] {
+        let mut args = vec![
+            "factory",
+            "login",
+            "--harness",
+            "claude",
+            "--non-interactive",
+        ];
+        if json {
+            args.push("--json");
+        }
+        let terminal = support::pty::PtyCli::spawn(
+            &args.iter().map(std::ffi::OsStr::new).collect::<Vec<_>>(),
+            &env,
+            b"",
+        );
+        let (out, transcript) = terminal.finish();
+        assert_eq!(
+            out.status,
+            2,
+            "json {json}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if json {
+            let answered = cli::json(&out);
+            assert_eq!(answered["code"], "usage_error", "{answered}");
+            assert_eq!(answered["command"], "factory login", "{answered}");
+            assert_eq!(answered["data"], Value::Null, "{answered}");
+        } else {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("code: usage_error\n"), "{stderr}");
+            assert!(stderr.contains("needs a terminal"), "{stderr}");
+        }
+        assert!(
+            transcript.is_empty(),
+            "the CLI asked for something: {transcript:?}"
+        );
+        assert!(!directory.exists(), "the factory directory was made");
+    }
+}
+
 /// Off Linux both verbs answer `platform_unsupported` before anything else,
 /// and create nothing.
 #[cfg(not(target_os = "linux"))]
@@ -2460,10 +2650,11 @@ fn factory_setup_and_run_off_linux() {
         ("setup", &[][..]),
         ("run", &[][..]),
         ("run", &["--once"][..]),
+        ("check", &[][..]),
     ] {
         let refused = factory_verb_cli(&env, verb, extra, 3, "platform_unsupported", "");
         assert_eq!(refused["command"], format!("factory {verb}"), "{refused}");
-        if verb == "run" {
+        if verb == "run" || verb == "check" {
             support::schema::check_published("factory_run.schema.json", &refused["data"]).unwrap();
             assert_eq!(refused["data"]["code"], "platform_unsupported", "{refused}");
         } else {
@@ -2471,4 +2662,685 @@ fn factory_setup_and_run_off_linux() {
         }
     }
     assert!(!absent.exists(), "the factory directory was made");
+}
+
+// -- factory clear ------------------------------------------------------------
+
+use manyhands::{
+    canonical::ItemId,
+    factory::{
+        ClearPart, RefusedLogin, RunEnded, RunKind, RunOutcome, RunStep, StepChange, TicketChange,
+        TicketStuck,
+    },
+};
+
+const CLEAR_TICKET: &str = "01M91AM8JV71BNVYGNJHXTCAPR";
+const CLEAR_CONFIGURATION: &str = "\
+operator = \"Ada Lovelace <ada@example.com>\"
+
+[[repository]]
+name = \"hub\"
+url = \"git@example.com:org/hub.git\"
+";
+
+/// `factory clear` in JSON mode.
+fn factory_clear_cli(env: &CliEnv, extra: &[&str], status: i32, code: &str) -> Value {
+    factory_verb_cli(
+        env,
+        "clear",
+        extra,
+        status,
+        code,
+        "factory_clear.schema.json",
+    )
+}
+
+/// A factory directory of its own and a CLI environment over it.
+fn clear_world() -> (tempfile::TempDir, tempfile::TempDir, CliEnv) {
+    let factory = tempfile::tempdir().unwrap();
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned())
+        .with_factory_dir(fs::canonicalize(factory.path()).unwrap());
+    (factory, own, env)
+}
+
+/// A run of `url` for `ticket` that ended after making the ticket stuck, so
+/// that the store holds the ticket and a mark to clear.
+fn stuck_run(store: &FactoryStore, url: &str, ticket: &str) -> i64 {
+    let run = store
+        .start_run(
+            &RepositoryUrl::parse(url).unwrap(),
+            &ticket.parse::<ItemId>().unwrap(),
+            "agent",
+            "Ada",
+            RunKind::Run,
+            time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+        )
+        .unwrap();
+    store
+        .advance(
+            run,
+            RunStep::Ended,
+            time::OffsetDateTime::from_unix_timestamp(1_800_000_060).unwrap(),
+            &StepChange {
+                ended: Some(RunEnded::Exited(0)),
+                outcome: Some(RunOutcome::NoChange),
+                ticket: vec![
+                    TicketChange::Stuck(TicketStuck {
+                        run,
+                        reason: "max_runs".to_owned(),
+                    }),
+                    TicketChange::Release,
+                ],
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    run
+}
+
+/// `factory clear` reads the factory directory and no repository: `--repo` is
+/// a usage error, with nothing run. (A control: the catalog refuses it before
+/// the verb is reached.)
+#[test]
+fn factory_clear_refuses_repo() {
+    let (_factory, _own, env) = clear_world();
+    let repository = env.home.path().join("repository");
+    let refused = factory_clear_cli(
+        &env,
+        &["--id", CLEAR_TICKET, "--repo", repository.to_str().unwrap()],
+        2,
+        "usage_error",
+    );
+    assert_eq!(refused["command"], "factory clear", "{refused}");
+}
+
+/// With no factory directory, an empty one or a store that holds no such
+/// ticket, the ticket is not found, and nothing is created.
+#[test]
+fn factory_clear_without_a_store_is_item_not_found() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    let absent = env.home.path().join("no-factory-directory");
+    let refused = factory_clear_cli(&env, &["--id", CLEAR_TICKET], 2, "item_not_found");
+    assert_eq!(refused["data"], Value::Null, "{refused}");
+    assert_eq!(refused["scope"]["item_id"], CLEAR_TICKET, "{refused}");
+    assert!(!absent.exists(), "the directory was created");
+
+    let (factory, _own, env) = clear_world();
+    factory_clear_cli(&env, &["--id", CLEAR_TICKET], 2, "item_not_found");
+    assert!(fs::read_dir(factory.path()).unwrap().next().is_none());
+}
+
+/// A store that holds other tickets, and none of this one, does not find it.
+#[test]
+fn factory_clear_of_an_unknown_ticket_is_item_not_found() {
+    let (factory, _own, env) = clear_world();
+    let store = FactoryStore::open_or_create(factory.path()).unwrap();
+    stuck_run(
+        &store,
+        "git@example.com:org/hub.git",
+        "01M999J875TP4688RBGRS8NT7W",
+    );
+    factory_clear_cli(&env, &["--id", CLEAR_TICKET], 2, "item_not_found");
+    assert!(store.pending_clears().unwrap().is_empty());
+}
+
+/// A ticket the store holds with nothing to clear answers `already_applied`
+/// with the repositories it found and no request (R-21).
+#[test]
+fn factory_clear_of_a_clear_ticket_is_already_applied() {
+    let (factory, _own, env) = clear_world();
+    let store = FactoryStore::open_or_create(factory.path()).unwrap();
+    let run = store
+        .start_run(
+            &RepositoryUrl::parse("git@example.com:org/hub.git").unwrap(),
+            &CLEAR_TICKET.parse::<ItemId>().unwrap(),
+            "agent",
+            "Ada",
+            RunKind::Run,
+            time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+        )
+        .unwrap();
+    store
+        .advance(
+            run,
+            RunStep::Ended,
+            time::OffsetDateTime::from_unix_timestamp(1_800_000_060).unwrap(),
+            &StepChange {
+                ended: Some(RunEnded::Exited(0)),
+                outcome: Some(RunOutcome::NoChange),
+                ticket: vec![TicketChange::Release],
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    let answered = factory_clear_cli(&env, &["--id", CLEAR_TICKET], 0, "already_applied");
+    assert_eq!(
+        answered["data"],
+        json!({
+            "ticket": CLEAR_TICKET,
+            "repositories": [{"repository": "example.com/org/hub", "clears": []}],
+            "request": null,
+            "dispatcher_running": false,
+        }),
+        "{answered}"
+    );
+    assert!(store.pending_clears().unwrap().is_empty());
+}
+
+/// A ticket with a stuck mark in a listed repository and a waiting run in one
+/// `factory.toml` no longer lists answers `ok` and records one request with
+/// what it listed, each repository's parts with their runs, the way the
+/// dispatcher will read it; a second asking records a second request. The
+/// human form says the same in words. The answer is the golden.
+#[test]
+fn factory_clear_records_a_request() {
+    let (factory, _own, env) = clear_world();
+    fs::write(factory.path().join("factory.toml"), CLEAR_CONFIGURATION).unwrap();
+    let store = FactoryStore::open_or_create(factory.path()).unwrap();
+    let stuck = stuck_run(&store, "git@example.com:org/hub.git", CLEAR_TICKET);
+    let gone = store
+        .start_run(
+            &RepositoryUrl::parse("git@example.com:org/gone.git").unwrap(),
+            &CLEAR_TICKET.parse::<ItemId>().unwrap(),
+            "agent",
+            "Ada",
+            RunKind::Run,
+            time::OffsetDateTime::from_unix_timestamp(1_800_000_100).unwrap(),
+        )
+        .unwrap();
+
+    let answered = factory_clear_cli(&env, &["--id", CLEAR_TICKET], 0, "ok");
+    assert_eq!(
+        answered["data"],
+        json!({
+            "ticket": CLEAR_TICKET,
+            "repositories": [
+                {"repository": "example.com/org/gone", "clears": [{"part": "run", "run": gone}]},
+                {"repository": "example.com/org/hub", "clears": [{"part": "stuck", "run": stuck}]},
+            ],
+            "request": 1,
+            "dispatcher_running": false,
+        }),
+        "{answered}"
+    );
+    cli::assert_cli_golden("factory_clear", &answered, &[]);
+
+    let pending = store.pending_clears().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, 1);
+    assert_eq!(pending[0].ticket.to_string(), CLEAR_TICKET);
+    assert_eq!(pending[0].taken_at, None);
+    assert_eq!(
+        pending[0]
+            .listed
+            .repositories
+            .iter()
+            .map(|listed| (listed.repository.as_str(), listed.clears.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("example.com/org/gone", vec![(ClearPart::Run, gone)]),
+            ("example.com/org/hub", vec![(ClearPart::Stuck, stuck)]),
+        ]
+    );
+
+    let text = run(&["factory", "clear", "--id", CLEAR_TICKET], &env, &[]);
+    assert_eq!(text.status, 0, "{}", String::from_utf8_lossy(&text.stderr));
+    let stdout = String::from_utf8(text.stdout).unwrap();
+    assert!(
+        stdout.starts_with(&format!(
+            "clear ticket=\"{CLEAR_TICKET}\" request=2 dispatcher_running=false\n"
+        )),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "part repository=\"example.com/org/hub\" part=stuck run={stuck}\n"
+        )),
+        "{stdout}"
+    );
+    assert_eq!(store.pending_clears().unwrap().len(), 2);
+}
+
+/// `factory check` with a `PATH` that holds no tool (Wave 07 Cycle 07, K-13):
+/// it answers `ok` and `ready` false, the three tools `missing` and every
+/// check after them `skipped` (the harness rows `missing`), the setup rows
+/// `skipped` as the factory is not set up, and creates nothing, in a factory directory
+/// that is not there. The answer is the golden that carries the schema's root.
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_check_without_the_tools() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    let absent = env.home.path().join("no-factory-directory");
+    let empty = env.home.path().join("no-tools");
+    fs::create_dir(&empty).unwrap();
+    let mut command = cli::cli_command(
+        &[
+            std::ffi::OsStr::new("factory"),
+            std::ffi::OsStr::new("check"),
+            std::ffi::OsStr::new("--json"),
+        ],
+        &env,
+    );
+    command.env("PATH", &empty);
+    let out = cli::collect_cli(command.spawn().unwrap());
+    let answered = cli::json(&out);
+    assert_eq!(out.status, 0, "{answered}");
+    assert_eq!(answered["code"], "ok", "{answered}");
+    assert_eq!(answered["command"], "factory check", "{answered}");
+    support::schema::check_published("envelope.schema.json", &answered).unwrap();
+    support::schema::check_published("factory_check.schema.json", &answered["data"]).unwrap();
+    assert_eq!(answered["data"]["ready"], false, "{answered}");
+    let checks = answered["data"]["checks"].as_array().unwrap();
+    let names: Vec<&str> = checks
+        .iter()
+        .map(|check| check["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "bwrap",
+            "pasta",
+            "ip",
+            "nix_daemon",
+            "sandbox_paths",
+            "sandbox",
+            "network",
+            "home",
+            "keys",
+            "agent",
+            "variables",
+            "sockets",
+            "keyring",
+            "terminal",
+            "loopback",
+            "inbound",
+            "link_local",
+            "nix_store",
+            "harness:claude",
+            "login:claude",
+            "harness:codex",
+            "login:codex",
+            "harness:opencode",
+            "login:opencode",
+            "key"
+        ]
+    );
+    for (index, check) in checks.iter().enumerate() {
+        // With no tools on `PATH` no program is found either, and no login is
+        // kept in a factory directory that is not there. `key` follows the
+        // harness rows and, with the factory not set up, is `skipped`.
+        let expected = match index {
+            0..3 | 18..24 => "missing",
+            _ => "skipped",
+        };
+        assert_eq!(check["state"], expected, "{}: {answered}", check["name"]);
+        // No reason names a path.
+        let reason = check["reason"].as_str().unwrap();
+        assert!(!reason.contains('/'), "{reason}");
+    }
+    assert!(!absent.exists(), "the factory directory was made");
+    cli::assert_cli_golden("factory_check", &answered, &[]);
+
+    // The human form is one line for each check.
+    let mut command = cli::cli_command(
+        &[
+            std::ffi::OsStr::new("factory"),
+            std::ffi::OsStr::new("check"),
+        ],
+        &env,
+    );
+    command.env("PATH", &empty);
+    let text = cli::collect_cli(command.spawn().unwrap());
+    assert_eq!(text.status, 0);
+    assert!(text.stderr.is_empty());
+    let stdout = String::from_utf8(text.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), checks.len(), "{stdout}");
+    assert!(stdout.starts_with("bwrap"), "{stdout}");
+    assert!(!absent.exists(), "the factory directory was made");
+}
+
+/// The worker's internal entry (Wave 07 Cycle 07, K-5): `--factory-worker
+/// probe <file>` with no targets runs every probe that has something to try
+/// and writes the report as the last line of standard output, nothing else on
+/// it.
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_worker_probe_reports_as_its_last_line() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    let targets = own.path().join("targets.json");
+    fs::write(&targets, "{}").unwrap();
+    let run = cli::run_cli(
+        &[
+            std::ffi::OsStr::new("--factory-worker"),
+            std::ffi::OsStr::new("probe"),
+            targets.as_os_str(),
+        ],
+        &env,
+    );
+    assert_eq!(run.status, 0, "{}", String::from_utf8_lossy(&run.stderr));
+    let stdout = String::from_utf8(run.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1, "only the report: {stdout:?}");
+    let report = manyhands::factory::ProbeReport::from_output(&stdout)
+        .unwrap_or_else(|| panic!("the last line is a report: {stdout:?}"));
+    let names: Vec<&str> = report
+        .probes
+        .iter()
+        .map(|probe| probe.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "home",
+            "keys",
+            "agent",
+            "variables",
+            "sockets",
+            "keyring",
+            "terminal",
+            "loopback",
+            "inbound",
+            "link_local",
+            "nix_store"
+        ]
+    );
+    // Standard input was /dev/null, the process has no controlling terminal
+    // and the environment holds no agent: those probes found nothing. The
+    // probes that need a target say they did not run.
+    for name in ["agent", "terminal"] {
+        let probe = report.get(name).unwrap();
+        assert!(probe.ran && probe.findings.is_empty(), "{name}: {probe:?}");
+    }
+    assert!(report.get("variables").unwrap().ran);
+    assert!(!report.get("loopback").unwrap().ran);
+}
+
+/// An unknown or missing stage exits 2 with the stage's own one-line message
+/// and nothing on standard output: the CLI's own parsing is never reached.
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_worker_nonsense_exits_2() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    for (words, message) in [
+        (&["--factory-worker", "nonsense"][..], "unknown stage"),
+        (&["--factory-worker"][..], "no stage"),
+    ] {
+        let words: Vec<&std::ffi::OsStr> = words.iter().map(std::ffi::OsStr::new).collect();
+        let run = cli::run_cli(&words, &env);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status, 2, "{words:?}: {stderr}");
+        assert!(run.stdout.is_empty(), "{words:?}");
+        assert_eq!(
+            stderr.trim_end(),
+            format!("manyhands-cli --factory-worker: {message}"),
+            "{words:?}"
+        );
+    }
+}
+
+// -- factory abandon-close ----------------------------------------------------
+
+/// `factory abandon-close` in JSON mode.
+fn factory_abandon_cli(env: &CliEnv, extra: &[&str], status: i32, code: &str) -> Value {
+    factory_verb_cli(
+        env,
+        "abandon-close",
+        extra,
+        status,
+        code,
+        "factory_abandon_close.schema.json",
+    )
+}
+
+/// The command reads the factory directory and no repository: `--repo` is a
+/// usage error, and a ticket the store does not hold is not found, with
+/// nothing created. Neither reaches the machine's lock.
+#[test]
+fn factory_abandon_close_refuses_repo_and_finds_no_ticket() {
+    let (factory, _own, env) = clear_world();
+    let repository = env.home.path().join("repository");
+    let refused = factory_abandon_cli(
+        &env,
+        &["--id", CLEAR_TICKET, "--repo", repository.to_str().unwrap()],
+        2,
+        "usage_error",
+    );
+    assert_eq!(refused["command"], "factory abandon-close", "{refused}");
+
+    let refused = factory_abandon_cli(&env, &["--id", CLEAR_TICKET], 2, "item_not_found");
+    assert_eq!(refused["data"], Value::Null, "{refused}");
+    assert_eq!(refused["scope"]["item_id"], CLEAR_TICKET, "{refused}");
+    assert!(fs::read_dir(factory.path()).unwrap().next().is_none());
+}
+
+/// A ticket the store holds whose runs show no close that stopped has nothing
+/// to abandon: `already_applied`, with the ticket and nothing else, and the
+/// store is left as it was. The answer is the golden.
+#[test]
+fn factory_abandon_close_of_a_ticket_with_no_stopped_close_is_already_applied() {
+    let (factory, _own, env) = clear_world();
+    fs::write(factory.path().join("factory.toml"), CLEAR_CONFIGURATION).unwrap();
+    let store = FactoryStore::open_or_create(factory.path()).unwrap();
+    stuck_run(&store, "git@example.com:org/hub.git", CLEAR_TICKET);
+    // The registry the command opens is there, as a set-up factory's is.
+    fs::create_dir_all(factory.path().join("data")).unwrap();
+    manyhands::repository::RepositoryService::open_at(&factory.path().join("data")).unwrap();
+    let answered = factory_abandon_cli(&env, &["--id", CLEAR_TICKET], 0, "already_applied");
+    assert_eq!(
+        answered["data"],
+        json!({
+            "ticket": CLEAR_TICKET,
+            "repository": null,
+            "run": null,
+            "operation_id": null,
+            "step": null,
+            "context_reset": false,
+            "primary_reset": false,
+            "cleanup_only": false,
+            "kept_commits": [],
+            "applied": false,
+        }),
+        "{answered}"
+    );
+    cli::assert_cli_golden("factory_abandon_close", &answered, &[]);
+}
+
+// -- factory follow -----------------------------------------------------------
+
+/// `factory follow` with no factory directory, or one with no store, answers
+/// `ok` with no run and creates nothing; a `--worker` that `factory.toml` does
+/// not name is a `usage_error` (K-10). The answer is the golden of the verb.
+#[test]
+fn factory_follow_without_a_run() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    let absent = env.home.path().join("no-factory-directory");
+    let answered = factory_verb_cli(&env, "follow", &[], 0, "ok", "factory_follow.schema.json");
+    assert_eq!(
+        answered["data"],
+        json!({"run": null, "worker": null, "text": "", "ended": true}),
+        "{answered}"
+    );
+    assert!(!absent.exists(), "the directory was created");
+    cli::assert_cli_golden("factory_follow", &answered, &[]);
+
+    let refused = factory_verb_cli(
+        &env,
+        "follow",
+        &["--worker", "Ada"],
+        2,
+        "usage_error",
+        "factory_follow.schema.json",
+    );
+    assert_eq!(refused["command"], "factory follow", "{refused}");
+    assert!(!absent.exists(), "the directory was created");
+
+    // A directory with no store: the same answer, and no store made.
+    let (factory, _own, env) = clear_world();
+    factory_verb_cli(&env, "follow", &[], 0, "ok", "factory_follow.schema.json");
+    assert!(fs::read_dir(factory.path()).unwrap().next().is_none());
+}
+
+/// A run that has ended: its log is printed, with the characters a terminal
+/// would act on removed in human output and kept in the JSON's `text`, and the
+/// last envelope says the run ended. Nothing waits.
+#[test]
+fn factory_follow_prints_an_ended_runs_log() {
+    let (factory, _own, env) = clear_world();
+    let store = FactoryStore::open_or_create(factory.path()).unwrap();
+    let run = store
+        .start_run(
+            &RepositoryUrl::parse("git@example.com:org/hub.git").unwrap(),
+            &CLEAR_TICKET.parse::<ItemId>().unwrap(),
+            "agent",
+            "Ada",
+            RunKind::Run,
+            time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+        )
+        .unwrap();
+    store
+        .advance(
+            run,
+            RunStep::Ended,
+            time::OffsetDateTime::from_unix_timestamp(1_800_000_060).unwrap(),
+            &StepChange {
+                ended: Some(RunEnded::Exited(0)),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    fs::create_dir(factory.path().join("logs")).unwrap();
+    let log = "plain\n\u{202e}reversed\u{200b}\n{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done\\nall good\"}\n";
+    fs::write(
+        factory.path().join("logs").join(format!("run-{run}.log")),
+        log,
+    )
+    .unwrap();
+
+    let out = run_cli(&env, &["factory", "follow", "--json"]);
+    assert_eq!(out.status, 0, "{}", String::from_utf8_lossy(&out.stderr));
+    let envelopes: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(envelopes.len(), 2, "{envelopes:?}");
+    for envelope in &envelopes {
+        support::schema::check_published("envelope.schema.json", envelope).unwrap();
+        support::schema::check_published("factory_follow.schema.json", &envelope["data"]).unwrap();
+    }
+    assert_eq!(
+        envelopes[0]["data"],
+        json!({"run": run, "worker": "Ada", "text": log, "ended": false}),
+    );
+    assert_eq!(
+        envelopes[1]["data"],
+        json!({"run": run, "worker": "Ada", "text": "", "ended": true}),
+    );
+
+    let out = run_cli(&env, &["factory", "follow"]);
+    assert_eq!(out.status, 0);
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "plain\nreversed\nresult: success\ndone\n  all good\n"
+    );
+}
+
+fn run_cli(env: &CliEnv, args: &[&str]) -> cli::CliRun {
+    run(args, env, b"")
+}
+
+// -- factory resume -----------------------------------------------------------
+
+/// `factory resume` lifts the pause of a harness whose login its provider
+/// refused, once: a second one, and one with no store, answer
+/// `already_applied`. The store's other harnesses stay paused.
+#[test]
+fn factory_resume_lifts_a_refused_logins_pause() {
+    let (factory, _own, env) = clear_world();
+    let absent = factory_verb_cli(
+        &env,
+        "resume",
+        &["--harness", "claude"],
+        0,
+        "already_applied",
+        "factory_resume.schema.json",
+    );
+    assert_eq!(
+        absent["data"],
+        json!({"harness": "claude", "lifted": false}),
+        "{absent}"
+    );
+    cli::assert_cli_golden("factory_resume", &absent, &[]);
+    assert!(fs::read_dir(factory.path()).unwrap().next().is_none());
+
+    let store = FactoryStore::open_or_create(factory.path()).unwrap();
+    let at = time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    let run = store
+        .start_run(
+            &RepositoryUrl::parse("git@example.com:org/hub.git").unwrap(),
+            &CLEAR_TICKET.parse::<ItemId>().unwrap(),
+            "agent",
+            "Ada",
+            RunKind::Run,
+            at,
+        )
+        .unwrap();
+    store
+        .advance(
+            run,
+            RunStep::Ended,
+            at,
+            &StepChange {
+                ended: Some(RunEnded::LoginRefused),
+                login_refusal: Some(RefusedLogin {
+                    harness: "claude".to_owned(),
+                    worker: "Ada".to_owned(),
+                    run,
+                    since: at,
+                }),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(store.login_refusals().unwrap().len(), 1);
+    drop(store);
+
+    let other = factory_verb_cli(
+        &env,
+        "resume",
+        &["--harness", "codex"],
+        0,
+        "already_applied",
+        "factory_resume.schema.json",
+    );
+    assert_eq!(other["data"]["lifted"], false, "{other}");
+    let lifted = factory_verb_cli(
+        &env,
+        "resume",
+        &["--harness", "claude"],
+        0,
+        "ok",
+        "factory_resume.schema.json",
+    );
+    assert_eq!(
+        lifted["data"],
+        json!({"harness": "claude", "lifted": true}),
+        "{lifted}"
+    );
+    let store = FactoryStore::open_or_create(factory.path()).unwrap();
+    assert!(store.login_refusals().unwrap().is_empty());
+    let again = factory_verb_cli(
+        &env,
+        "resume",
+        &["--harness", "claude"],
+        0,
+        "already_applied",
+        "factory_resume.schema.json",
+    );
+    assert_eq!(again["data"]["lifted"], false, "{again}");
 }

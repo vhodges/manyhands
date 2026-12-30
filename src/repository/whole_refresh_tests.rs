@@ -387,13 +387,13 @@ fn a_refresh_runs_no_observation_under_the_lease() {
     assert_eq!(f.status(), IndexStatusState::Current);
 }
 
-/// A worktree removed outside Manyhands is no longer listed: the refresh
-/// deletes its context's rows, observes nothing else, and the index reads
-/// current.
+/// A worktree removed outside Manyhands, with its branch, is no longer
+/// listed: the refresh deletes its context's rows, observes nothing else, and
+/// the index reads current.
 #[test]
 fn a_refresh_reconciles_a_removed_worktree() {
     let f = Fixture::new();
-    fs::remove_dir_all(f.worktree(OTHER)).unwrap();
+    remove_worktree_and_branch(&f, OTHER, true);
 
     let watched = f.watch(|| refreshed(&f));
     assert!(watched.observed.is_empty(), "{:?}", watched.observed);
@@ -402,6 +402,48 @@ fn a_refresh_reconciles_a_removed_worktree() {
     assert!(!stored_context(&f, OTHER));
     assert_unobserved_unchanged("removed", &watched);
     assert_eq!(f.status(), IndexStatusState::Current);
+}
+
+/// A worktree removed outside Manyhands whose branch remains is listed as a
+/// branch with no worktree: the refresh observes that context alone, stores
+/// it as invalid, and the index reads current.
+#[test]
+fn a_refresh_observes_a_removed_worktree_whose_branch_remains_once() {
+    let f = Fixture::new();
+    remove_worktree_and_branch(&f, OTHER, false);
+
+    let watched = f.watch(|| refreshed(&f));
+    assert_eq!(watched.counts, BTreeMap::from([("OTHER", 1)]));
+    assert!(stored_context(&f, OTHER));
+    assert_eq!(f.status(), IndexStatusState::Current);
+    let reason: Option<String> = f
+        .index()
+        .query_row(
+            "SELECT problems.reason FROM problems JOIN contexts
+                 ON problems.context_id = contexts.id WHERE contexts.item_id = ?1",
+            [OTHER],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(reason.as_deref(), Some("no_worktree"));
+    // The next refresh finds it unchanged.
+    let again = f.watch(|| refreshed(&f));
+    assert!(again.observed.is_empty(), "{:?}", again.observed);
+}
+
+/// Removes an item's worktree as `git worktree remove` does, and its local
+/// branch when `with_branch`.
+fn remove_worktree_and_branch(f: &Fixture, id: &str, with_branch: bool) {
+    fs::remove_dir_all(f.worktree(id)).unwrap();
+    fs::remove_dir_all(f.root.join(".git/worktrees").join(id)).unwrap();
+    if with_branch {
+        let repository = git2::Repository::open(&f.root).unwrap();
+        repository
+            .find_branch(&format!("manyhands/ticket/{id}"), git2::BranchType::Local)
+            .unwrap()
+            .delete()
+            .unwrap();
+    }
 }
 
 /// The first refresh after the migration that gave each context its basis
@@ -480,4 +522,52 @@ fn a_file_recorded_newer_than_its_context_s_indexed_time_is_observed_again() {
 
     let watched = f.watch(|| refreshed(&f));
     assert!(watched.observed.is_empty(), "{:?}", watched.observed);
+}
+
+/// A problem is transient by its code and the wording its discovery sites
+/// build from the shared constants: a reworded site keeps the constant, so it
+/// stays matched.
+#[test]
+fn transient_problem_sql_matches_the_discovery_wording() {
+    let connection = rusqlite::Connection::open_in_memory().unwrap();
+    connection
+        .execute("CREATE TABLE problems (code TEXT, guidance TEXT)", [])
+        .unwrap();
+    let rows = [
+        ("retry-required", "try again".to_string(), true),
+        ("source", format!("the directory {CANNOT_BE_READ}: x"), true),
+        (
+            "context",
+            format!("the source {CANNOT_BE_INSPECTED}: x"),
+            true,
+        ),
+        (
+            "source",
+            "a symbolic link is not allowed".to_string(),
+            false,
+        ),
+        ("context", "the path is outside the root".to_string(), false),
+        ("config", format!("the file {CANNOT_BE_READ}"), false),
+    ];
+    for (code, guidance, _) in &rows {
+        connection
+            .execute(
+                "INSERT INTO problems VALUES (?1, ?2)",
+                [*code, guidance.as_str()],
+            )
+            .unwrap();
+    }
+    for (code, guidance, transient) in &rows {
+        let matched: bool = connection
+            .query_row(
+                &format!(
+                    "SELECT {} FROM problems WHERE code = ?1 AND guidance = ?2",
+                    transient_problem_sql()
+                ),
+                [*code, guidance.as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(matched, *transient, "{code}: {guidance}");
+    }
 }

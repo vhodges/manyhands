@@ -92,9 +92,9 @@ use super::{
         context::context_names,
         dto::{
             ConflictNextAction, ConflictNextDto, LocalCommitDto, MutationDataDto,
-            PrimaryLocalCommitsDto, PrimaryLocalCommitsType, PullRequestLinkDataDto,
-            SynchronizationConflictMutationDto, SynchronizationConflictType,
-            SynchronizationMutationDto,
+            PrimaryLocalCommitsDto, PrimaryLocalCommitsType, PrimaryMergeConflictDto,
+            PullRequestLinkDataDto, SynchronizationConflictMutationDto,
+            SynchronizationConflictType, SynchronizationMutationDto,
         },
         evidence::Position,
         identity::{FieldValue, IntentDigestBuilder, RequestId},
@@ -163,6 +163,7 @@ impl From<RepoSyncInput> for SyncBinding {
 /// it: it refuses divergence, and is answered `merge_required`.
 pub(super) const MERGING: SynchronizationSettings = SynchronizationSettings {
     refuse_divergence: false,
+    publish_past_primary_conflict: true,
 };
 
 /// The stage a synchronization is at when it reaches `point`: what it is
@@ -389,6 +390,9 @@ pub(super) struct Watch<'a> {
     /// What the domain said of the commit, from what the push endpoint
     /// advertised.
     verified: Option<Publication>,
+    /// The paths of a primary merge the domain passed over to publish: it
+    /// conflicts.
+    primary_merge_skipped: Option<Vec<String>>,
 }
 
 impl<'a> Watch<'a> {
@@ -419,6 +423,7 @@ impl<'a> Watch<'a> {
             asked_at: None,
             pushed: false,
             verified: None,
+            primary_merge_skipped: None,
         }
     }
 }
@@ -465,6 +470,10 @@ impl Watch<'_> {
 }
 
 impl SynchronizationObserver for Watch<'_> {
+    fn primary_merge_skipped(&mut self, paths: Vec<String>) {
+        self.primary_merge_skipped = Some(paths);
+    }
+
     fn safe_point(&mut self, point: RemoteOperationSafePoint) -> SafePointRequest {
         if point == RemoteOperationSafePoint::AfterPushReturn {
             self.pushed = true;
@@ -764,6 +773,7 @@ impl SyncBinding {
             republish: None,
             settings: SynchronizationSettings {
                 refuse_divergence: true,
+                publish_past_primary_conflict: false,
             },
         }
     }
@@ -827,7 +837,12 @@ impl SyncBinding {
                        JOIN repositories repository ON repository.id = operation.repository_id
                       WHERE repository.root_path = ?1 AND operation.operation_ulid != ?2
                         AND step.phase IN ('conflict_pending', 'resolution_prepared',
-                                           'commit_prepared')",
+                                           'commit_prepared')
+                        AND NOT EXISTS (
+                            SELECT 1 FROM remote_conflict_give_ups given_up
+                             WHERE given_up.operation_ulid = operation.operation_ulid
+                               AND given_up.window_number = step.window_number
+                               AND given_up.ordinal = step.ordinal)",
                 )?;
                 let pending = statement
                     .query_map(
@@ -962,7 +977,13 @@ impl SyncBinding {
         };
         let error = match result {
             Ok(result) => {
-                let ran = self.finished(service, accepted, &result);
+                let mut ran = self.finished(service, accepted, &result);
+                // A branch published without the primary merged into it is
+                // warned of in the data, which carries the pull request
+                // link the answer would have given.
+                if let Some(paths) = watch.primary_merge_skipped.take() {
+                    warn_of_primary_merge(&mut ran, paths);
+                }
                 return (Some(Ok(result)), ran);
             }
             Err(error) => error,
@@ -1288,16 +1309,18 @@ impl SyncBinding {
                 standing: Standing::Final,
             };
         }
-        // The domain ends an operation on unresolved history, on the local
-        // commits of a pull-only primary, or on a ticket closed on the
-        // primary (R-30), as it ends a cancelled one, but none is the
+        // The domain ends an operation on unresolved history, on a primary
+        // the remote has lost, on the local commits of a pull-only primary,
+        // or on a ticket closed on the primary (R-30), as it ends a
+        // cancelled one, but none is the
         // caller's cancellation: the answer is the error's. The first names
         // the repair; the others offer none.
         let unresolved = matches!(error, SynchronizationError::HistoryUnresolved);
         let own_end = unresolved
             || matches!(
                 error,
-                SynchronizationError::PrimaryHasLocalCommits { .. }
+                SynchronizationError::PrimaryMissing
+                    | SynchronizationError::PrimaryHasLocalCommits { .. }
                     | SynchronizationError::TicketClosed
             );
         let cancelled = match &journal {
@@ -1450,11 +1473,32 @@ impl SyncBinding {
         // The operation the synchronization was refused for: the local
         // row the reservation found in its way, or, for a reservation
         // another remote operation holds, that operation.
-        let blocker = error.blocker().cloned().or_else(|| {
-            matches!(error, SynchronizationError::Busy)
-                .then(|| service.reservation_holder(&accepted.root(), accepted.operation_id))
-                .flatten()
-        });
+        let blocker = error
+            .blocker()
+            .cloned()
+            .or_else(|| {
+                matches!(error, SynchronizationError::Busy)
+                    .then(|| service.reservation_holder(&accepted.root(), accepted.operation_id))
+                    .flatten()
+            })
+            // No operation holds the reservation, so the repository is held
+            // by a pending conflict: named as a stale holder, with `live`
+            // false.
+            .or_else(|| {
+                ((matches!(error, SynchronizationError::Busy) || beside_a_pending_merge)
+                    && !cancelled)
+                    .then(|| {
+                        crate::results::absolute_path_string(&accepted.root())
+                            .and_then(|root| service.pending_conflict_operation(&root))
+                    })
+                    .flatten()
+                    .map(|operation_id| crate::repository::Blocker {
+                        family: OperationFamily::Remote,
+                        operation_id,
+                        live: Some(false),
+                        seen: None,
+                    })
+            });
         let recovery = if unresolved {
             crate::results::absolute_path_string(&accepted.root())
                 .map(|root| {
@@ -1773,6 +1817,18 @@ impl Binding for SyncBinding {
             true,
         ))
     }
+}
+
+/// Warns, in `ran`'s answer, of a branch published without the primary
+/// merged into it. The warning takes the place of the answer's data and
+/// carries the pull request link that data held.
+fn warn_of_primary_merge(ran: &mut Ran, paths: Vec<String>) {
+    let link = match &ran.answer.data {
+        Some(MutationDataDto::PullRequestLink(link)) => Some(link.as_ref()),
+        _ => None,
+    };
+    let warning = PrimaryMergeConflictDto::of(paths).with_link(link);
+    ran.answer.data = Some(MutationDataDto::PrimaryMergeConflict(Box::new(warning)));
 }
 
 #[cfg(test)]

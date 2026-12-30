@@ -351,6 +351,21 @@ fn owned_for_acknowledgement(
     }
 }
 
+/// Whether the generation of `record` is the repository's, or the row is a
+/// conflict that is carried into the repository's newer generation: its own
+/// remote is still the configured one (`state::conflict_generation_accepted`).
+/// A fence ends every active row, so an active row of an older generation
+/// exists only where a person's resolve or resume took a carried conflict up.
+fn current_or_carried(
+    tx: &Transaction<'_>,
+    repository_id: i64,
+    record: &state::StoredRemoteOperation,
+) -> Result<bool, RepositoryError> {
+    Ok(record.generation == state::generation(tx, repository_id)?
+        || state::has_conflict_history(tx, record.id)?
+            && state::conflict_generation_accepted(tx, repository_id, record.generation)?)
+}
+
 // Only verifies the immutable reservation token. Source sealing and the STOP
 // adapter independently apply the complete A0 ownership predicate afterward.
 fn owned_record(
@@ -366,7 +381,7 @@ fn owned_record(
         .ok_or_else(state::recovery_required)?;
     if repository_id != owner.repository_id
         || record.generation != owner.generation
-        || state::generation(tx, repository_id)? != owner.generation
+        || !current_or_carried(tx, repository_id, &record)?
         || record.owner_epoch != owner.epoch
         || !active(record.phase)
     {
@@ -609,6 +624,7 @@ pub(in super::super) fn retains_promotion_child(
     for ordinal in 0..=1 {
         if let Some(step) =
             state::integration_step_in_window(db, record.id, window.number, ordinal)?
+            && step.phase != state::IntegrationStepPhase::GivenUp
             && (step.phase != state::IntegrationStepPhase::Applied
                 || state::integration_has_resolution_attempt(db, record, &step)?
                     && !state::integration_resolution_released(db, record, &step)?)
@@ -1232,12 +1248,19 @@ pub(super) fn commit_observation_batch_with_capture<T>(
                 tx,
                 id,
                 plan,
-                owner.generation,
+                state::generation(tx, id)?,
                 observations,
                 observed_at,
             )?
         } else {
-            state::complete_batch(tx, id, plan, owner.generation, observations, observed_at)?
+            state::complete_batch(
+                tx,
+                id,
+                plan,
+                state::generation(tx, id)?,
+                observations,
+                observed_at,
+            )?
         };
         if let Some(execution) = &owner.retirement {
             execution.capture_advertisement(service, tx, id, &record, batch)?;
@@ -1473,7 +1496,7 @@ impl RepositoryService {
                 .owner_epoch
                 .checked_add(1)
                 .ok_or_else(state::recovery_required)?;
-            tx.execute("UPDATE remote_operation_records SET phase='reserved',completed_step=NULL,outcome=NULL,cancel_requested=0,yield_requested=0,owner_epoch=?2,updated_at=max(updated_at,?3),host=?4,pid=?5 WHERE id=?1",params![record.id,epoch,now(),holder.host,holder.pid]).map_err(|_|state::recovery_required())?;
+            tx.execute("UPDATE remote_operation_records SET phase='reserved',completed_step=NULL,outcome=NULL,cancel_requested=0,yield_requested=0,owner_epoch=?2,updated_at=max(updated_at,?3),host=?4,pid=?5,installation=(SELECT id FROM registry_installation),pid_started=?6 WHERE id=?1",params![record.id,epoch,now(),holder.host,holder.pid,holder.pid_started]).map_err(|_|state::recovery_required())?;
             let record = state::read_operation(tx, id, operation_id)?
                 .ok_or_else(state::recovery_required)?;
             Ok(RemoteReservationOutcome::Reserved(token(self, id, &record)))
@@ -2203,8 +2226,8 @@ impl RepositoryService {
                     .owner_epoch
                     .checked_add(1)
                     .ok_or_else(state::recovery_required)?;
-                tx.execute("UPDATE remote_operation_records SET phase='reserved',completed_step=NULL,outcome=NULL,yield_requested=0,owner_epoch=?2,updated_at=max(updated_at,?3),host=?4,pid=?5 WHERE id=?1",
-                    params![record.id,epoch,now(),holder.host,holder.pid]).map_err(|_| state::recovery_required())?;
+                tx.execute("UPDATE remote_operation_records SET phase='reserved',completed_step=NULL,outcome=NULL,yield_requested=0,owner_epoch=?2,updated_at=max(updated_at,?3),host=?4,pid=?5,installation=(SELECT id FROM registry_installation),pid_started=?6 WHERE id=?1",
+                    params![record.id,epoch,now(),holder.host,holder.pid,holder.pid_started]).map_err(|_| state::recovery_required())?;
                 let restarted = state::read_operation(tx, id, operation_id)?
                     .ok_or_else(state::recovery_required)?;
                 // Normal P restart fences only its exact old source hold. It
@@ -2790,6 +2813,48 @@ impl RepositoryService {
         })
     }
 
+    /// Ends this process's hold of the reservation of the synchronization
+    /// `operation_id`, which stopped with an error that repeats, without
+    /// ending the operation: the row is `interrupted`, so that it is listed
+    /// as resumable and no longer excludes another synchronization. Its
+    /// evidence, checkpoint and any reconciliation it owes are kept. The
+    /// operation list then says why it stopped: failure code
+    /// `repository_unavailable`, the repository's tree failing its check,
+    /// and `detail`, the check's own words on what to fix (`operation
+    /// resume` takes it up once that tree is repaired). A row
+    /// that is not this process's, not holding the reservation or not past
+    /// its first checkpoint is left as it is.
+    pub(super) fn interrupt_stopped_synchronization(
+        &self,
+        root: &Path,
+        operation_id: OperationId,
+        detail: &str,
+    ) -> Result<(), RepositoryError> {
+        let holder = crate::repository::recovery::Holder::this_process();
+        state::with_transaction(self, root, |tx, id| {
+            let Some(record) = state::read_operation(tx, id, operation_id)? else {
+                return Ok(());
+            };
+            if !is_sync(&record.target) || record.sync_checkpoint.is_none() {
+                return Ok(());
+            }
+            let interrupted = tx.execute(
+                "UPDATE remote_operation_records SET phase='interrupted',outcome='repository_unavailable',yield_requested=0,updated_at=max(updated_at,?2) WHERE id=?1 AND host=?3 AND pid=?4 AND phase IN ('reserved','advertising','persisting','fetch_prepared','fetch_observed','local_prepared','local_fast_forwarded','push_prepared','push_returned','push_verified','reconciling')",
+                params![record.id, now(), holder.host, holder.pid],
+            )
+            .map_err(|_| state::recovery_required())?;
+            if interrupted == 1 {
+                let detail: String = detail.chars().take(1024).collect();
+                tx.execute(
+                    "INSERT OR REPLACE INTO remote_operation_failure_details(repository_id,operation_ulid,detail) VALUES(?1,?2,?3)",
+                    params![id, operation_id.to_string(), detail],
+                )
+                .map_err(|_| state::recovery_required())?;
+            }
+            Ok(())
+        })
+    }
+
     /// Reacquisition is deliberately separate from ordinary restart: it proves
     /// the exact durable operation, target, generation and conflict digest.
     #[cfg(test)] // Window-zero form, used by the journal tests only.
@@ -2834,7 +2899,7 @@ impl RepositoryService {
                     record.phase,
                     RemoteOperationPhase::Interrupted | RemoteOperationPhase::Reconciling
                 )
-                || record.generation != state::generation(tx, id)?
+                || !current_or_carried(tx, id, &record)?
                 || record.cancel_requested
             {
                 return Err(state::recovery_required());
@@ -2862,8 +2927,8 @@ impl RepositoryService {
                 .checked_add(1)
                 .ok_or_else(state::recovery_required)?;
             tx.execute(
-                "UPDATE remote_operation_records SET phase='reconciling',reconciliation_required=1,completed_step=NULL,yield_requested=0,owner_epoch=?2,updated_at=max(updated_at,?3),host=?4,pid=?5 WHERE id=?1",
-                params![record.id, epoch, now(), holder.host, holder.pid],
+                "UPDATE remote_operation_records SET phase='reconciling',reconciliation_required=1,completed_step=NULL,yield_requested=0,owner_epoch=?2,updated_at=max(updated_at,?3),host=?4,pid=?5,installation=(SELECT id FROM registry_installation),pid_started=?6 WHERE id=?1",
+                params![record.id, epoch, now(), holder.host, holder.pid, holder.pid_started],
             )
             .map_err(|_| state::recovery_required())?;
             let reacquired = state::read_operation(tx, id, operation_id)?
@@ -3234,7 +3299,13 @@ impl RepositoryService {
                 || checkpoint != C::FetchPrepared
                     && (evidence.expected_oid.is_none()
                         || evidence.local_oid.is_none()
-                        || evidence.primary_tracking_oid.is_none())
+                        || (evidence.primary_tracking_oid.is_none()
+                            && !(record.target.action()
+                                == RemoteOperationAction::SynchronizePrimary
+                                && matches!(
+                                    checkpoint,
+                                    C::PushPrepared | C::PushReturned | C::PushVerified
+                                ))))
                 || matches!(
                     checkpoint,
                     C::PushPrepared | C::PushReturned | C::PushVerified
@@ -3349,7 +3420,7 @@ impl RepositoryService {
                 return Ok(RemoteReservationOutcome::Busy);
             }
             let foreign_conflict: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.repository_id=?1 AND operation.id!=?2 AND step.phase IN ('conflict_pending','resolution_prepared','commit_prepared'))",
+                "SELECT EXISTS(SELECT 1 FROM remote_integration_steps step JOIN remote_operation_records operation ON operation.id=step.operation_record_id WHERE operation.repository_id=?1 AND operation.id!=?2 AND step.phase IN ('conflict_pending','resolution_prepared','commit_prepared') AND NOT EXISTS(SELECT 1 FROM remote_conflict_give_ups given_up WHERE given_up.operation_ulid=operation.operation_ulid AND given_up.window_number=step.window_number AND given_up.ordinal=step.ordinal))",
                 params![id, record.id], |row| row.get(0),
             ).map_err(|_| state::recovery_required())?;
             if foreign_conflict {
@@ -3360,7 +3431,7 @@ impl RepositoryService {
                 id,
                 &crate::repository::recovery::CallScope::of_remote(target),
             )?;
-            if record.generation != state::generation(tx, id)?
+            if !current_or_carried(tx, id, &record)?
                 || record.sync_checkpoint.is_none()
                     && record.completed_step == Some(RemoteOperationSafePoint::BeforeLocalMutation)
             {
@@ -3390,7 +3461,12 @@ impl RepositoryService {
                 .owner_epoch
                 .checked_add(1)
                 .ok_or_else(state::recovery_required)?;
-            tx.execute("UPDATE remote_operation_records SET phase='reconciling',reconciliation_required=1,completed_step=NULL,outcome=NULL,yield_requested=0,owner_epoch=?2,updated_at=max(updated_at,?3),host=?4,pid=?5 WHERE id=?1",params![record.id,epoch,now(),holder.host,holder.pid]).map_err(|_| state::recovery_required())?;
+            tx.execute("UPDATE remote_operation_records SET phase='reconciling',reconciliation_required=1,completed_step=NULL,outcome=NULL,yield_requested=0,owner_epoch=?2,updated_at=max(updated_at,?3),host=?4,pid=?5,installation=(SELECT id FROM registry_installation),pid_started=?6 WHERE id=?1",params![record.id,epoch,now(),holder.host,holder.pid,holder.pid_started]).map_err(|_| state::recovery_required())?;
+            tx.execute(
+                "DELETE FROM remote_operation_failure_details WHERE repository_id=?1 AND operation_ulid=?2",
+                params![id, operation_id.to_string()],
+            )
+            .map_err(|_| state::recovery_required())?;
             let record = state::read_operation(tx, id, operation_id)?
                 .ok_or_else(state::recovery_required)?;
             Ok(RemoteReservationOutcome::Reserved(token(self, id, &record)))
@@ -3767,6 +3843,22 @@ impl RepositoryService {
         state::with_transaction(self, root, |tx, id| {
             let record = owned(self, tx, id, owner)?;
             state::record_integration_merge_metadata(tx, &record, window_number, ordinal, digests)
+        })
+    }
+
+    /// Record the digest of each conflicted path's worktree file as the merge
+    /// just installed it, in the step that installed it.
+    pub(super) fn record_synchronization_written_paths(
+        &self,
+        root: &Path,
+        owner: &RemoteReservation,
+        window_number: u32,
+        ordinal: u8,
+        paths: &[(Vec<u8>, [u8; 32])],
+    ) -> Result<(), RepositoryError> {
+        state::with_transaction(self, root, |tx, id| {
+            let record = owned(self, tx, id, owner)?;
+            state::record_conflict_written_paths(tx, &record, window_number, ordinal, paths)
         })
     }
 

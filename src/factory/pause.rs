@@ -2,7 +2,7 @@
 //! repository it would serve (K-9): pure functions over what the dispatcher
 //! gathers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use super::paths::is_definition_hidden;
@@ -63,10 +63,15 @@ pub enum PauseReason {
     AgentInvalid,
     AgentWaiting,
     AgentHidden,
+    /// The agent's harness is not one this machine can run.
+    HarnessUnavailable,
+    /// The provider refused the harness's login in a run: every agent of the
+    /// harness is paused until `factory login` or `factory resume` lifts it.
+    LoginRefused,
 }
 
 impl PauseReason {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Conflict,
         Self::Unreadable,
         Self::Incomplete,
@@ -78,6 +83,8 @@ impl PauseReason {
         Self::AgentInvalid,
         Self::AgentWaiting,
         Self::AgentHidden,
+        Self::HarnessUnavailable,
+        Self::LoginRefused,
     ];
 
     /// The snake-case text `factory status` and the events show.
@@ -94,6 +101,8 @@ impl PauseReason {
             Self::AgentInvalid => "agent_invalid",
             Self::AgentWaiting => "agent_waiting",
             Self::AgentHidden => "agent_hidden",
+            Self::HarnessUnavailable => "harness_unavailable",
+            Self::LoginRefused => "login_refused",
         }
     }
 }
@@ -135,6 +144,12 @@ pub struct PauseInput<'a> {
     /// Over those sets, with the store's approved coverage.
     pub governance: &'a Governance,
     pub waiting: &'a BTreeMap<RepositoryUrl, Vec<WaitingFile>>,
+    /// The harnesses this machine can run. `None` checks nothing; with a set,
+    /// an agent whose harness is not in it is paused.
+    pub harnesses: Option<&'a BTreeSet<String>>,
+    /// The harnesses whose login the provider refused and nobody lifted: an
+    /// agent on one is paused.
+    pub refused: &'a BTreeSet<String>,
 }
 
 /// What the factory serves.
@@ -157,8 +172,11 @@ pub struct Serving {
 /// every agent of `factory.toml` is paused for it; governed, the governing
 /// source's set decides for the whole repository (a hub in pull-request mode, a
 /// missing, invalid, waiting or hidden workflow) and then, agent by agent, the
-/// agent's own file. An agent of `factory.toml` that the set does not define
-/// neither serves the repository nor is paused for it.
+/// agent's own file and then its harness, when the input names the harnesses
+/// this machine can run (`harness_unavailable`) and then its harness's login,
+/// when the provider refused it (`login_refused`). An agent of `factory.toml`
+/// that the set does not define neither serves the repository nor is paused
+/// for it.
 pub fn serving(input: &PauseInput<'_>) -> Serving {
     let mut serving = Serving::default();
     for facts in input.repositories {
@@ -264,6 +282,13 @@ pub fn serving(input: &PauseInput<'_>) -> Serving {
                 serving.paused.insert(key, PauseReason::AgentWaiting);
             } else if hides(set, &entry.path) {
                 serving.paused.insert(key, PauseReason::AgentHidden);
+            } else if input
+                .harnesses
+                .is_some_and(|runnable| !runnable.contains(&definition.harness))
+            {
+                serving.paused.insert(key, PauseReason::HarnessUnavailable);
+            } else if input.refused.contains(&definition.harness) {
+                serving.paused.insert(key, PauseReason::LoginRefused);
             } else {
                 serving
                     .serves

@@ -85,6 +85,25 @@ pub(in super::super) fn preservation(
     Ok(PreservationProof::Folded)
 }
 
+/// The content proof of every tip a retirement leaves unreferenced: the local
+/// branch's `local` and, for a branch observed deleted at a stale remote tip
+/// `stale` other than it, `stale`, whose commits the tracking ref's deletion
+/// drops (R-43). `Ok` when each tip passes; the first refusal otherwise.
+pub(in super::super) fn retained_preservation(
+    repository: &git2::Repository,
+    local: git2::Oid,
+    stale: Option<git2::Oid>,
+    primary: git2::Oid,
+    kind: AuthoringKind,
+    id: &ItemId,
+) -> Result<PreservationProof, ProofRefusal> {
+    let proof = preservation(repository, local, primary, kind, id)?;
+    if let Some(stale) = stale.filter(|stale| *stale != local) {
+        preservation(repository, stale, primary, kind, id)?;
+    }
+    Ok(proof)
+}
+
 /// One path the branch holds that the primary does not (Part F, R-19).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in super::super) struct UnheldEntry {
@@ -196,7 +215,10 @@ fn entries(
                     pending.push((path, entry.id()));
                 }
             } else {
-                if verify_objects {
+                // A gitlink names a commit of the submodule's own object
+                // database: compare its path, mode and OID, and do not look
+                // it up here.
+                if verify_objects && value.mode != 0o160000 {
                     entry
                         .to_object(repository)
                         .map_err(|_| ProofRefusal::MissingObject)?;

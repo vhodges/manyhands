@@ -85,6 +85,7 @@ fn problem(code: ProblemCode) -> ProblemDto {
         code,
         path: Some(".manyhands/worktrees/01ARZ3NDEKTSV4RRFFQ69G5FD0".to_owned()),
         target_id: None,
+        reason: None,
     }
 }
 
@@ -303,6 +304,7 @@ fn comments(item: &ItemDto) -> CommentListDto {
         items: Vec::new(),
         complete: true,
         context: item.context.clone(),
+        problems: Vec::new(),
         index: item.index.clone(),
     }
 }

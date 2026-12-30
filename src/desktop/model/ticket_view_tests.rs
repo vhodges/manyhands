@@ -5,8 +5,8 @@ use manyhands::{
 use time::{Duration, format_description::well_known::Rfc3339};
 
 use super::{
-    NO_SHORT_CODE, SegmentCounts, TicketView, age_label, derive, filter_values, footnote, hint,
-    sole_match, ticket_tooltip,
+    NO_SHORT_CODE, SegmentCounts, TicketView, WORKED_PREFIX, age_label, derive, filter_values,
+    footnote, hint, sole_match, ticket_tooltip, worker_label,
 };
 use crate::desktop::model::{
     item::{NO_BRANCH, context_kind_label},
@@ -17,8 +17,8 @@ use crate::desktop::model::{
 #[path = "ticket_view_tests/fixtures.rs"]
 mod fixtures;
 use fixtures::{
-    ID_A, ID_B, ID_C, ID_D, ID_E, REPO, Spec, a, context, id_of, item, library, nonconforming, now,
-    query, sorted, tooltip_row, unreadable_file,
+    ID_A, ID_B, ID_C, ID_D, ID_E, REPO, Spec, a, context, id_of, item, library, needs_repair,
+    nonconforming, now, query, sorted, tooltip_row, unreadable_file,
 };
 
 struct Case {
@@ -586,6 +586,7 @@ fn field_row(
             code: *code,
             path: None,
             target_id: None,
+            reason: None,
         })
         .collect();
     TicketRow::from_item(&item)
@@ -837,4 +838,85 @@ fn filter_values_are_every_tickets_values_and_the_choice() {
         "the choice is kept while there is no read"
     );
     assert!(filter_values(None, queue, &FieldChoice::Any).is_empty());
+}
+
+/// A ticket a factory worker holds says who and since when, from the worker
+/// record the library read; one with no record says nothing.
+#[test]
+fn a_row_with_a_worker_record_names_the_worker_and_the_time() {
+    let primary = context(ItemContextKind::Primary, Some("main"), "/repo");
+    let mut item = item(&a());
+    item.fields.worker = Some("Hopper <noreply@manyhands.invalid>".to_owned());
+    item.fields.worker_since = Some("2026-12-14T15:13:04Z".to_owned());
+    let mut row = TicketRow::from_item(&item);
+    row.context = primary.clone();
+    assert_eq!(row.worker.as_deref(), item.fields.worker.as_deref());
+    assert_eq!(
+        worker_label(&row).as_deref(),
+        Some("Hopper, since 15:13 UTC")
+    );
+    assert!(
+        ticket_tooltip(&row, REPO).contains(&"Being worked: Hopper, since 15:13 UTC".to_owned())
+    );
+
+    row.worker_since = None;
+    assert_eq!(worker_label(&row).as_deref(), Some("Hopper"));
+    row.worker = None;
+    assert_eq!(worker_label(&row), None);
+    assert!(
+        !ticket_tooltip(&row, REPO)
+            .iter()
+            .any(|line| line.starts_with(WORKED_PREFIX))
+    );
+}
+
+/// A ticket only its branch holds whose worktree needs repair is listed
+/// under every query, after everything else and by ID, counted on its own,
+/// and offers nothing to a filter menu or a text search.
+#[test]
+fn tickets_that_need_repair_are_a_group_after_the_rest_by_id() {
+    let mut rows = library();
+    const FIRST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FZ1";
+    const SECOND: &str = "01ARZ3NDEKTSV4RRFFQ69G5FZ2";
+    rows.push(needs_repair(SECOND));
+    rows.push(needs_repair(FIRST));
+    for case in [
+        query(ClosureFilter::All, None, ""),
+        query(ClosureFilter::Open, None, "no ticket has this title"),
+    ] {
+        let view = derive(Some(&rows), &case);
+        let tail: Vec<_> = view.rows.iter().rev().take(2).collect();
+        assert_eq!(
+            tail.iter()
+                .rev()
+                .map(|row| row.id.as_ref().unwrap().to_string())
+                .collect::<Vec<_>>(),
+            [FIRST, SECOND]
+        );
+        assert!(tail.iter().all(|row| row.needs_repair()));
+        assert_eq!(view.needs_repair, 2);
+        // Neither a conforming ticket nor counted as one.
+        assert_eq!(
+            view.shown + view.needs_fixing + view.unreadable + 2,
+            view.listed
+        );
+        assert!(sole_match(&rows, FIRST).is_none());
+        let tooltip = ticket_tooltip(tail[0], REPO);
+        assert!(tooltip[0].starts_with("Needs repair: .manyhands/worktrees/"));
+        assert_eq!(
+            footnote(&view, &case, REPO)
+                .matches("2 need repair")
+                .count(),
+            1
+        );
+    }
+    // A menu offers nothing of theirs.
+    assert_eq!(
+        filter_values(Some(&rows), |row| row.status.as_deref(), &FieldChoice::Any),
+        filter_values(
+            Some(&library()),
+            |row| row.status.as_deref(),
+            &FieldChoice::Any
+        )
+    );
 }

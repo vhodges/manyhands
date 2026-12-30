@@ -202,6 +202,7 @@ fn comments(complete: bool, ids: &[(&str, Option<&str>)]) -> CommentListDto {
             worktree: ROOT.to_owned(),
             head_oid: None,
         },
+        problems: Vec::new(),
         index: IndexStateDto {
             state: IndexState::Current,
             refreshed_at: None,

@@ -1272,7 +1272,18 @@ fn local_primary(w: &World) -> Result<git2::Oid, FixtureError> {
 
 /// A golden of a poll's answer, with what differs from run to run replaced.
 fn golden_once(w: &World, name: &str, envelope: &Envelope<MutationDataDto>) {
-    let mut replaced: Vec<(String, &str)> = Vec::new();
+    golden_once_with(w, name, envelope, &[]);
+}
+
+/// `golden_once`, with more values to replace by their placeholders, such as
+/// the operation ID of a holder the envelope offers.
+fn golden_once_with(
+    w: &World,
+    name: &str,
+    envelope: &Envelope<MutationDataDto>,
+    also: &[(String, &'static str)],
+) {
+    let mut replaced: Vec<(String, &str)> = also.to_vec();
     let schema = match envelope.data.as_ref() {
         Some(MutationDataDto::Poll(data)) => {
             for target in &data.targets {
@@ -1289,6 +1300,7 @@ fn golden_once(w: &World, name: &str, envelope: &Envelope<MutationDataDto>) {
             }
             Some(REPORT)
         }
+        Some(MutationDataDto::PollFailure(_)) => Some("poll_failure.schema.json"),
         Some(_) => panic!("{name}: use the host's golden"),
         None => None,
     };
@@ -1903,7 +1915,10 @@ fn once_transport_stop_is_final() -> Result<(), FixtureError> {
     assert_eq!(first.code, ResultCode::TransportUnavailable);
     assert_eq!(first.outcome, Outcome::Error);
     assert!(first.recovery.is_empty(), "{:?}", first.recovery);
-    assert_eq!(first.data, None);
+    assert_eq!(
+        serde_json::to_value(&first.data).expect("data serializes"),
+        serde_json::json!({"type": "poll_failure", "error_kind": "transport_unavailable"})
+    );
     golden_once(&w, "poll_once_transport_unavailable", &first);
     let operation = first.operation_id.as_deref().ok_or(FixtureError)?;
     assert_eq!(
@@ -2188,13 +2203,30 @@ fn reserve_another(w: &World, priority: RemoteOperationPriority) -> Result<(), F
 fn once_busy() -> Result<(), FixtureError> {
     let (w, _) = behind()?;
     reserve_another(&w, RemoteOperationPriority::Manual)?;
+    let holder = fixed(w.service.active_remote_operation(&w.root))?
+        .ok_or(FixtureError)?
+        .operation_id()
+        .to_string();
     let opened = connections(&w);
     let envelope = execute_once(&w, FIRST);
     assert_eq!(envelope.code, ResultCode::Busy);
-    assert_eq!(actions(&envelope), [RecoveryActionKind::RequestRetry]);
+    // The reservation is another's, with no request: its show is offered, and
+    // no cancel.
+    assert_eq!(
+        actions(&envelope),
+        [
+            RecoveryActionKind::RequestRetry,
+            RecoveryActionKind::OperationShow
+        ]
+    );
     assert!(record(&w, FIRST).is_none());
     assert_eq!(connections(&w), opened);
-    golden_once(&w, "poll_once_busy", &envelope);
+    golden_once_with(
+        &w,
+        "poll_once_busy",
+        &envelope,
+        &[(holder, "<holder_operation>")],
+    );
     Ok(())
 }
 
@@ -2286,7 +2318,15 @@ fn once_conflict_pending() -> Result<(), FixtureError> {
     let envelope = execute_once(&w, FIRST);
     assert_eq!(envelope.code, ResultCode::RecoveryRequired);
     assert_eq!(envelope.data, None);
-    assert_eq!(actions(&envelope), [RecoveryActionKind::RepoInspect]);
+    // The conflict that holds the repository is named, to show or give up.
+    assert_eq!(
+        actions(&envelope),
+        [
+            RecoveryActionKind::RepoInspect,
+            RecoveryActionKind::ConflictShow,
+            RecoveryActionKind::ConflictAbandon
+        ]
+    );
     assert!(record(&w, FIRST).is_none());
     assert_eq!(connections(&w), opened);
     Ok(())
@@ -2787,7 +2827,16 @@ fn once_busy_beside_a_lifecycle_child() -> Result<(), FixtureError> {
     let opened = connections(&w);
     let envelope = execute_once(&w, FIRST);
     assert_eq!(envelope.code, ResultCode::Busy);
-    assert_eq!(actions(&envelope), [RecoveryActionKind::RequestRetry]);
+    // The child's lifecycle request holds the reservation: its show and its
+    // cancel are offered after the retry.
+    assert_eq!(
+        actions(&envelope),
+        [
+            RecoveryActionKind::RequestRetry,
+            RecoveryActionKind::OperationShow,
+            RecoveryActionKind::RequestCancel
+        ]
+    );
     assert!(record(&w, FIRST).is_none());
     assert_eq!(connections(&w), opened);
     assert_eq!(row_of(&w, &child)?, phase, "the child is left");

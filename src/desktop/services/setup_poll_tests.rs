@@ -69,6 +69,7 @@ fn inspection(
         identity_state: IdentityAvailability::Available,
         remotes,
         operations: Vec::new(),
+        pull_requests: vec![],
         publication: Some(manyhands::repository::Publication::On),
     }
 }
@@ -115,6 +116,7 @@ fn an_inspection_keeps_the_checkout_problem() {
         code,
         path: None,
         target_id: None,
+        reason: None,
     };
     let cases = [
         ("no problems", Vec::new(), None),

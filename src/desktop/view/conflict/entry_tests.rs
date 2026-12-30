@@ -341,6 +341,7 @@ async fn a_local_synchronization_offers_resume(cx: &mut TestAppContext) {
         OperationAction::SynchronizePrimary,
     ] {
         let row = OperationDto {
+            owes_only_index_hand_off: false,
             operation_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FY1".to_owned()),
             family: OperationFamily::Local,
             owner: OperationOwner::Repository,
@@ -353,6 +354,7 @@ async fn a_local_synchronization_offers_resume(cx: &mut TestAppContext) {
             worktree: None,
             updated_at: None,
             failure_code: None,
+            failure_detail: None,
             attribution: Default::default(),
         };
         assert_eq!(resume_offer(&row), ResumeOffer::Offered, "{action:?}");

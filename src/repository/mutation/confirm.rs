@@ -102,6 +102,7 @@ fn without_preview(command: Command, scope: Scope, answer: Answer) -> Envelope<P
         host_replacement,
         lifecycle_blocked,
         blocker,
+        host: _,
     } = answer;
     // The operation a preview was refused for, as an execute names it: the
     // data of a `busy` or `recovery_required` answer that names nothing
@@ -180,6 +181,9 @@ impl Row {
 
 /// What a confirmed binding observed on re-entry under a row that reads
 /// `Row::Unrecorded`: what `Confirmed::observe_again` answers.
+// `Answer` is built a few times per request and moved once, so boxing it
+// at every `EndState` site would only add noise.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Seen {
     /// The command's end state holds, by the request's work or by
     /// another's. With no row the request is finished with this answer,
@@ -196,7 +200,7 @@ pub(crate) enum Seen {
     },
 }
 
-/// The re-entry of a command that needs confirmation: every such
+/// The re-entry of a binding that needs confirmation: every such
 /// binding is entered again through here, with its three probes.
 ///
 /// In order:
@@ -440,7 +444,7 @@ impl RepositoryService {
         presented: Option<ConfirmationId>,
     ) -> Result<Consent, Envelope<MutationDataDto>> {
         let binding = reply.binding;
-        let confirmation_id = match (binding.command().needs_confirmation(), presented) {
+        let confirmation_id = match (binding.needs_confirmation(), presented) {
             (false, None) => return Ok(Consent::NotNeeded),
             (false, Some(_)) => return Err(reply.stopped(ResultCode::NotConfirmable)),
             (true, None) => return Err(reply.stopped(ResultCode::ConfirmationRequired)),

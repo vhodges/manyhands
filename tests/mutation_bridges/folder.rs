@@ -6,29 +6,29 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use manyhands::{
     repository::{
-        CancellationToken, CreateFolderOutcome, CreateFolderRequest, DocumentFolderPath,
-        FailurePoint, FolderCreateInput, FolderDiscovery, IndexRefreshInput, IndexState, LeaseKind,
-        Mutation, MutationCall, MutationDataDto, OperationAbandonInput, OperationAction,
-        OperationId, OperationResumeInput, RemoteOperationTarget, RemoteRefPlan,
-        RemoteReservationOutcome, RepositoryErrorKind, RepositoryService, RequestId, RequestState,
-        keys::SessionCredentials,
+        CreateFolderOutcome, CreateFolderRequest, DocumentFolderPath, FailurePoint,
+        FolderCreateInput, FolderDiscovery, IndexRefreshInput, IndexState, LeaseKind, Mutation,
+        MutationDataDto, OperationAbandonInput, OperationAction, OperationId, OperationResumeInput,
+        RemoteOperationTarget, RemoteRefPlan, RemoteReservationOutcome, RepositoryErrorKind,
+        RepositoryService, RequestState,
     },
     results::{DiscoveryEffect, Effects, Envelope, Outcome, ResultCode},
 };
 
 use super::support::mutation::Previewed as _;
+#[cfg(unix)]
+use super::support::mutation::{Events, NoPassphrase};
 use super::support::{
     FailOnce,
     confirmation::{Desk, Plain},
     git_home,
     golden::ContractCase,
     items,
-    mutation::{
-        self, Events, NoPassphrase, REQUEST_1, REQUEST_2, REQUEST_3, TICKET_NEW, World,
-        recovery_actions,
-    },
+    mutation::{self, REQUEST_1, REQUEST_2, REQUEST_3, TICKET_NEW, World, recovery_actions},
     operations,
 };
+#[cfg(unix)]
+use manyhands::repository::{CancellationToken, MutationCall, RequestId, keys::SessionCredentials};
 
 fn create(world: &World, path: &str) -> Mutation {
     create_at(&world.root, path)

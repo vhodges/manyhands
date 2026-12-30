@@ -84,6 +84,8 @@ pub(crate) struct WorkerRecordRequest {
     pub ticket: canonical::ItemId,
     pub operation_id: OperationId,
     pub record: Option<WorkerRecordValue>,
+    /// The status the same commit gives the ticket, or `None` to leave it.
+    pub status: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -101,7 +103,9 @@ impl RepositoryService {
     /// configuration to name exactly the dispatcher's identity, and answers
     /// `IdentityRequired` otherwise, as a save does.
     ///
-    /// A new write needs the ticket's worktree clean and builds the file from
+    /// A `status` is written in the same commit, for a take (the status is
+    /// the dispatcher's write then, not the agent's). A new write needs the
+    /// ticket's worktree clean and builds the file from
     /// the one at the branch's tip, so title, status and body are the tip's
     /// and not an index's. The same operation ID sent again goes to the
     /// save's own recovery, which finishes what the first attempt began. A
@@ -183,7 +187,7 @@ impl RepositoryService {
         let draft = TicketDraft {
             title: file.title,
             ticket_type: file.ticket_type,
-            status: file.status,
+            status: request.status.unwrap_or(file.status),
             project: file.project,
             team: file.team,
             body: file.body,

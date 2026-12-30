@@ -2,7 +2,10 @@
   "code": "ok",
   "command": "factory status",
   "data": {
+    "backoffs": [],
+    "clears": [],
     "directory": "<factory>",
+    "harnesses_judged_by": null,
     "lock_held_elsewhere": false,
     "lock_invalid": false,
     "modes_ok": true,
@@ -11,9 +14,12 @@
     "problems": [],
     "repositories": [],
     "running": false,
+    "runs": [],
     "set_up": false,
     "started_at": null,
     "stopped_cleanly": null,
+    "ticket": null,
+    "tickets": [],
     "told": [],
     "workers": []
   },

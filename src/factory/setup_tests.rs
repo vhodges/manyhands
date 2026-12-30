@@ -18,7 +18,7 @@ use std::sync::Arc;
 use git2::{Oid, Repository, RepositoryInitOptions, Signature, Time, build::RepoBuilder};
 use time::OffsetDateTime;
 
-use super::setup::clone_command;
+use super::setup::{clone_command, lock_stop};
 use super::{
     CONFIG_TEMPLATE, Consent, FactoryLock, FactoryRecords, FactoryStore, LockError,
     RecordsSnapshot, RefusalKind, RepositoryRecord, RepositoryState, RepositoryUrl, SetupOptions,
@@ -1071,6 +1071,58 @@ fn local_value(clone: &Path, key: &str) -> Option<String> {
 /// layout): setup makes that file, the one `factory approve` opens holds the
 /// repository setup recorded, and nothing of the store is in `data/`.
 #[test]
+fn a_clone_named_by_path_is_adopted_where_it_is() {
+    let world = World::new(&[]);
+    let elsewhere = world.root.path().join("checkout");
+    let upstream = world.root.path().join("upstream.git");
+    RepoBuilder::new()
+        .clone(upstream.to_str().unwrap(), &elsewhere)
+        .unwrap()
+        .remote_set_url("origin", URL_X)
+        .unwrap();
+    fs::write(
+        world.factory().join("factory.toml"),
+        format!(
+            "operator = \"{OPERATOR}\"\n\n[[repository]]\nname = \"alpha\"\nurl = \"{URL_X}\"\npath = \"{}\"\n",
+            elsewhere.display()
+        ),
+    )
+    .unwrap();
+    // Nothing is in `clones/`, and the path's clone is registered as it is.
+    let key = world.key();
+    let mut script = Script::new(Host::Unpinned);
+    script.lock = Some(world.lock());
+    let report = world.run(Some(&key), &mut script);
+    assert_eq!(report.repositories.len(), 1, "{report:?}");
+    assert_eq!(
+        report.repositories[0].state,
+        RepositoryState::Ready,
+        "{report:?}"
+    );
+    assert!(!world.clone_path("alpha").exists());
+    assert_eq!(world.service().list_repositories().unwrap().items.len(), 1);
+
+    // A link at the path is refused, as one in `clones/` is.
+    let link = world.root.path().join("link");
+    std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+    let config = fs::read_to_string(world.factory().join("factory.toml")).unwrap();
+    fs::write(
+        world.factory().join("factory.toml"),
+        config.replace(
+            &elsewhere.display().to_string(),
+            &link.display().to_string(),
+        ),
+    )
+    .unwrap();
+    let report = world.run(Some(&key), &mut Script::new(Host::Unpinned));
+    assert_eq!(
+        report.repositories[0].state,
+        RepositoryState::Refused,
+        "{report:?}"
+    );
+}
+
+#[test]
 fn setup_keeps_the_store_in_the_factory_directory() {
     let mut failures = Vec::new();
     let world = World::new(&[("alpha", URL_X)]);
@@ -1213,10 +1265,10 @@ fn adoption_registers_and_records() {
         .reference("refs/remotes/origin/feature", world.initial, true, "again")
         .unwrap();
     let baseline = world.record(URL_X).and_then(|record| record.baseline);
-    let mut again = Script::new(Host::Unpinned);
+    let mut again = Script::new(Host::Pinned);
     let second = world.run(Some(&key), &mut again);
     failures.extend(expect_code(&second, ResultCode::Ok));
-    if !again.log.is_empty() {
+    if again.log != ["observe"] {
         failures.push(format!("the second run took steps: {:?}", again.log));
     }
     if repository
@@ -1367,6 +1419,164 @@ fn setup_stops_asking_once_cancelled() {
         {
             failures.push(format!("after {stop}: the CI rule was confirmed"));
         }
+    }
+    report_failures(failures);
+}
+
+/// A repository already set up has its host checked again, as a new one's is
+/// (Cycle 06c, K-14 item 2, R-30): an unpinned host asks for consent, a host
+/// that presents another key is refused with the command that replaces the
+/// pin in the factory's data, and setup never replaces a pin itself.
+#[test]
+fn setup_checks_the_host_of_a_set_up_repository() {
+    let mut failures = Vec::new();
+    let steps_of = |script: &Script| script.log.clone();
+    let world = World::new(&[("alpha", URL_X)]);
+    world.clone("alpha", URL_X);
+    let key = world.key();
+    let first = world.run(Some(&key), &mut Script::new(Host::Unpinned));
+    failures.extend(expect_code(&first, ResultCode::Ok));
+    if world
+        .record(URL_X)
+        .is_none_or(|record| record.set_up_at.is_none())
+    {
+        failures.push("the first run did not set the repository up".into());
+    }
+
+    // A pin that was removed since asks for consent, and pins the host.
+    let mut script = Script::new(Host::Unpinned);
+    let report = world.run(Some(&key), &mut script);
+    failures.extend(expect_code(&report, ResultCode::Ok));
+    if steps_of(&script) != ["observe", "consent_host", "approve"] {
+        failures.push(format!("an unpinned host: {:?}", steps_of(&script)));
+    }
+    if script.pinned.is_none() {
+        failures.push("an approved host was not pinned".into());
+    }
+
+    // The consent is refused, or cannot be asked: the repository waits.
+    for consent in [Consent::No, Consent::Unavailable] {
+        let mut script = Script::new(Host::Unpinned);
+        script.consent_host = consent;
+        let report = world.run(Some(&key), &mut script);
+        failures.extend(expect_code(&report, ResultCode::HostApprovalRequired));
+        if steps_of(&script) != ["observe", "consent_host"] {
+            failures.push(format!("a refused consent: {:?}", steps_of(&script)));
+        }
+        if report.repositories[0].state != RepositoryState::Waiting {
+            failures.push("a refused consent did not leave the repository waiting".into());
+        }
+    }
+
+    // Ctrl-C before the consent asks nothing.
+    let mut script = Script::new(Host::Unpinned);
+    script.cancel_after = Some("observe");
+    let report = world.run(Some(&key), &mut script);
+    failures.extend(expect_code(&report, ResultCode::Cancelled));
+    if steps_of(&script) != ["observe"] {
+        failures.push(format!(
+            "a stop before the consent: {:?}",
+            steps_of(&script)
+        ));
+    }
+
+    // Control: a host pinned to the key it presents asks nothing.
+    let mut script = Script::new(Host::Pinned);
+    let report = world.run(Some(&key), &mut script);
+    failures.extend(expect_code(&report, ResultCode::Ok));
+    if steps_of(&script) != ["observe"] {
+        failures.push(format!("a pinned host: {:?}", steps_of(&script)));
+    }
+
+    // Another key than the pin: refused, naming the command that replaces
+    // the pin in the factory's data; nothing is approved or pinned.
+    let mut script = Script::new(Host::PinnedOther);
+    let report = world.run(Some(&key), &mut script);
+    failures.extend(expect_code(&report, ResultCode::HostReplacementRequired));
+    let row = &report.repositories[0];
+    if row.state != RepositoryState::Refused {
+        failures.push(format!("another key: the row is {:?}", row.state));
+    }
+    let reason = row.reason.clone().unwrap_or_default();
+    for wanted in [
+        "setup never replaces a pin".to_owned(),
+        " manyhands-cli host replace --repo ".to_owned(),
+        format!("MANYHANDS_DATA_DIR={}", world.data().display()),
+        world.clone_path("alpha").display().to_string(),
+    ] {
+        if !reason.contains(&wanted) {
+            failures.push(format!("the reason lacks {wanted:?}: {reason}"));
+        }
+    }
+    if reason.contains('\n') {
+        failures.push(format!("the reason is not one line: {reason}"));
+    }
+    if steps_of(&script) != ["observe"] || script.pinned.is_some() {
+        failures.push(format!(
+            "another key: {:?}, pinned {:?}",
+            steps_of(&script),
+            script.pinned
+        ));
+    }
+    report_failures(failures);
+}
+
+/// A poll a killed setup left is not sent again once the person has asked to
+/// stop: setup stops before the resend, with the poll's row kept for the next
+/// run (Cycle 06c, K-14 item 5).
+#[test]
+fn setup_stops_before_resending_a_recorded_poll() {
+    let mut failures = Vec::new();
+    let world = World::new(&[("alpha", URL_X)]);
+    world.clone("alpha", URL_X);
+    let key = world.key();
+    let source = RepositoryUrl::parse(URL_X).unwrap();
+    let left = RequestId::new();
+    FactoryStore::open_or_create(&world.factory())
+        .unwrap()
+        .begin_poll(
+            &source,
+            left,
+            OffsetDateTime::from_unix_timestamp(NOW - 60).unwrap(),
+        )
+        .unwrap();
+
+    // The stop comes after the CI rule's consent, which is the last step
+    // before the baseline.
+    let mut script = Script::new(Host::Unpinned);
+    script.cancel_after = Some("consent_ci");
+    let report = world.run(Some(&key), &mut script);
+    failures.extend(expect_code(&report, ResultCode::Cancelled));
+    if script.log != ["observe", "consent_host", "approve", "consent_ci"] {
+        failures.push(format!("the steps: {:?}", script.log));
+    }
+    if !script.requests.is_empty() {
+        failures.push(format!("a poll was sent: {:?}", script.requests));
+    }
+    let kept: Vec<RequestId> = world
+        .store()
+        .unwrap()
+        .pending_polls()
+        .unwrap()
+        .into_iter()
+        .map(|row| row.1)
+        .collect();
+    if kept != [left] {
+        failures.push(format!("the rows kept: {kept:?}"));
+    }
+    if world
+        .record(URL_X)
+        .is_some_and(|record| record.set_up_at.is_some())
+    {
+        failures.push("the repository was set up".into());
+    }
+
+    // The next run sends the kept poll under its own request, then its own.
+    let mut script = Script::new(Host::Unpinned);
+    let report = world.run(Some(&key), &mut script);
+    failures.extend(expect_code(&report, ResultCode::Ok));
+    if script.requests.len() != 2 || script.requests[0] != left {
+        failures.push(format!("the next run's polls: {:?}", script.requests));
     }
     report_failures(failures);
 }
@@ -1728,4 +1938,34 @@ fn reasons_are_plain_words() {
     plain(store.describe());
     plain(&super::ObserveError::Git(git).describe());
     plain(&super::ObserveError::Store(store).describe());
+}
+
+/// A platform with no factory lock stops setup as `platform_unsupported`, as
+/// `factory run` does (decision 15, R-15); every other lock error still names
+/// the lock's path as an invalid path.
+#[test]
+fn a_platform_without_the_lock_stops_setup_as_platform_unsupported() {
+    let lock = Path::new("factory.lock");
+    match lock_stop(lock, LockError::Unsupported) {
+        SetupStop::Failed { code, reason } => {
+            assert_eq!(code, ResultCode::PlatformUnsupported);
+            assert_eq!(
+                reason,
+                "the factory cannot run here: this platform has no such lock"
+            );
+        }
+        other => panic!("stopped as {other:?}"),
+    }
+    for error in [
+        LockError::NotRegular,
+        LockError::Io(std::io::ErrorKind::PermissionDenied),
+    ] {
+        match lock_stop(lock, error) {
+            SetupStop::InvalidPath(refusal) => {
+                assert_eq!(refusal.path, lock);
+                assert_eq!(refusal.kind, RefusalKind::Io);
+            }
+            other => panic!("stopped as {other:?}"),
+        }
+    }
 }

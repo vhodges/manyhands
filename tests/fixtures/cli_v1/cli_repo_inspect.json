@@ -23,6 +23,7 @@
         "comment_id": null,
         "completed_step": null,
         "failure_code": null,
+        "failure_detail": null,
         "family": "local",
         "host": null,
         "item_id": null,
@@ -30,6 +31,7 @@
         "live": null,
         "next_action": "resume",
         "operation_id": "01ARZ3NDEKTSV4RRFFQ69G5FA0",
+        "owes_only_index_hand_off": false,
         "owner": "repository",
         "pid": null,
         "request_id": null,
@@ -40,6 +42,7 @@
       }
     ],
     "publication": "on",
+    "pull_requests": [],
     "registered": true,
     "remotes": [
       {

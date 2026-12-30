@@ -815,7 +815,9 @@ lists each:
   not `host.approve` or `host.replace`. Its way out is
   `host observe --repo <root>`, which names the host and the key it
   presents, then `host approve` or `host replace`, then the same
-  `comment add` request again.
+  `comment add` request again. Amended 2026-12-27 by vh-rbqz2: fixed; the
+  answer offers `host.approve` or `host.replace` for that host, before
+  `request.retry`.
 - Amended 2026-10-30 by C4 (the final review's rulings). Two requests
   resolving one conflict at once can leave an attempt with no owner: a
   later re-entry of the first after a stop is treated as a new request,
@@ -823,7 +825,8 @@ lists each:
 - Amended 2026-10-30 by C4 (the final review's rulings). A file system
   refusal after `conflict resolve` has written a path answers
   `internal_error`, exit 4, with no `next:` line; `conflict show` names
-  `retry_resolution`, the way on.
+  `retry_resolution`, the way on. Amended 2026-12-25 by vh-eq3b1: human
+  output now prints the `next: manyhands-cli conflict show` line.
 
 **Owed after merge.** The Windows Ctrl-C console handler is first compiled
 and checked natively, as a manual check. Native CI runs on main with its

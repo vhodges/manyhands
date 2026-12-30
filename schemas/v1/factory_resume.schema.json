@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 factory resume",
+  "description": "The data of factory resume: the harness named and whether a pause was lifted. It is carried by ok (lifted is true) and by already_applied (lifted is false: the harness was not paused for a refused login, or the factory has no store). invalid_path and internal_error carry no data; usage_error carries none.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "harness",
+    "lifted"
+  ],
+  "properties": {
+    "harness": {
+      "description": "The harness's name, as --harness gave it.",
+      "type": "string"
+    },
+    "lifted": {
+      "description": "The pause that a refusal of the harness's login by its provider put on its agents was lifted; they are served again at the dispatcher's next tick.",
+      "type": "boolean"
+    }
+  }
+}

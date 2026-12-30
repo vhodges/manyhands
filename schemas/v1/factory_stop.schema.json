@@ -14,7 +14,7 @@
       "type": "boolean"
     },
     "requested": {
-      "description": "stop: the dispatcher stops after the tick in progress. stop_now: asked with --now, which in this release stops as stop does, after the tick in progress (Cycle 06b gives it its own meaning). null: this answer wrote no request.",
+      "description": "stop: the dispatcher stops after the tick in progress. stop_now: asked with --now: the dispatcher stops after the tick in progress and ends the runs in progress, each with a grace of 60 seconds. null: this answer wrote no request.",
       "type": [
         "string",
         "null"

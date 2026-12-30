@@ -118,15 +118,15 @@ fn index() -> IndexStateDto {
 }
 
 // A context the index stores as invalid is never an item context a read may
-// use: it reads as the kind no read acts on, the one a context that could not
-// be verified has, and no stored kind is refused for being new.
+// use: it reads as its own kind, which no read acts on, and no stored kind is
+// refused for being new.
 #[test]
 fn an_invalid_stored_context_kind_reads_as_a_context_no_read_acts_on() {
     for (stored, kind) in [
         ("primary", ItemContextKind::Primary),
         ("unverified", ItemContextKind::Unverified),
         ("active", ItemContextKind::Active),
-        ("invalid", ItemContextKind::Unverified),
+        ("invalid", ItemContextKind::Invalid),
     ] {
         assert_eq!(stored_context_kind(stored).unwrap(), kind, "{stored}");
     }
@@ -1264,4 +1264,31 @@ fn a_reply_chain_twenty_thousand_deep_is_listed_for_storing_on_a_small_stack() {
             .map(|index| (-1, canonical::reply_chain_id(index).to_string()))
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn a_closed_ticket_is_retire_pending_only_while_an_item_context_is_read() {
+    let active = |id: &str, kind, closed_at| StoredItem {
+        context: StoredContext {
+            kind: ItemContextKind::Active,
+            ..context("/r/.manyhands/worktrees/x")
+        },
+        ..stored(id, kind, closed_at)
+    };
+    let ticket = |closed_at| stored(CLOSED, ItemDtoKind::Ticket, closed_at);
+    let copy = |closed_at| active(CLOSED, ItemDtoKind::Ticket, closed_at);
+    let document = active(DOCUMENT, ItemDtoKind::Document, None);
+    // The primary closed it and the item's worktree still holds it open.
+    let rows = [ticket(Some(1)), copy(None)];
+    assert!(retire_pending(&rows[1], &rows));
+    // Reading the primary's own copy is current.
+    assert!(!retire_pending(&rows[0], &rows));
+    // Closed on the item's branch only: closing, not closed.
+    let rows = [ticket(None), copy(Some(1))];
+    assert!(!retire_pending(&rows[1], &rows));
+    // Open everywhere.
+    let rows = [ticket(None), copy(None)];
+    assert!(!retire_pending(&rows[1], &rows));
+    // Only tickets close.
+    assert!(!retire_pending(&document, std::slice::from_ref(&document)));
 }

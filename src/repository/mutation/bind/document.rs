@@ -442,7 +442,7 @@ impl DocumentBinding {
         let path = self
             .destination()
             .ok_or_else(|| Answer::stopped(ResultCode::InvalidPath))?;
-        match service.show_item(repository, &self.id) {
+        match service.show_item_for_write(repository, &self.id) {
             Err(error) if error.code() == ResultCode::ItemNotFound => {}
             Err(error) => return Err(Answer::of_read(&error)),
             Ok(item) => {

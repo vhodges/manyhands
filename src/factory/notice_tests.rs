@@ -1,8 +1,13 @@
+#[cfg(unix)]
 use std::collections::BTreeMap;
 use std::fs;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
-use super::{NOTICE_ENVIRONMENT, Notice, NoticeOutcome, clean_value, send_notice};
+#[cfg(unix)]
+use super::NOTICE_ENVIRONMENT;
+use super::{Notice, NoticeOutcome, clean_value, send_notice};
 
 fn notice() -> Notice {
     Notice {
@@ -17,6 +22,7 @@ fn notice() -> Notice {
     }
 }
 
+#[cfg(unix)]
 fn shell(script: &str, arguments: &[&std::path::Path]) -> Vec<String> {
     let mut command = vec!["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned()];
     command.push("sh".to_owned());
@@ -27,6 +33,7 @@ fn shell(script: &str, arguments: &[&std::path::Path]) -> Vec<String> {
 /// A sleeper for a real child: it yields, and panics once `started` is more
 /// than a minute old, so that a hung command fails the test instead of
 /// hanging it. It waits for nothing; give it a limit that cannot run out.
+#[cfg(unix)]
 fn yielding(started: Instant) -> impl FnMut(Duration) {
     move |duration| {
         assert_eq!(duration, Duration::from_millis(100));
@@ -39,6 +46,7 @@ fn yielding(started: Instant) -> impl FnMut(Duration) {
 }
 
 /// A limit that the deadline above is reached long before.
+#[cfg(unix)]
 const NEVER: Duration = Duration::from_secs(1 << 40);
 
 #[test]

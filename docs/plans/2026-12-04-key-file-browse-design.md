@@ -44,7 +44,7 @@ The Import a key form (Settings, Sharing & keys, "Use a key I already have…") 
 - Browse… asks `prompt_for_paths` for one file: `files: true`, `directories: false`, `multiple: false`, `prompt: "Choose"`.
 - One chooser at a time: while it is open both Browse… buttons are disabled and a note under the two fields says "Choosing a file…".
 - A chosen path fills the field whose Browse… asked. A dismissal leaves it as it was.
-- A chosen path that is not valid text leaves the field as it was and shows the note "The chosen file's path cannot be used as text. Type the file's path instead." until the next Browse….
+- A chosen path that is not valid text leaves the field as it was and shows the note "The chosen file's path cannot be used as text. Type the file's path instead." until the next Browse… or a submit of the form, which also forgets the path the page filled and drops a `.pub` look-up still pending.
 - If the chooser cannot open, both Browse… buttons are disabled for the page's life and the note says "The file chooser could not be opened. Type the file's path instead." The fields stay usable.
 - The `.pub` fill: when Browse… for the private key chooses a path, the page checks off the UI thread whether that path with `.pub` appended is a file. It appends, as `ssh-keygen` names the pair, so `id_ed25519` gives `id_ed25519.pub` and `key.pem` gives `key.pem.pub`. If it is a file, and the Public key file field is still empty when the check answers, that path fills it. A public path already typed or chosen is never replaced.
 - An answer that arrives after the form was hidden still fills its field (my call): the import fields keep their text while hidden, as today, so the person finds it when they show the form again.

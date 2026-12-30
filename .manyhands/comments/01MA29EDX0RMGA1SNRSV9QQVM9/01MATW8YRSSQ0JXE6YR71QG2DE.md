@@ -1,0 +1,19 @@
+---
+id: 01MATW8YRSSQ0JXE6YR71QG2DE
+item_id: 01MA29EDX0RMGA1SNRSV9QQVM9
+created_at: 2026-12-27T04:31:44.423117799Z
+created_by: Dijkstra <noreply@manyhands.invalid>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Re-review of main...abd0d525181a27b02609f8cbd3642047c3ac5bb5, including recovery fix 384ba1251. Read the complete implementation/test/skill diff, prior findings, owner option-A approval and implementer's evidence. Changed no implementation files. The new guard now lets an existing primary push intent reach fresh Push reconciliation instead of refusing solely because the publication marker exists; the equal/current verified route can then reach classification. The pull-only early refusal remains intact.
+
+Important 1 — Required publication history is still best-effort, permitting a deleted main to be recreated. In src/repository/remote/sync.rs:9797-9808 the separate-endpoint marker write discards repository.reference's error; the first-publication tracking-ref creation at 9818-9826 likewise discards it. finish_synchronization_publication at 7767-7768 unconditionally classifies the publication afterward. For example, a lock preventing creation of the new marker ref lets the initial Push publication succeed and its operation finish without any marker (and without a Fetch tracking ref for separate endpoints). If Push main is then deleted before Fetch ever advertises it, primary_publication_evidence sees neither ref and returns NeverPublished; a fresh repo sync recreates main. No manual deletion of history is required. This violates the approved never-silently-recreate requirement. The previous best-effort tracking update was only a cache optimization; these new ref creations are now the only safety record. Make successful recording of first-primary publication evidence a prerequisite for successful classification, or retain another durable record consulted by primary_publication_evidence. Preserve the verified operation for retry if this mandatory write fails. Add a cheap fault-injection/unit regression for failure to persist the record, including deletion after publication. This is a code-path finding, not a runtime reproduction.
+
+Important 2 — The requested persisted recovery regression remains missing. The new a_recorded_primary_push_intent_reads_push_evidence_before_refusing test exercises only a Boolean helper; it never reconstructs/reloads a PushVerified operation with no Fetch primary plus a marker, runs reconciliation/classification, or verifies release of its reservation. The implementer's latest comment explicitly says that test and the deleted-Push reconciliation test were not added. The attempted SSH fixture's HostTrustChanged result does not validate those paths. Cover the persisted-state transition at the cheapest feasible layer (local repository/registry and injected observations or existing state-machine helpers; no new SSH case is required): equal/current Push completes and releases the reservation; genuinely absent Push is refused without recreation. The previous review exposed a failure precisely between independently persisted states, so a guard-only test is insufficient regression coverage.
+
+Reviewer check: devenv shell -- env MANYHANDS_REQUIRE_SANDBOX=0 cargo test --all-features --locked --lib repository::remote::sync::tests::a_recorded_primary_push_intent_reads_push_evidence_before_refusing -- --exact — PASS (1 passed, 0 failed, 0 ignored; no sandbox skips). Did not repeat the implementer's green static/area runs. The previously reported two c5_poll_ failures reproduced on main remain separate from these findings.
+
+Next: implementer makes the required primary-history write durable/fallible and adds persisted recovery/failure regression evidence, then requests re-review. The person still checks branch CI before merge approval.
+
+— reviewer, Dijkstra

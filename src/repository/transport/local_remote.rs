@@ -100,7 +100,9 @@ use crate::{
         EnableRepositoryRequest, NoProgress, OperationId, RefreshRepositoryRequest,
         RegisterSharedKeyOutcome, RegisterSharedKeyRequest, RepositoryService, SharedKeyOwnership,
         keys::{PassphraseResponse, SessionCredentialProvider, SessionCredentials, UnlockRequest},
-        mutation::{CancellationToken, Mutation, MutationCall, MutationDataDto, RequestId},
+        mutation::{
+            CancellationToken, ConfirmationId, Mutation, MutationCall, MutationDataDto, RequestId,
+        },
     },
     results::Envelope,
 };
@@ -119,6 +121,15 @@ pub(crate) struct NoPassphrase;
 impl SessionCredentialProvider for NoPassphrase {
     fn request_passphrase(&mut self, _: &UnlockRequest) -> PassphraseResponse {
         panic!("a call through the seam asks for no passphrase")
+    }
+}
+
+/// Answers each request for a passphrase with the next of its responses.
+pub(crate) struct Passphrases(pub(crate) std::collections::VecDeque<PassphraseResponse>);
+
+impl SessionCredentialProvider for Passphrases {
+    fn request_passphrase(&mut self, _: &UnlockRequest) -> PassphraseResponse {
+        self.0.pop_front().expect("a response for each request")
     }
 }
 
@@ -183,6 +194,16 @@ fn set_identity(repository: &git2::Repository) {
 
 impl RemoteWorld {
     pub(crate) fn new() -> Self {
+        Self::with_key(None)
+    }
+
+    /// A world whose selected key is an OpenSSH Ed25519 key protected by
+    /// `passphrase`.
+    pub(crate) fn protected(passphrase: &str) -> Self {
+        Self::with_key(Some(passphrase))
+    }
+
+    fn with_key(passphrase: Option<&str>) -> Self {
         let directory = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let base = directory.path().to_owned();
         let bare = base.join("remote.git");
@@ -228,7 +249,26 @@ impl RemoteWorld {
         // A selected key file, as the transport's registry tests make one.
         // The seam never submits it, but its selection and file are checked.
         let key = data.join("selected-key");
-        fs::write(&key, b"fixture source identity only").unwrap();
+        match passphrase {
+            None => fs::write(&key, b"fixture source identity only").unwrap(),
+            Some(passphrase) => {
+                let generated = ssh_key::PrivateKey::random(
+                    &mut ssh_key::rand_core::OsRng,
+                    ssh_key::Algorithm::Ed25519,
+                )
+                .unwrap()
+                .encrypt(&mut ssh_key::rand_core::OsRng, passphrase)
+                .unwrap();
+                fs::write(
+                    &key,
+                    generated
+                        .to_openssh(ssh_key::LineEnding::LF)
+                        .unwrap()
+                        .as_bytes(),
+                )
+                .unwrap();
+            }
+        }
         let id = match service
             .register_shared_key(RegisterSharedKeyRequest {
                 label: "fixture".into(),
@@ -265,13 +305,49 @@ impl RemoteWorld {
 
     /// One call of the service, for a person who is never asked to unlock a key.
     pub(crate) fn execute(&self, mutation: Mutation) -> Envelope<MutationDataDto> {
+        self.execute_as(RequestId::new(), mutation)
+    }
+
+    /// `execute`, as the request `request_id`: a second call with the same
+    /// ID is the retry of the first.
+    pub(crate) fn execute_as(
+        &self,
+        request_id: RequestId,
+        mutation: Mutation,
+    ) -> Envelope<MutationDataDto> {
         self.service.execute(
             MutationCall {
-                request_id: RequestId::new(),
+                request_id,
                 confirmation: None,
                 mutation,
             },
             &mut SessionCredentials::new(NoPassphrase),
+            &mut NoProgress,
+            &CancellationToken::new(),
+        )
+    }
+
+    /// `execute` for a person who answers each request to unlock the key
+    /// from `responses`, in turn.
+    pub(crate) fn execute_unlocking(
+        &self,
+        mutation: Mutation,
+        responses: Vec<PassphraseResponse>,
+    ) -> Envelope<MutationDataDto> {
+        // A call that asks for a confirmation is prepared first.
+        let confirmation = self
+            .service
+            .prepare(&mutation)
+            .data
+            .and_then(|data| data.into_preview())
+            .and_then(|preview| ConfirmationId::parse(&preview.confirmation_id).ok());
+        self.service.execute(
+            MutationCall {
+                request_id: RequestId::new(),
+                confirmation,
+                mutation,
+            },
+            &mut SessionCredentials::new(Passphrases(responses.into())),
             &mut NoProgress,
             &CancellationToken::new(),
         )

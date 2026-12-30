@@ -4,13 +4,14 @@ use manyhands::forge;
 use manyhands::repository::{
     AgentCheckDto, AgentListDto, AgentShowDto, CommentListDto, CycleListDto,
     DefinitionGovernanceDto, DefinitionProblemDto, DependencyTreeDto, DependencyTreeNodeDto,
-    DocumentFolderListDto, HostPinDto, HostPinListDto, IdentityDto, IndexStatusDto, ItemDto,
-    ItemDtoKind, ItemListDto, KeyDto, KeyListDto, NewIdDto, OperationDto, OperationListDto,
-    PlanDto, PollingStatusDto, ProblemDto, PublicKeyDto, Publication, QueueListDto,
-    QueueRepositoryDto, QueueShowDto, RemoteDto, RemoteListDto, RepositoryInspectionDto,
-    RepositoryListDto, RepositorySetupDto, TakeAlternativeDto, UnreadableRegistrationDto,
+    DocumentFolderListDto, HostPinDto, HostPinListDto, IdentityDto, IndexStatusDto,
+    ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, KeyDto, KeyListDto, NewIdDto, OperationDto,
+    OperationListDto, PlanDto, PollingStatusDto, ProblemDto, PublicKeyDto, Publication,
+    QueueListDto, QueueRepositoryDto, QueueShowDto, RemoteDto, RemoteListDto,
+    RepositoryInspectionDto, RepositoryListDto, RepositorySetupDto, TakeAlternativeDto,
+    UnreadableRegistrationDto,
 };
-use manyhands::results::ResultCode;
+use manyhands::results::{OperationFailureCode, ProblemCode, ResultCode};
 
 fn text(stdout: String) -> Human {
     Human {
@@ -157,6 +158,21 @@ pub fn repository_inspection(data: &RepositoryInspectionDto) -> Human {
             .stdout
             .push_str(&format!("Operation: {}", operation_line(operation)));
     }
+    for outstanding in &data.pull_requests {
+        let link = forge::PullRequestLink {
+            source: outstanding.pull_request.source.clone(),
+            target: outstanding.pull_request.target.clone(),
+            forge: None,
+            url: outstanding.pull_request.url.clone(),
+        };
+        output.stdout.push_str(&format!(
+            "Pull request: {} {} {}: {}\n",
+            outstanding.kind.as_str(),
+            field(&outstanding.id),
+            optional(outstanding.slug.as_deref()),
+            field(&link.human_line())
+        ));
+    }
     output
 }
 
@@ -273,6 +289,11 @@ pub fn index_status(data: &IndexStatusDto) -> Human {
             optional(problem.worktree.as_deref()),
             optional(problem.path.as_deref())
         ));
+        if problem.code == ProblemCode::ContextProblem {
+            output
+                .stdout
+                .push_str(&format!("Guidance: {}\n", field(problem.guidance())));
+        }
     }
     for operation in &data.pending_operations {
         output.stdout.push_str(&operation_line(operation));
@@ -297,8 +318,14 @@ pub fn polling_status(data: &PollingStatusDto) -> Human {
 }
 
 fn operation_line(data: &OperationDto) -> String {
+    // A conflict is listed as one, with the commands that deal with it.
+    let conflict = if data.failure_code == Some(OperationFailureCode::ConflictPending) {
+        "  conflict: conflict show, then conflict resolve or conflict abandon"
+    } else {
+        ""
+    };
     format!(
-        "{}  {}  {}  {}  next={}\n",
+        "{}  {}  {}  {}  next={}{conflict}\n",
         optional(data.operation_id.as_deref()),
         data.family.as_str(),
         data.action.as_str(),
@@ -314,8 +341,13 @@ pub fn operation_list(data: &OperationListDto) -> Human {
 }
 
 pub fn operation_show(data: &OperationDto) -> Human {
+    let detail = data
+        .failure_detail
+        .as_deref()
+        .map(|detail| format!("Failure detail: {}\n", field(detail)))
+        .unwrap_or_default();
     text(format!(
-        "Operation ID: {}\nFamily: {}\nOwner: {}\nAction: {}\nState: {}\nCompleted step: {}\nNext action: {}\nItem ID: {}\nKey ID: {}\nWorktree: {}\nUpdated at: {}\nFailure code: {}\n",
+        "Operation ID: {}\nFamily: {}\nOwner: {}\nAction: {}\nState: {}\nCompleted step: {}\nNext action: {}\nItem ID: {}\nKey ID: {}\nWorktree: {}\nUpdated at: {}\nFailure code: {}\n{}",
         optional(data.operation_id.as_deref()),
         data.family.as_str(),
         data.owner.as_str(),
@@ -327,7 +359,8 @@ pub fn operation_show(data: &OperationDto) -> Human {
         optional(data.key_id.as_deref()),
         optional(data.worktree.as_deref()),
         optional(data.updated_at.as_deref()),
-        optional(data.failure_code.map(|value| value.as_str()))
+        optional(data.failure_code.map(|value| value.as_str())),
+        detail
     ))
 }
 
@@ -351,6 +384,17 @@ fn nonconforming(path: &str, problems: &[ProblemDto]) -> String {
 }
 
 fn item_line(item: &ItemDto) -> String {
+    if let Some(id) = &item.id
+        && item.context.kind == ItemContextKind::Invalid
+    {
+        // Only its branch holds it, and its worktree needs repair.
+        return format!(
+            "{}  needs repair  {}  {}\n",
+            field(id),
+            field(&item.path),
+            problem_codes(&item.problems)
+        );
+    }
     if let Some(id) = &item.id {
         let closure = if item.kind == ItemDtoKind::Ticket {
             format!(
@@ -371,6 +415,31 @@ fn item_line(item: &ItemDto) -> String {
     } else {
         nonconforming(&item.path, &item.problems)
     }
+}
+
+fn problem_codes(problems: &[ProblemDto]) -> String {
+    problems
+        .iter()
+        .map(|problem| problem.code.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// One `Problem:` line for each problem, and under a `context_problem` the
+/// guidance of its reason, which is what a person needs to repair it.
+fn problem_lines(problems: &[ProblemDto]) -> String {
+    let mut lines = String::new();
+    for problem in problems {
+        lines.push_str(&format!(
+            "Problem: {} {}\n",
+            problem.code.as_str(),
+            optional(problem.path.as_deref())
+        ));
+        if problem.code == ProblemCode::ContextProblem {
+            lines.push_str(&format!("Guidance: {}\n", field(problem.guidance())));
+        }
+    }
+    lines
 }
 
 pub fn item_list(data: &ItemListDto) -> Human {
@@ -467,13 +536,7 @@ pub fn item_show(data: &ItemDto) -> Human {
     if data.id.is_none() {
         output.stdout.push_str("State: nonconforming\n");
     }
-    for problem in &data.problems {
-        output.stdout.push_str(&format!(
-            "Problem: {} {}\n",
-            problem.code.as_str(),
-            optional(problem.path.as_deref())
-        ));
-    }
+    output.stdout.push_str(&problem_lines(&data.problems));
     output.stdout.push('\n');
     // This is the explicitly requested content: preserve it byte-for-byte,
     // including control characters and the presence/absence of a final newline.
@@ -507,11 +570,20 @@ pub fn folder_list(data: &DocumentFolderListDto) -> Human {
     output
 }
 
+/// Reply levels that indent; deeper ones print their level instead, so the
+/// output stays linear in the number of comments.
+const COMMENT_INDENT_LEVELS: u32 = 8;
+
 pub fn comment_list(data: &CommentListDto) -> Human {
     let mut output = text(String::new());
     for comment in &data.items {
-        for _ in 0..comment.depth {
+        for _ in 0..comment.depth.min(COMMENT_INDENT_LEVELS) {
             output.stdout.push_str("  ");
+        }
+        if comment.depth > COMMENT_INDENT_LEVELS {
+            output
+                .stdout
+                .push_str(&format!("[depth {}] ", comment.depth));
         }
         if let Some(id) = &comment.id {
             output.stdout.push_str(&format!(
@@ -526,6 +598,7 @@ pub fn comment_list(data: &CommentListDto) -> Human {
                 .push_str(&nonconforming(&comment.path, &comment.problems));
         }
     }
+    output.stdout.push_str(&problem_lines(&data.problems));
     index_note(&mut output, data.index.state.as_str());
     incomplete(&mut output, data.complete);
     output
@@ -901,7 +974,7 @@ pub fn queue_show(data: &QueueShowDto) -> Human {
     }
     for ticket in &data.tickets {
         output.stdout.push_str(&format!(
-            "ticket  {}  {}  {}  {}  priority={}  assignee={}  worker={}  closing={}  {}  {}\n",
+            "ticket  {}  {}  {}  {}  priority={}  assignee={}  worker={}  {}{}  {}\n",
             definition_field(&ticket.id),
             definition_optional(ticket.slug.as_deref()),
             definition_optional(ticket.status.as_deref()),
@@ -911,7 +984,7 @@ pub fn queue_show(data: &QueueShowDto) -> Human {
                 .map_or_else(|| "-".to_owned(), |priority| priority.to_string()),
             definition_optional(ticket.assignee.as_deref()),
             definition_optional(ticket.worker.as_deref()),
-            ticket.closing,
+            if ticket.closing { "closing  " } else { "" },
             definition_field(&ticket.root),
             definition_optional(ticket.title.as_deref()),
         ));

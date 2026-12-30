@@ -319,6 +319,12 @@ pub(crate) enum SyncOutcome {
     /// Another request holds the repository; the views look for a
     /// possible holder among this session's requests.
     Busy,
+    /// A pending conflict holds the repository (`busy`, with `conflict.show`
+    /// offered): the share waits until it is resolved or given up. The
+    /// operation is the conflict's synchronization.
+    HeldByConflict {
+        operation: String,
+    },
     /// The repository has no publication remote.
     NoRemote,
     /// Share on an item that has nothing saved (`NOTHING_TO_SHARE`).
@@ -364,6 +370,9 @@ pub(crate) enum SyncOffer {
     /// The request that may hold the repository, or the pending
     /// operations list.
     ShowHolder,
+    /// The conflict that holds the repository, opened: where it is resolved
+    /// or given up.
+    ShowConflict,
     /// The repository's Remotes page.
     SetUpSharing,
     /// Republish… (D5 Part C): `item republish`, confirmed.
@@ -429,7 +438,14 @@ fn classify_sync(envelope: &Envelope<MutationDataDto>, attempt: ShareAttempt) ->
             authority: host_authority(envelope),
         },
         ResultCode::IdentityRequired => SyncOutcome::NeedsIdentity,
-        ResultCode::Busy => SyncOutcome::Busy,
+        ResultCode::Busy => envelope
+            .recovery
+            .iter()
+            .find(|action| action.action == RecoveryActionKind::ConflictShow)
+            .and_then(|action| action.operation_id.clone())
+            .map_or(SyncOutcome::Busy, |operation| SyncOutcome::HeldByConflict {
+                operation,
+            }),
         ResultCode::PublicationRemoteRequired => SyncOutcome::NoRemote,
         ResultCode::ItemNotFound if attempt.target == ShareTarget::Item => {
             SyncOutcome::NothingToShare
@@ -489,6 +505,7 @@ impl SyncResult {
             SyncOutcome::NeedsHost { .. } => fix(O::CheckHost),
             SyncOutcome::NeedsIdentity => vec![O::SetIdentity, resend(O::Retry)],
             SyncOutcome::Busy => vec![O::ShowHolder, O::Retry],
+            SyncOutcome::HeldByConflict { .. } => vec![O::ShowConflict, O::Retry],
             SyncOutcome::NoRemote => vec![O::SetUpSharing],
             SyncOutcome::Failed { retry: true, .. } => vec![O::Retry],
             SyncOutcome::Failed { retry: false, .. } => vec![O::Share],

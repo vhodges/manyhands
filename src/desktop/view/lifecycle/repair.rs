@@ -43,9 +43,7 @@ use manyhands::{
     results::ResultCode,
 };
 
-use super::{
-    Heading, LifecycleDialog, NOT_SENT, Phase, REPAIR_LOCALLY, REVIEW_CHANGES, button, text,
-};
+use super::{Heading, LifecycleDialog, NOT_SENT, Phase, actions::Btn, text};
 use crate::desktop::{
     model::{
         operations::primary_subject,
@@ -264,7 +262,7 @@ impl LifecycleDialog {
     /// focus was inside the dialog before the press moves it there, so a
     /// press made in the frame a prompt opens over the dialog does nothing
     /// (R-24).
-    fn on_inside<F>(
+    pub(super) fn on_inside<F>(
         &self,
         cx: &Context<Self>,
         f: F,
@@ -417,35 +415,25 @@ impl LifecycleDialog {
         waiting: bool,
         cx: &Context<Self>,
     ) -> Vec<(bool, AnyElement)> {
-        let mut buttons = Vec::new();
+        self.repair_kinds(way_out, waiting)
+            .iter()
+            .map(|kind| self.button_of(kind, cx))
+            .collect()
+    }
+
+    /// Which of Repair locally… and Review changes… `repair_buttons` offers.
+    pub(super) fn repair_kinds(&self, way_out: &[LifecycleWayOut], waiting: bool) -> Vec<Btn> {
         let repair = !waiting && !self.repairing() && !self.syncing();
-        for step in way_out {
-            match step {
-                LifecycleWayOut::RepairLocally { .. } if repair => {
-                    let go = self.on(cx, |dialog, window, cx| dialog.repair_locally(window, cx));
-                    buttons.push(button(
-                        "lifecycle-repair-locally",
-                        REPAIR_LOCALLY,
-                        false,
-                        go,
-                    ));
-                }
+        way_out
+            .iter()
+            .filter_map(|step| match step {
+                LifecycleWayOut::RepairLocally { .. } if repair => Some(Btn::RepairLocally),
                 LifecycleWayOut::ResolveChildConflict { operation_id } => {
-                    let operation = operation_id.clone();
-                    let go = self.on_inside(cx, move |dialog, window, cx| {
-                        dialog.resolve_child_conflict(&operation, window, cx)
-                    });
-                    buttons.push(button(
-                        "lifecycle-resolve-conflict",
-                        REVIEW_CHANGES,
-                        false,
-                        go,
-                    ));
+                    Some(Btn::ResolveChildConflict(operation_id.clone()))
                 }
-                _ => {}
-            }
-        }
-        buttons
+                _ => None,
+            })
+            .collect()
     }
 
     /// Where Repair locally… stands, in words; its answer's code too.

@@ -7,7 +7,9 @@
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
 use crate::repository::Publication;
-use crate::results::{OperationFailureCode, ProblemCode, ResultCode, contract_enum};
+use crate::results::{
+    ContextProblemReason, OperationFailureCode, ProblemCode, ResultCode, contract_enum,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NewIdDto {
@@ -45,11 +47,24 @@ pub struct ProblemDto {
     /// every other problem. It is always a well-formed item ID and never
     /// text from the file.
     pub target_id: Option<String>,
+    /// Why the item's worktree is not a valid context, for a
+    /// `context_problem`; it chooses the guidance. `None` for every other
+    /// problem, and for a `context_problem` stored without a reason.
+    pub reason: Option<ContextProblemReason>,
 }
 
 impl ProblemDto {
     pub fn guidance(&self) -> &'static str {
-        self.code.guidance()
+        guidance_of(self.code, self.reason)
+    }
+}
+
+/// The fixed guidance of a problem: its code's, or for a `context_problem`
+/// its reason's.
+fn guidance_of(code: ProblemCode, reason: Option<ContextProblemReason>) -> &'static str {
+    match (code, reason) {
+        (ProblemCode::ContextProblem, Some(reason)) => reason.guidance(),
+        _ => code.guidance(),
     }
 }
 
@@ -238,6 +253,17 @@ pub struct IndexStateDto {
     pub refreshed_at: Option<String>,
 }
 
+/// An item whose pull request link this clone gave and which is still
+/// outstanding, by the rule `ticket show` and `document show` give
+/// `pull_request` by. `slug` is null for an item with none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OutstandingPullRequestDto {
+    pub id: String,
+    pub kind: ItemDtoKind,
+    pub slug: Option<String>,
+    pub pull_request: PullRequestDto,
+}
+
 /// `selected_path` is the canonical path the caller gave; `root` is the
 /// repository it selects, which differs for a linked worktree.
 ///
@@ -249,6 +275,14 @@ pub struct IndexStateDto {
 /// not registered, which has no remote operation to hold. When the rows
 /// cannot be read it is empty and `configuration.problems` holds
 /// `operations_unreadable`, so an empty list is not taken for none.
+///
+/// `pull_requests` lists the items whose link this clone gave and is still
+/// outstanding, ordered by kind (`document`, then `ticket`) and ID: an item for
+/// which `show` gives a `pull_request`, so a closing or withdrawn ticket and
+/// a document the primary does not hold, and no closed ticket or document the
+/// primary holds. It is empty for a repository that is not registered. When
+/// it cannot be read it is empty and `configuration.problems` holds
+/// `pull_requests_unreadable`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RepositoryInspectionDto {
     pub selected_path: String,
@@ -264,6 +298,7 @@ pub struct RepositoryInspectionDto {
     pub identity_state: IdentityAvailability,
     pub remotes: Vec<RemoteDto>,
     pub operations: Vec<OperationDto>,
+    pub pull_requests: Vec<OutstandingPullRequestDto>,
     /// The registration's publication setting, or null for a root that is
     /// not registered.
     pub publication: Option<Publication>,
@@ -463,11 +498,13 @@ contract_enum!(
 contract_enum!(
     /// The working tree an item was read from: the repository root on its
     /// primary branch, the root when that could not be verified, or the
-    /// worktree created to edit the item.
+    /// worktree created to edit the item. `invalid` is the entry of an item
+    /// whose own worktree is not a valid context: nothing was read from it.
     ItemContextKind {
         Primary => "primary",
         Unverified => "unverified",
         Active => "active",
+        Invalid => "invalid",
     }
 );
 
@@ -753,6 +790,9 @@ pub struct CommentListDto {
     pub items: Vec<CommentDto>,
     pub complete: bool,
     pub context: ItemContextDto,
+    /// `retire_pending` when the item is a ticket the primary has closed and
+    /// the copy read is its still-active context; empty otherwise.
+    pub problems: Vec<ProblemDto>,
     pub index: IndexStateDto,
 }
 
@@ -851,11 +891,14 @@ pub struct IndexProblemDto {
     pub path: Option<String>,
     /// Null for a problem about the registration as a whole.
     pub worktree: Option<String>,
+    /// Why the item's worktree is not a valid context, for a
+    /// `context_problem` (see `ProblemDto::reason`).
+    pub reason: Option<ContextProblemReason>,
 }
 
 impl IndexProblemDto {
     pub fn guidance(&self) -> &'static str {
-        self.code.guidance()
+        guidance_of(self.code, self.reason)
     }
 }
 
@@ -1048,12 +1091,20 @@ pub struct OperationDto {
     /// had written was left where it was, and its ID is never begun
     /// again.
     pub completed_step: Option<String>,
+    /// Whether a pending local operation owes nothing but its index
+    /// hand-off: its own work is recorded as done and it has handed off to
+    /// indexing, so `operation resume` finishes it without the original
+    /// request. Always false for a remote or key-material operation, and
+    /// for a local one that is completed or still mid-write.
+    pub owes_only_index_hand_off: bool,
     /// Null when nothing is left to do. Also null for a remote operation
     /// that holds the reservation, whose store does not say whether
     /// anything is still running it, and for one that cannot be resumed.
     pub next_action: Option<OperationNextAction>,
-    /// The item a remote operation or a local synchronization is about.
-    /// Null for other local operations, which do not record one.
+    /// The item a remote operation, a local synchronization or a context
+    /// retirement is about (a retirement's from its stored target, so rows
+    /// written before this was read name it too). Null for other local
+    /// operations, which do not record one.
     pub item_id: Option<String>,
     /// The key a key-material operation is about, as the key reads name
     /// it. Null for the other two families.
@@ -1067,6 +1118,11 @@ pub struct OperationDto {
     /// Why a remote or key-material operation did not complete. Always
     /// null for a local operation, which stores no reason.
     pub failure_code: Option<OperationFailureCode>,
+    /// What a remote synchronization that stopped on an error that repeats
+    /// says to fix before it is resumed, in the error's own words: the
+    /// directory or bound that failed, and what to remove. Null for every
+    /// other operation, and once the operation is taken up again.
+    pub failure_detail: Option<String>,
     /// Whose the operation is. It serializes as eight more fields of the
     /// operation, flat.
     #[serde(flatten)]

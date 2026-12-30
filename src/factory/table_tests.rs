@@ -2,9 +2,12 @@
 //! fails at the end naming each row that did not hold, with the count, so that
 //! a run against a stub shows every row red (R-16).
 
-/// The checks of one row: it holds when every check does.
+/// The checks of one row: it holds when every check does. Only the modules that
+/// run on Unix use it.
+#[cfg(unix)]
 pub(super) struct Checks(Vec<String>);
 
+#[cfg(unix)]
 impl Checks {
     pub(super) fn new() -> Self {
         Self(Vec::new())
@@ -55,6 +58,7 @@ impl Rows {
     }
 
     /// A row of several checks.
+    #[cfg(unix)]
     pub(super) fn checked(&mut self, label: &str, checks: Checks) {
         self.total += 1;
         if checks.0.is_empty() {
@@ -65,6 +69,7 @@ impl Rows {
     }
 
     /// A row that compares what was seen with what was expected.
+    #[cfg(unix)]
     pub(super) fn equal<T: PartialEq + std::fmt::Debug>(
         &mut self,
         label: &str,

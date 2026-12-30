@@ -80,6 +80,7 @@ fn nonconforming_item() -> ItemDto {
             code: ProblemCode::MissingFrontMatter,
             path: Some("docs/é\nfile.md".into()),
             target_id: None,
+            reason: None,
         }],
         ..content_item()
     }
@@ -663,6 +664,7 @@ fn content_comment_list_indents_each_depth_and_never_prints_bodies() {
         ],
         complete: true,
         context: content_context(),
+        problems: Vec::new(),
         index: content_index(IndexState::Current),
     };
     let output = comment_list(&data);
@@ -676,6 +678,46 @@ fn content_comment_list_indents_each_depth_and_never_prints_bodies() {
     assert!(lines[3].contains("nonconforming  bad\\ncomment.md  missing_front_matter"));
     assert!(!output.stdout.contains("BODY_SENTINEL"));
     assert!(output.notes.is_empty());
+}
+
+#[test]
+fn content_comment_list_caps_indentation_and_shows_deeper_levels_as_numbers() {
+    let comment = CommentDto {
+        id: Some("01ARZ3NDEKTSV4RRFFQ69G5FE0".into()),
+        item_id: "01ARZ3NDEKTSV4RRFFQ69G5FC0".into(),
+        parent_id: None,
+        author: Some("Ada".into()),
+        created_at: Some("2026-10-19T12:00:00Z".into()),
+        body: None,
+        path: ".manyhands/comments/comment.md".into(),
+        unknown_metadata: serde_json::Map::new(),
+        problems: vec![],
+        depth: 0,
+    };
+    let depths = [COMMENT_INDENT_LEVELS, COMMENT_INDENT_LEVELS + 1, 20_000];
+    let data = CommentListDto {
+        items: depths
+            .iter()
+            .map(|&depth| CommentDto {
+                depth,
+                ..comment.clone()
+            })
+            .collect(),
+        complete: true,
+        context: content_context(),
+        problems: Vec::new(),
+        index: content_index(IndexState::Current),
+    };
+    let output = comment_list(&data);
+    let lines: Vec<_> = output.stdout.lines().collect();
+    let indent = " ".repeat(2 * COMMENT_INDENT_LEVELS as usize);
+    assert!(lines[0].starts_with(&format!("{indent}01ARZ")));
+    assert!(lines[1].starts_with(&format!(
+        "{indent}[depth {}] 01ARZ",
+        COMMENT_INDENT_LEVELS + 1
+    )));
+    assert!(lines[2].starts_with(&format!("{indent}[depth 20000] 01ARZ")));
+    assert!(lines.iter().all(|line| line.len() < 200));
 }
 
 #[test]
@@ -708,6 +750,7 @@ fn content_empty_lists_and_each_index_and_incomplete_condition_have_exact_notes(
                     items: vec![],
                     complete,
                     context: content_context(),
+                    problems: Vec::new(),
                     index: content_index(state),
                 }),
             ] {
@@ -762,6 +805,7 @@ fn pin() -> HostPinDto {
 
 fn operation() -> OperationDto {
     OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FA0".into()),
         family: OperationFamily::Remote,
         owner: OperationOwner::Repository,
@@ -774,6 +818,7 @@ fn operation() -> OperationDto {
         worktree: Some("/repository".into()),
         updated_at: Some("2026-10-19T12:00:00Z".into()),
         failure_code: Some(OperationFailureCode::ProtocolRejected),
+        failure_detail: None,
         attribution: Default::default(),
     }
 }
@@ -813,6 +858,28 @@ fn repository_list_reports_each_registration_and_index_notes() {
     assert!(repository_list(&data).stdout.is_empty());
 }
 
+fn outstanding(
+    kind: &str,
+    slug: Option<&str>,
+    url: Option<&str>,
+) -> manyhands::repository::OutstandingPullRequestDto {
+    manyhands::repository::OutstandingPullRequestDto {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FA1".into(),
+        kind: if kind == "ticket" {
+            ItemDtoKind::Ticket
+        } else {
+            ItemDtoKind::Document
+        },
+        slug: slug.map(str::to_owned),
+        pull_request: PullRequestDto {
+            source: "manyhands/branch".into(),
+            target: "main".into(),
+            forge: None,
+            url: url.map(str::to_owned),
+        },
+    }
+}
+
 #[test]
 fn repository_inspection_reports_registration_configuration_and_remotes() {
     let data = RepositoryInspectionDto {
@@ -826,11 +893,17 @@ fn repository_inspection_reports_registration_configuration_and_remotes() {
         identity_state: IdentityAvailability::Available,
         remotes: vec![remote()],
         operations: vec![operation()],
+        pull_requests: vec![
+            outstanding("ticket", Some("vh-1"), Some("https://forge.invalid/pr/1")),
+            outstanding("document", None, None),
+        ],
         publication: Some(Publication::On),
     };
     contains(
         repository_inspection(&data),
         &[
+            "Pull request: ticket 01ARZ3NDEKTSV4RRFFQ69G5FA1 vh-1: pull request: https://forge.invalid/pr/1",
+            "Pull request: document 01ARZ3NDEKTSV4RRFFQ69G5FA1 -: open a pull request from manyhands/branch into main",
             "Operation: 01ARZ3NDEKTSV4RRFFQ69G5FA0  remote  synchronize_primary  failed",
             "/linked",
             "/repository",
@@ -863,6 +936,7 @@ fn repository_inspection_names_mode_and_forge() {
             identity_state: IdentityAvailability::Available,
             remotes: vec![],
             operations: vec![],
+            pull_requests: vec![],
             publication: Some(Publication::On),
         })
         .stdout
@@ -1040,6 +1114,7 @@ fn index_status_reports_counts_problems_operations_times_and_state_notes() {
             code: ProblemCode::RetryRequired,
             path: Some("docs/a.md".into()),
             worktree: Some("/repository".into()),
+            reason: None,
         }],
         pending_operations: vec![operation()],
     };
@@ -1231,6 +1306,7 @@ fn repository_and_remote_metadata_escape_controls_at_field_boundaries() {
         code: ProblemCode::RetryRequired,
         path: Some(CONTROL_FIELD.into()),
         target_id: None,
+        reason: None,
     });
     escaped_metadata(
         repository_inspection(&RepositoryInspectionDto {
@@ -1244,6 +1320,7 @@ fn repository_and_remote_metadata_escape_controls_at_field_boundaries() {
             identity_state: IdentityAvailability::Available,
             remotes: vec![remote],
             operations: Vec::new(),
+            pull_requests: vec![],
             publication: Some(Publication::On),
         }),
         12,
@@ -1292,6 +1369,7 @@ fn host_and_status_metadata_escape_controls_consistently() {
                 code: ProblemCode::RetryRequired,
                 path: Some(CONTROL_FIELD.into()),
                 worktree: Some(CONTROL_FIELD.into()),
+                reason: None,
             }],
             pending_operations: vec![operation],
         }),
@@ -1347,6 +1425,7 @@ fn repository_inspection_names_a_pending_setup() {
             identity_state: IdentityAvailability::Available,
             remotes: vec![],
             operations: vec![],
+            pull_requests: vec![],
             publication: Some(Publication::On),
         })
         .stdout
@@ -1447,6 +1526,7 @@ fn an_off_registration_says_so() {
             identity_state: IdentityAvailability::Available,
             remotes: vec![],
             operations: vec![],
+            pull_requests: vec![],
             publication,
         })
         .stdout
@@ -1561,4 +1641,36 @@ fn definition_text_escapes_format_characters_in_the_agent_show_body() {
         !shown.contains('\u{e0041}') && !shown.contains('\u{202e}'),
         "{shown:?}"
     );
+}
+
+#[test]
+fn queue_show_marks_only_a_closing_ticket() {
+    let ticket = |id: &str, closing: bool| QueueTicketDto {
+        root: "/repo".into(),
+        id: id.into(),
+        slug: Some(format!("vh-{id}")),
+        title: Some("A title".into()),
+        status: Some("open".into()),
+        readiness: ReadinessState::Ready,
+        priority: Some(5),
+        assignee: None,
+        worker: Some("Hopper".into()),
+        closing,
+    };
+    let data = QueueShowDto {
+        name: "implementation".into(),
+        tickets: vec![ticket("A", false), ticket("B", true)],
+        repositories: Vec::new(),
+        unreadable: Vec::new(),
+    };
+    let stdout = queue_show(&data).stdout;
+    let rows: Vec<&str> = stdout.lines().filter(|l| l.starts_with("ticket")).collect();
+    assert_eq!(
+        rows,
+        [
+            "ticket  A  vh-A  open  ready  priority=5  assignee=-  worker=Hopper  /repo  A title",
+            "ticket  B  vh-B  open  ready  priority=5  assignee=-  worker=Hopper  closing  /repo  A title",
+        ]
+    );
+    assert!(!stdout.contains("closing="));
 }

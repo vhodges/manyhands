@@ -443,6 +443,12 @@ recovery_actions! {
     RequestCancel => "request.cancel", ["request_id"];
     /// Abandon the operation the action names, in the repository at `root`.
     OperationAbandon => "operation.abandon", ["root"];
+    /// Show the conflict the action names, in the repository at `root`: the
+    /// pending synchronization conflict that holds the repository.
+    ConflictShow => "conflict.show", ["root"];
+    /// Give up the conflict the action names, in the repository at `root`:
+    /// `conflict abandon`, which is shown and confirmed.
+    ConflictAbandon => "conflict.abandon", ["root"];
     /// Set the identity of the repository at `root`.
     RepoIdentitySet => "repo.identity_set", ["root"];
     /// Approve the host `authority` for the repository at `root`.
@@ -720,6 +726,8 @@ result_codes! {
         "The factory runs only on Linux in this release.";
     FactoryRunning => "factory_running", Some(FailureClass::Blocked),
         "A factory dispatcher is already running on this machine.";
+    SandboxUnavailable => "sandbox_unavailable", Some(FailureClass::Blocked),
+        "The sandbox's tools are missing or cannot start.";
 }
 
 impl ResultCode {
@@ -884,14 +892,105 @@ problem_codes! {
         "Break the cycle between the tickets' parents.";
     OperationsUnreadable => "operations_unreadable", None,
         "The repository's unfinished operations could not be read; run operation list for the reason.";
+    PullRequestsUnreadable => "pull_requests_unreadable", None,
+        "The repository's outstanding pull request links could not be read; run ticket show or document show on a linked item for the reason.";
     SetupUnreadable => "setup_unreadable", None,
         "The repository's pending setup could not be read, and repo setup-cancel reads it too, so it cannot clear it; repo remove drops the record with the registration, and leaves the setup branches.";
     PrimaryNotCheckedOut => "primary_not_checked_out", None,
         "The root checkout is not on the primary branch, so polls do not bring merges in, and a setup does not activate, until it is: check out the primary branch.";
     PrimaryDirty => "primary_dirty", None,
         "The root checkout has changes or an operation in progress, so polls do not bring merges in, and a setup does not activate, until it is clean: commit, move or remove them.";
+    RetirePending => "retire_pending", None,
+        "The primary has closed this ticket, and this clone's copy is out of date until its context is retired: run poll once --retire-completed, or context retire --kind ticket.";
     UnknownProblem => "unknown_problem", None,
         "Refresh the index; if the problem remains, inspect the file.";
+}
+
+/// Why an item's own worktree is not a valid context, as a `context_problem`
+/// tells it. The problem's code stays `context_problem`; the reason chooses
+/// the fixed guidance, and no text stored with the problem is ever used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ContextProblemReason {
+    /// The worktree, or the repository registered for it, cannot be read.
+    Unreadable,
+    /// The folder is not a Git worktree of this repository.
+    NotRegistered,
+    /// Git records the worktree at another path.
+    Misplaced,
+    /// The worktree has another branch checked out.
+    WrongBranch,
+    /// The item's branch has no valid copy of the item.
+    ItemMissing,
+    /// An unfinished Manyhands operation holds the item's worktree.
+    OperationPending,
+    /// The item's worktree path is a link or a file, not a folder.
+    NotAFolder,
+    /// The item's authoring branch has no worktree.
+    NoWorktree,
+}
+
+impl ContextProblemReason {
+    pub const ALL: [Self; 8] = [
+        Self::Unreadable,
+        Self::NotRegistered,
+        Self::Misplaced,
+        Self::WrongBranch,
+        Self::ItemMissing,
+        Self::OperationPending,
+        Self::NotAFolder,
+        Self::NoWorktree,
+    ];
+
+    /// The text the index stores for the reason, which is also its name.
+    pub const fn stored(self) -> &'static str {
+        match self {
+            Self::Unreadable => "unreadable",
+            Self::NotRegistered => "not_registered",
+            Self::Misplaced => "misplaced",
+            Self::WrongBranch => "wrong_branch",
+            Self::ItemMissing => "item_missing",
+            Self::OperationPending => "operation_pending",
+            Self::NotAFolder => "not_a_folder",
+            Self::NoWorktree => "no_worktree",
+        }
+    }
+
+    /// The reason a stored text names; `None` for any other text.
+    pub fn from_stored(stored: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|reason| reason.stored() == stored)
+    }
+
+    /// The fixed English guidance of a `context_problem` with this reason.
+    pub const fn guidance(self) -> &'static str {
+        match self {
+            Self::Unreadable => {
+                "The item's worktree cannot be read. Check the folder and its permissions, then refresh the index."
+            }
+            Self::NotRegistered => {
+                "The item's worktree folder is not a Git worktree of this repository. Move the folder aside; for an open item, recreate its worktree with context materialize; then refresh the index."
+            }
+            Self::Misplaced => {
+                "Git records the item's worktree at another path. Move it back, or run git worktree repair, then refresh the index."
+            }
+            Self::WrongBranch => {
+                "The item's worktree has another branch checked out. Check out the item's own branch there, then refresh the index."
+            }
+            Self::ItemMissing => {
+                "The item's branch has no valid copy of the item, or has two files with its ID. Fix the item's file on its branch, then refresh the index."
+            }
+            Self::OperationPending => {
+                "An unfinished Manyhands operation holds this item's worktree. Find it with operation list and finish it, then refresh the index."
+            }
+            Self::NotAFolder => {
+                "The item's worktree path is a link or a file, not a folder. Move it aside; if git worktree list still shows the path, run git worktree prune; for an open item, recreate its worktree with context materialize; then refresh the index."
+            }
+            Self::NoWorktree => {
+                "The item's branch has no worktree. If git worktree list still shows its path, run git worktree prune; recreate the worktree with context materialize; then refresh the index."
+            }
+        }
+    }
 }
 
 impl ProblemCode {
@@ -959,6 +1058,7 @@ operation_failure_codes! {
     ProtocolRejected => "protocol_rejected", None;
     Cancelled => "cancelled", None;
     RepositoryUnavailable => "repository_unavailable", None;
+    ConflictPending => "conflict_pending", None;
     UnknownFailure => "unknown_failure", None;
 }
 

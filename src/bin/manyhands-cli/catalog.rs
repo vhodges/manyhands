@@ -87,6 +87,36 @@ const fn repeatable(spec: OptionSpec) -> OptionSpec {
     }
 }
 
+const SKILLS_SOURCE: OptionSpec = option(
+    "--source",
+    Some("dir"),
+    false,
+    "The directory that holds the skills. Default: skills/ next to the executable, Resources/skills of the macOS app, or skills/ of the invocation directory or one above it.",
+);
+const SKILLS_DEST: OptionSpec = option(
+    "--dest",
+    Some("dir"),
+    false,
+    "The directory to install into or compare with, relative to the invocation directory. Give this or --target.",
+);
+const SKILLS_TARGET: OptionSpec = option(
+    "--target",
+    Some("harness"),
+    false,
+    "The harness whose skills directory is meant: claude (.claude/skills) or agents (.agents/skills). Give this or --dest.",
+);
+const SKILLS_SCOPE: OptionSpec = option(
+    "--scope",
+    Some("scope"),
+    false,
+    "With --target: project (under the invocation directory, the default) or user (under the home directory).",
+);
+const SKILLS_CONFIRM: OptionSpec = option(
+    "--confirm",
+    None,
+    false,
+    "Write the installation. Without it, show what would change and write nothing.",
+);
 const REPO: OptionSpec = option(
     "--repo",
     Some("path"),
@@ -122,31 +152,67 @@ const ONCE: OptionSpec = option(
     "--once",
     None,
     false,
-    "Run one tick and stop. Arrives with Cycle 06b.",
+    "Run until one run that reached the host has ended, then stop.",
 );
 const UNTIL_IDLE: OptionSpec = option(
     "--until-idle",
     None,
     false,
-    "Run until every worker is idle, then stop. Arrives with Cycle 06b.",
+    "Run until nothing is left to do, then stop.",
 );
 const NOW: OptionSpec = option(
     "--now",
     None,
     false,
-    "Stop as stop does, after the tick in progress; Cycle 06b gives --now its own meaning.",
+    "Stop as stop does, and end the runs in progress, each with a grace of 60 seconds.",
 );
 const WATCH: OptionSpec = option(
     "--watch",
     None,
     false,
-    "Keep showing the status as it changes. Arrives with Cycle 06b.",
+    "Keep showing the status as it changes, until interrupted.",
 );
 const FACTORY_TICKET: OptionSpec = option(
     "--id",
     Some("ticket"),
     false,
-    "Show one ticket's history in the factory. Arrives with Cycle 06b.",
+    "Show one ticket's holder, marks, counted runs and runs in the factory.",
+);
+const CLEAR_TICKET: OptionSpec = option(
+    "--id",
+    Some("ticket"),
+    true,
+    "The ticket whose flag, park, stuck mark and waiting runs in the factory's store are to be cleared: its canonical ULID.",
+);
+const ABANDON_TICKET: OptionSpec = option(
+    "--id",
+    Some("ticket"),
+    true,
+    "The ticket whose stopped close in the factory is to be ended: its canonical ULID.",
+);
+const ABANDON_CONFIRM: OptionSpec = option(
+    "--confirm",
+    None,
+    false,
+    "End the close and put the clone back. Without it, show what would change and write nothing.",
+);
+const HARNESS: OptionSpec = option(
+    "--harness",
+    Some("name"),
+    true,
+    "The harness to sign in: a built-in's name or a [harness.<name>] table of factory.toml that has a login.",
+);
+const RESUME_HARNESS: OptionSpec = option(
+    "--harness",
+    Some("name"),
+    true,
+    "The harness whose agents are paused for a refused login: a name as factory status shows it.",
+);
+const WORKER: OptionSpec = option(
+    "--worker",
+    Some("name"),
+    false,
+    "Follow this worker's run, as factory.toml names it: the run in progress, else its latest.",
 );
 const KEY_ID: OptionSpec = option("--key-id", Some("ULID"), true, "Canonical key ULID.");
 pub const OPERATION_ID: OptionSpec = option(
@@ -1191,6 +1257,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        resource: "conflict",
+        verb: "abandon",
+        summary: "Give up a conflict.",
+        availability: Availability::Available("C4"),
+        repo: Some(Required),
+        options: &[REPO, OPERATION_ID, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
         resource: "operation",
         verb: "resume",
         summary: "Resume an operation.",
@@ -1542,7 +1620,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         resource: "factory",
         verb: "stop",
-        summary: "Ask the running dispatcher to stop after the tick in progress; --now does the same in this release.",
+        summary: "Ask the running dispatcher to stop after the tick in progress; with --now, also end the runs in progress.",
         availability: Availability::Available("C5"),
         repo: Some(Refused),
         options: &[NOW],
@@ -1555,6 +1633,93 @@ pub const COMMANDS: &[CommandSpec] = &[
         availability: Availability::Available("C5"),
         repo: Some(Refused),
         options: &[WATCH, FACTORY_TICKET],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "check",
+        summary: "Start a scratch worker's sandboxes on this machine and report, check by check, whether the sandbox hides the host, whether the Nix daemon is trusted, and whether each harness's program starts in a sandbox and its login is kept and sound.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "login",
+        summary: "Sign a harness in, at this terminal and in a login sandbox, and keep its login for the factory's runs.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[HARNESS],
+        kind: Kind::UnlockingRead,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "clear",
+        summary: "List what can be cleared of a ticket in the factory's store and record a request for the running dispatcher to clear it.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[CLEAR_TICKET],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "abandon-close",
+        summary: "End a close the dispatcher stopped after its checkpoint, without merging what moved, and put the factory's clone back to the tips it was prepared against; shows what it would do and changes nothing without --confirm.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[ABANDON_TICKET, ABANDON_CONFIRM],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "resume",
+        summary: "Lift the pause that a refused login put on the agents of a harness, without signing in again.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[RESUME_HARNESS],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "follow",
+        summary: "Print the log of a factory run and follow it as it grows, with Claude's output rendered and every control character removed.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[WORKER],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "skills",
+        verb: "list",
+        summary: "List the published skills in the source directory and the files of each.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[SKILLS_SOURCE],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "skills",
+        verb: "install",
+        summary: "Copy the whole set of published skills into a harness's skills directory or any directory, replacing each skill that is missing or differs; shows the change and writes only with --confirm.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[
+            SKILLS_SOURCE,
+            SKILLS_DEST,
+            SKILLS_TARGET,
+            SKILLS_SCOPE,
+            SKILLS_CONFIRM,
+        ],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "skills",
+        verb: "check",
+        summary: "Compare the installed skills with the published ones, skill by skill; answers ok whatever it finds and says in current whether they are in line.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[SKILLS_SOURCE, SKILLS_DEST, SKILLS_TARGET, SKILLS_SCOPE],
         kind: Kind::Read,
     },
 ];

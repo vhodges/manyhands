@@ -1,0 +1,17 @@
+---
+id: 01M9H8VYPKVHWFWEFRE3T8A6GN
+item_id: 01M91AMB7EBV4A8Z83CFEEZSVY
+created_at: 2026-12-11T00:43:24.920853033Z
+created_by: Vince Hodges <vince@imbas.ca>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Checkpoint after Tasks 4 to 6a, 2026-12-10. Branch at `2c03cea7` (published with this comment); main is merged in. Each task was reviewed on the most capable model, and each fix round was re-reviewed. Details, test names and rulings are in docs/plans/2026-12-09-wave-07-cycle-07-workers-sandbox-execution.md.
+
+Task 4 (`107a9c48`): the sandbox builder for the three shapes (prepare, harness, pack), K-3's environment, pasta's options and the prohibited addresses (K-4), the seccomp program that refuses `keyctl`, `add_key` and `request_key` (checked by the test's own BPF interpreter), the credential masks and the resolv.conf target. Review: approved, no fix needed. Amendment A-1: the Nix store is bound with `--ro-bind-try`, and every mask comes after all `sandbox_paths` entries so that a wider entry cannot uncover it.
+
+Task 5 (`7266bde1`, `b39b78f5`): `manyhands-cli --factory-worker <stage>` runs `launch`, `prepare` (K-6's cache clean-up), `pack` (the clone's `.git` checks and the request's bounds) and `probe`. Review found three Important issues and a design defect, all fixed in one round. A worker could pad `.git/config` past the 4 MiB the check read, or use `config.worktree`, to reach an include that hangs `pack`. `launch` now gives bwrap whichever descriptors it got. The size bound on `.git` files no longer applies to `objects/`, where the repository's own history pack can exceed it. Amendment A-2: `pack` exits 4, not 1, when it cannot read `in/` or write `out/`.
+
+Task 6a (`4a54b9c9`, `ea427103`, `9d218e43`, `ec0b2fcf`), test first with a design checkpoint: `a_run_and_its_stages` was written first and failed against a stub (K-7's rows in real sandboxes, now 33 rows). The checkpoint, on the most capable model, repeated the design's experiments as the 15 rows of `the_design_checkpoint`. It confirmed the mechanism for `prepare` and `pack` and settled U-6: with no route, pasta falls back to 169.254.2.1/16 and the rules still apply. It replaced the harness's completion test (amendment A-3, U-7): a killed pasta can be reaped while its namespace is still tearing down. For every stage, the host now waits until no process remains in the outermost process's group before reaping it. No finding changed K-7, K-8 or K-2 to K-4. Then the host itself: `spawn`, the stages, the log's pumps and `sandbox_starts`. Review found one Critical (the test build no longer compiled on Windows or macOS) and two Important issues (no row pinned the group kill; one row's process lookup could kill another test's sandbox), all fixed in one round. The non-Linux build is checked by reading only, since no Windows or macOS standard library is installed here; native CI after merge will confirm it.
+
+Tests run, by exact name only: each task's new tables (red first) and the existing tests the tasks touch; static gates clean after each task. The fast tier and the SSH targets run once, at Task 10. Builds alternate with Cycle 06c's session, which is now review-ready. When 06c merges, this branch takes main and implements 06c's `WorkerRun::end` for the sandbox run. Next: Task 6b (ending a run, `pack_out`'s deadline, and nothing outliving a run), test first with its own checkpoint.

@@ -174,6 +174,7 @@ fn pull_request_request_words() {
         operation_id: OperationId::parse(operation).unwrap(),
     };
     let listed = |(action, command): (OperationAction, Option<&'static str>)| OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(LISTED.to_owned()),
         family: OperationFamily::Remote,
         owner: OperationOwner::Repository,
@@ -186,6 +187,7 @@ fn pull_request_request_words() {
         worktree: None,
         updated_at: None,
         failure_code: None,
+        failure_detail: None,
         attribution: manyhands::repository::OperationAttributionDto {
             command: command.map(str::to_owned),
             ..Default::default()
@@ -615,6 +617,7 @@ fn pull_request_answer_lines() {
             stamp,
             ReadResult::Ok(OperationListDto {
                 items: vec![OperationDto {
+                    owes_only_index_hand_off: false,
                     operation_id: Some(LISTED.to_owned()),
                     family: OperationFamily::Remote,
                     owner: OperationOwner::Repository,
@@ -627,6 +630,7 @@ fn pull_request_answer_lines() {
                     worktree: None,
                     updated_at: None,
                     failure_code: None,
+                    failure_detail: None,
                     attribution: manyhands::repository::OperationAttributionDto {
                         command: command.map(str::to_owned),
                         ..Default::default()

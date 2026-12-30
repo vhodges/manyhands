@@ -198,6 +198,9 @@ contract_enum!(
         PublicKeyFileDeleted => "public_key_file_deleted",
         KeyUnregistered => "key_unregistered",
         OperationClosed => "operation_closed",
+        WorktreeRestored => "worktree_restored",
+        ConflictClosed => "conflict_closed",
+        ParentWaiting => "parent_waiting",
         PushMarkedRejected => "push_marked_rejected",
         RequestReleased => "request_released",
         HostPinned => "host_pinned",
@@ -267,7 +270,10 @@ pub struct RepositoryPreviewDto {
     /// The repository's root, as the request's records name it.
     pub root: String,
     pub primary_branch: String,
-    pub identity: PreviewIdentityDto,
+    /// Null when the request only registers a repository that is already
+    /// enabled: it writes no configuration and makes no commit, so no
+    /// identity is involved.
+    pub identity: Option<PreviewIdentityDto>,
     /// The short code prefix the configuration will hold. Null when the
     /// request supplies none: the configuration then holds no prefix.
     pub slug_prefix: Option<String>,
@@ -325,6 +331,7 @@ pub enum PreviewDetailsDto {
     RepositoryRemoval(RepositoryRemovalPreviewDto),
     KeyDeletion(KeyDeletionPreviewDto),
     OperationAbandon(OperationAbandonPreviewDto),
+    ConflictAbandon(ConflictAbandonPreviewDto),
     Identity(IdentityPreviewDto),
     Host(HostPreviewDto),
     Repair(RepairPreviewDto),
@@ -995,6 +1002,56 @@ pub struct OperationAbandonPreviewDto {
     pub evidence: Option<OperationAbandonEvidenceDto>,
 }
 
+/// What a preview of `conflict abandon` shows: the pending conflict that will
+/// be given up, the paths its merge wrote, and what the command does to the
+/// worktree. It holds names and paths and no content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ConflictAbandonPreviewDto {
+    /// The repository's root.
+    pub root: String,
+    /// The synchronization whose conflict it is, whichever ID was asked for.
+    pub operation_id: String,
+    /// The comment's operation, when the synchronization publishes a comment.
+    pub comment_operation_id: Option<String>,
+    /// The promotion or closure the synchronization is the child of, which
+    /// waits once the conflict is given up. Null for none.
+    pub parent_operation_id: Option<String>,
+    /// The item whose context is synchronized. Null for primary's.
+    pub item_id: Option<String>,
+    /// The merge of the synchronization the conflict is in: `context` or
+    /// `primary`.
+    pub stage: String,
+    /// The worktree the conflict is in, relative to `root` with forward
+    /// slashes: an item's own, or `.` for the primary worktree.
+    pub worktree: String,
+    /// The paths the merge wrote, ordered by raw path bytes. Empty when
+    /// nothing of the merge remains in the worktree.
+    pub paths: Vec<ConflictAbandonPathDto>,
+    /// Whether the worktree and the index are put back at the item's last
+    /// commit. False when the merge was aborted already and the worktree is
+    /// clean.
+    pub worktree_restored: bool,
+    /// The unfinished request that began the synchronization, whose record
+    /// the command releases. Null when no such request is recorded.
+    pub request_id: Option<String>,
+    /// Whether the command changes any file under the root: it puts back the
+    /// paths the merge wrote, and no other.
+    pub files_changed: bool,
+    /// Whether the command changes anything Git holds: the index and the
+    /// merge state of the worktree. It moves no reference and contacts no
+    /// remote.
+    pub git_state_changed: bool,
+}
+
+/// One path the merge of a conflict wrote.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ConflictAbandonPathDto {
+    /// The path, escaped as `conflict show` escapes it.
+    pub path: String,
+    /// Whether the merge left it conflicted.
+    pub conflicted: bool,
+}
+
 /// What the preview of the abandon of a synchronization shows of the push
 /// it left. The remote is not contacted: what is said of it is what the
 /// operation's row last saw. Each is null where there is nothing to say.
@@ -1276,6 +1333,9 @@ pub enum MutationDataDto {
     /// Of an `item sync` that published, or found current, a branch whose
     /// ticket holds a provisional closure: where to open the pull request.
     PullRequestLink(Box<PullRequestLinkDataDto>),
+    /// Of an `item sync` or an `operation resume` that published a branch
+    /// without merging the primary into it, because that merge conflicts.
+    PrimaryMergeConflict(Box<PrimaryMergeConflictDto>),
     PollPolicy(PollPolicyMutationDto),
     Poll(PollMutationDto),
     PollRetirement(PollRetirementMutationDto),
@@ -1286,6 +1346,9 @@ pub enum MutationDataDto {
     /// Of a `poll once` of a repository whose first-time setup is pending:
     /// what the setup poll saw, and what it did (design Part G).
     SetupPoll(Box<SetupPollDto>),
+    /// Of a `poll once` that stopped on a transport error that has no host
+    /// data: the error's kind.
+    PollFailure(PollFailureDto),
     /// Of a `repo setup-cancel`: what became of the setup's branches and
     /// registration (design Part H).
     SetupCancel(Box<SetupCancelDto>),
@@ -1551,6 +1614,114 @@ impl SetupPollDto {
             integration,
             differs: stored.get("differs")?.as_bool()?,
             pull_request,
+        })
+    }
+}
+
+contract_enum!(
+    /// The tag of `PollFailureDto`: one value, so that the data of a poll's
+    /// transport failure is told apart by it alone.
+    PollFailureType {
+        PollFailure => "poll_failure",
+    }
+);
+
+contract_enum!(
+    /// The kind of the transport error a poll stopped on, one for each
+    /// `SshTransportErrorKind`: what a client reads to tell causes apart that
+    /// share a result code.
+    PollFailureKind {
+        ConfigurationInvalid => "configuration_invalid",
+        PublicationRemoteMissing => "publication_remote_missing",
+        UsernameRequired => "username_required",
+        NoSelectedKey => "no_selected_key",
+        KeyMissing => "key_missing",
+        KeyUnreadable => "key_unreadable",
+        KeySourceChanged => "key_source_changed",
+        SelectionChanged => "selection_changed",
+        EndpointChanged => "endpoint_changed",
+        KeyInvalidOrUnsupported => "key_invalid_or_unsupported",
+        KeyRejected => "key_rejected",
+        UnlockCancelled => "unlock_cancelled",
+        ProviderUnavailable => "provider_unavailable",
+        UnlockFailed => "unlock_failed",
+        HostApprovalRequired => "host_approval_required",
+        HostReplacementRequired => "host_replacement_required",
+        HostTrustChanged => "host_trust_changed",
+        HostVerificationUnavailable => "host_verification_unavailable",
+        RegistryUnavailable => "registry_unavailable",
+        RuntimeUninitialized => "runtime_uninitialized",
+        TransportUnavailable => "transport_unavailable",
+        RemoteUnavailable => "remote_unavailable",
+        PushRejected => "push_rejected",
+        ProtocolFailure => "protocol_failure",
+    }
+);
+
+impl PollFailureKind {
+    /// The kind of a transport error.
+    pub(crate) fn of(kind: &crate::repository::transport::SshTransportErrorKind) -> Self {
+        use crate::repository::transport::SshTransportErrorKind;
+        match kind {
+            SshTransportErrorKind::ConfigurationInvalid => Self::ConfigurationInvalid,
+            SshTransportErrorKind::PublicationRemoteMissing => Self::PublicationRemoteMissing,
+            SshTransportErrorKind::UsernameRequired => Self::UsernameRequired,
+            SshTransportErrorKind::NoSelectedKey => Self::NoSelectedKey,
+            SshTransportErrorKind::KeyMissing => Self::KeyMissing,
+            SshTransportErrorKind::KeyUnreadable => Self::KeyUnreadable,
+            SshTransportErrorKind::KeySourceChanged => Self::KeySourceChanged,
+            SshTransportErrorKind::SelectionChanged => Self::SelectionChanged,
+            SshTransportErrorKind::EndpointChanged => Self::EndpointChanged,
+            SshTransportErrorKind::KeyInvalidOrUnsupported => Self::KeyInvalidOrUnsupported,
+            SshTransportErrorKind::KeyRejected => Self::KeyRejected,
+            SshTransportErrorKind::UnlockCancelled => Self::UnlockCancelled,
+            SshTransportErrorKind::ProviderUnavailable => Self::ProviderUnavailable,
+            SshTransportErrorKind::UnlockFailed => Self::UnlockFailed,
+            SshTransportErrorKind::HostApprovalRequired { .. } => Self::HostApprovalRequired,
+            SshTransportErrorKind::HostReplacementRequired { .. } => Self::HostReplacementRequired,
+            SshTransportErrorKind::HostTrustChanged => Self::HostTrustChanged,
+            SshTransportErrorKind::HostVerificationUnavailable => Self::HostVerificationUnavailable,
+            SshTransportErrorKind::RegistryUnavailable => Self::RegistryUnavailable,
+            SshTransportErrorKind::RuntimeUninitialized => Self::RuntimeUninitialized,
+            SshTransportErrorKind::TransportUnavailable => Self::TransportUnavailable,
+            SshTransportErrorKind::RemoteUnavailable => Self::RemoteUnavailable,
+            SshTransportErrorKind::PushRejected => Self::PushRejected,
+            SshTransportErrorKind::ProtocolFailure => Self::ProtocolFailure,
+        }
+    }
+}
+
+/// What a `poll once` that stopped on a transport error answers when it has
+/// no host data to give: the error's kind, and nothing else. It holds no
+/// message, path, host or remote location.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PollFailureDto {
+    pub r#type: PollFailureType,
+    pub error_kind: PollFailureKind,
+}
+
+impl PollFailureDto {
+    /// The data of a poll that stopped on `kind`.
+    pub(crate) fn of(kind: &crate::repository::transport::SshTransportErrorKind) -> Self {
+        Self {
+            r#type: PollFailureType::PollFailure,
+            error_kind: PollFailureKind::of(kind),
+        }
+    }
+
+    /// The data as a finished record stored it: a closed object of the two
+    /// keys.
+    pub(crate) fn from_stored(stored: &serde_json::Value) -> Option<Self> {
+        let object = stored.as_object()?;
+        if object.len() != 2 || stored.get("type")?.as_str()? != "poll_failure" {
+            return None;
+        }
+        let error_kind = stored.get("error_kind")?.as_str()?;
+        Some(Self {
+            r#type: PollFailureType::PollFailure,
+            error_kind: PollFailureKind::ALL
+                .into_iter()
+                .find(|known| known.as_str() == error_kind)?,
         })
     }
 }
@@ -2078,6 +2249,73 @@ impl PullRequestClosureMutationDto {
 }
 
 contract_enum!(
+    /// The tag of `PrimaryMergeConflictDto`: one value, so that the data of a
+    /// synchronization that published past a conflict is told apart by it
+    /// alone.
+    PrimaryMergeConflictType {
+        PrimaryMergeConflict => "primary_merge_conflict",
+    }
+);
+
+/// A warning of a synchronization that published a branch as it stood
+/// because merging the primary into it conflicts: the branch is published
+/// without the merge, which is left to whoever works the branch next. It is
+/// the data of an `item sync` or `operation resume`, and the
+/// `primary_merge_conflict` of a `comment add`. It names the conflicted
+/// paths, sorted, and holds no content. Nothing remembers it: the next
+/// synchronization tries the merge again and warns again. It carries the
+/// pull request link the same `item sync` would have given as its data, or
+/// null, so that the warning never takes the link's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PrimaryMergeConflictDto {
+    pub r#type: PrimaryMergeConflictType,
+    pub paths: Vec<String>,
+    pub pull_request: Option<Box<crate::repository::PullRequestDto>>,
+}
+
+impl PrimaryMergeConflictDto {
+    pub(crate) fn of(paths: Vec<String>) -> Self {
+        Self {
+            r#type: PrimaryMergeConflictType::PrimaryMergeConflict,
+            paths,
+            pull_request: None,
+        }
+    }
+
+    /// The warning, with the link of the answer it takes the data of.
+    pub(crate) fn with_link(mut self, link: Option<&PullRequestLinkDataDto>) -> Self {
+        self.pull_request = link.map(|link| Box::new(link.pull_request.clone()));
+        self
+    }
+
+    /// The data as a finished record stored it: a closed object of its
+    /// three keys.
+    pub(crate) fn from_stored(stored: &serde_json::Value) -> Option<Self> {
+        if stored.as_object()?.len() != 3
+            || stored.get("type")?.as_str()?
+                != PrimaryMergeConflictType::PrimaryMergeConflict.as_str()
+        {
+            return None;
+        }
+        Some(Self {
+            r#type: PrimaryMergeConflictType::PrimaryMergeConflict,
+            paths: stored
+                .get("paths")?
+                .as_array()?
+                .iter()
+                .map(|path| path.as_str().map(str::to_owned))
+                .collect::<Option<_>>()?,
+            pull_request: match stored.get("pull_request")? {
+                serde_json::Value::Null => None,
+                link => Some(Box::new(crate::repository::PullRequestDto::from_stored(
+                    link,
+                )?)),
+            },
+        })
+    }
+}
+
+contract_enum!(
     /// The tag of `PullRequestLinkDataDto`: one value, so that the data of an
     /// `item sync` that gives a link is told apart by it alone.
     PullRequestLinkDataType {
@@ -2354,6 +2592,10 @@ pub struct CommentMutationDto {
     /// The next step of the conflict the synchronization stopped on, when
     /// it stopped on one.
     pub conflict: Option<ConflictNextDto>,
+    /// Set when the synchronization published the comment's branch without
+    /// merging the primary into it, because that merge conflicts. Null
+    /// otherwise, and in a record stored before it existed.
+    pub primary_merge_conflict: Option<PrimaryMergeConflictDto>,
 }
 
 impl CommentMutationDto {
@@ -2390,6 +2632,10 @@ impl CommentMutationDto {
             conflict: match stored.get("conflict")? {
                 serde_json::Value::Null => None,
                 conflict => Some(ConflictNextDto::from_stored(conflict)?),
+            },
+            primary_merge_conflict: match stored.get("primary_merge_conflict") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(warning) => Some(PrimaryMergeConflictDto::from_stored(warning)?),
             },
         })
     }
@@ -3038,6 +3284,11 @@ impl PollTargetDisposition {
     /// What a person is told of the target, in the domain's words. A front end
     /// prints this; it is no part of the data.
     pub fn guidance(self) -> &'static str {
+        self.guidance_for(false)
+    }
+
+    /// `guidance` for a target that is the primary (`primary`) or a context.
+    pub fn guidance_for(self, primary: bool) -> &'static str {
         use super::super::PollDisposition as Domain;
         match self {
             Self::Current => Domain::Current,
@@ -3061,7 +3312,7 @@ impl PollTargetDisposition {
             Self::Merged => Domain::Merged,
             Self::Unheld => Domain::Unheld,
         }
-        .guidance()
+        .guidance_for(primary)
     }
 }
 
@@ -3554,6 +3805,7 @@ impl MutationDataDto {
             | Self::PullRequestClosure(_)
             | Self::PullRequestPromotion(_)
             | Self::PullRequestLink(_)
+            | Self::PrimaryMergeConflict(_)
             // A cleanup's category carries no authority either.
             | Self::ContextCleanup(_)
             | Self::PollPolicy(_)
@@ -3568,6 +3820,8 @@ impl MutationDataDto {
             | Self::Setup(_)
             // Nor does a setup poll's.
             | Self::SetupPoll(_)
+            // A poll failure names its kind only.
+            | Self::PollFailure(_)
             // Nor does a cancellation's.
             | Self::SetupCancel(_)
             // Nor is a request refused for another operation's row
@@ -3662,7 +3916,7 @@ impl MutationDataDto {
             | Command::KeyClear
             | Command::KeyRemove
             | Command::KeyDelete => KeyMutationDto::from_stored(stored).map(Self::Key),
-            Command::OperationAbandon => {
+            Command::OperationAbandon | Command::ConflictAbandon => {
                 OperationMutationDto::from_stored(stored).map(Self::Operation)
             }
             Command::RepoIdentitySet => {
@@ -3753,6 +4007,8 @@ impl MutationDataDto {
             Command::PollOnce => {
                 if stored.get("type").and_then(|t| t.as_str()) == Some("setup_poll") {
                     SetupPollDto::from_stored(stored).map(|data| Self::SetupPoll(Box::new(data)))
+                } else if stored.get("type").and_then(|t| t.as_str()) == Some("poll_failure") {
+                    PollFailureDto::from_stored(stored).map(Self::PollFailure)
                 } else if stored.get("type").and_then(|t| t.as_str()) == Some("poll_retirement") {
                     PollRetirementMutationDto::from_stored(stored).map(Self::PollRetirement)
                 } else if stored.get("completion").is_some() {
@@ -3772,6 +4028,15 @@ impl MutationDataDto {
             {
                 PullRequestLinkDataDto::from_stored(stored)
                     .map(|data| Self::PullRequestLink(Box::new(data)))
+            }
+            // An `item sync` or a resume that published past a conflict with
+            // the primary reports it, told apart by its tag.
+            Command::ItemSync | Command::OperationResume
+                if stored.get("type").and_then(|t| t.as_str())
+                    == Some(PrimaryMergeConflictType::PrimaryMergeConflict.as_str()) =>
+            {
+                PrimaryMergeConflictDto::from_stored(stored)
+                    .map(|data| Self::PrimaryMergeConflict(Box::new(data)))
             }
             // A resume reports data only of a synchronization it took
             // up: the host that synchronization stopped for, or the

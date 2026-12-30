@@ -681,6 +681,7 @@ async fn resume_opens_the_verb_s_dialog(cx: &mut TestAppContext) {
     let listed: Vec<OperationDto> = table
         .iter()
         .map(|(_, action, command, item, operation, _, _)| OperationDto {
+            owes_only_index_hand_off: false,
             operation_id: Some((*operation).to_owned()),
             family: OperationFamily::Remote,
             owner: OperationOwner::Repository,
@@ -693,6 +694,7 @@ async fn resume_opens_the_verb_s_dialog(cx: &mut TestAppContext) {
             worktree: None,
             updated_at: None,
             failure_code: None,
+            failure_detail: None,
             attribution: OperationAttributionDto {
                 command: command.map(str::to_owned),
                 ..Default::default()

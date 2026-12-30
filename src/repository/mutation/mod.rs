@@ -64,8 +64,9 @@ mod execute;
 mod identity;
 pub(super) mod local_control;
 mod observe;
-mod outcome;
+pub(super) mod outcome;
 mod progress;
+mod prune;
 mod publication_gate;
 mod records;
 mod reenter;
@@ -85,12 +86,16 @@ pub(crate) use bind::conflict::attempt_for as conflict_resolve_attempt;
 pub(crate) use bind::poll::category_code;
 pub(in super::super) use bind::poll::merged_of as poll_merged;
 pub(in super::super) use bind::poll::poll_data as poll_report_data;
+/// Whether a resume takes up a comment's synchronization, for the
+/// operation list's offer of Resume.
+pub(super) use bind::resume::resumes_a_comment_publication;
 use bind::{
     Binding, Confirmed,
     abandon::OperationAbandonBinding,
     cleanup::ContextCleanupBinding,
     comment::CommentAddBinding,
     conflict::ConflictResolveBinding,
+    conflict_abandon::ConflictAbandonBinding,
     context::{ContextMaterializeBinding, ContextPrepareBinding, ContextReleaseBinding},
     definition::DefinitionWriteBinding,
     document::DocumentBinding,
@@ -120,6 +125,7 @@ pub use bind::{
     cleanup::ContextCleanupInput,
     comment::CommentAddInput,
     conflict::{ConflictResolutionInput, ConflictResolveInput},
+    conflict_abandon::ConflictAbandonInput,
     context::{
         ContextMaterializeInput, ContextPrepareInput, ContextPrepareIntent, ContextReleaseInput,
     },
@@ -153,36 +159,38 @@ use command::Command;
 pub use confirm::CONFIRMATION_LIFETIME_SECONDS;
 pub use dto::{
     BlockedDto, BlockerDto, CancelDto, CommentMutationDto, CommentMutationType,
-    CommentPendingReason, ConflictNextAction, ConflictNextDto, ConflictResolutionMutationDto,
-    ConflictResolutionMutationType, ContextCleanupConfigurationDto, ContextCleanupMutationDto,
-    ContextCleanupMutationType, ContextCleanupPending, ContextCleanupPreviewDto,
-    ContextCleanupPreviewType, ContextCleanupRemoteBranch, ContextMutationDto,
-    ContextRetirementMutationDto, ContextRetirementMutationType, ContextRetirementState,
-    DefinitionWriteMutationDto, DefinitionWriteType, DocumentMutationDto, HistoryMarkerState,
-    HistoryRelation, HostMutationDto, HostObservationDto, HostPreviewDto, HostReplacementDto,
-    IdentityMutationDto, IdentityPreviewDto, ItemRepublishPreviewDto,
-    ItemResolveHistoryMutationDto, ItemResolveHistoryPreviewDto, KeyDeletionPreviewDto,
-    KeyDeletionState, KeyGenerationState, KeyMutationDto, LifecycleBlockedDto, LifecycleBlocker,
-    LifecycleCleanupPendingReason, LifecycleCleanupState, LifecycleIntegrationKind,
-    LifecycleMadeReadyDto, LifecycleMadeReadyState, LifecycleMutationDto, LifecycleMutationType,
-    LifecyclePathChangeDto, LifecyclePathChangeKind, LifecyclePlannedCleanupDto,
-    LifecyclePlannedClosureDto, LifecyclePlannedIntegration, LifecyclePlannedPublication,
-    LifecyclePreviewDto, LifecyclePublicationPendingReason, LifecyclePublicationState,
-    LifecycleRecording, LocalCommitDto, LocalIdentityDto, MutationDataDto,
-    OperationAbandonEvidenceDto, OperationAbandonPreviewDto, OperationMutationDto,
-    PollMadeReadyState, PollMergedDto, PollMutationCompletion, PollMutationDto,
+    CommentPendingReason, ConflictAbandonPathDto, ConflictAbandonPreviewDto, ConflictNextAction,
+    ConflictNextDto, ConflictResolutionMutationDto, ConflictResolutionMutationType,
+    ContextCleanupConfigurationDto, ContextCleanupMutationDto, ContextCleanupMutationType,
+    ContextCleanupPending, ContextCleanupPreviewDto, ContextCleanupPreviewType,
+    ContextCleanupRemoteBranch, ContextMutationDto, ContextRetirementMutationDto,
+    ContextRetirementMutationType, ContextRetirementState, DefinitionWriteMutationDto,
+    DefinitionWriteType, DocumentMutationDto, HistoryMarkerState, HistoryRelation, HostMutationDto,
+    HostObservationDto, HostPreviewDto, HostReplacementDto, IdentityMutationDto,
+    IdentityPreviewDto, ItemRepublishPreviewDto, ItemResolveHistoryMutationDto,
+    ItemResolveHistoryPreviewDto, KeyDeletionPreviewDto, KeyDeletionState, KeyGenerationState,
+    KeyMutationDto, LifecycleBlockedDto, LifecycleBlocker, LifecycleCleanupPendingReason,
+    LifecycleCleanupState, LifecycleIntegrationKind, LifecycleMadeReadyDto,
+    LifecycleMadeReadyState, LifecycleMutationDto, LifecycleMutationType, LifecyclePathChangeDto,
+    LifecyclePathChangeKind, LifecyclePlannedCleanupDto, LifecyclePlannedClosureDto,
+    LifecyclePlannedIntegration, LifecyclePlannedPublication, LifecyclePreviewDto,
+    LifecyclePublicationPendingReason, LifecyclePublicationState, LifecycleRecording,
+    LocalCommitDto, LocalIdentityDto, MutationDataDto, OperationAbandonEvidenceDto,
+    OperationAbandonPreviewDto, OperationMutationDto, PollFailureDto, PollFailureKind,
+    PollFailureType, PollMadeReadyState, PollMergedDto, PollMutationCompletion, PollMutationDto,
     PollPolicyMutationDto, PollRetirementCompletion, PollRetirementDebt, PollRetirementItemDto,
     PollRetirementItemState, PollRetirementMutationDto, PollRetirementMutationType,
     PollTargetDisposition, PollTargetDto, PrepareDataDto, PreviewDetailsDto, PreviewDto,
     PreviewEffect, PreviewEffectDto, PreviewIdentityDto, PreviewIdentitySource,
-    PrimaryLocalCommitsDto, PrimaryLocalCommitsType, PullRequestClosureAction,
-    PullRequestClosureDto, PullRequestClosureMutationDto, PullRequestClosureMutationType,
-    PullRequestClosurePreviewDto, PullRequestClosurePreviewType, PullRequestClosurePublication,
-    PullRequestClosureRecording, PullRequestLinkDataDto, PullRequestLinkDataType,
-    PullRequestPromotionMutationDto, PullRequestPromotionMutationType,
-    PullRequestPromotionPreviewDto, PullRequestPromotionPreviewType,
-    PullRequestPromotionPublication, PullRequestPromotionSituation, RemoteHistoryChoicesDto,
-    RemoteHistoryDto, RemoteHistoryEntryDto, RemoteMutationDto, RemoteRemovalPreviewDto,
+    PrimaryLocalCommitsDto, PrimaryLocalCommitsType, PrimaryMergeConflictDto,
+    PrimaryMergeConflictType, PullRequestClosureAction, PullRequestClosureDto,
+    PullRequestClosureMutationDto, PullRequestClosureMutationType, PullRequestClosurePreviewDto,
+    PullRequestClosurePreviewType, PullRequestClosurePublication, PullRequestClosureRecording,
+    PullRequestLinkDataDto, PullRequestLinkDataType, PullRequestPromotionMutationDto,
+    PullRequestPromotionMutationType, PullRequestPromotionPreviewDto,
+    PullRequestPromotionPreviewType, PullRequestPromotionPublication,
+    PullRequestPromotionSituation, RemoteHistoryChoicesDto, RemoteHistoryDto,
+    RemoteHistoryEntryDto, RemoteMutationDto, RemoteRemovalPreviewDto,
     RemoteResolveHistoryPreviewDto, RepairMutationDto, RepairPreviewDto, RepositoryPreviewDto,
     RepositoryRemovalPreviewDto, RequestDto, RequestOperationDto, RequestResultDto, RequestState,
     SetupCancelDto, SetupCancelPreviewDto, SetupCancelType, SetupForgeDto, SetupMutationDto,
@@ -719,6 +727,7 @@ pub enum Mutation {
     RepoSetupCancel(RepoSetupCancelInput),
     KeyDelete(KeyDeleteInput),
     OperationAbandon(OperationAbandonInput),
+    ConflictAbandon(ConflictAbandonInput),
     ItemSync(ItemSyncInput),
     RepoSync(RepoSyncInput),
     OperationResume(OperationResumeInput),
@@ -785,6 +794,7 @@ impl Mutation {
             Self::RepoSetupCancel(_) => Command::RepoSetupCancel,
             Self::KeyDelete(_) => Command::KeyDelete,
             Self::OperationAbandon(_) => Command::OperationAbandon,
+            Self::ConflictAbandon(_) => Command::ConflictAbandon,
             Self::ItemSync(_) => Command::ItemSync,
             Self::RepoSync(_) => Command::RepoSync,
             Self::OperationResume(_) => Command::OperationResume,
@@ -839,6 +849,9 @@ impl Mutation {
             Self::KeyDelete(input) => Some(Box::new(KeyDeleteBinding::from(input.clone()))),
             Self::OperationAbandon(input) => {
                 Some(Box::new(OperationAbandonBinding::from(input.clone())))
+            }
+            Self::ConflictAbandon(input) => {
+                Some(Box::new(ConflictAbandonBinding::from(input.clone())))
             }
             Self::RepoIdentitySet(input) => {
                 Some(Box::new(RepoIdentityBinding::from(input.clone())))
@@ -921,6 +934,7 @@ impl Mutation {
             Self::RepoSetupCancel(input) => Box::new(RepoSetupCancelBinding::from(input)),
             Self::KeyDelete(input) => Box::new(KeyDeleteBinding::from(input)),
             Self::OperationAbandon(input) => Box::new(OperationAbandonBinding::from(input)),
+            Self::ConflictAbandon(input) => Box::new(ConflictAbandonBinding::from(input)),
             Self::ItemSync(input) => Box::new(SyncBinding::from(input)),
             Self::RepoSync(input) => Box::new(SyncBinding::from(input)),
             Self::OperationResume(input) => Box::new(OperationResumeBinding::from(input)),

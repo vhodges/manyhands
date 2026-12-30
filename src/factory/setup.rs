@@ -244,7 +244,7 @@ fn directory_paths(directory: &Path) -> Vec<PathBuf> {
 }
 
 /// What looking at one path of the factory directory found.
-enum Inspected {
+pub(super) enum Inspected {
     /// A private directory, not a link.
     Fine,
     /// Nothing is there.
@@ -253,7 +253,7 @@ enum Inspected {
 
 /// Looks at `path` without making anything: a path that is there must be a
 /// directory and not a link, and neither its group nor others may access it.
-fn inspect(path: &Path) -> Result<Inspected, SetupRefusal> {
+pub(super) fn inspect(path: &Path) -> Result<Inspected, SetupRefusal> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
             Err(refusal(path, RefusalKind::Link, "is a symbolic link"))
@@ -275,6 +275,29 @@ fn inspect(path: &Path) -> Result<Inspected, SetupRefusal> {
             RefusalKind::Io,
             &format!("cannot be read: {}", io_words(&error)),
         )),
+    }
+}
+
+/// What `factory login` needs of the factory directory itself, and nothing
+/// of its folders: it must be a directory and not a link, and neither its
+/// group nor others may access it; a directory that is not there is fine, for
+/// [`make_directory`] makes it.
+pub fn check_directory_itself(directory: &Path) -> Result<(), SetupRefusal> {
+    inspect(directory).map(|_| ())
+}
+
+/// Makes the factory directory itself, private, when it is missing; nothing
+/// else (`factory login` may run before `factory setup`, R-11).
+pub fn make_directory(directory: &Path) -> Result<(), SetupRefusal> {
+    match inspect(directory)? {
+        Inspected::Fine => Ok(()),
+        Inspected::Missing => make_private_directory(directory).map_err(|error| {
+            refusal(
+                directory,
+                RefusalKind::Io,
+                &format!("cannot be made: {}", io_words(&error)),
+            )
+        }),
     }
 }
 
@@ -340,7 +363,7 @@ fn others_can_access(_: &fs::Metadata) -> bool {
 }
 
 /// Makes `path` and the folders above it that are missing, each 0700.
-fn make_private_directory(path: &Path) -> io::Result<()> {
+pub(super) fn make_private_directory(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -444,11 +467,7 @@ pub fn setup(options: &SetupOptions<'_>, steps: &mut dyn SetupSteps) -> SetupRep
             return report;
         }
         Err(error) => {
-            report.stop = Some(SetupStop::InvalidPath(refusal(
-                options.lock,
-                RefusalKind::Io,
-                &format!("cannot be used as the lock: {}", lock_words(error)),
-            )));
+            report.stop = Some(lock_stop(options.lock, error));
             return report;
         }
     };
@@ -529,6 +548,23 @@ pub(super) fn io_words(error: &io::Error) -> String {
 /// A git failure: git's own message, without its class and code.
 pub(super) fn git_words(error: &git2::Error) -> String {
     format!("git: {}", error.message())
+}
+
+/// The stop for a lock that cannot be taken, other than one that is held. A
+/// platform with no such lock is `platform_unsupported` (decision 15, R-15);
+/// any other error names the lock's path.
+pub(super) fn lock_stop(path: &Path, error: LockError) -> SetupStop {
+    match error {
+        LockError::Unsupported => SetupStop::Failed {
+            code: ResultCode::PlatformUnsupported,
+            reason: format!("the factory cannot run here: {}", lock_words(error)),
+        },
+        error => SetupStop::InvalidPath(refusal(
+            path,
+            RefusalKind::Io,
+            &format!("cannot be used as the lock: {}", lock_words(error)),
+        )),
+    }
 }
 
 /// Why the lock cannot be used, in words.
@@ -628,7 +664,7 @@ struct Adopter<'a> {
 
 impl Adopter<'_> {
     fn adopt(&self, entry: &RepositoryEntry, steps: &mut dyn SetupSteps) -> RepositorySetup {
-        let clone = self.directory.join("clones").join(&entry.name);
+        let clone = entry.clone_path(self.directory);
         let mut row = RepositorySetup {
             name: entry.name.clone(),
             url: entry.url_text.clone(),
@@ -733,73 +769,13 @@ impl Adopter<'_> {
         // Step 3: the clone's local configuration.
         self.configure(root)?;
 
+        // Step 4: the host, for a repository set up as for a new one (R-30).
+        self.check_host(entry, root, steps)?;
+
         if set_up {
             // The baseline stands; the dispatcher works in this clone.
             // Only the refs a person's `git fetch` added are pruned again.
             return prune(root, &facts.remote, &facts.primary);
-        }
-
-        // Step 4: the host.
-        let keys = self
-            .service
-            .list_shared_keys()
-            .map_err(|error| halt_for_error(&error))?;
-        if !keys.iter().any(|key| key.selected) {
-            return Err(Halt::Waiting(
-                ResultCode::NoSelectedKey,
-                "no key is selected; run `factory setup --key <path>`".to_owned(),
-            ));
-        }
-        let observed = steps
-            .observe(self.service, root)
-            .map_err(|code| Halt::Waiting(code, "the host could not be observed".to_owned()))?;
-        let presented = (
-            &observed.presented_algorithm,
-            &observed.presented_fingerprint,
-        );
-        let pinned = observed
-            .pinned_algorithm
-            .as_ref()
-            .zip(observed.pinned_fingerprint.as_ref());
-        match pinned {
-            Some(pin) if pin == presented => {}
-            Some(_) => {
-                return Err(refuse(
-                    ResultCode::HostReplacementRequired,
-                    format!(
-                        "the host {} presents another key than the one it is pinned to; setup never replaces a pin",
-                        observed.host
-                    ),
-                ));
-            }
-            None => {
-                if steps.cancelled() {
-                    return Err(interrupted());
-                }
-                match steps.consent_host(&entry.name, &observed) {
-                    Consent::Yes => {}
-                    Consent::No | Consent::Unavailable => {
-                        return Err(Halt::Waiting(
-                            ResultCode::HostApprovalRequired,
-                            format!(
-                                "the host {} is not approved; run `factory setup` at a terminal to approve it",
-                                observed.host
-                            ),
-                        ));
-                    }
-                }
-                steps
-                    .approve(self.service, root, &observed)
-                    .map_err(|code| {
-                        let reason = "the host could not be approved".to_owned();
-                        if code == ResultCode::HostReplacementRequired {
-                            // It was pinned to another key since it was observed.
-                            Halt::Refused(code, reason)
-                        } else {
-                            Halt::Waiting(code, reason)
-                        }
-                    })?;
-            }
         }
 
         // Step 5: the CI rule.
@@ -840,6 +816,10 @@ impl Adopter<'_> {
             .find(|(pending, _, _)| pending == source)
             .map(|(_, request, _)| request);
         if let Some(request) = left {
+            // The person asked to stop: the row stays for the next run.
+            if steps.cancelled() {
+                return Err(interrupted());
+            }
             steps.poll(self.service, root, &request);
             self.store.end_poll(source).map_err(waiting_on_store)?;
         }
@@ -878,6 +858,82 @@ impl Adopter<'_> {
         Ok(())
     }
 
+    /// Step 4: the host. A pin to the key the host presents asks nothing; no
+    /// pin asks for consent and pins the host as `host approve` does; a pin to
+    /// another key refuses, naming the command that replaces it, and setup
+    /// never replaces a pin itself.
+    fn check_host(
+        &self,
+        entry: &RepositoryEntry,
+        root: &Path,
+        steps: &mut dyn SetupSteps,
+    ) -> Result<(), Halt> {
+        let keys = self
+            .service
+            .list_shared_keys()
+            .map_err(|error| halt_for_error(&error))?;
+        if !keys.iter().any(|key| key.selected) {
+            return Err(Halt::Waiting(
+                ResultCode::NoSelectedKey,
+                "no key is selected; run `factory setup --key <path>`".to_owned(),
+            ));
+        }
+        let observed = steps
+            .observe(self.service, root)
+            .map_err(|code| Halt::Waiting(code, "the host could not be observed".to_owned()))?;
+        let presented = (
+            &observed.presented_algorithm,
+            &observed.presented_fingerprint,
+        );
+        let pinned = observed
+            .pinned_algorithm
+            .as_ref()
+            .zip(observed.pinned_fingerprint.as_ref());
+        match pinned {
+            Some(pin) if pin == presented => {}
+            Some(_) => {
+                return Err(refuse(
+                    ResultCode::HostReplacementRequired,
+                    format!(
+                        "the host {} presents another key than the one it is pinned to; setup never replaces a pin. To replace it in the factory's data, run `MANYHANDS_DATA_DIR={} manyhands-cli host replace --repo {} --input <file>` (`host observe` with the same variable and repository shows both keys)",
+                        observed.host,
+                        quote(&self.directory.join("data").to_string_lossy()),
+                        quote(&root.to_string_lossy()),
+                    ),
+                ));
+            }
+            None => {
+                if steps.cancelled() {
+                    return Err(interrupted());
+                }
+                match steps.consent_host(&entry.name, &observed) {
+                    Consent::Yes => {}
+                    Consent::No | Consent::Unavailable => {
+                        return Err(Halt::Waiting(
+                            ResultCode::HostApprovalRequired,
+                            format!(
+                                "the host {} is not approved; run `factory setup` at a terminal to approve it",
+                                observed.host
+                            ),
+                        ));
+                    }
+                }
+                steps
+                    .approve(self.service, root, &observed)
+                    .map_err(|code| {
+                        let reason = "the host could not be approved".to_owned();
+                        if code == ResultCode::HostReplacementRequired {
+                            // It was pinned to another key since it was observed.
+                            Halt::Refused(code, reason)
+                        } else {
+                            Halt::Waiting(code, reason)
+                        }
+                    })?;
+            }
+        }
+        Ok(())
+    }
+
     /// Step 3: the dispatcher's identity and the four settings that keep
     /// Git from collecting or writing a commit-graph in the clone.
     fn configure(&self, root: &Path) -> Result<(), Halt> {
@@ -896,20 +952,29 @@ impl Adopter<'_> {
             .config()
             .and_then(|config| config.open_level(ConfigLevel::Local))
             .map_err(git)?;
-        if local.get_i64("gc.auto").ok() != Some(0) {
-            local.set_i64("gc.auto", 0).map_err(git)?;
-        }
-        for key in [
-            "maintenance.auto",
-            "gc.writeCommitGraph",
-            "fetch.writeCommitGraph",
-        ] {
-            if local.get_bool(key).ok() != Some(false) {
-                local.set_bool(key, false).map_err(git)?;
-            }
-        }
-        Ok(())
+        keep_git_from_the_commit_graph(&mut local).map_err(git)
     }
+}
+
+/// The four settings that keep Git from collecting or writing a commit-graph
+/// in a clone (the pack refuses one): `gc.auto` 0, and `maintenance.auto`,
+/// `gc.writeCommitGraph` and `fetch.writeCommitGraph` false, in `local`, the
+/// clone's own configuration level. A setting already so is left unwritten.
+/// Shared by `factory setup` and the worker's clone (K-12).
+pub(super) fn keep_git_from_the_commit_graph(local: &mut git2::Config) -> Result<(), git2::Error> {
+    if local.get_i64("gc.auto").ok() != Some(0) {
+        local.set_i64("gc.auto", 0)?;
+    }
+    for key in [
+        "maintenance.auto",
+        "gc.writeCommitGraph",
+        "fetch.writeCommitGraph",
+    ] {
+        if local.get_bool(key).ok() != Some(false) {
+            local.set_bool(key, false)?;
+        }
+    }
+    Ok(())
 }
 
 /// What the dispatcher needs of a clone that passes step 1's checks.
@@ -949,9 +1014,15 @@ fn check_clone(
 ) -> Result<Facts, Halt> {
     let invalid = |reason: String| refuse(ResultCode::InvalidPath, reason);
 
-    // Neither `clones/` nor the clone is a link, and the clone is a folder.
+    // Neither `clones/` (when the clone lies there) nor the clone is a link,
+    // and the clone is a folder.
     let clones = directory.join("clones");
-    for path in [clones.as_path(), clone] {
+    let checked: &[&Path] = if entry.path.is_some() {
+        &[clone]
+    } else {
+        &[clones.as_path(), clone]
+    };
+    for &path in checked {
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 return Err(invalid(format!("{} is a symbolic link", path.display())));
@@ -1002,8 +1073,11 @@ fn check_clone(
     if repository.is_worktree() {
         return Err(invalid(format!("{} is a linked worktree", clone.display())));
     }
+    // Two failures are not "the same" (R-2).
     let same = |left: Option<&Path>, right: &Path| {
-        left.and_then(|left| fs::canonicalize(left).ok()) == fs::canonicalize(right).ok()
+        left.is_some_and(|left| {
+            crate::repository::path_identity::same(left, right).unwrap_or(false)
+        })
     };
     if !same(repository.workdir(), clone) || !same(Some(repository.path()), &git_directory) {
         return Err(invalid(format!(

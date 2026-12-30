@@ -390,6 +390,7 @@ fn inspect_repository_reports_an_unregistered_repository_without_enabling_it() {
     assert_eq!(inspection.root, path_string(&fixture.root));
     assert_eq!(inspection.selected_path, inspection.root);
     assert!(!inspection.registered);
+    assert!(inspection.pull_requests.is_empty());
     assert_eq!(inspection.head_branch.as_deref(), Some("main"));
     assert_eq!(inspection.local_branches, ["main"]);
     assert_eq!(inspection.configuration.state, ConfigurationState::Missing);
@@ -661,6 +662,7 @@ fn repo_inspect_answers_with_a_problem_when_the_operations_cannot_be_read() {
                 code: ProblemCode::OperationsUnreadable,
                 path: None,
                 target_id: None,
+                reason: None,
             }],
             "{case}"
         );
@@ -706,6 +708,7 @@ fn inspect_repository_reports_registration_configuration_and_redacted_remotes() 
     let inspection = enabled.service.inspect_repository(&fixture.root).unwrap();
 
     assert!(inspection.registered);
+    assert!(inspection.pull_requests.is_empty());
     assert_eq!(inspection.configuration.state, ConfigurationState::Valid);
     assert_eq!(
         inspection.configuration.primary_branch.as_deref(),
