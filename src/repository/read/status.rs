@@ -657,12 +657,14 @@ fn remote_operation(
     })
 }
 
-/// Whether a synchronization row still holds the reservation although no
-/// process works under it, and `operation abandon` would take it: a resume
-/// that its transport failed and its process ended left it so, and it is
-/// offered Resume as a stopped synchronization is, with the abandon the
-/// desktop offers beside it. A comment's synchronization is its
-/// submission's to take up and stays unoffered.
+/// Whether a synchronization row still holds the reservation although the
+/// process it names no longer works under it, and `operation abandon` would
+/// take it: a resume whose transport failed and whose process ended left it
+/// so. It is offered Resume as a stopped synchronization is, with the
+/// abandon the desktop offers beside it. A row that names no holder is not
+/// judged, a row this very process holds is its own call's and may be at
+/// work, and a comment's synchronization is its submission's to take up:
+/// none of them is offered.
 fn left_held(
     connection: &Connection,
     record: &StoredRemoteOperation,
@@ -672,7 +674,8 @@ fn left_held(
     let (_, holds_reservation) = remote_phase(record.phase);
     Ok(holds_reservation
         && !of_a_comment
-        && attribution.live != Some(true)
+        && attribution.live == Some(false)
+        && attribution.pid != Some(i64::from(std::process::id()))
         && crate::repository::remote::reservation::abandonable(connection, record)
             .map_err(|_| ReadError::new(ResultCode::RecoveryRequired))?)
 }
