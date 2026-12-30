@@ -614,7 +614,17 @@ fn open_clone(
     }
     let registered = store_failed(report, env.store.repository(source))??;
     Repository::open(&registered.root)
-        .or_else(|_| Repository::open(env.directory.join("clones").join(&registered.name)))
+        .or_else(|_| {
+            let listed = env
+                .config
+                .repositories
+                .iter()
+                .find(|entry| entry.name == registered.name);
+            Repository::open(listed.map_or_else(
+                || env.directory.join("clones").join(&registered.name),
+                |entry| entry.clone_path(env.directory),
+            ))
+        })
         .ok()
 }
 

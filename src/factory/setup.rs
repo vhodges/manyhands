@@ -664,7 +664,7 @@ struct Adopter<'a> {
 
 impl Adopter<'_> {
     fn adopt(&self, entry: &RepositoryEntry, steps: &mut dyn SetupSteps) -> RepositorySetup {
-        let clone = self.directory.join("clones").join(&entry.name);
+        let clone = entry.clone_path(self.directory);
         let mut row = RepositorySetup {
             name: entry.name.clone(),
             url: entry.url_text.clone(),
@@ -1014,9 +1014,15 @@ fn check_clone(
 ) -> Result<Facts, Halt> {
     let invalid = |reason: String| refuse(ResultCode::InvalidPath, reason);
 
-    // Neither `clones/` nor the clone is a link, and the clone is a folder.
+    // Neither `clones/` (when the clone lies there) nor the clone is a link,
+    // and the clone is a folder.
     let clones = directory.join("clones");
-    for path in [clones.as_path(), clone] {
+    let checked: &[&Path] = if entry.path.is_some() {
+        &[clone]
+    } else {
+        &[clones.as_path(), clone]
+    };
+    for &path in checked {
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 return Err(invalid(format!("{} is a symbolic link", path.display())));

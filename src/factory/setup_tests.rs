@@ -1071,6 +1071,58 @@ fn local_value(clone: &Path, key: &str) -> Option<String> {
 /// layout): setup makes that file, the one `factory approve` opens holds the
 /// repository setup recorded, and nothing of the store is in `data/`.
 #[test]
+fn a_clone_named_by_path_is_adopted_where_it_is() {
+    let world = World::new(&[]);
+    let elsewhere = world.root.path().join("checkout");
+    let upstream = world.root.path().join("upstream.git");
+    RepoBuilder::new()
+        .clone(upstream.to_str().unwrap(), &elsewhere)
+        .unwrap()
+        .remote_set_url("origin", URL_X)
+        .unwrap();
+    fs::write(
+        world.factory().join("factory.toml"),
+        format!(
+            "operator = \"{OPERATOR}\"\n\n[[repository]]\nname = \"alpha\"\nurl = \"{URL_X}\"\npath = \"{}\"\n",
+            elsewhere.display()
+        ),
+    )
+    .unwrap();
+    // Nothing is in `clones/`, and the path's clone is registered as it is.
+    let key = world.key();
+    let mut script = Script::new(Host::Unpinned);
+    script.lock = Some(world.lock());
+    let report = world.run(Some(&key), &mut script);
+    assert_eq!(report.repositories.len(), 1, "{report:?}");
+    assert_eq!(
+        report.repositories[0].state,
+        RepositoryState::Ready,
+        "{report:?}"
+    );
+    assert!(!world.clone_path("alpha").exists());
+    assert_eq!(world.service().list_repositories().unwrap().items.len(), 1);
+
+    // A link at the path is refused, as one in `clones/` is.
+    let link = world.root.path().join("link");
+    std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+    let config = fs::read_to_string(world.factory().join("factory.toml")).unwrap();
+    fs::write(
+        world.factory().join("factory.toml"),
+        config.replace(
+            &elsewhere.display().to_string(),
+            &link.display().to_string(),
+        ),
+    )
+    .unwrap();
+    let report = world.run(Some(&key), &mut Script::new(Host::Unpinned));
+    assert_eq!(
+        report.repositories[0].state,
+        RepositoryState::Refused,
+        "{report:?}"
+    );
+}
+
+#[test]
 fn setup_keeps_the_store_in_the_factory_directory() {
     let mut failures = Vec::new();
     let world = World::new(&[("alpha", URL_X)]);

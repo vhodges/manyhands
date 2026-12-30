@@ -93,7 +93,7 @@ impl Repo {
             .iter()
             .zip(roots)
             .filter_map(|(entry, root)| {
-                let path = directory.join("clones").join(&entry.name);
+                let path = entry.clone_path(directory);
                 let CloneFacts { remote, primary } = clone_state(directory, entry, &path).ok()?;
                 Some(Repo {
                     name: entry.name.clone(),

@@ -12,6 +12,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},
     path::{Component, Path, PathBuf},
+    sync::OnceLock,
     time::Duration,
 };
 
@@ -86,10 +87,11 @@ pub const CONFIG_TEMPLATE: &str = "\
 ## Whether a worker's sandbox may reach the Nix daemon, so that a harness can run `nix build`. A user the daemon trusts is as powerful as root over Nix builds, so leave it off unless you need it. The default is false.
 # nix_daemon = false
 ##
-## One table per repository. The name is the clone's folder: lower case letters, digits and `-`, starting with a letter. The url is an SSH URL.
+## One table per repository. The name is lower case letters, digits and `-`, starting with a letter. The url is an SSH URL. The optional `path` is an absolute path to an existing clone of the repository for the factory to work in, for example the checkout you started it from. Without it, a repository works in the directory the command was started from (`factory run` warns that it does); two repositories cannot share it, so each one after the first needs a `path`.
 # [[repository]]
 # name = \"hub\"
 # url = \"git@example.com:org/hub.git\"
+# path = \"/home/ada/hub\"
 ##
 ## One table per agent that runs here, named as its file in the repository's definitions is. Each worker has a name of its own across all agents: letters, digits, spaces, `.`, `-` and `_`, starting with a letter. `Manyhands Factory` is the dispatcher's.
 # [agents.implementer]
@@ -870,12 +872,29 @@ fn lies_in_mounted(path: &Path, allowed: &[PathBuf]) -> bool {
 /// One `[[repository]]` table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepositoryEntry {
-    /// The name, which is also the clone's folder.
+    /// The name, which is also the clone's folder under `clones/` when the
+    /// entry gives no `path`.
     pub name: String,
     /// The URL as governance compares it.
     pub url: RepositoryUrl,
     /// The URL as the file wrote it.
     pub url_text: String,
+    /// The existing clone to work in, absolute: the file's `path`, or the
+    /// directory the factory was started from when the file gives none and
+    /// this is its only repository.
+    pub path: Option<PathBuf>,
+    /// Whether `path` is that default and not the file's.
+    pub path_defaulted: bool,
+}
+
+impl RepositoryEntry {
+    /// The clone's root: the entry's `path`, else `clones/<name>` in the
+    /// factory `directory`.
+    pub fn clone_path(&self, directory: &Path) -> PathBuf {
+        self.path
+            .clone()
+            .unwrap_or_else(|| directory.join("clones").join(&self.name))
+    }
 }
 
 /// One `[agents.<agent>]` table.
@@ -930,7 +949,7 @@ pub enum ConfigProblemCode {
     /// A worker's name used twice.
     DuplicateWorker,
     /// A `sandbox_paths` or `home_sources` entry the sandbox may not mount,
-    /// or a `rewrite` or `login.files` entry that is not a relative path.
+    /// a repository's `path` that is not absolute without `.` or `..`, or a `rewrite` or `login.files` entry that is not a relative path.
     InvalidSandboxPath,
     /// A `rate_limit_patterns` entry that is not a pattern, or too many.
     InvalidPattern,
@@ -1027,7 +1046,60 @@ pub fn valid_worker_name(name: &str) -> bool {
 /// FIFO is ever read or waited on.
 pub fn read_factory_config(directory: &Path) -> Result<FactoryConfig, Vec<ConfigProblem>> {
     let text = read_text(&directory.join(CONFIG_FILE)).map_err(|code| vec![file_problem(code)])?;
-    parse_factory_config(&text)
+    let mut config = parse_factory_config(&text)?;
+    if let Some(started_in) = STARTED_IN.get() {
+        default_clone_to(&mut config, started_in);
+    }
+    refuse_shared_clones(&config, directory)?;
+    Ok(config)
+}
+
+/// The directory the factory's command was started from, set once by the
+/// command line. When it is set, a repository with no `path`
+/// works in that directory, as the owner decided (ticket vh-142bn): the
+/// checkout the factory was started from is its clone.
+static STARTED_IN: OnceLock<PathBuf> = OnceLock::new();
+
+/// Records the directory the factory was started from; the first call wins.
+pub fn start_factory_in(directory: PathBuf) {
+    let _ = STARTED_IN.set(directory);
+}
+
+/// Gives each repository of `config` that has no `path` the clone
+/// `started_in`, as the owner decided (ticket vh-142bn, q6: "1b"). Two
+/// repositories cannot share one directory: `refuse_shared_clones` refuses
+/// the file then, so a second repository needs a `path`.
+pub fn default_clone_to(config: &mut FactoryConfig, started_in: &Path) {
+    for entry in config.repositories.iter_mut().filter(|e| e.path.is_none()) {
+        entry.path = Some(started_in.to_owned());
+        entry.path_defaulted = true;
+    }
+}
+
+/// Refuses a file in which two repositories have the same clone: an
+/// `invalid_sandbox_path` problem at `repository[<index>].path` of the later
+/// one.
+pub fn refuse_shared_clones(
+    config: &FactoryConfig,
+    directory: &Path,
+) -> Result<(), Vec<ConfigProblem>> {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut problems = Vec::new();
+    for (index, entry) in config.repositories.iter().enumerate() {
+        let clone = entry.clone_path(directory);
+        if seen.contains(&clone) {
+            problems.push(ConfigProblem {
+                key: format!("repository[{index}].path"),
+                code: ConfigProblemCode::InvalidSandboxPath,
+            });
+        }
+        seen.push(clone);
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
+    }
 }
 
 fn file_problem(code: ConfigProblemCode) -> ConfigProblem {
@@ -1295,6 +1367,7 @@ impl Reader {
         let mut url = None;
         let mut own_name = None;
         let mut own_url = None;
+        let mut path = None;
         let mut failed = false;
         for (key, item) in table.iter() {
             let at = format!("{location}.{key}");
@@ -1333,6 +1406,14 @@ impl Reader {
                     },
                     None => failed = true,
                 },
+                "path" => match self.string(&at, item) {
+                    Some(text) if !valid_sandbox_path(&text) => {
+                        self.add(at, ConfigProblemCode::InvalidSandboxPath);
+                        failed = true;
+                    }
+                    Some(text) => path = Some(PathBuf::from(text)),
+                    None => failed = true,
+                },
                 _ => {
                     self.add(at, ConfigProblemCode::UnknownKey);
                     failed = true;
@@ -1358,6 +1439,8 @@ impl Reader {
             name: name?,
             url,
             url_text,
+            path,
+            path_defaulted: false,
         })
     }
 
