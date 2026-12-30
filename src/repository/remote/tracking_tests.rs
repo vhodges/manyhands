@@ -375,3 +375,152 @@ fn a_close_prepares_after_a_promotion_pushed_over_separate_endpoints() {
         "{preflight:?}"
     );
 }
+
+/// A fetch that negotiated against an advertisement older than a verified
+/// push's local move is not failed by it, and does not write the older tip
+/// back, even when the move came between the advertisement and the capture of
+/// the old tips (the capture is before the connection).
+#[test]
+fn a_local_advance_after_a_fetchs_advertisement_is_not_written_back() {
+    use crate::repository::transport::operation_tests::{Checkpoint, install_hook};
+    let split = Split::shared();
+    let root = split.world.root.clone();
+    let plan = split.plan();
+    let tracking = plan.primary().tracking_ref().to_owned();
+    let id: crate::canonical::ItemId = TICKET.parse().unwrap();
+    let fetch = || {
+        split
+            .world
+            .service
+            .remote_primary_closes_ticket(&root, &id, &mut SessionCredentials::new(NoPrompt))
+            .unwrap()
+    };
+    fetch();
+    let first = split.world.clone_tip(&tracking).unwrap();
+    let advanced = std::rc::Rc::new(std::cell::Cell::new(None));
+    let hook = {
+        let (root, plan, advanced) = (root.clone(), plan.clone(), advanced.clone());
+        install_hook(move |point| {
+            // The first transfer of the connection: its advertisement, which
+            // names `first`, is already in hand.
+            if point != Checkpoint::TransferStarted || advanced.get().is_some() {
+                return;
+            }
+            let repository = git2::Repository::open(&root).unwrap();
+            let commit = repository.find_commit(first).unwrap();
+            let signature = git2::Signature::now("Local", "local@example.invalid").unwrap();
+            let tip = repository
+                .commit(
+                    None,
+                    &signature,
+                    &signature,
+                    "Past it",
+                    &commit.tree().unwrap(),
+                    &[&commit],
+                )
+                .unwrap();
+            advance_tracking(&root, &plan, true, &SynchronizationTarget::Primary, tip).unwrap();
+            advanced.set(Some(tip));
+        })
+    };
+    fetch();
+    drop(hook);
+    let tip = advanced.get().expect("the advance ran inside the fetch");
+    assert_eq!(split.world.clone_tip(&tracking), Some(tip));
+}
+
+/// The refresh after a verified push writes the Fetch endpoint's tip only
+/// when it holds the pushed commit: a tip that moved aside (a commit beside
+/// the push) is left, and one built on the push is taken.
+#[test]
+fn a_publication_refresh_writes_only_a_tip_that_holds_the_push() {
+    use crate::repository::transport::operation_tests::{Checkpoint, install_hook};
+    // (does Fetch serve the push, does the peer build on it).
+    for (serving, builds_on_push) in [(false, false), (true, true), (true, false)] {
+        let split = Split::new(serving);
+        let plan = split.plan();
+        let tracking = plan.primary().tracking_ref().to_owned();
+        let before = split.world.bare_tip("refs/heads/main").unwrap();
+        let pushed = split.commit_primary();
+        let push_bare = if serving {
+            split.world.bare.clone()
+        } else {
+            split._other.as_ref().unwrap().path().join("push.git")
+        };
+        let peer_tip = std::rc::Rc::new(std::cell::Cell::new(None));
+        let hook = {
+            let (world_peer, bare, peer_tip) = (
+                split.world.peer.clone(),
+                split.world.bare.clone(),
+                peer_tip.clone(),
+            );
+            install_hook(move |point| {
+                if point != Checkpoint::PushAdvertisementObserved || peer_tip.get().is_some() {
+                    return;
+                }
+                let at = git2::Repository::open_bare(&push_bare)
+                    .unwrap()
+                    .refname_to_id("refs/heads/main")
+                    .ok();
+                if at != Some(pushed) {
+                    return;
+                }
+                // The push is verified: now Fetch's primary moves on.
+                let peer = git2::Repository::open(&world_peer).unwrap();
+                if builds_on_push {
+                    let mut remote = peer.find_remote("origin").unwrap();
+                    remote
+                        .fetch(&["+refs/heads/main:refs/remotes/origin/main"], None, None)
+                        .unwrap();
+                    let tip = peer.refname_to_id("refs/remotes/origin/main").unwrap();
+                    let object = peer.find_object(tip, None).unwrap();
+                    peer.reset(&object, git2::ResetType::Hard, None).unwrap();
+                }
+                fs::write(world_peer.join("later.txt"), "later\n").unwrap();
+                let mut index = peer.index().unwrap();
+                index.add_path(Path::new("later.txt")).unwrap();
+                index.write().unwrap();
+                let tree = peer.find_tree(index.write_tree().unwrap()).unwrap();
+                let signature = git2::Signature::now("Peer", "peer@example.invalid").unwrap();
+                let parent = peer.head().unwrap().peel_to_commit().unwrap();
+                let tip = peer
+                    .commit(
+                        Some("HEAD"),
+                        &signature,
+                        &signature,
+                        "Later",
+                        &tree,
+                        &[&parent],
+                    )
+                    .unwrap();
+                peer.find_remote("origin")
+                    .unwrap()
+                    .push(&["+refs/heads/main:refs/heads/main"], None)
+                    .unwrap();
+                assert_eq!(
+                    git2::Repository::open_bare(&bare)
+                        .unwrap()
+                        .refname_to_id("refs/heads/main")
+                        .unwrap(),
+                    tip
+                );
+                peer_tip.set(Some(tip));
+            })
+        };
+        assert!(
+            split.synchronize(SynchronizationTarget::Primary).is_ok(),
+            "{serving} {builds_on_push}"
+        );
+        drop(hook);
+        let later = peer_tip.get().expect("the peer moved Fetch's primary");
+        assert_eq!(
+            split.world.clone_tip(&tracking),
+            Some(if builds_on_push { later } else { before }),
+            "{serving} {builds_on_push}"
+        );
+        assert_eq!(
+            split.world.clone_tip(&primary_publication_marker(&plan)),
+            Some(pushed)
+        );
+    }
+}

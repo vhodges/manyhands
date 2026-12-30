@@ -7887,7 +7887,14 @@ impl RepositoryService {
         self.synchronization_boundary(root, owner)?;
         // Before the row is completed: a stop between the two leaves a verified
         // row whose next pass comes back here (decision 29).
-        self.track_from_fetch(session, request, owner, plan, configuration);
+        self.track_from_fetch(
+            session,
+            request,
+            owner,
+            plan,
+            configuration,
+            authority.oid(),
+        );
         advance_tracking_to_authority(root, plan, configuration, &request.target, authority.oid())?;
         decision(self.classify_synchronization(root, owner, authority)?)?;
         self.synchronization_refresh(
@@ -7903,8 +7910,8 @@ impl RepositoryService {
     /// exist yet. Tracking describes the Fetch endpoint, so it is moved by
     /// an exact fetch of the pushed ref from there, which writes it by the
     /// fetch's own compare-and-swap, as a poll would: to what Fetch
-    /// advertises, which is the pushed commit or a descendant once Fetch
-    /// serves it, and otherwise what it was. The fetch is a cache's
+    /// advertises when that holds the pushed commit (`pushed`) and is
+    /// forward of what tracking holds, and otherwise to what it was. The fetch is a cache's
     /// refresh, so any failure of it, a held lease included, fails nothing:
     /// the next fetch corrects it. A fetch of another that captured its old
     /// tips before the local move that follows is not failed by it (the
@@ -7916,6 +7923,7 @@ impl RepositoryService {
         owner: &RemoteReservation,
         plan: &RemoteRefPlan,
         configuration: &super::observation::ObservationConfiguration,
+        pushed: git2::Oid,
     ) {
         let root = &request.root;
         let tracking_missing = || {
@@ -7939,7 +7947,7 @@ impl RepositoryService {
             owner,
             plan,
             configuration,
-            |r| r.fetch_exact(plan, &request.target),
+            |r| r.fetch_exact_publication(plan, &request.target, pushed),
         );
     }
 

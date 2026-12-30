@@ -698,10 +698,13 @@ made just before the local move. Tracking therefore holds only what Fetch advert
 fetch's own compare-and-swap: with split endpoints it moves once Fetch serves the pushed commit or a
 descendant, and otherwise stays; a context's first push gets its tracking ref as a fetch would make it. The
 fetch is best effort: any failure, a held lease included, fails nothing, and the next fetch corrects it. The
-shared-endpoint move of an existing ref stays the local fast-forward. Safe beside another fetch: the local
-move never fails a fetch that captured its tips before it (the transport skips a tip that moved by a
-fast-forward to or past what it would write, instead of failing), and a fetch with an older advertisement
-therefore writes nothing older over it; any other change of the tip since the capture still fails the fetch.
+shared-endpoint move of an existing ref stays the local fast-forward. Safe beside another fetch: every fetch captures its old tips before its connection is made, so a local
+move after its advertisement is seen as one; the transport then skips a tip that moved by a fast-forward to
+or past what the fetch would write, instead of failing, and so a fetch with an older advertisement writes
+nothing older over it; any other change of the tip since the capture still fails the fetch. The refresh
+itself writes a tip only when it holds the pushed commit and is forward of what tracking holds: a Fetch
+that serves a rewound or side tip leaves tracking as it was (ordinary fetches still follow a remote's
+rewrite).
 
 ## Identity
 
