@@ -1791,6 +1791,7 @@ impl RepositoryService {
                 ));
             }
             state::read_snapshot(tx, repository_id)?;
+            self.end_dead_poll_rows(tx, repository_id)?;
             if let Some(record) = state::read_operation_rows(tx, repository_id, true)?
                 .into_iter()
                 .next()
@@ -1829,6 +1830,60 @@ impl RepositoryService {
                 RemoteReservationOutcome::Reserved(token(self, repository_id, &record)),
             ))
         })
+    }
+
+    /// Ends the automatic poll rows of the repository whose holder is gone:
+    /// a desktop poll that Quit now or a crash killed leaves its row active,
+    /// and with it the reservation, whatever the repository's eligibility
+    /// lets a restart do. The row is `interrupted` with no outcome and no
+    /// attempt recorded, as `poll_interrupt` leaves one. A row of another
+    /// process that still exists, one this process holds, and one that
+    /// names no holder are left as they are (`liveness::holder_gone`).
+    fn end_dead_poll_rows(
+        &self,
+        tx: &Transaction<'_>,
+        repository_id: i64,
+    ) -> Result<(), RepositoryError> {
+        let host = crate::repository::liveness::HostIdentity::this(
+            crate::repository::recovery::installation_id(tx)
+                .ok()
+                .flatten(),
+        );
+        for record in state::read_operation_rows(tx, repository_id, true)? {
+            if record.priority != RemoteOperationPriority::Poll {
+                continue;
+            }
+            let holder = tx
+                .query_row(
+                    "SELECT host, installation, pid, pid_started FROM remote_operation_records WHERE id=?1",
+                    [record.id],
+                    |row| crate::repository::liveness::StoredHolder::from_row(row, 0),
+                )
+                .map_err(|_| state::recovery_required())?;
+            let row = crate::repository::liveness::AttributionRow {
+                host: holder.host,
+                installation: holder.installation,
+                pid: holder.pid,
+                pid_started: holder.pid_started,
+                index_heartbeat_fresh: false,
+            };
+            if !crate::repository::liveness::holder_gone(
+                &row,
+                &host,
+                std::process::id(),
+                &*self.process_probe,
+            ) {
+                continue;
+            }
+            let at = now();
+            tx.execute(
+                "UPDATE remote_operation_records SET phase='interrupted',outcome=NULL,cancel_requested=0,yield_requested=0,updated_at=max(updated_at,?2) WHERE id=?1",
+                params![record.id, at],
+            )
+            .map_err(|_| state::recovery_required())?;
+            state::record_poll_completion(tx, repository_id, record.operation_id, at)?;
+        }
+        Ok(())
     }
 
     pub fn active_remote_operation(
