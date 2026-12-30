@@ -1346,7 +1346,7 @@ fn changes(
         .diff_tree_to_tree(Some(base), Some(result), Some(&mut options))
         .map_err(|_| unavailable(root))?;
     let mut entries = Vec::new();
-    for delta in diff.deltas() {
+    for (index, delta) in diff.deltas().enumerate() {
         let (file, change) = match delta.status() {
             git2::Delta::Added => (delta.new_file(), PathChange::Added),
             git2::Delta::Deleted => (delta.old_file(), PathChange::Deleted),
@@ -1366,9 +1366,11 @@ fn changes(
                     .map_err(|_| unavailable(root))?,
             )
         };
+        let lines = line_counts(repository, &diff, index).ok_or_else(|| unavailable(root))?;
         entries.push((
             file.path_bytes().ok_or_else(|| unavailable(root))?.to_vec(),
             change,
+            lines,
             PromotionChangeEntry {
                 oid: result_entry.as_ref().map(|entry| entry.id()),
                 mode: result_entry
@@ -1380,7 +1382,7 @@ fn changes(
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut changes = Vec::new();
     let mut new_entries = Vec::new();
-    for (path, change, entry) in entries {
+    for (path, change, lines, entry) in entries {
         #[cfg(unix)]
         let path = {
             use std::os::unix::ffi::OsStringExt;
@@ -1388,10 +1390,56 @@ fn changes(
         };
         #[cfg(not(unix))]
         let path = PathBuf::from(String::from_utf8(path).map_err(|_| unavailable(root))?);
-        changes.push(PromotionPathChange { path, change });
+        changes.push(PromotionPathChange {
+            path,
+            change,
+            lines,
+        });
         new_entries.push(entry);
     }
     Ok((changes, new_entries))
+}
+
+/// The lines delta `index` of `diff` adds and removes: `Some(None)` for a
+/// binary file, `None` when the diff cannot say. The counts follow from the
+/// two trees, whose entries the digest binds, so they add nothing to it. A
+/// type change (a file that becomes a symlink) has no line diff: the old
+/// content's lines count as removed and the new content's as added.
+fn line_counts(
+    repository: &git2::Repository,
+    diff: &git2::Diff<'_>,
+    index: usize,
+) -> Option<Option<(u64, u64)>> {
+    let delta = diff.get_delta(index)?;
+    if delta.status() == git2::Delta::Typechange {
+        let lines = |oid| -> Option<Option<u64>> {
+            let Ok(blob) = repository.find_blob(oid) else {
+                return Some(None);
+            };
+            let content = blob.content();
+            if blob.is_binary() {
+                return Some(None);
+            }
+            let ends = content.iter().filter(|byte| **byte == b'\n').count();
+            Some(Some(
+                (ends + usize::from(content.last().is_some_and(|byte| *byte != b'\n'))) as u64,
+            ))
+        };
+        return Some(
+            match (lines(delta.new_file().id())?, lines(delta.old_file().id())?) {
+                (Some(added), Some(removed)) => Some((added, removed)),
+                _ => None,
+            },
+        );
+    }
+    let Some(patch) = git2::Patch::from_diff(diff, index).ok()? else {
+        return Some(None);
+    };
+    if patch.delta().flags().is_binary() {
+        return Some(None);
+    }
+    let (_, added, removed) = patch.line_stats().ok()?;
+    Some(Some((added as u64, removed as u64)))
 }
 
 /// The digest encodings both lifecycles share: u64 big-endian lengths and

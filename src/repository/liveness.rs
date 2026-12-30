@@ -127,6 +127,20 @@ fn own_instance(row: &AttributionRow, pid: u32, probe: &dyn ProcessProbe) -> boo
     }
 }
 
+/// Whether the row names this very process: this host, this process's pid
+/// and, when both start times are known, the same start time. A pid the
+/// system gave this process after the holder died is not it.
+pub fn names_this_process(
+    row: &AttributionRow,
+    this: &HostIdentity,
+    this_pid: u32,
+    probe: &dyn ProcessProbe,
+) -> bool {
+    this.is_host_of(row)
+        && row.pid == Some(i64::from(this_pid))
+        && own_instance(row, this_pid, probe)
+}
+
 /// Judges a row: live on a fresh indexing heartbeat, else live only when the
 /// row names `this_host` and a positive pid that `probe` finds. Anything
 /// unknown is stale.
@@ -224,6 +238,35 @@ pub fn holder_liveness(
             }
         }
         Some(_) | None => row_liveness(row, this, probe),
+    }
+}
+
+/// Whether the process a row names is certainly gone: the row names this
+/// host and a positive pid, and that process no longer exists (or its pid
+/// now belongs to a process that started later). Narrower than a stale
+/// `holder_liveness`: a row this very process holds, one that names another
+/// host and one that names no process are never gone, since a decision to
+/// end a row for good cannot rest on what is only unknown.
+pub fn holder_gone(
+    row: &AttributionRow,
+    this: &HostIdentity,
+    this_pid: u32,
+    probe: &dyn ProcessProbe,
+) -> bool {
+    let Some(pid) = row
+        .pid
+        .and_then(|pid| u32::try_from(pid).ok())
+        .filter(|pid| *pid > 0)
+    else {
+        return false;
+    };
+    if !this.is_host_of(row) {
+        return false;
+    }
+    if pid == this_pid {
+        !own_instance(row, pid, probe)
+    } else {
+        !holder_exists(row, pid, probe)
     }
 }
 

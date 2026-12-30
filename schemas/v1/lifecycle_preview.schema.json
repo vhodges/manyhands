@@ -104,7 +104,9 @@
             "additionalProperties": false,
             "required": [
               "path",
-              "change"
+              "change",
+              "added_lines",
+              "removed_lines"
             ],
             "properties": {
               "path": {
@@ -117,6 +119,22 @@
                   "modified",
                   "deleted"
                 ]
+              },
+              "added_lines": {
+                "description": "Lines the base-to-result diff adds in this path. Null for a binary file, as is removed_lines.",
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "removed_lines": {
+                "description": "Lines the base-to-result diff removes in this path.",
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
               }
             }
           }

@@ -8,8 +8,10 @@
       "branch": "manyhands/document/01ARZ3NDEKTSV4RRFFQ69G5FDC",
       "changes": [
         {
+          "added_lines": 7,
           "change": "added",
-          "path": "docs/lifecycle.md"
+          "path": "docs/lifecycle.md",
+          "removed_lines": 0
         }
       ],
       "cleanup": {
