@@ -869,6 +869,19 @@ fn probing(world: &mut World, table: Vec<u32>) {
         )));
 }
 
+/// A process table of one process, `pid`, which started at `started`.
+struct StartedProbe(u32, i64);
+
+impl manyhands::repository::ProcessProbe for StartedProbe {
+    fn exists(&self, pid: u32) -> bool {
+        pid == self.0
+    }
+
+    fn start_time(&self, pid: u32) -> Option<i64> {
+        (pid == self.0).then_some(self.1)
+    }
+}
+
 /// Names `pid`, of this host, as the process that holds the remote row
 /// `operation`, which the `item sync` of `REQUEST_2` began.
 fn held_by(world: &World, operation: OperationId, pid: u32) {
@@ -1253,7 +1266,34 @@ fn a_held_synchronization_whose_process_ended_is_listed_resumable_and_abandoning
     );
     assert_eq!(working.next_action, None);
 
-    // The restarted session finds none: the way out is offered.
+    // A call of this very process instance may be at work: not offered. A
+    // restart that gave this process the dead holder's pid is told apart by
+    // the start time the row recorded: offered.
+    let own_pid = std::process::id();
+    for (recorded, expected) in [
+        (100, None),
+        (99, Some(manyhands::repository::OperationNextAction::Resume)),
+    ] {
+        world.service = RepositoryService::open_at(world.data.path())
+            .unwrap()
+            .with_process_probe_for_testing(std::sync::Arc::new(StartedProbe(own_pid, 100)));
+        held_by(&world, operation, own_pid);
+        items::index(world.data.path())
+            .execute(
+                "UPDATE remote_operation_records SET pid_started = ?2 WHERE operation_ulid = ?1",
+                rusqlite::params![operation_id, recorded],
+            )
+            .unwrap();
+        let own = listed(&world).expect("the held row is listed");
+        assert_eq!(own.next_action, expected, "recorded start {recorded}");
+    }
+    probing(&mut world, vec![LIVE_PID]);
+    items::index(world.data.path())
+        .execute(
+            "UPDATE remote_operation_records SET pid_started = NULL WHERE operation_ulid = ?1",
+            [&operation_id],
+        )
+        .unwrap();
     held_by(&world, operation, DEAD_PID);
     let gone = listed(&world).expect("the held row is listed");
     assert_eq!(gone.attribution.live, Some(false));
