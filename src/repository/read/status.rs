@@ -618,13 +618,12 @@ fn remote_operation(
     };
     let (listed, next_action) = remote_standing(record, of_a_comment, resumable_comment);
     let attribution = holders.remote(connection, repo, &record.operation_id.to_string(), true)?;
-    let next_action = if next_action.is_none()
-        && left_held(connection, record, of_a_comment, &attribution)?
-    {
-        Some(OperationNextAction::Resume)
-    } else {
-        next_action
-    };
+    let next_action =
+        if next_action.is_none() && left_held(connection, record, of_a_comment, &attribution)? {
+            Some(OperationNextAction::Resume)
+        } else {
+            next_action
+        };
     Ok(StoredOperation {
         listed,
         dto: OperationDto {
