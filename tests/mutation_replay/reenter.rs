@@ -3873,3 +3873,38 @@ fn a_lock_with_no_row_is_answered_with_its_reason_for_every_kind_of_command() {
     );
     drop(writer);
 }
+
+/// A refusal met where no binding read the error that carried its reason
+/// (a context release meets the lease deep in its domain call) is still
+/// answered with the lock: the call's last refusal is taken as the call
+/// answers, before the locks its diagnostic reads and settlement take.
+#[cfg(unix)]
+#[test]
+fn a_lock_refused_deep_in_a_call_is_answered_with_its_reason() {
+    use manyhands::repository::{ContextReleaseInput, LeaseKind, RepositoryService};
+
+    let mut world = World::new();
+    let clock = crate::support::mutation::StepClock::new();
+    world.service = without_real_waits(&world, &clock);
+    let lease = RepositoryService::hold_lease_for_testing(
+        &world.root,
+        world.data.path(),
+        LeaseKind::Repository,
+    )
+    .unwrap();
+    let answer = world.execute(
+        REQUEST_2,
+        Mutation::ContextRelease(ContextReleaseInput {
+            root: world.root.clone(),
+            kind: manyhands::repository::AuthoringKind::Ticket,
+            id: crate::support::items::item_id(TICKET_A),
+        }),
+    );
+    assert_eq!(answer.code, ResultCode::Busy, "{answer:?}");
+    assert_eq!(
+        data_of(&answer),
+        serde_json::json!({"reason": "repository_lease", "data": null})
+    );
+    assert_eq!(clock.slept(), 0);
+    drop(lease);
+}

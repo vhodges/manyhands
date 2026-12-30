@@ -685,20 +685,6 @@ pub(super) fn migrate_operation_records(
     if !has_owner_epoch {
         transaction.execute("ALTER TABLE operation_records ADD COLUMN index_owner_epoch INTEGER NOT NULL DEFAULT 0", []).map_err(RepositoryError::sqlite)?;
     }
-    let has_call_returned = transaction
-        .prepare(
-            "SELECT name FROM pragma_table_info('operation_records') WHERE name = 'call_returned'",
-        )
-        .and_then(|mut statement| statement.exists([]))
-        .map_err(RepositoryError::sqlite)?;
-    if !has_call_returned {
-        transaction
-            .execute(
-                "ALTER TABLE operation_records ADD COLUMN call_returned INTEGER NOT NULL DEFAULT 0",
-                [],
-            )
-            .map_err(RepositoryError::sqlite)?;
-    }
     let has_legacy_operations: bool = transaction
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'index_operations')",
@@ -1212,64 +1198,124 @@ pub(super) fn hold_local_row(db: &Connection, id: i64, holder: &Holder) -> rusql
         &format!(
             "UPDATE operation_records
                 SET host = ?2, pid = ?3, pid_started = ?4,
-                    installation = (SELECT id FROM {INSTALLATION_TABLE}),
-                    call_returned = 0
+                    installation = (SELECT id FROM {INSTALLATION_TABLE})
               WHERE id = ?1 AND state != 'indexing'"
         ),
         params![id, holder.host, holder.pid, holder.pid_started],
     )?;
-    CALL_ROWS.with_borrow_mut(|rows| rows.insert(id));
+    take_up_call_row(db, id);
     Ok(())
 }
 
 thread_local! {
-    /// The local rows the call running on this thread has begun or taken
-    /// up, so that `mark_calls_returned` can say, when the call answers,
-    /// that no call works under them any more. Only the thread that runs
-    /// the call is looked at: a call is one thread's work.
-    static CALL_ROWS: std::cell::RefCell<std::collections::BTreeSet<i64>> =
-        const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+    /// The locks of the local rows the call running on this thread has begun
+    /// or taken up, held until the call answers (`release_call_rows`).
+    static CALL_ROWS: std::cell::RefCell<std::collections::BTreeMap<i64, CallRowLock>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }
 
-/// Forgets the rows the call on this thread has taken up so far, as a
-/// call does when it begins.
-pub(super) fn forget_call_rows() {
-    CALL_ROWS.with_borrow_mut(std::collections::BTreeSet::clear);
+/// The lock a call holds on a local row while it works under it: a file
+/// beside the registry, locked exclusively. Where the call is at work is
+/// told by the lock, not by anything written to the registry, so that it
+/// ends with the call however the call ends, cannot fail under contention,
+/// and cannot be ended by another call that took the row up since.
+struct CallRowLock {
+    file: std::fs::File,
+    path: std::path::PathBuf,
 }
 
-/// The local rows the call on this thread has taken up since
-/// `forget_call_rows`, emptying the set.
-pub(super) fn take_call_rows() -> Vec<i64> {
-    CALL_ROWS.with_borrow_mut(|rows| std::mem::take(rows).into_iter().collect())
-}
-
-/// Records on each of the local rows `ids` that the call that held it has
-/// answered: whatever such a row still has pending is left for
-/// `operation resume`, and no call works under it while its process lives
-/// on. Taking the row up again clears the mark. Rows that are not there
-/// are skipped.
-pub(super) fn mark_calls_returned(db: &Connection, ids: &[i64]) -> rusqlite::Result<()> {
-    let mut statement =
-        db.prepare("UPDATE operation_records SET call_returned = 1 WHERE id = ?1")?;
-    for id in ids {
-        statement.execute([id])?;
+impl Drop for CallRowLock {
+    fn drop(&mut self) {
+        // Removed while still held, so that no call has taken it since; where
+        // a held file cannot be removed it stays, for the row's next call.
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&self.path);
+        let _ = fs4::fs_std::FileExt::unlock(&self.file);
     }
-    Ok(())
 }
 
-/// Whether the call that held the local row of `operation_id` has answered
-/// (see `mark_calls_returned`). A row that is not there, or whose registry
-/// has no such mark, counts as one whose call is at work.
-pub(super) fn call_returned(db: &Connection, operation_id: &str) -> rusqlite::Result<bool> {
-    Ok(db
+/// The file the call working under the local row `id` of the registry `db`
+/// holds, when `db` is a file.
+fn call_row_lock_path(db: &Connection, id: i64) -> Option<std::path::PathBuf> {
+    let registry = std::path::Path::new(db.path().filter(|path| !path.is_empty())?);
+    Some(
+        registry
+            .parent()?
+            .join(format!("manyhands.sqlite3.call-{id}.lock")),
+    )
+}
+
+/// Records that the call on this thread works under the local row `id`
+/// until it answers. A row another call works under keeps that call's lock
+/// and is not taken: it then counts as at work as long as that call is, and
+/// no longer than that. Best effort, and the failure is safe: a row no lock
+/// holds is not named for a lease it does not hold.
+pub(super) fn take_up_call_row(db: &Connection, id: i64) {
+    let Some(path) = call_row_lock_path(db, id) else {
+        return;
+    };
+    CALL_ROWS.with_borrow_mut(|rows| {
+        if rows.contains_key(&id) {
+            return;
+        }
+        let Ok(file) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+        else {
+            return;
+        };
+        if matches!(fs4::fs_std::FileExt::try_lock_exclusive(&file), Ok(true)) {
+            rows.insert(id, CallRowLock { file, path });
+        }
+    });
+}
+
+/// Ends the work of the call on this thread under every local row it took
+/// up: as a call does when it begins, for the rows a call that never
+/// answered left, and when it answers.
+pub(super) fn release_call_rows() {
+    CALL_ROWS.with_borrow_mut(std::collections::BTreeMap::clear);
+}
+
+/// Whether a call works under the local row of `operation_id` now: its lock
+/// is held, by this process or another. A row that is not there, or that no
+/// call has taken up, has no call at work.
+pub(super) fn call_at_work(db: &Connection, operation_id: &str) -> rusqlite::Result<bool> {
+    let Some(id) = db
         .query_row(
-            "SELECT call_returned != 0 FROM operation_records WHERE operation_ulid = ?1
+            "SELECT id FROM operation_records WHERE operation_ulid = ?1
               ORDER BY id DESC LIMIT 1",
             [operation_id],
-            |row| row.get::<_, bool>(0),
+            |row| row.get::<_, i64>(0),
         )
         .optional()?
-        .unwrap_or(false))
+    else {
+        return Ok(false);
+    };
+    let Some(path) = call_row_lock_path(db, id) else {
+        return Ok(false);
+    };
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        // Not looked at: taken to be at work, as a lease that cannot be
+        // looked at is held.
+        Err(_) => return Ok(true),
+    };
+    Ok(match fs4::fs_std::FileExt::try_lock_shared(&file) {
+        Ok(true) => {
+            let _ = fs4::fs_std::FileExt::unlock(&file);
+            false
+        }
+        Ok(false) | Err(_) => true,
+    })
 }
 
 /// The commit identity the repository at `root` commits with, as the text
@@ -1351,8 +1397,7 @@ pub(super) fn attribute_local_row(
     db.execute(
         "UPDATE operation_records
             SET request_ulid = COALESCE(?2, request_ulid), command = COALESCE(?3, command),
-                author = COALESCE(?4, author), host = ?5, pid = ?6, started_at = ?7,
-                call_returned = 0
+                author = COALESCE(?4, author), host = ?5, pid = ?6, started_at = ?7
           WHERE id = ?1",
         params![
             id,
@@ -1365,7 +1410,7 @@ pub(super) fn attribute_local_row(
         ],
     )?;
     origin.holder.record_identity(db, "operation_records", id)?;
-    CALL_ROWS.with_borrow_mut(|rows| rows.insert(id));
+    take_up_call_row(db, id);
     Ok(())
 }
 
@@ -5017,12 +5062,10 @@ mod attribution_tests {
             "CREATE TABLE registry_migrations (name TEXT PRIMARY KEY);
              CREATE TABLE operation_records (
                 id INTEGER PRIMARY KEY, state TEXT, observed_at INTEGER,
-                host TEXT, pid INTEGER, pid_started INTEGER, installation TEXT,
-                call_returned INTEGER NOT NULL DEFAULT 0);
+                host TEXT, pid INTEGER, pid_started INTEGER, installation TEXT);
              CREATE TABLE registry_installation (only_row INTEGER PRIMARY KEY, id TEXT);
              INSERT INTO registry_installation VALUES (1, 'inst-9');
-             INSERT INTO operation_records (id, state, observed_at, host, pid, pid_started, installation)
-             VALUES (1, 'observed', 0, 'old', 1, 1, 'inst-0');",
+             INSERT INTO operation_records VALUES (1, 'observed', 0, 'old', 1, 1, 'inst-0');",
         )
         .unwrap();
         claim_pending(&db, 1, &holder).unwrap();
@@ -5112,7 +5155,7 @@ mod attribution_tests {
             "CREATE TABLE registry_migrations (name TEXT PRIMARY KEY);
              CREATE TABLE request_records (request_ulid TEXT, command TEXT, state TEXT, accepted_at INTEGER);
              CREATE TABLE request_operations (request_ulid TEXT, ordinal INTEGER, family TEXT, operation_ulid TEXT);
-             CREATE TABLE operation_records (id INTEGER PRIMARY KEY, operation_ulid TEXT, call_returned INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE operation_records (id INTEGER PRIMARY KEY, operation_ulid TEXT);
              CREATE TABLE remote_operation_records (id INTEGER PRIMARY KEY, repository_id INTEGER, operation_ulid TEXT);
              CREATE TABLE document_promotions (repository_id INTEGER, operation_id TEXT, context_sync_id TEXT, primary_sync_id TEXT);
              CREATE TABLE ticket_closures (repository_id INTEGER, operation_id TEXT, context_sync_id TEXT, primary_sync_id TEXT);
@@ -5362,3 +5405,76 @@ mod attribution_tests {
 #[cfg(test)]
 #[path = "recovery_scope_tests.rs"]
 mod scope_tests;
+
+#[cfg(test)]
+mod call_lock_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    const OPERATION: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA0";
+
+    fn registry() -> (tempfile::TempDir, std::path::PathBuf) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("manyhands.sqlite3");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE operation_records (id INTEGER PRIMARY KEY, operation_ulid TEXT);
+             INSERT INTO operation_records VALUES (1, '{OPERATION}');"
+        ))
+        .unwrap();
+        (directory, path)
+    }
+
+    /// A row is at work for as long as the call that took it up has not
+    /// answered, however the index's lock stands when it does, and a call
+    /// that answers ends only its own work: another call that took the row
+    /// up since keeps it at work.
+    #[test]
+    fn a_row_is_at_work_until_the_call_that_took_it_up_answers_and_no_longer() {
+        let (directory, path) = registry();
+        let db = Connection::open(&path).unwrap();
+        assert!(!call_at_work(&db, OPERATION).unwrap(), "no call took it");
+
+        // A call on another thread takes the row up and works.
+        let (took, taken) = mpsc::channel();
+        let (answer, answers) = mpsc::channel::<()>();
+        let worker = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let db = Connection::open(&path).unwrap();
+                take_up_call_row(&db, 1);
+                took.send(()).unwrap();
+                answers.recv().unwrap();
+                release_call_rows();
+            }
+        });
+        taken.recv().unwrap();
+        assert!(call_at_work(&db, OPERATION).unwrap());
+        // A second call that finds the row held is not at work under it and
+        // ending its work does not end the first's.
+        take_up_call_row(&db, 1);
+        release_call_rows();
+        assert!(call_at_work(&db, OPERATION).unwrap());
+
+        // The call answers while the index's lock is held exclusively by a
+        // writer, as a reader or writer in the way would hold it: nothing
+        // about the answer waits for it, and the row is no longer at work.
+        let _writer = super::super::coordination::cache_write_guard_waiting(
+            &path,
+            directory.path(),
+            RepositoryOperation::Read,
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
+        answer.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(!call_at_work(&db, OPERATION).unwrap());
+
+        // The call that takes it up next is at work, and the first, long
+        // answered, cannot end that.
+        take_up_call_row(&db, 1);
+        assert!(call_at_work(&db, OPERATION).unwrap());
+        release_call_rows();
+        assert!(!call_at_work(&db, OPERATION).unwrap());
+    }
+}

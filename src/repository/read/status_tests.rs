@@ -604,8 +604,8 @@ fn a_writer_held_off_by_a_lease_is_told_of_the_row_a_call_holding_it_works_under
             db.execute(
                 "INSERT INTO operation_records
                     (repository_id, root_path, operation_ulid, action, target, state,
-                     observed_at, host, pid, call_returned)
-                 VALUES (1, ?1, ?2, 'save_ticket', '', ?3, ?4, ?5, ?6, ?7)",
+                     observed_at, host, pid)
+                 VALUES (1, ?1, ?2, 'save_ticket', '', ?3, ?4, ?5, ?6)",
                 params![
                     root_path.to_str().unwrap(),
                     operation,
@@ -613,10 +613,13 @@ fn a_writer_held_off_by_a_lease_is_told_of_the_row_a_call_holding_it_works_under
                     touched,
                     crate::repository::liveness::this_host(),
                     i64::from(*pid),
-                    returned
                 ],
             )
             .unwrap();
+            // A call works under every row it has not answered for.
+            if !returned {
+                crate::repository::recovery::take_up_call_row(&db, db.last_insert_rowid());
+            }
         }
         let lease = held.then(|| {
             crate::repository::repository_lease(&git, &root_path, RepositoryOperation::Read)
@@ -632,6 +635,7 @@ fn a_writer_held_off_by_a_lease_is_told_of_the_row_a_call_holding_it_works_under
             crate::repository::LiveHolder::Unreadable(_) => panic!("{case}: unreadable"),
         };
         drop(lease);
+        crate::repository::recovery::release_call_rows();
         assert_eq!(found.as_deref(), named, "{case}");
     }
 }

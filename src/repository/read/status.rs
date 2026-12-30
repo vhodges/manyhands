@@ -1288,13 +1288,13 @@ impl RepositoryService {
     /// Then, of the local rows live only because the lease is held, the
     /// newest, the lease's holder being most likely the last to begin, and
     /// only one in a state a call holds the lease in (not
-    /// `LEASELESS_STATES`) whose call has not answered: a call that answers
-    /// marks the rows it took up (`recovery::mark_calls_returned`), so a row
-    /// an error after a durable effect leaves for `operation resume` is
-    /// never named for a lease it does not hold, though a long-lived
-    /// process works on. A
-    /// lease whose holder has no row of its own, as a snapshot's lease has
-    /// none, so finds nothing at work.
+    /// `LEASELESS_STATES`) whose call is still at work: a call holds a lock
+    /// on each row it begins or takes up until it answers
+    /// (`recovery::call_at_work`), so a row an error after a durable effect
+    /// leaves for `operation resume` is never named for a lease it does not
+    /// hold, though a long-lived process works on. A lease whose holder has
+    /// no row of its own, as a snapshot's lease has none, so finds nothing
+    /// at work.
     ///
     /// `Nothing` when no row is at work, `Unreadable`, with the code of the
     /// last failure, when the repository cannot be read in `BLOCKER_READS`
@@ -1370,7 +1370,7 @@ impl RepositoryService {
                         && operation.attribution.live == Some(true)
                         && !LEASELESS_STATES.contains(&operation.state.as_str())
                         && operation.operation_id.as_deref().is_some_and(|id| {
-                            !recovery::call_returned(connection, id).unwrap_or(false)
+                            recovery::call_at_work(connection, id).unwrap_or(false)
                         })
                 })
                 .find_map(named))

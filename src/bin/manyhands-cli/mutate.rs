@@ -102,17 +102,22 @@ impl Boundary for RepositoryService {
 pub const RETRY_DELAYS_MS: [u64; 3] = [100, 200, 400];
 pub fn should_retry(envelope: &Envelope<MutationDataDto>, request_id: RequestId) -> bool {
     // What a lifecycle answer names as blocking won't pass by itself.
-    let names_blockers = match envelope.data.as_ref().map(MutationDataDto::command_data) {
-        Some(MutationDataDto::Lifecycle(data)) => !data.blockers.is_empty(),
-        // A branch record's data names what stands in the way as a
-        // lifecycle's does.
-        Some(MutationDataDto::PullRequestClosure(data)) => !data.blockers.is_empty(),
-        // So does a pull-request promote's.
-        Some(MutationDataDto::PullRequestPromotion(data)) => !data.blockers.is_empty(),
-        // A degraded index stays so until it is rebuilt.
-        Some(MutationDataDto::Busy(data)) => data.reason == BusyReason::IndexUnavailable,
-        _ => false,
-    };
+    // A degraded index stays so until it is rebuilt, whether or not the
+    // reason has the command's own data beside it.
+    let degraded = matches!(
+        &envelope.data,
+        Some(MutationDataDto::Busy(data)) if data.reason == BusyReason::IndexUnavailable
+    );
+    let names_blockers = degraded
+        || match envelope.data.as_ref().map(MutationDataDto::command_data) {
+            Some(MutationDataDto::Lifecycle(data)) => !data.blockers.is_empty(),
+            // A branch record's data names what stands in the way as a
+            // lifecycle's does.
+            Some(MutationDataDto::PullRequestClosure(data)) => !data.blockers.is_empty(),
+            // So does a pull-request promote's.
+            Some(MutationDataDto::PullRequestPromotion(data)) => !data.blockers.is_empty(),
+            _ => false,
+        };
     if names_blockers {
         return false;
     }

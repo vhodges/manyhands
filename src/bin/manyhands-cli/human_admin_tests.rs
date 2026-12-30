@@ -589,18 +589,29 @@ fn a_busy_held_back_by_a_lock_says_which_lock_and_a_degraded_index_is_not_retrie
                 [("request_id", request.to_string().into())],
             )],
         );
-        busy.data = Some(MutationDataDto::Busy(BusyDto { reason, data: None }));
-        let extra = failure_extra(&busy, false);
-        assert!(
-            extra.contains(&format!("Reason: {}\n", reason.as_str())),
-            "{extra}"
-        );
-        assert!(extra.contains(hint), "{extra}");
-        assert_eq!(
-            crate::mutate::should_retry(&busy, request),
-            retried,
-            "{reason:?}"
-        );
+        // With nothing of the command's own beside the reason, and with a
+        // ticket's data beside it: the retry looks at the reason.
+        let own = MutationDataDto::Ticket(manyhands::repository::TicketMutationDto {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FC0".to_owned(),
+            path: ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FC0/ticket.md".to_owned(),
+            slug: None,
+            unresolved: Vec::new(),
+            rejected: Vec::new(),
+        });
+        for data in [None, Some(Box::new(own))] {
+            busy.data = Some(MutationDataDto::Busy(BusyDto { reason, data }));
+            let extra = failure_extra(&busy, false);
+            assert!(
+                extra.contains(&format!("Reason: {}\n", reason.as_str())),
+                "{extra}"
+            );
+            assert!(extra.contains(hint), "{extra}");
+            assert_eq!(
+                crate::mutate::should_retry(&busy, request),
+                retried,
+                "{reason:?}"
+            );
+        }
     }
 }
 /// A busy answer that keeps the command's own data beside the reason is

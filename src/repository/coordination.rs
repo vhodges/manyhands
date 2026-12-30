@@ -398,12 +398,13 @@ fn acquire_shared(
 }
 
 thread_local! {
-    /// The lock this thread was last refused, and not let in to since: what
+    /// The lock this thread was last refused: what
     /// an answer of the call running on it says held it back when the error
     /// that carried the reason did not reach the answer (a refusal met deep
     /// in a synchronization, a setup or a resume). A call that takes a lock
-    /// after being refused one, as a waiting call does, has gone on, so
-    /// a later lock taken clears it.
+    /// after being refused one goes on to read and write, so the call takes
+    /// it as soon as it answers (`take_refusal`), before its settlement's
+    /// own locks, and a later refusal replaces it.
     static LAST_REFUSAL: std::cell::Cell<Option<BusyReason>> = const { std::cell::Cell::new(None) };
 }
 
@@ -413,8 +414,7 @@ pub(super) fn forget_refusal() {
     LAST_REFUSAL.set(None);
 }
 
-/// The lock this thread was last refused and not let in to since, and
-/// forgets it.
+/// The lock this thread was last refused, and forgets it.
 pub(super) fn take_refusal() -> Option<BusyReason> {
     LAST_REFUSAL.take()
 }
@@ -440,10 +440,7 @@ fn acquire(
     let deadline = Instant::now() + wait;
     loop {
         match lock(&file) {
-            Ok(true) => {
-                LAST_REFUSAL.set(None);
-                return Ok(file);
-            }
+            Ok(true) => return Ok(file),
             Ok(false) if Instant::now() < deadline => {
                 thread::sleep(RETRY_INTERVAL);
             }
@@ -480,6 +477,36 @@ fn acquire(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lock a thread was last refused is kept past the locks it takes
+    /// after: a call that is refused, then reads and writes before it
+    /// answers, still tells which lock held it back.
+    #[test]
+    fn a_refusal_is_not_forgotten_by_a_lock_taken_afterwards() {
+        let directory = tempfile::tempdir().unwrap();
+        let registry = directory.path().join("manyhands.sqlite3");
+        let root = directory.path();
+        forget_refusal();
+        let _held =
+            cache_write_guard_waiting(&registry, root, RepositoryOperation::Read, Duration::ZERO)
+                .unwrap();
+        let refused =
+            cache_read_guard_waiting(&registry, root, RepositoryOperation::Read, Duration::ZERO)
+                .err()
+                .unwrap();
+        assert_eq!(refused.busy_reason(), Some(BusyReason::IndexLock));
+        // A lock of another file is let in to, as settlement's reads are.
+        let other = tempfile::tempdir().unwrap();
+        let _later = cache_read_guard_waiting(
+            &other.path().join("manyhands.sqlite3"),
+            root,
+            RepositoryOperation::Read,
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(take_refusal(), Some(BusyReason::IndexLock));
+        assert_eq!(take_refusal(), None);
+    }
 
     #[test]
     fn held_lease_snapshot_checks_all_protected_files_and_empty_lease() {

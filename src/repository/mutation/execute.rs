@@ -601,11 +601,15 @@ impl RepositoryService {
             &Subject::of(reply.binding, accepted)
                 .event(reply.binding.command().stage(), Effects::not_requested()),
         );
-        super::super::recovery::forget_call_rows();
-        let ran = call();
+        super::super::recovery::release_call_rows();
+        let mut ran = call();
         // The call has answered: what it left pending is for `operation
         // resume`, and is not its own work any more.
-        self.mark_call_rows_returned(Path::new(accepted.scope.as_str()));
+        super::super::recovery::release_call_rows();
+        // The lock it was last refused is read before the reads and writes
+        // of settlement, which take locks of their own.
+        let refused = super::super::coordination::take_refusal();
+        ran.answer.explain_busy_by(refused);
         if let Some(envelope) = died(FailurePoint::BeforeRequestSettlement) {
             return envelope;
         }

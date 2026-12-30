@@ -393,6 +393,15 @@ impl Answer {
         self
     }
 
+    /// Says `reason`, the lock the call was last refused, is the one in the
+    /// way of a `busy` answer that names no operation and was given no
+    /// reason: the refusal was met where no binding read it.
+    pub(crate) fn explain_busy_by(&mut self, reason: Option<BusyReason>) {
+        if self.code == ResultCode::Busy && self.blocker.is_none() && self.busy_reason.is_none() {
+            self.busy_reason = reason;
+        }
+    }
+
     pub(crate) fn with_data(mut self, data: MutationDataDto) -> Self {
         self.data = Some(data);
         self
