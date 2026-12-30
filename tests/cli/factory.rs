@@ -2496,7 +2496,26 @@ fn factory_run_without_the_sandbox_tools() {
     let stderr = String::from_utf8_lossy(&text.stderr);
     assert!(stderr.contains("code: sandbox_unavailable\n"), "{stderr}");
     assert!(stderr.contains("bwrap was not found on PATH"), "{stderr}");
+    assert!(
+        stderr.contains("repository hub has no `path`") && stderr.contains("current directory"),
+        "{stderr}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains("warning"),
+        "--json keeps stderr empty"
+    );
     assert_eq!(listing(&directory), before, "the run created something");
+
+    // A repository with a `path` of its own draws no warning.
+    fs::write(
+        directory.join("factory.toml"),
+        "operator = \"Ada Lovelace <ada@example.com>\"\n\n[[repository]]\nname = \"hub\"\nurl = \"git@example.com:org/hub.git\"\npath = \"/srv/hub\"\n",
+    )
+    .unwrap();
+    let named = command(false);
+    let stderr = String::from_utf8_lossy(&named.stderr);
+    assert!(stderr.contains("code: sandbox_unavailable\n"), "{stderr}");
+    assert!(!stderr.contains("warning"), "{stderr}");
 }
 
 /// `factory login` with a `PATH` that holds no sandbox tool answers

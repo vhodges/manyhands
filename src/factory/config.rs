@@ -87,7 +87,7 @@ pub const CONFIG_TEMPLATE: &str = "\
 ## Whether a worker's sandbox may reach the Nix daemon, so that a harness can run `nix build`. A user the daemon trusts is as powerful as root over Nix builds, so leave it off unless you need it. The default is false.
 # nix_daemon = false
 ##
-## One table per repository. The name is lower case letters, digits and `-`, starting with a letter. The url is an SSH URL. The optional `path` is an absolute path to an existing clone of the repository for the factory to work in, for example the checkout you started it from. Without it, a file with one repository works in the directory the command was started from (`factory run` warns that it does), and with several each clone is `clones/<name>` in the factory directory.
+## One table per repository. The name is lower case letters, digits and `-`, starting with a letter. The url is an SSH URL. The optional `path` is an absolute path to an existing clone of the repository for the factory to work in, for example the checkout you started it from. Without it, a repository works in the directory the command was started from (`factory run` warns that it does); two repositories cannot share it, so each one after the first needs a `path`.
 # [[repository]]
 # name = \"hub\"
 # url = \"git@example.com:org/hub.git\"
@@ -1050,11 +1050,12 @@ pub fn read_factory_config(directory: &Path) -> Result<FactoryConfig, Vec<Config
     if let Some(started_in) = STARTED_IN.get() {
         default_clone_to(&mut config, started_in);
     }
+    refuse_shared_clones(&config, directory)?;
     Ok(config)
 }
 
 /// The directory the factory's command was started from, set once by the
-/// command line. When it is set, a file with one repository and no `path`
+/// command line. When it is set, a repository with no `path`
 /// works in that directory, as the owner decided (ticket vh-142bn): the
 /// checkout the factory was started from is its clone.
 static STARTED_IN: OnceLock<PathBuf> = OnceLock::new();
@@ -1064,15 +1065,40 @@ pub fn start_factory_in(directory: PathBuf) {
     let _ = STARTED_IN.set(directory);
 }
 
-/// Gives the only repository of `config`, when it has no `path`, the clone
-/// `started_in`. Several repositories cannot share one directory, so with
-/// more than one each keeps `clones/<name>` unless it names a `path`.
+/// Gives each repository of `config` that has no `path` the clone
+/// `started_in`, as the owner decided (ticket vh-142bn, q6: "1b"). Two
+/// repositories cannot share one directory: `refuse_shared_clones` refuses
+/// the file then, so a second repository needs a `path`.
 pub fn default_clone_to(config: &mut FactoryConfig, started_in: &Path) {
-    if let [entry] = config.repositories.as_mut_slice()
-        && entry.path.is_none()
-    {
+    for entry in config.repositories.iter_mut().filter(|e| e.path.is_none()) {
         entry.path = Some(started_in.to_owned());
         entry.path_defaulted = true;
+    }
+}
+
+/// Refuses a file in which two repositories have the same clone: an
+/// `invalid_sandbox_path` problem at `repository[<index>].path` of the later
+/// one.
+pub fn refuse_shared_clones(
+    config: &FactoryConfig,
+    directory: &Path,
+) -> Result<(), Vec<ConfigProblem>> {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut problems = Vec::new();
+    for (index, entry) in config.repositories.iter().enumerate() {
+        let clone = entry.clone_path(directory);
+        if seen.contains(&clone) {
+            problems.push(ConfigProblem {
+                key: format!("repository[{index}].path"),
+                code: ConfigProblemCode::InvalidSandboxPath,
+            });
+        }
+        seen.push(clone);
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
     }
 }
 
