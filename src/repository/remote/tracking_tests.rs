@@ -204,3 +204,101 @@ fn a_contexts_first_push_over_one_endpoint_makes_its_tracking_ref() {
         split.world.clone_tip(&ticket_branch())
     );
 }
+
+#[test]
+fn a_held_lease_fails_a_primarys_tracking_move_only_until_it_is_asked_again() {
+    let split = Split::shared();
+    let root = &split.world.root;
+    let repository = git2::Repository::open(root).unwrap();
+    let plan = split.plan();
+    let behind = repository.head().unwrap().target().unwrap();
+    let pushed = split.commit_primary();
+    let context = SynchronizationTarget::Context {
+        kind: AuthoringKind::Ticket,
+        item_id: TICKET.parse().unwrap(),
+    };
+    for target in [&SynchronizationTarget::Primary, &context] {
+        let tracking = target_ref(&plan, target).tracking_ref().to_owned();
+        repository
+            .reference(&tracking, behind, true, "behind")
+            .unwrap();
+        let lease =
+            repository_lease(&repository, root, RepositoryOperation::RepositorySnapshot).unwrap();
+        // No real wait: the holder is met and given up on at once.
+        let held =
+            advance_tracking_waiting(root, &plan, true, target, pushed, std::time::Duration::ZERO);
+        match target {
+            SynchronizationTarget::Primary => {
+                assert!(matches!(held, Err(SynchronizationError::RecoveryRequired)))
+            }
+            SynchronizationTarget::Context { .. } => assert!(held.is_ok()),
+        }
+        assert_eq!(split.world.clone_tip(&tracking), Some(behind));
+        drop(lease);
+        // The same request, sent again, finishes it.
+        assert!(
+            advance_tracking_waiting(root, &plan, true, target, pushed, std::time::Duration::ZERO)
+                .is_ok()
+        );
+        assert_eq!(split.world.clone_tip(&tracking), Some(pushed));
+    }
+}
+
+/// An exact fetch, which holds no reservation, that captured its old tips
+/// before a verified push's local move does not fail because of it, and
+/// writes nothing older over it.
+#[test]
+fn a_local_advance_between_a_fetchs_capture_and_its_write_fails_no_fetch() {
+    use crate::repository::transport::operation_tests::{Checkpoint, install_hook};
+    // Whether the advance goes to what the fetch would write, or past it.
+    for past in [false, true] {
+        let split = Split::shared();
+        let root = split.world.root.clone();
+        let plan = split.plan();
+        let tracking = plan.primary().tracking_ref().to_owned();
+        let id: crate::canonical::ItemId = TICKET.parse().unwrap();
+        let fetch = || {
+            split
+                .world
+                .service
+                .remote_primary_closes_ticket(&root, &id, &mut SessionCredentials::new(NoPrompt))
+                .unwrap_or_else(|error| panic!("{past}: {error:?}"))
+        };
+        fetch();
+        let first = split.world.clone_tip(&tracking).unwrap();
+        let pushed = split.world.peer_pushes("peer.txt", "from a peer\n");
+        let advanced = std::rc::Rc::new(std::cell::Cell::new(None));
+        let hook = {
+            let (root, plan, advanced) = (root.clone(), plan.clone(), advanced.clone());
+            install_hook(move |point| {
+                if point != Checkpoint::TrackingDownloaded || advanced.get().is_some() {
+                    return;
+                }
+                let repository = git2::Repository::open(&root).unwrap();
+                let tip = if past {
+                    let commit = repository.find_commit(pushed).unwrap();
+                    let signature = git2::Signature::now("Local", "local@example.invalid").unwrap();
+                    repository
+                        .commit(
+                            None,
+                            &signature,
+                            &signature,
+                            "Past it",
+                            &commit.tree().unwrap(),
+                            &[&commit],
+                        )
+                        .unwrap()
+                } else {
+                    pushed
+                };
+                advance_tracking(&root, &plan, true, &SynchronizationTarget::Primary, tip).unwrap();
+                advanced.set(Some(tip));
+            })
+        };
+        fetch();
+        drop(hook);
+        let tip = advanced.get().expect("the advance ran inside the fetch");
+        assert_ne!(tip, first);
+        assert_eq!(split.world.clone_tip(&tracking), Some(tip), "{past}");
+    }
+}

@@ -10012,6 +10012,26 @@ fn advance_tracking(
     target: &SynchronizationTarget,
     oid: git2::Oid,
 ) -> Result<(), SynchronizationError> {
+    advance_tracking_waiting(
+        root,
+        plan,
+        shared_endpoint,
+        target,
+        oid,
+        crate::repository::coordination::LEASE_TIMEOUT,
+    )
+}
+
+/// `advance_tracking`, waiting `wait` for a held repository lease, so that a
+/// test of the held lease spends no real time.
+fn advance_tracking_waiting(
+    root: &Path,
+    plan: &RemoteRefPlan,
+    shared_endpoint: bool,
+    target: &SynchronizationTarget,
+    oid: git2::Oid,
+    wait: std::time::Duration,
+) -> Result<(), SynchronizationError> {
     let primary = matches!(target, SynchronizationTarget::Primary);
     let open = git2::Repository::open(root);
     let repository = match open {
@@ -10019,7 +10039,12 @@ fn advance_tracking(
         Err(_) if primary => return Err(SynchronizationError::RecoveryRequired),
         Err(_) => return Ok(()),
     };
-    let lease = repository_lease(&repository, root, RepositoryOperation::RepositorySnapshot);
+    let lease = crate::repository::coordination::repository_lease_waiting(
+        &repository,
+        root,
+        RepositoryOperation::RepositorySnapshot,
+        wait,
+    );
     if lease.is_err() {
         return if primary {
             Err(SynchronizationError::RecoveryRequired)
