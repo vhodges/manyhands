@@ -2,8 +2,6 @@
 slug: vh-ymjt9
 queue: implementation
 priority: 20
-worker: Hamilton <noreply@manyhands.invalid>
-worker_since: 2026-12-30T22:44:08Z
 id: 01M6K0600RYRT2KXG632QY1P39
 title: Advance tracking after a push when fetch and push endpoints differ
 type: gap
