@@ -2,10 +2,12 @@
 slug: vh-z9kmp
 queue: implementation
 priority: 20
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-30T13:22:42Z
 id: 01M6GHWZS03WCADS1A1JXV4PMP
 title: A held remote reservation cannot be released after a restart
 type: gap
-status: open
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
