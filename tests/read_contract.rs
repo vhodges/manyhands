@@ -1584,6 +1584,13 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             OperationAction::ALL.map(OperationAction::as_str).to_vec(),
         ),
         (
+            "busy_reason.schema.json",
+            "reason",
+            manyhands::repository::BusyReason::ALL
+                .map(manyhands::repository::BusyReason::as_str)
+                .to_vec(),
+        ),
+        (
             "blocker.schema.json",
             "family",
             OperationFamily::ALL.map(OperationFamily::as_str).to_vec(),

@@ -625,7 +625,10 @@ fn a_rejected_request_leaves_nothing_and_its_id_can_be_used_again() {
         FailureClass::Transient,
     );
     assert_eq!(recovery_actions(&busy), ["request.retry"]);
-    world.assert_golden_with_data("ticket_save_busy", "ticket_mutation.schema.json", &busy);
+    // A lease no operation row stands behind: the answer says so, and no
+    // longer carries the ticket's own data (changed by vh-n8e0g, with its
+    // golden: the data of a refused save held nothing the caller can use).
+    world.assert_golden_with_data("ticket_save_busy", "busy_reason.schema.json", &busy);
     holder.release();
     world.assert_nothing_exists(REQUEST_1, TICKET_A);
     assert_eq!(world.request_rows(), 0);

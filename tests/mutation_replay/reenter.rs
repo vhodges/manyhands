@@ -1297,15 +1297,7 @@ fn a_writer_held_off_by_a_lease_with_no_row_is_answered_at_once_with_the_lease_r
     assert_eq!(clock.slept(), 0, "nothing was waited for");
     assert_eq!(journal_rows(&world), rows);
     assert!(world.record(REQUEST_2).is_none());
-    let mut golden = serde_json::to_value(&second).unwrap();
-    golden["request_id"] = REQUEST_2.into();
-    mutation::assert_contract_at(
-        "ticket_save_busy_lease",
-        world.root.to_str().unwrap(),
-        Some("busy_reason.schema.json"),
-        &[],
-        &golden,
-    );
+    crate::support::schema::check_published("busy_reason.schema.json", &data_of(&second)).unwrap();
 
     drop(lease);
     let retried = world.execute(REQUEST_2, earlier_save(&world, &token));

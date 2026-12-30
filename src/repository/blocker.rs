@@ -16,6 +16,14 @@
 //! `busy`, naming the holder. A stale holder is not waited for: the
 //! refusal stays `recovery_required` and names it. Neither leaves a row.
 //!
+//! A lease or the index's lock records no holder, and a holder with no row
+//! shows nothing to name. A writer refused one while no unfinished operation
+//! is at work is answered `busy` at once, with a `BusyReason` saying which
+//! lock was in the way, and names nobody. A request's acceptance and
+//! re-entry take the index's lock through the same wait (`waited`), so a
+//! live operation is waited for and named there as well. An index that is
+//! degraded is no contention: it is answered at once, with that reason.
+//!
 //! A new synchronization, the publication of a comment, an `item sync`, a
 //! `repo sync` or a republish, waits the same way, under the same
 //! `WaitPolicy`, for another operation that is in the way of the
@@ -120,6 +128,13 @@ pub enum BusyReason {
 }
 
 impl BusyReason {
+    /// Every reason, as the schema lists them.
+    pub const ALL: [Self; 3] = [
+        Self::RepositoryLease,
+        Self::IndexLock,
+        Self::IndexUnavailable,
+    ];
+
     /// The word `data.reason` and the human output give.
     pub const fn as_str(self) -> &'static str {
         match self {

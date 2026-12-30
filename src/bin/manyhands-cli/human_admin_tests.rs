@@ -555,6 +555,54 @@ fn the_wrong_passphrase_hint_appears_only_after_supplied_and_transport_unavailab
         }
     }
 }
+/// A `busy` held back by a lock, not a row, says which lock in its human
+/// output, and a degraded index is not retried by the command line, which
+/// would only ask the same degraded index three times.
+#[test]
+fn a_busy_held_back_by_a_lock_says_which_lock_and_a_degraded_index_is_not_retried() {
+    use manyhands::repository::{BusyDto, BusyReason, MutationDataDto, RequestId};
+    use manyhands::results::{RecoveryAction, RecoveryActionKind};
+    let request = RequestId::parse("01ARZ3NDEKTSV4RRFFQ69G5FX1").unwrap();
+    for (reason, hint, retried) in [
+        (
+            BusyReason::RepositoryLease,
+            "hint: another call holds the repository's lease and has no operation to show\n",
+            true,
+        ),
+        (
+            BusyReason::IndexLock,
+            "hint: another call holds the index's lock and has no operation to show\n",
+            true,
+        ),
+        (
+            BusyReason::IndexUnavailable,
+            "hint: the index is degraded and must be rebuilt\n",
+            false,
+        ),
+    ] {
+        let mut busy = Envelope::failure(
+            "ticket save",
+            Scope::default(),
+            ResultCode::Busy,
+            vec![RecoveryAction::new(
+                RecoveryActionKind::RequestRetry,
+                [("request_id", request.to_string().into())],
+            )],
+        );
+        busy.data = Some(MutationDataDto::Busy(BusyDto { reason }));
+        let extra = failure_extra(&busy, false);
+        assert!(
+            extra.contains(&format!("Reason: {}\n", reason.as_str())),
+            "{extra}"
+        );
+        assert!(extra.contains(hint), "{extra}");
+        assert_eq!(
+            crate::mutate::should_retry(&busy, request),
+            retried,
+            "{reason:?}"
+        );
+    }
+}
 #[test]
 fn a_noop_says_already_applied() {
     let e = Envelope::mutation(

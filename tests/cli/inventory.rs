@@ -135,7 +135,9 @@ const NO_INPUT: &[&str] = &[
 /// result and its preview's. An empty list is a verb whose data is always null.
 /// `blocked` is the data of a `busy` or `recovery_required` answer that names
 /// the operation in its way, in place of the command's own: listed for every
-/// verb whose answer can name one.
+/// verb whose answer can name one. `busy_reason` is the data of a `busy`
+/// answer held back by a lock that records no holder, and is listed for a
+/// verb whose golden carries it.
 const DATA: &[(&str, &[&str])] = &[
     ("repo list", &["repository_list"]),
     ("repo inspect", &["repository_inspection"]),
@@ -231,7 +233,10 @@ const DATA: &[(&str, &[&str])] = &[
         &["blocked", "repair_preview", "repair_mutation"],
     ),
     ("ticket create", &["blocked", "ticket_mutation"]),
-    ("ticket save", &["blocked", "ticket_mutation"]),
+    (
+        "ticket save",
+        &["blocked", "busy_reason", "ticket_mutation"],
+    ),
     (
         "ticket repair",
         &["blocked", "repair_preview", "repair_mutation"],

@@ -1440,7 +1440,7 @@ once; `index_lock` for the index's lock, which a request's acceptance and
 re-entry wait for as a lease is waited for, naming a live operation in
 `data.blocker` when one is at work and giving this reason when none is;
 `index_unavailable` for a degraded index, which is not waited for and is not
-retried (`index.rebuild` is the way on). Human output prints `reason:` and a
+retried by the command line until the index is rebuilt. Human output prints `reason:` and a
 `hint:` saying which lock it was. A lease or lock with no operation is answered
 with a reason, not a name.
 
