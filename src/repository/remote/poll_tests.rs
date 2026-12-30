@@ -7425,3 +7425,87 @@ fn table_b_a_poll_s_guard_behind(rows: Vec<TableBSeeded>) {
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
+
+/// A process table that holds only the pids it is given.
+struct SomeLive(Vec<u32>);
+impl crate::repository::liveness::ProcessProbe for SomeLive {
+    fn exists(&self, pid: u32) -> bool {
+        self.0.contains(&pid)
+    }
+}
+
+/// An automatic poll's row whose holder is gone is ended by the reservation
+/// of the next operation, whatever the repository's eligibility; a row of
+/// another process that still exists, and this process's own row in flight,
+/// are not (a row of this process reads as stale to a reader, so it has a
+/// guard of its own).
+#[test]
+fn reservation_ends_the_poll_row_of_a_gone_holder_only() {
+    const OTHER: i64 = 4_242_424;
+    // (holder pid, processes the table holds, row ended)
+    let own = i64::from(std::process::id());
+    for (pid, live, ended) in [
+        (OTHER, vec![], true),
+        (OTHER, vec![OTHER as u32], false),
+        (own, vec![], false),
+    ] {
+        let f = PollFixture::new();
+        f.db()
+            .execute(
+                "UPDATE remote_operation_records SET pid=?1,pid_started=NULL",
+                [pid],
+            )
+            .unwrap();
+        // Paused: a same-ID restart would answer `NotEligible` and leave the row.
+        f.db()
+            .execute(
+                "UPDATE remote_polling_state SET paused=1,latest_outcome='completed',latest_attempt_at=123",
+                [],
+            )
+            .unwrap();
+        let service = RepositoryService::open_at(f.local._data.path())
+            .unwrap()
+            .with_process_probe_for_testing(std::sync::Arc::new(SomeLive(live)));
+        let outcome = service
+            .reserve_remote_operation_with_priority(
+                &f.local.root,
+                crate::repository::OperationId::new(),
+                &super::super::RemoteOperationTarget::for_poll(&f.local.plan),
+                super::super::RemoteOperationPriority::Manual,
+            )
+            .unwrap();
+        let row: (String, Option<String>) = f
+            .db()
+            .query_row(
+                "SELECT phase,outcome FROM remote_operation_records WHERE operation_ulid=?1",
+                [f.owner.operation_id().to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let attempt: i64 = f
+            .db()
+            .query_row(
+                "SELECT latest_attempt_at FROM remote_polling_state",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(attempt, 123, "no attempt is recorded: {pid}");
+        if ended {
+            assert!(
+                matches!(outcome, super::super::RemoteReservationOutcome::Reserved(_)),
+                "{pid}: {outcome:?}"
+            );
+            assert_eq!(row, ("interrupted".to_owned(), None));
+        } else {
+            assert!(
+                matches!(
+                    outcome,
+                    super::super::RemoteReservationOutcome::PollYielding
+                ),
+                "{pid}: {outcome:?}"
+            );
+            assert_ne!(row.0, "interrupted");
+        }
+    }
+}
