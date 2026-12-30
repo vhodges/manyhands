@@ -13,6 +13,9 @@
     "pull_request"
   ],
   "properties": {
+    "reason": {
+      "$ref": "busy_lock.schema.json"
+    },
     "type": {
       "description": "Always setup_poll: the tag that tells this data from every other command's.",
       "type": "string",

@@ -4,7 +4,7 @@
 //! `Reply` builds every envelope a call returns but a replayed one: the
 //! outcome is derived from the code and the effects, never chosen.
 
-use crate::results::{Effects, Envelope, ResultCode, Scope, absolute_path_string};
+use crate::results::{Envelope, ResultCode, Scope, absolute_path_string};
 
 use super::{
     super::ReadError,
@@ -135,6 +135,15 @@ impl Reply<'_> {
             busy_reason,
             host,
         } = answer;
+        // The lock the call was last refused, when its answer is a `busy`
+        // that neither names an operation nor was given a reason: the
+        // refusal was met where no binding read it.
+        let busy_reason = busy_reason.or_else(|| {
+            let met = crate::repository::coordination::take_refusal();
+            (code == ResultCode::Busy && blocker.is_none())
+                .then_some(met)
+                .flatten()
+        });
         // The operation in the request's way is the data of a `busy` or
         // `recovery_required` answer, in place of the command's own, but
         // for a lifecycle's, whose data is its own list of what is in its
@@ -147,18 +156,15 @@ impl Reply<'_> {
             Some(blocker) => Some(MutationDataDto::Blocked(BlockedDto {
                 blocker: (**blocker).clone(),
             })),
-            // A `busy` held back by a lock, not a row, says which lock, in
-            // place of the command's own data, as a named operation does;
-            // but for a lifecycle's, whose data is its own list of what is
-            // in its way, and for an answer that did something, whose data
-            // says what.
+            // A `busy` held back by a lock, not a row, says which lock,
+            // beside the command's own data when it has any: a lifecycle's
+            // list of what is in its way, or what an answer that did
+            // something says it did.
             None => match (code, busy_reason, data) {
-                (ResultCode::Busy, Some(reason), data)
-                    if effects == Effects::not_requested()
-                        && !matches!(data, Some(MutationDataDto::Lifecycle(_))) =>
-                {
-                    Some(MutationDataDto::Busy(BusyDto { reason }))
-                }
+                (ResultCode::Busy, Some(reason), data) => Some(MutationDataDto::Busy(BusyDto {
+                    reason,
+                    data: data.map(Box::new),
+                })),
                 (_, _, data) => data,
             },
         };
@@ -180,7 +186,7 @@ impl Reply<'_> {
             recovery,
             offers_nothing,
             data.as_ref()
-                .and_then(MutationDataDto::authority)
+                .and_then(|data| data.command_data().authority())
                 .or(host)
                 .as_deref(),
         );

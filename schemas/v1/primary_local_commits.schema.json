@@ -6,6 +6,9 @@
   "additionalProperties": false,
   "required": ["type", "local_commits", "complete"],
   "properties": {
+    "reason": {
+      "$ref": "busy_lock.schema.json"
+    },
     "type": {
       "description": "The one value that tells this data apart.",
       "type": "string",

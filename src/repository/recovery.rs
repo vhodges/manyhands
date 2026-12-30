@@ -685,6 +685,20 @@ pub(super) fn migrate_operation_records(
     if !has_owner_epoch {
         transaction.execute("ALTER TABLE operation_records ADD COLUMN index_owner_epoch INTEGER NOT NULL DEFAULT 0", []).map_err(RepositoryError::sqlite)?;
     }
+    let has_call_returned = transaction
+        .prepare(
+            "SELECT name FROM pragma_table_info('operation_records') WHERE name = 'call_returned'",
+        )
+        .and_then(|mut statement| statement.exists([]))
+        .map_err(RepositoryError::sqlite)?;
+    if !has_call_returned {
+        transaction
+            .execute(
+                "ALTER TABLE operation_records ADD COLUMN call_returned INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(RepositoryError::sqlite)?;
+    }
     let has_legacy_operations: bool = transaction
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'index_operations')",
@@ -1198,12 +1212,64 @@ pub(super) fn hold_local_row(db: &Connection, id: i64, holder: &Holder) -> rusql
         &format!(
             "UPDATE operation_records
                 SET host = ?2, pid = ?3, pid_started = ?4,
-                    installation = (SELECT id FROM {INSTALLATION_TABLE})
+                    installation = (SELECT id FROM {INSTALLATION_TABLE}),
+                    call_returned = 0
               WHERE id = ?1 AND state != 'indexing'"
         ),
         params![id, holder.host, holder.pid, holder.pid_started],
     )?;
+    CALL_ROWS.with_borrow_mut(|rows| rows.insert(id));
     Ok(())
+}
+
+thread_local! {
+    /// The local rows the call running on this thread has begun or taken
+    /// up, so that `mark_calls_returned` can say, when the call answers,
+    /// that no call works under them any more. Only the thread that runs
+    /// the call is looked at: a call is one thread's work.
+    static CALL_ROWS: std::cell::RefCell<std::collections::BTreeSet<i64>> =
+        const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+/// Forgets the rows the call on this thread has taken up so far, as a
+/// call does when it begins.
+pub(super) fn forget_call_rows() {
+    CALL_ROWS.with_borrow_mut(std::collections::BTreeSet::clear);
+}
+
+/// The local rows the call on this thread has taken up since
+/// `forget_call_rows`, emptying the set.
+pub(super) fn take_call_rows() -> Vec<i64> {
+    CALL_ROWS.with_borrow_mut(|rows| std::mem::take(rows).into_iter().collect())
+}
+
+/// Records on each of the local rows `ids` that the call that held it has
+/// answered: whatever such a row still has pending is left for
+/// `operation resume`, and no call works under it while its process lives
+/// on. Taking the row up again clears the mark. Rows that are not there
+/// are skipped.
+pub(super) fn mark_calls_returned(db: &Connection, ids: &[i64]) -> rusqlite::Result<()> {
+    let mut statement =
+        db.prepare("UPDATE operation_records SET call_returned = 1 WHERE id = ?1")?;
+    for id in ids {
+        statement.execute([id])?;
+    }
+    Ok(())
+}
+
+/// Whether the call that held the local row of `operation_id` has answered
+/// (see `mark_calls_returned`). A row that is not there, or whose registry
+/// has no such mark, counts as one whose call is at work.
+pub(super) fn call_returned(db: &Connection, operation_id: &str) -> rusqlite::Result<bool> {
+    Ok(db
+        .query_row(
+            "SELECT call_returned != 0 FROM operation_records WHERE operation_ulid = ?1
+              ORDER BY id DESC LIMIT 1",
+            [operation_id],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false))
 }
 
 /// The commit identity the repository at `root` commits with, as the text
@@ -1285,7 +1351,8 @@ pub(super) fn attribute_local_row(
     db.execute(
         "UPDATE operation_records
             SET request_ulid = COALESCE(?2, request_ulid), command = COALESCE(?3, command),
-                author = COALESCE(?4, author), host = ?5, pid = ?6, started_at = ?7
+                author = COALESCE(?4, author), host = ?5, pid = ?6, started_at = ?7,
+                call_returned = 0
           WHERE id = ?1",
         params![
             id,
@@ -1298,6 +1365,7 @@ pub(super) fn attribute_local_row(
         ],
     )?;
     origin.holder.record_identity(db, "operation_records", id)?;
+    CALL_ROWS.with_borrow_mut(|rows| rows.insert(id));
     Ok(())
 }
 
@@ -4949,10 +5017,12 @@ mod attribution_tests {
             "CREATE TABLE registry_migrations (name TEXT PRIMARY KEY);
              CREATE TABLE operation_records (
                 id INTEGER PRIMARY KEY, state TEXT, observed_at INTEGER,
-                host TEXT, pid INTEGER, pid_started INTEGER, installation TEXT);
+                host TEXT, pid INTEGER, pid_started INTEGER, installation TEXT,
+                call_returned INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE registry_installation (only_row INTEGER PRIMARY KEY, id TEXT);
              INSERT INTO registry_installation VALUES (1, 'inst-9');
-             INSERT INTO operation_records VALUES (1, 'observed', 0, 'old', 1, 1, 'inst-0');",
+             INSERT INTO operation_records (id, state, observed_at, host, pid, pid_started, installation)
+             VALUES (1, 'observed', 0, 'old', 1, 1, 'inst-0');",
         )
         .unwrap();
         claim_pending(&db, 1, &holder).unwrap();
@@ -5042,7 +5112,7 @@ mod attribution_tests {
             "CREATE TABLE registry_migrations (name TEXT PRIMARY KEY);
              CREATE TABLE request_records (request_ulid TEXT, command TEXT, state TEXT, accepted_at INTEGER);
              CREATE TABLE request_operations (request_ulid TEXT, ordinal INTEGER, family TEXT, operation_ulid TEXT);
-             CREATE TABLE operation_records (id INTEGER PRIMARY KEY, operation_ulid TEXT);
+             CREATE TABLE operation_records (id INTEGER PRIMARY KEY, operation_ulid TEXT, call_returned INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE remote_operation_records (id INTEGER PRIMARY KEY, repository_id INTEGER, operation_ulid TEXT);
              CREATE TABLE document_promotions (repository_id INTEGER, operation_id TEXT, context_sync_id TEXT, primary_sync_id TEXT);
              CREATE TABLE ticket_closures (repository_id INTEGER, operation_id TEXT, context_sync_id TEXT, primary_sync_id TEXT);

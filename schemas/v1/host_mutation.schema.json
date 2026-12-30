@@ -13,6 +13,9 @@
     "presented_fingerprint"
   ],
   "properties": {
+    "reason": {
+      "$ref": "busy_lock.schema.json"
+    },
     "host": {
       "description": "The host, in lower case.",
       "type": "string"

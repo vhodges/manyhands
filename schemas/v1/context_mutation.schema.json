@@ -6,6 +6,9 @@
   "additionalProperties": false,
   "required": ["id", "kind", "branch", "worktree", "created"],
   "properties": {
+    "reason": {
+      "$ref": "busy_lock.schema.json"
+    },
     "id": {
       "description": "The ID of the item the context is for.",
       "type": "string"

@@ -471,101 +471,115 @@ fn a_writer_held_off_by_a_lease_is_told_of_the_row_a_call_holding_it_works_under
     let now = NOW;
     let edge = NOW - crate::repository::INDEX_OWNER_STALE_AFTER;
     let past = edge - 1;
-    // (case, rows: (operation, state, pid, touched at), whether the
-    // repository's lease is held, the operation named)
+    // (case, rows: (operation, state, pid, touched at, whether its call
+    // has answered), whether the repository's lease is held, the operation
+    // named)
     type Row<'a> = (
         &'a str,
-        &'a [(&'a str, &'a str, u32, i64)],
+        &'a [(&'a str, &'a str, u32, i64, bool)],
         bool,
         Option<&'a str>,
     );
-    // A call at work touches its row as it goes: a row touched within the
-    // window, by the service's clock, may be one.
     let fresh = NOW - 5;
     let older = NOW - 10;
-    let left = NOW - CALL_AT_WORK_WITHIN - 1;
-    let rows: [Row<'_>; 13] = [
+    let rows: [Row<'_>; 12] = [
         (
             "a lease whose holder has no row, beside an older failed row",
-            &[(A, "failed", LIVE_A, 1)],
+            &[(A, "failed", LIVE_A, 1, false)],
             true,
             None,
         ),
         (
             "a failed row, then a row a call works under the lease in",
-            &[(A, "failed", LIVE_A, 1), (B, "created", LIVE_B, fresh)],
+            &[
+                (A, "failed", LIVE_A, 1, false),
+                (B, "created", LIVE_B, fresh, false),
+            ],
             true,
             Some(B),
         ),
         (
             "two rows a call may work under the lease in: the newest",
-            &[(A, "created", LIVE_A, older), (B, "created", LIVE_B, fresh)],
+            &[
+                (A, "created", LIVE_A, older, false),
+                (B, "created", LIVE_B, fresh, false),
+            ],
             true,
             Some(B),
         ),
         (
             "a fresh heartbeat before a newer row of the lease",
-            &[(A, "indexing", LIVE_A, now), (B, "created", LIVE_B, fresh)],
+            &[
+                (A, "indexing", LIVE_A, now, false),
+                (B, "created", LIVE_B, fresh, false),
+            ],
             true,
             Some(A),
         ),
         (
             "a fresh heartbeat after an older row of the lease",
-            &[(A, "created", LIVE_A, older), (B, "indexing", LIVE_B, now)],
+            &[
+                (A, "created", LIVE_A, older, false),
+                (B, "indexing", LIVE_B, now, false),
+            ],
             true,
             Some(B),
         ),
         (
             "a heartbeat at the edge of freshness before a newer row of the lease",
-            &[(A, "indexing", LIVE_A, edge), (B, "created", LIVE_B, fresh)],
+            &[
+                (A, "indexing", LIVE_A, edge, false),
+                (B, "created", LIVE_B, fresh, false),
+            ],
             true,
             Some(A),
         ),
         (
             "a heartbeat a second too old before a newer row of the lease",
-            &[(A, "indexing", LIVE_A, past), (B, "created", LIVE_B, fresh)],
+            &[
+                (A, "indexing", LIVE_A, past, false),
+                (B, "created", LIVE_B, fresh, false),
+            ],
             true,
             Some(B),
         ),
         (
             "a stale heartbeat, the lease held",
-            &[(A, "indexing", LIVE_A, 1)],
+            &[(A, "indexing", LIVE_A, 1, false)],
             true,
             None,
         ),
         (
             "a row of a process that is gone",
-            &[(A, "created", GONE, fresh)],
+            &[(A, "created", GONE, fresh, false)],
             true,
             None,
         ),
         (
             "the lease free: the index's lock was in the way",
-            &[(A, "created", LIVE_A, fresh)],
+            &[(A, "created", LIVE_A, fresh, false)],
             false,
             None,
         ),
         // A call that errored after a durable effect leaves its row
         // `created` for `operation resume` while its process, a long-lived
-        // application's, goes on: that row is not the holder of a lease it
-        // does not hold, however live its process reads.
+        // application's, goes on: the call has answered, and that row is not
+        // the holder of a lease it does not hold, however live its process
+        // reads and however recently it was touched.
         (
-            "a row left pending by a live process, untouched since: not named",
-            &[(A, "created", LIVE_A, left)],
+            "a row whose call has answered, just touched: not named",
+            &[(A, "created", LIVE_A, fresh, true)],
             true,
             None,
         ),
         (
-            "a row touched exactly a window ago: named",
-            &[(A, "created", LIVE_A, left + 1)],
+            "that row beside an older one a call works under: the older",
+            &[
+                (A, "created", LIVE_A, older, false),
+                (B, "created", LIVE_B, fresh, true),
+            ],
             true,
             Some(A),
-        ),
-        (
-            "that row beside a newer one a call works under: the newer",
-            &[(A, "created", LIVE_A, left), (B, "created", LIVE_B, fresh)],
-            true,
-            Some(B),
         ),
     ];
     for (case, stored, held, named) in rows {
@@ -586,19 +600,20 @@ fn a_writer_held_off_by_a_lease_is_told_of_the_row_a_call_holding_it_works_under
             [root_path.to_str().unwrap()],
         )
         .unwrap();
-        for (operation, state, pid, touched) in stored {
+        for (operation, state, pid, touched, returned) in stored {
             db.execute(
                 "INSERT INTO operation_records
                     (repository_id, root_path, operation_ulid, action, target, state,
-                     observed_at, host, pid)
-                 VALUES (1, ?1, ?2, 'save_ticket', '', ?3, ?4, ?5, ?6)",
+                     observed_at, host, pid, call_returned)
+                 VALUES (1, ?1, ?2, 'save_ticket', '', ?3, ?4, ?5, ?6, ?7)",
                 params![
                     root_path.to_str().unwrap(),
                     operation,
                     state,
                     touched,
                     crate::repository::liveness::this_host(),
-                    i64::from(*pid)
+                    i64::from(*pid),
+                    returned
                 ],
             )
             .unwrap();

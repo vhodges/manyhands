@@ -814,7 +814,7 @@ impl World {
 
 /// What a ticket request reported about its ticket.
 pub fn ticket_data(envelope: &Envelope<MutationDataDto>) -> &TicketMutationDto {
-    match envelope.data.as_ref().expect("ticket data") {
+    match envelope.data.as_ref().expect("ticket data").command_data() {
         MutationDataDto::LocalContextSync(_) => panic!("local synchronization data"),
         MutationDataDto::ResolveHistory(_) => panic!("a history resolution's data"),
         MutationDataDto::Blocked(_) | MutationDataDto::Busy(_) => {
@@ -858,7 +858,12 @@ pub fn ticket_data(envelope: &Envelope<MutationDataDto>) -> &TicketMutationDto {
 
 /// What a document request reported about its document.
 pub fn document_data(envelope: &Envelope<MutationDataDto>) -> &DocumentMutationDto {
-    match envelope.data.as_ref().expect("document data") {
+    match envelope
+        .data
+        .as_ref()
+        .expect("document data")
+        .command_data()
+    {
         MutationDataDto::LocalContextSync(_) => panic!("local synchronization data"),
         MutationDataDto::ResolveHistory(_) => panic!("a history resolution's data"),
         MutationDataDto::Blocked(_) | MutationDataDto::Busy(_) => {
@@ -1008,7 +1013,7 @@ impl World {
 
 /// What a remote request reported about its remote.
 pub fn remote_data(envelope: &Envelope<MutationDataDto>) -> &RemoteMutationDto {
-    match envelope.data.as_ref().expect("remote data") {
+    match envelope.data.as_ref().expect("remote data").command_data() {
         MutationDataDto::LocalContextSync(_) => panic!("local synchronization data"),
         MutationDataDto::ResolveHistory(_) => panic!("a history resolution's data"),
         MutationDataDto::Blocked(_) | MutationDataDto::Busy(_) => {
@@ -1052,7 +1057,12 @@ pub fn remote_data(envelope: &Envelope<MutationDataDto>) -> &RemoteMutationDto {
 
 /// What an abandon reported about the operation it closed.
 pub fn operation_data(envelope: &Envelope<MutationDataDto>) -> &OperationMutationDto {
-    match envelope.data.as_ref().expect("operation data") {
+    match envelope
+        .data
+        .as_ref()
+        .expect("operation data")
+        .command_data()
+    {
         MutationDataDto::LocalContextSync(_) => panic!("local synchronization data"),
         MutationDataDto::ResolveHistory(_) => panic!("a history resolution's data"),
         MutationDataDto::Blocked(_) | MutationDataDto::Busy(_) => {
@@ -1096,7 +1106,7 @@ pub fn operation_data(envelope: &Envelope<MutationDataDto>) -> &OperationMutatio
 
 /// What a key request reported about its key.
 pub fn key_data(envelope: &Envelope<MutationDataDto>) -> &KeyMutationDto {
-    match envelope.data.as_ref().expect("key data") {
+    match envelope.data.as_ref().expect("key data").command_data() {
         MutationDataDto::LocalContextSync(_) => panic!("local synchronization data"),
         MutationDataDto::ResolveHistory(_) => panic!("a history resolution's data"),
         MutationDataDto::Blocked(_) | MutationDataDto::Busy(_) => {
@@ -1140,7 +1150,12 @@ pub fn key_data(envelope: &Envelope<MutationDataDto>) -> &KeyMutationDto {
 
 /// What a `repo identity-set` reported about the identity.
 pub fn identity_data(envelope: &Envelope<MutationDataDto>) -> &IdentityMutationDto {
-    match envelope.data.as_ref().expect("identity data") {
+    match envelope
+        .data
+        .as_ref()
+        .expect("identity data")
+        .command_data()
+    {
         MutationDataDto::LocalContextSync(_) => panic!("local synchronization data"),
         MutationDataDto::ResolveHistory(_) => panic!("a history resolution's data"),
         MutationDataDto::Blocked(_) | MutationDataDto::Busy(_) => {

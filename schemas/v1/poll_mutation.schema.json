@@ -13,6 +13,9 @@
     "merged"
   ],
   "properties": {
+    "reason": {
+      "$ref": "busy_lock.schema.json"
+    },
     "operation_id": {
       "type": "string"
     },

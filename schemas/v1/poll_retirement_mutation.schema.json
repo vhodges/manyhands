@@ -6,6 +6,9 @@
   "additionalProperties": false,
   "required": ["type", "poll", "completion", "stop_code", "retirements"],
   "properties": {
+    "reason": {
+      "$ref": "busy_lock.schema.json"
+    },
     "type": {"type": "string", "enum": ["poll_retirement"]},
     "poll": {"$ref": "poll_mutation.schema.json"},
     "completion": {"type": "string", "enum": ["completed", "stopped"]},

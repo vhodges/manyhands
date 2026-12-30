@@ -9,6 +9,9 @@
     "pull_request"
   ],
   "properties": {
+    "reason": {
+      "$ref": "busy_lock.schema.json"
+    },
     "type": {
       "type": "string",
       "enum": [

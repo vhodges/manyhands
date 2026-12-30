@@ -589,7 +589,7 @@ fn a_busy_held_back_by_a_lock_says_which_lock_and_a_degraded_index_is_not_retrie
                 [("request_id", request.to_string().into())],
             )],
         );
-        busy.data = Some(MutationDataDto::Busy(BusyDto { reason }));
+        busy.data = Some(MutationDataDto::Busy(BusyDto { reason, data: None }));
         let extra = failure_extra(&busy, false);
         assert!(
             extra.contains(&format!("Reason: {}\n", reason.as_str())),
@@ -602,6 +602,50 @@ fn a_busy_held_back_by_a_lock_says_which_lock_and_a_degraded_index_is_not_retrie
             "{reason:?}"
         );
     }
+}
+/// A busy answer that keeps the command's own data beside the reason is
+/// shown as the command shows its data, and the lock follows.
+#[test]
+fn a_busy_reason_beside_the_commands_own_data_is_shown_after_it() {
+    use manyhands::results::{RecoveryAction, RecoveryActionKind};
+    let request = RequestId::new();
+    let own = MutationDataDto::Ticket(manyhands::repository::TicketMutationDto {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FC0".to_owned(),
+        path: ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FC0/ticket.md".to_owned(),
+        slug: None,
+        unresolved: Vec::new(),
+        rejected: Vec::new(),
+    });
+    let mut busy = Envelope::failure(
+        "ticket save",
+        Scope::default(),
+        ResultCode::Busy,
+        vec![RecoveryAction::new(
+            RecoveryActionKind::RequestRetry,
+            [("request_id", request.to_string().into())],
+        )],
+    );
+    busy.data = Some(MutationDataDto::Busy(BusyDto {
+        reason: BusyReason::RepositoryLease,
+        data: Some(Box::new(own)),
+    }));
+    let output = crate::mutate::finish(
+        false,
+        crate::mutate::Driven::Executed {
+            envelope: Box::new(busy),
+            supplied: false,
+        },
+        |envelope| crate::render::prepare_output(false, envelope),
+        |envelope, supplied| crate::render::mutation_output(false, envelope, supplied),
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("01ARZ3NDEKTSV4RRFFQ69G5FC0"), "{stderr}");
+    assert!(stderr.contains("Reason: repository_lease\n"), "{stderr}");
+    assert!(
+        stderr.contains("hint: another call holds the repository's lease"),
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("Reason:").count(), 1, "{stderr}");
 }
 #[test]
 fn a_noop_says_already_applied() {

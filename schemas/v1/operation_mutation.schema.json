@@ -17,6 +17,9 @@
     "released_request_id"
   ],
   "properties": {
+    "reason": {
+      "$ref": "busy_lock.schema.json"
+    },
     "operation_id": {
       "description": "The operation that was closed.",
       "type": "string"

@@ -6,6 +6,9 @@
   "additionalProperties": false,
   "required": ["name", "location"],
   "properties": {
+    "reason": {
+      "$ref": "busy_lock.schema.json"
+    },
     "name": {
       "description": "The remote the request names. Null for a remote select that clears the selection.",
       "type": ["string", "null"]

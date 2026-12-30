@@ -397,6 +397,28 @@ fn acquire_shared(
     )
 }
 
+thread_local! {
+    /// The lock this thread was last refused, and not let in to since: what
+    /// an answer of the call running on it says held it back when the error
+    /// that carried the reason did not reach the answer (a refusal met deep
+    /// in a synchronization, a setup or a resume). A call that takes a lock
+    /// after being refused one, as a waiting call does, has gone on, so
+    /// a later lock taken clears it.
+    static LAST_REFUSAL: std::cell::Cell<Option<BusyReason>> = const { std::cell::Cell::new(None) };
+}
+
+/// Forgets the lock this thread was last refused, as a call does when it
+/// begins.
+pub(super) fn forget_refusal() {
+    LAST_REFUSAL.set(None);
+}
+
+/// The lock this thread was last refused and not let in to since, and
+/// forgets it.
+pub(super) fn take_refusal() -> Option<BusyReason> {
+    LAST_REFUSAL.take()
+}
+
 /// Takes the lock on `path`, waiting `wait` for its holder. A lock that is
 /// still held then is `busy`, saying by `reason` which lock it was: none of
 /// them records its holder.
@@ -418,11 +440,15 @@ fn acquire(
     let deadline = Instant::now() + wait;
     loop {
         match lock(&file) {
-            Ok(true) => return Ok(file),
+            Ok(true) => {
+                LAST_REFUSAL.set(None);
+                return Ok(file);
+            }
             Ok(false) if Instant::now() < deadline => {
                 thread::sleep(RETRY_INTERVAL);
             }
             Ok(false) => {
+                LAST_REFUSAL.set(Some(reason));
                 return Err(RepositoryError::new(
                     operation,
                     Some(root.to_owned()),
@@ -437,6 +463,7 @@ fn acquire(
                 thread::sleep(RETRY_INTERVAL);
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                LAST_REFUSAL.set(Some(reason));
                 return Err(RepositoryError::new(
                     operation,
                     Some(root.to_owned()),

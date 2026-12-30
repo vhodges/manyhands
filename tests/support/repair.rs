@@ -331,7 +331,7 @@ impl Drop for Shelf {
 
 /// What a repair's envelope reports of its item.
 pub fn repair_data(envelope: &Envelope<MutationDataDto>) -> &RepairMutationDto {
-    match envelope.data.as_ref() {
+    match envelope.data.as_ref().map(MutationDataDto::command_data) {
         Some(MutationDataDto::LocalContextSync(_)) => panic!("local synchronization data"),
         Some(MutationDataDto::ResolveHistory(_)) => panic!("a history resolution's data"),
         Some(MutationDataDto::Blocked(_) | MutationDataDto::Busy(_)) => {

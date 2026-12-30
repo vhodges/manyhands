@@ -1683,9 +1683,9 @@ const DEAD_PID: u32 = 4243;
 /// one a call left pending, by an error after a durable effect, for
 /// `operation resume`, and its process, a long-lived application's, goes on:
 /// by the rule an operation read judges with it reads live whenever the
-/// lease is held, and it is not untouched, so it is not named for a lease it
-/// does not hold. A row the same process touched a moment ago, which a call
-/// at work does as it goes, is named, as ordinary writers are
+/// lease is held. The call has answered, and marked its row so, so it is not
+/// named for a lease it does not hold, however soon after the answer the
+/// writer asks, with no time passed. Ordinary writers are named still
 /// (`a_second_writer_held_off_by_the_lease_waits_for_the_live_peer_and_names_it`).
 #[cfg(unix)]
 #[test]
@@ -1713,28 +1713,15 @@ fn a_row_left_pending_by_a_live_process_is_not_named_the_holder_of_a_lease_it_do
     )
     .unwrap();
 
-    // Untouched for an hour by the service's clock.
-    set_state(
-        &world,
-        &operation_id,
-        "created",
-        mutation::STEP_CLOCK_START - 3600,
-    );
+    // The save answered a moment ago, with its row left in a state a call
+    // holds the lease in, and no time has passed since.
+    set_state(&world, &operation_id, "created", mutation::STEP_CLOCK_START);
     let left = world.execute(REQUEST_2, world.create(mutation::TICKET_NEW));
     assert_eq!(left.code, ResultCode::Busy, "{left:?}");
-    assert_eq!(
-        serde_json::to_value(&left).unwrap()["data"],
-        serde_json::json!({"reason": "repository_lease"}),
-    );
+    let data = serde_json::to_value(&left).unwrap()["data"].clone();
+    assert_eq!(data["reason"], "repository_lease");
+    assert!(data.get("blocker").is_none(), "{data}");
     assert_eq!(clock.slept(), 0, "a row not at work is not waited for");
-
-    // Touched just now: a call at work, by the same evidence.
-    set_state(&world, &operation_id, "created", mutation::STEP_CLOCK_START);
-    let named = world.execute(REQUEST_2, world.create(mutation::TICKET_NEW));
-    assert_eq!(named.code, ResultCode::Busy, "{named:?}");
-    let blocker = serde_json::to_value(&named).unwrap()["data"]["blocker"].clone();
-    assert_eq!(blocker["operation_id"], operation_id.as_str());
-    assert_eq!(clock.slept(), 5);
     drop(lease);
 }
 

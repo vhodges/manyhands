@@ -6,6 +6,9 @@
   "additionalProperties": false,
   "required": ["type", "kind", "item_id", "operation_id", "state", "code", "worktree_removal", "branch_removal", "materialization_settled"],
   "properties": {
+    "reason": {
+      "$ref": "busy_lock.schema.json"
+    },
     "type": {"type": "string", "enum": ["context_retirement"]},
     "kind": {"type": "string", "enum": ["document", "ticket"]},
     "item_id": {"type": "string"},

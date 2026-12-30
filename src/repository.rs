@@ -4778,6 +4778,26 @@ impl RepositoryService {
         Ok(record)
     }
 
+    /// Marks the local rows the call on this thread took up as left by a
+    /// call that has answered, so that no later refusal names one of them
+    /// as the holder of a lease it does not hold. Best effort: a registry
+    /// that cannot be written in time leaves the rows as they were.
+    pub(super) fn mark_call_rows_returned(&self, root: &Path) {
+        let rows = recovery::take_call_rows();
+        if rows.is_empty() {
+            return;
+        }
+        let operation = RepositoryOperation::Read;
+        let Ok(_guard) =
+            cache_write_guard_waiting(&self.registry_path, root, operation, self.index_lock_wait)
+        else {
+            return;
+        };
+        if let Ok(connection) = self.open_migrated_registry(operation) {
+            let _ = recovery::mark_calls_returned(&connection, &rows);
+        }
+    }
+
     fn complete_lifecycle(
         &self,
         root: &Path,

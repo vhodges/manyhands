@@ -165,6 +165,7 @@ impl RepositoryService {
         mut binding: Box<dyn Binding>,
         session: &dyn Session,
     ) -> Envelope<MutationDataDto> {
+        super::super::coordination::forget_refusal();
         // What the request names is settled before its identity is taken.
         if let Err(answer) = binding.settle_target(self) {
             let identity = RequestIdentity::of(request_id, binding.as_ref());
@@ -600,7 +601,11 @@ impl RepositoryService {
             &Subject::of(reply.binding, accepted)
                 .event(reply.binding.command().stage(), Effects::not_requested()),
         );
+        super::super::recovery::forget_call_rows();
         let ran = call();
+        // The call has answered: what it left pending is for `operation
+        // resume`, and is not its own work any more.
+        self.mark_call_rows_returned(Path::new(accepted.scope.as_str()));
         if let Some(envelope) = died(FailurePoint::BeforeRequestSettlement) {
             return envelope;
         }

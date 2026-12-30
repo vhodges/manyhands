@@ -1290,14 +1290,14 @@ fn a_writer_held_off_by_a_lease_with_no_row_is_answered_at_once_with_the_lease_r
     );
     // The request may be sent again; no operation is offered to show.
     assert_eq!(recovery_actions(&second), ["request.retry"]);
-    assert_eq!(
-        data_of(&second),
-        serde_json::json!({"reason": "repository_lease"})
-    );
+    // The reason is beside the ticket's own data, and no row is named.
+    assert_eq!(data_of(&second)["reason"], "repository_lease");
+    assert!(data_of(&second).get("blocker").is_none());
     assert_eq!(clock.slept(), 0, "nothing was waited for");
     assert_eq!(journal_rows(&world), rows);
     assert!(world.record(REQUEST_2).is_none());
-    crate::support::schema::check_published("busy_reason.schema.json", &data_of(&second)).unwrap();
+    crate::support::schema::check_published("ticket_mutation.schema.json", &data_of(&second))
+        .unwrap();
 
     drop(lease);
     let retried = world.execute(REQUEST_2, earlier_save(&world, &token));
@@ -3787,4 +3787,92 @@ fn a_call_that_cannot_enter_its_accepted_record_offers_the_same_request() {
         RequestState::Accepted
     );
     assert_eq!(world.branch_commits(TICKET_A), 0);
+}
+
+/// A refusal for a lock no operation's row stands behind says which lock
+/// for every command, not for a ticket save alone: the command's own data,
+/// when its answer has any, keeps its place and the reason is beside it
+/// (`ticket create` and `document create`), and a command with none gives
+/// the reason alone (`index refresh`, `index rebuild`). A preview refused
+/// for the index's lock says so too. Nothing is waited for by the real
+/// clock, and no row is named.
+#[cfg(unix)]
+#[test]
+fn a_lock_with_no_row_is_answered_with_its_reason_for_every_kind_of_command() {
+    use manyhands::repository::{
+        IndexRebuildInput, IndexRefreshInput, LeaseKind, PrepareDataDto, RepoRemoveInput,
+        RepositoryService,
+    };
+
+    let mut world = World::new();
+    let clock = crate::support::mutation::StepClock::new();
+    world.service = without_real_waits(&world, &clock);
+    let lease = RepositoryService::hold_lease_for_testing(
+        &world.root,
+        world.data.path(),
+        LeaseKind::Repository,
+    )
+    .unwrap();
+    let root = world.root.clone();
+    type Build<'a> = (&'a str, Mutation, &'a str, bool);
+    let cases: [Build<'_>; 4] = [
+        (
+            "ticket create",
+            world.create(TICKET_NEW),
+            "ticket_mutation.schema.json",
+            true,
+        ),
+        (
+            "document create",
+            world.document_create(TICKET_NEW, "docs/lease.md"),
+            "document_mutation.schema.json",
+            true,
+        ),
+        (
+            "index refresh",
+            Mutation::IndexRefresh(IndexRefreshInput { root: root.clone() }),
+            "busy_reason.schema.json",
+            false,
+        ),
+        (
+            "index rebuild",
+            Mutation::IndexRebuild(IndexRebuildInput { root: root.clone() }),
+            "busy_reason.schema.json",
+            false,
+        ),
+    ];
+    for (case, mutation, schema, has_own_data) in cases {
+        let busy = world.execute(REQUEST_2, mutation);
+        assert_eq!(busy.code, ResultCode::Busy, "{case}: {busy:?}");
+        let data = data_of(&busy);
+        assert_eq!(data["reason"], "repository_lease", "{case}: {data}");
+        assert!(data.get("blocker").is_none(), "{case}: {data}");
+        assert_eq!(
+            data.as_object().unwrap().len() > 1,
+            has_own_data,
+            "{case}: {data}"
+        );
+        crate::support::schema::check_published(schema, &data).expect(case);
+        assert_eq!(clock.slept(), 0, "{case}");
+    }
+    drop(lease);
+
+    // A preview refused for the index's lock, held for writing.
+    let writer = RepositoryService::hold_lease_for_testing(
+        &world.root,
+        world.data.path(),
+        LeaseKind::CacheWrite,
+    )
+    .unwrap();
+    let preview = world
+        .service
+        .prepare(&Mutation::RepoRemove(RepoRemoveInput { root }));
+    assert_eq!(preview.code, ResultCode::Busy, "{preview:?}");
+    let value = serde_json::to_value(&preview).unwrap()["data"].clone();
+    assert!(
+        matches!(preview.data, Some(PrepareDataDto::Busy(_))),
+        "{value}"
+    );
+    assert_eq!(value, serde_json::json!({"reason": "index_lock"}));
+    drop(writer);
 }

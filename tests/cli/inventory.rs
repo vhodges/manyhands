@@ -233,16 +233,13 @@ const DATA: &[(&str, &[&str])] = &[
         &["blocked", "repair_preview", "repair_mutation"],
     ),
     ("ticket create", &["blocked", "ticket_mutation"]),
-    (
-        "ticket save",
-        &["blocked", "busy_reason", "ticket_mutation"],
-    ),
+    ("ticket save", &["blocked", "ticket_mutation"]),
     (
         "ticket repair",
         &["blocked", "repair_preview", "repair_mutation"],
     ),
     ("ticket slug-assign", &["blocked", "ticket_mutation"]),
-    ("index refresh", &["blocked"]),
+    ("index refresh", &["blocked", "busy_reason"]),
     ("index rebuild", &["blocked"]),
     ("path observe", &["path_observation"]),
     ("ticket check", &["relationship_check"]),

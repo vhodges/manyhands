@@ -2,7 +2,12 @@
   "code": "busy",
   "command": "ticket save",
   "data": {
-    "reason": "repository_lease"
+    "id": "01ARZ3NDEKTSV4RRFFQ69G5FC0",
+    "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FC0/ticket.md",
+    "reason": "repository_lease",
+    "rejected": [],
+    "slug": null,
+    "unresolved": []
   },
   "effects": {
     "checkpoint": "not_requested",
