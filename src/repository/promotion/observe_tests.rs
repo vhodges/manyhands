@@ -1996,3 +1996,53 @@ fn observation_guard_refuses_unreadable_configuration_without_blocking() {
         .expect("the observation guard of a pipe did not return");
     assert!(refused);
 }
+
+/// The lines each path of a preview's change set adds and removes, read from
+/// the same base-to-result diff the change kinds come from.
+#[test]
+fn change_evidence_counts_lines_per_file() {
+    let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let repo = git2::Repository::init(dir.path()).unwrap();
+    let tree = |files: &[(&str, &[u8], i32)]| {
+        let mut builder = repo.treebuilder(None).unwrap();
+        for (name, content, mode) in files {
+            let blob = repo.blob(content).unwrap();
+            builder.insert(name, blob, *mode).unwrap();
+        }
+        repo.find_tree(builder.write().unwrap()).unwrap()
+    };
+    let blob = 0o100644;
+    let base = tree(&[
+        ("binary", b"\0one", blob),
+        ("deleted", b"a\nb\nc\n", blob),
+        ("modified", b"1\n2\n3\n", blob),
+        ("typechange", b"target\n", blob),
+    ]);
+    let result = tree(&[
+        ("added", b"x\ny\n", blob),
+        ("binary", b"\0two\0", blob),
+        ("modified", b"1\ntwo\n3\n4\n", blob),
+        ("typechange", b"other", 0o120000),
+    ]);
+    let evidence = change_evidence(&repo, &base, &result, dir.path()).unwrap();
+    let table: Vec<_> = evidence
+        .iter()
+        .map(|entry| {
+            (
+                entry.change.path().to_str().unwrap(),
+                entry.change.change(),
+                entry.change.lines(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        table,
+        [
+            ("added", PathChange::Added, Some((2, 0))),
+            ("binary", PathChange::Modified, None),
+            ("deleted", PathChange::Deleted, Some((0, 3))),
+            ("modified", PathChange::Modified, Some((2, 1))),
+            ("typechange", PathChange::Modified, Some((1, 1))),
+        ]
+    );
+}
