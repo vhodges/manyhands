@@ -685,8 +685,23 @@ Polls and fetches are unchanged. So is every push evidence record.
 
 **Callers that hold the lease.** The move takes the repository's lease for up to 250 ms and skips if it
 can't. Neither comment publication (`synchronize_comment_receipt`) nor republish (`republish_reserved`)
-holds that lease when it reaches the move, so neither skips it. With split Fetch and Push endpoints, before
-a first fetch, or with the lease held past 250 ms, tracking isn't advanced (Known Limits).
+holds that lease when it reaches the move, so neither skips it. With the lease held past 250 ms a context's
+tracking isn't advanced (Known Limits).
+
+**Amended 2026-12-30 by vh-km5zg and vh-ymjt9.** vh-km5zg made the primary the exception to "never created
+by a push": its first publication creates its tracking ref (shared endpoints) or writes the published marker
+`refs/manyhands/published/<remote>/<branch>` (split endpoints), and a lease not taken in 250 ms fails a
+primary's synchronization `recovery_required`, finished by the same request; a context's skip stays.
+vh-ymjt9 moves tracking where the local move above leaves it behind (split endpoints, and a context whose
+tracking ref does not exist) by an exact fetch of the pushed ref from the Fetch endpoint (`fetch_exact`),
+made just before the local move. Tracking therefore holds only what Fetch advertises, written by the
+fetch's own compare-and-swap: with split endpoints it moves once Fetch serves the pushed commit or a
+descendant, and otherwise stays; a context's first push gets its tracking ref as a fetch would make it. The
+fetch is best effort: any failure, a held lease included, fails nothing, and the next fetch corrects it. The
+shared-endpoint move of an existing ref stays the local fast-forward. Safe beside another fetch: the local
+move never fails a fetch that captured its tips before it (the transport skips a tip that moved by a
+fast-forward to or past what it would write, instead of failing), and a fetch with an older advertisement
+therefore writes nothing older over it; any other change of the tip since the capture still fails the fetch.
 
 ## Identity
 
@@ -966,8 +981,8 @@ review. This list is not yet proven complete.
 - After a partial resolution, a new `resolve-local` request's JSON names no original request; the human text does, from the inspection.
 - `resolve-local`'s verb-side refusals (an unknown token, an external-only conflict) carry no scope, data or `repo.inspect`, unlike the library's own `invalid_input`.
 - An add/add of a ticket file that reached primary by another commit is `unsupported_conflict`, external-only (decision 30): `resolve-local` refuses it, and the repair is outside, with Git, then the synchronization's request again.
-- **Tracking that isn't advanced (decision 29).** With split fetch and push endpoints, before the first fetch, or with the repository's lease held more than 250 ms, a push doesn't move tracking, and promote-then-close is refused as before, `primary_ahead_of_remote` or `primary_missing`. Human output names `poll once` and a new prepare. Follow-up candidate: advance from a verified fetch-side read.
-- **An untracked published context reads as unknown (decision 35).** A context first published by `item sync` has no tracking ref (decision 29 makes none). Where the preview sees publication evidence and no fetch that saw the branch gone, both previews answer `history_unknown`, not `remote_context_deleted`, and human output prints `poll once`, then a new prepare (`c5_lifecycle_tracking_published_untracked_context_is_unknown`, `c5_polling_a_published_untracked_context_names_the_poll`). Before decision 35 this read as a deletion once another item's lifecycle had run (Task 15's F6). A deletion a fetch has observed, once its tracking ref is gone (pruned), answers `remote_context_deleted` (`c5_lifecycle_tracking_a_fetched_deletion_is_deleted`). The same poll line prints for the repository-wide unknown-history mark, which a poll resolves only once it observes the branch.
+- **Tracking that isn't advanced (decision 29).** With the repository's lease held more than 250 ms a context's push doesn't move tracking (a primary's fails `recovery_required`, finished by the same request). With split fetch and push endpoints, tracking moves only once Fetch serves the pushed commit (amended by vh-ymjt9); until then promote-then-close is refused as before, `primary_ahead_of_remote` or `primary_missing`, and human output names `poll once` and a new prepare.
+- **An untracked published context reads as unknown (decision 35).** A context whose tracking ref is gone (since vh-ymjt9 an `item sync`'s first push makes one by a fetch, so a cache loss now) has none. Where the preview sees publication evidence and no fetch that saw the branch gone, both previews answer `history_unknown`, not `remote_context_deleted`, and human output prints `poll once`, then a new prepare (`c5_lifecycle_tracking_published_untracked_context_is_unknown`, `c5_polling_a_published_untracked_context_names_the_poll`). Before decision 35 this read as a deletion once another item's lifecycle had run (Task 15's F6). A deletion a fetch has observed, once its tracking ref is gone (pruned), answers `remote_context_deleted` (`c5_lifecycle_tracking_a_fetched_deletion_is_deleted`). The same poll line prints for the repository-wide unknown-history mark, which a poll resolves only once it observes the branch.
 - **A contained context whose remote branch has no tracking ref keeps that branch** (decision 32, withdrawn). The run plans no remote deletion there and has no OID to guard one with (no context child runs, and there is no tracking context), so the preview says `remote_branch: false` and the branch stays on the remote. Polls ignore it, since primary holds its tip (decision 28). A never-pushed context is not this case: its run publishes it and deletes it (`c5_lifecycle_never_pushed_context_is_published_then_deleted`). Follow-up candidate: delete it guarded by stored push evidence.
 - **Human placeholders and lines.** `poll status` prints `-` for a null field where the policy verbs print `none`. `poll configure` answering `already_applied` still prints `progress: writing`. The policy verbs report `write: not_requested` while writing the policy row.
 - **A `conflict resolve` resend should name the child's ID (decision 34).** A resolution's request resolves the context child its parent holds when it is sent, whichever ID names it, and its digest covers that child's ID. If the parent then mints a new child attempt (a cancelled continuation, for instance), the same request resent by the parent's ID maps to the new child, so its input no longer matches its record and it answers `request_mismatch` instead of replaying. Resent by the child's ID, from its answer's data, it replays.
