@@ -7,7 +7,7 @@ worker_since: 2026-12-30T18:34:54Z
 id: 01MB3XHVE63QY7QCVYC3J62B7G
 title: The registry schema test does not list the three tables vh-kx76k and vh-zn1fd added
 type: defect
-status: implementing
+status: review_ready
 manyhands_managed: true
 manyhands_kind: ticket
 ---
