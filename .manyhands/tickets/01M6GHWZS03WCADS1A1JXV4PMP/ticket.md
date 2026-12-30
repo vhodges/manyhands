@@ -7,7 +7,7 @@ worker_since: 2026-12-30T15:25:46Z
 id: 01M6GHWZS03WCADS1A1JXV4PMP
 title: A held remote reservation cannot be released after a restart
 type: gap
-status: implementing
+status: review_ready
 project: manyhands
 team: core
 manyhands_managed: true
