@@ -1678,6 +1678,66 @@ fn probing(world: &mut World, table: Vec<u32>) {
 const LIVE_PID: u32 = 4242;
 const DEAD_PID: u32 = 4243;
 
+/// A writer held off by the repository's lease, whose holder has no row, is
+/// not told that a row of another process is its holder. The row here is
+/// one a call left pending, by an error after a durable effect, for
+/// `operation resume`, and its process, a long-lived application's, goes on:
+/// by the rule an operation read judges with it reads live whenever the
+/// lease is held, and it is not untouched, so it is not named for a lease it
+/// does not hold. A row the same process touched a moment ago, which a call
+/// at work does as it goes, is named, as ordinary writers are
+/// (`a_second_writer_held_off_by_the_lease_waits_for_the_live_peer_and_names_it`).
+#[cfg(unix)]
+#[test]
+fn a_row_left_pending_by_a_live_process_is_not_named_the_holder_of_a_lease_it_does_not_hold() {
+    use manyhands::repository::{LeaseKind, RepositoryService};
+
+    let (mut world, _token, owed) = save_owing_its_hand_off();
+    let operation_id = operation_of(&owed);
+    held_by(&world, &operation_id, i64::from(LIVE_PID));
+    let clock = mutation::StepClock::new();
+    world.service = RepositoryService::open_at(world.data.path())
+        .unwrap()
+        .with_process_probe_for_testing(std::sync::Arc::new(operations::ProcessTable(vec![
+            LIVE_PID,
+        ])))
+        .with_clock_for_testing(clock.clone())
+        .with_sleeper_for_testing(clock.clone())
+        .with_wait_policy_for_testing(mutation::SHORT_WAIT)
+        .with_lease_wait_for_testing(std::time::Duration::ZERO)
+        .with_index_lock_wait_for_testing(std::time::Duration::ZERO);
+    let lease = RepositoryService::hold_lease_for_testing(
+        &world.root,
+        world.data.path(),
+        LeaseKind::Repository,
+    )
+    .unwrap();
+
+    // Untouched for an hour by the service's clock.
+    set_state(
+        &world,
+        &operation_id,
+        "created",
+        mutation::STEP_CLOCK_START - 3600,
+    );
+    let left = world.execute(REQUEST_2, world.create(mutation::TICKET_NEW));
+    assert_eq!(left.code, ResultCode::Busy, "{left:?}");
+    assert_eq!(
+        serde_json::to_value(&left).unwrap()["data"],
+        serde_json::json!({"reason": "repository_lease"}),
+    );
+    assert_eq!(clock.slept(), 0, "a row not at work is not waited for");
+
+    // Touched just now: a call at work, by the same evidence.
+    set_state(&world, &operation_id, "created", mutation::STEP_CLOCK_START);
+    let named = world.execute(REQUEST_2, world.create(mutation::TICKET_NEW));
+    assert_eq!(named.code, ResultCode::Busy, "{named:?}");
+    let blocker = serde_json::to_value(&named).unwrap()["data"]["blocker"].clone();
+    assert_eq!(blocker["operation_id"], operation_id.as_str());
+    assert_eq!(clock.slept(), 5);
+    drop(lease);
+}
+
 /// A row in the way whose holder is gone is not waited for: the request is
 /// refused `recovery_required` at once, naming the operation and its
 /// holder, with the ways on and out a stale row has always been offered,

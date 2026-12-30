@@ -68,6 +68,7 @@ Code (this branch, 782a0d85):
 
 ### Name the blocker
 
+- Amended 2026-12-30 by vh-n8e0g (owner decision, option A: give reasons, record no holders): the write lease and the index lock record no holder, so goal 4 reads "names the blocker" only where an operation row shows one. A writer held back by a lease or a lock with no operation to show is answered `busy` with a reason, not a name: `data.reason` is `repository_lease` (a lease whose holder has no row, answered at once), `index_lock` (the index's lock, which acceptance and re-entry now wait for as a lease is waited for, naming a live operation when one is at work) or `index_unavailable` (a degraded index, which is not waited for). The lease's second pass names a row only while its call is at work: touched within a minute.
 - `data.blocker` on `busy` and `recovery_required` carries `operation_id`, `family`, `action`, `item_id`, `request_id`, `author`, `host`, `pid`, `started_at` and `live`. `recovery` gains `operation.show` for it. `repo inspect` returns an `operations` list with the same shape (`repository_inspection.schema.json` is extended). The canned envelope message may mention the holder in one clause.
 
 ### Repairs

@@ -1429,6 +1429,21 @@ Amended 2026-10-20 by C2: a wrong passphrase currently passes through as
 and no automatic retry sends the wrong answer again. `unlock_failed`, exit 3,
 is demonstrated by a server rejecting the key after the right passphrase.
 
+Amended 2026-12-30 by vh-n8e0g (owner decision: give reasons, record no
+holders): a `busy` names its blocker in `data.blocker` only when another
+operation's row shows one. The repository's write lease and the index's lock
+record no holder, so a request held back by one with no operation at work is
+answered `busy`, exit 5, with `data.reason` in place of the command's own data
+(`busy_reason.schema.json`, an addition within v1; `data.blocker` keeps its
+shape): `repository_lease` for a lease whose holder has no row, answered at
+once; `index_lock` for the index's lock, which a request's acceptance and
+re-entry wait for as a lease is waited for, naming a live operation in
+`data.blocker` when one is at work and giving this reason when none is;
+`index_unavailable` for a degraded index, which is not waited for and is not
+retried (`index.rebuild` is the way on). Human output prints `reason:` and a
+`hint:` saying which lock it was. A lease or lock with no operation is answered
+with a reason, not a name.
+
 | Exit | Meaning |
 | --- | --- |
 | `0` | Requested work complete or documented no-op. Local-only comment/promotion/closure can succeed with publication pending when no remote exists (a registration with publication on; with publication off a comment is `not_requested`, and a close or a promote answers `publication_off`, exit 3). |

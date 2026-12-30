@@ -4,7 +4,7 @@
 //! `Reply` builds every envelope a call returns but a replayed one: the
 //! outcome is derived from the code and the effects, never chosen.
 
-use crate::results::{Envelope, ResultCode, Scope, absolute_path_string};
+use crate::results::{Effects, Envelope, ResultCode, Scope, absolute_path_string};
 
 use super::{
     super::ReadError,
@@ -147,10 +147,16 @@ impl Reply<'_> {
             Some(blocker) => Some(MutationDataDto::Blocked(BlockedDto {
                 blocker: (**blocker).clone(),
             })),
-            // A `busy` held back by a lock, not a row, says which lock, when
-            // the command has no data of its own to give.
+            // A `busy` held back by a lock, not a row, says which lock, in
+            // place of the command's own data, as a named operation does;
+            // but for a lifecycle's, whose data is its own list of what is
+            // in its way, and for an answer that did something, whose data
+            // says what.
             None => match (code, busy_reason, data) {
-                (ResultCode::Busy, Some(reason), None) => {
+                (ResultCode::Busy, Some(reason), data)
+                    if effects == Effects::not_requested()
+                        && !matches!(data, Some(MutationDataDto::Lifecycle(_))) =>
+                {
                     Some(MutationDataDto::Busy(BusyDto { reason }))
                 }
                 (_, _, data) => data,

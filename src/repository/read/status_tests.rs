@@ -620,3 +620,44 @@ fn a_writer_held_off_by_a_lease_is_told_of_the_row_a_call_holding_it_works_under
         assert_eq!(found.as_deref(), named, "{case}");
     }
 }
+
+/// What a writer refused for a lease is told when the index cannot be read
+/// keeps the read's code: a degraded index (`index_unavailable`) is no
+/// moment's contention, and the writer is not to wait for it, as it does
+/// while another call holds the index's lock (`busy`).
+#[test]
+fn an_index_that_cannot_be_read_keeps_the_code_of_the_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let root_path = root.path().canonicalize().unwrap();
+    git2::Repository::init(&root_path).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(
+        data.path().join(crate::repository::REGISTRY_FILE),
+        b"not sqlite",
+    )
+    .unwrap();
+    let degraded = RepositoryService::open_at(data.path()).unwrap();
+    let held_data = tempfile::tempdir().unwrap();
+    let held = RepositoryService::open_at(held_data.path()).unwrap();
+
+    let found = match degraded.live_holder(&root_path) {
+        crate::repository::LiveHolder::Unreadable(code) => code,
+        other => panic!("a degraded index read as {other:?}"),
+    };
+    assert_eq!(found, ResultCode::IndexUnavailable);
+
+    // The index's lock in the way is `busy`, which is waited for: another
+    // writer holds it exclusively.
+    let _writer = crate::repository::cache_write_guard(
+        &held.registry_path,
+        &root_path,
+        RepositoryOperation::Read,
+    )
+    .unwrap();
+    let held = held.with_index_lock_wait_for_testing(std::time::Duration::ZERO);
+    let found = match held.live_holder(&root_path) {
+        crate::repository::LiveHolder::Unreadable(code) => code,
+        other => panic!("the index's lock in the way read as {other:?}"),
+    };
+    assert_eq!(found, ResultCode::Busy);
+}

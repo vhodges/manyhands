@@ -384,6 +384,15 @@ impl Answer {
         answer
     }
 
+    /// The answer, saying `reason` was the lock in the way of a `busy`
+    /// request, when no operation is named for it.
+    pub(crate) fn held_back_by(mut self, reason: Option<BusyReason>) -> Self {
+        if self.code == ResultCode::Busy && self.blocker.is_none() {
+            self.busy_reason = reason;
+        }
+        self
+    }
+
     pub(crate) fn with_data(mut self, data: MutationDataDto) -> Self {
         self.data = Some(data);
         self

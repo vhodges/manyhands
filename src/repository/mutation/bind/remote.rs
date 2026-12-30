@@ -251,7 +251,8 @@ impl RemoteAddBinding {
                 Ran {
                     answer: self
                         .ended_answer(code, changed, owed_hand_off(changed))
-                        .naming(service, &accepted.root(), error.blocker()),
+                        .naming(service, &accepted.root(), error.blocker())
+                        .held_back_by(error.busy_reason()),
                     standing: Standing::Stopped { journal },
                 }
             }
@@ -1489,7 +1490,8 @@ impl RemoteRemoveBinding {
                 Ran {
                     answer: self
                         .ended_answer(code, removed, owed_hand_off(removed))
-                        .naming(service, &accepted.root(), error.blocker()),
+                        .naming(service, &accepted.root(), error.blocker())
+                        .held_back_by(error.busy_reason()),
                     standing: Standing::Stopped { journal },
                 }
             }

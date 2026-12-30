@@ -1622,6 +1622,10 @@ impl<V: LifecycleVerb> LifecycleBinding<V> {
         // What it was refused for, named as `item sync` names it: the one a
         // busy error of the repository names, and the one that holds the
         // reservation a busy or yielding answer was refused.
+        let reason = match &stop {
+            Stop::Repository(error) => error.busy_reason(),
+            _ => None,
+        };
         let blocker = match &stop {
             Stop::Repository(error) if error.kind == RepositoryErrorKind::RepositoryBusy => {
                 error.blocker().cloned()
@@ -1652,7 +1656,8 @@ impl<V: LifecycleVerb> LifecycleBinding<V> {
                 local_change: removed,
                 ..Answer::stopped(code)
             }
-            .naming(service, &accepted.root(), blocker.as_ref()),
+            .naming(service, &accepted.root(), blocker.as_ref())
+            .held_back_by(reason),
             standing: Standing::Owed,
         }
     }
@@ -1709,6 +1714,10 @@ impl<V: LifecycleVerb> LifecycleBinding<V> {
         // The operation it was refused for, named as `item sync` names it: the
         // one a busy error of the repository names, and the one that holds the
         // reservation a child was refused (ruling 61).
+        let reason = match &stop {
+            Stop::Repository(error) => error.busy_reason(),
+            _ => None,
+        };
         let blocker = match &stop {
             Stop::Repository(error) if error.kind == RepositoryErrorKind::RepositoryBusy => {
                 error.blocker().cloned()
@@ -1728,7 +1737,8 @@ impl<V: LifecycleVerb> LifecycleBinding<V> {
                 offers_nothing,
                 ..Answer::stopped(code)
             }
-            .naming(service, &accepted.root(), blocker.as_ref()),
+            .naming(service, &accepted.root(), blocker.as_ref())
+            .held_back_by(reason),
             standing: Standing::Owed,
         }
     }

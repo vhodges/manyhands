@@ -1237,6 +1237,214 @@ fn a_second_writer_held_off_by_the_lease_waits_for_the_live_peer_and_names_it() 
     assert_eq!(first.join().unwrap().code, ResultCode::Ok);
 }
 
+/// A service of `world` that spends no real time on any wait: its clock
+/// and its sleeps are `clock`'s, and the repository's lease and the index's
+/// lock are tried once.
+#[cfg(unix)]
+fn without_real_waits(
+    world: &World,
+    clock: &std::sync::Arc<mutation::StepClock>,
+) -> manyhands::repository::RepositoryService {
+    mutation::waiting_service(world.data.path(), clock)
+        .with_lease_wait_for_testing(std::time::Duration::ZERO)
+        .with_index_lock_wait_for_testing(std::time::Duration::ZERO)
+}
+
+/// The `data` of an envelope.
+fn data_of(envelope: &Envelope<MutationDataDto>) -> serde_json::Value {
+    serde_json::to_value(envelope).unwrap()["data"].clone()
+}
+
+/// A writer held off by the repository's lease, whose holder has no
+/// operation row (a conflict read's snapshot lease is one), is answered
+/// `busy` at once: nothing is waited for, since no row is at work. Neither
+/// the lease nor its holder is recorded, so the answer names nobody and says
+/// that the repository's lease was in the way, in `data.reason`. The same
+/// request, sent again once the lease is free, completes.
+#[cfg(unix)]
+#[test]
+fn a_writer_held_off_by_a_lease_with_no_row_is_answered_at_once_with_the_lease_reason() {
+    use manyhands::repository::{LeaseKind, RepositoryService};
+
+    let mut world = World::new();
+    let token = world.token(TICKET_A);
+    let clock = crate::support::mutation::StepClock::new();
+    world.service = without_real_waits(&world, &clock);
+    let lease = RepositoryService::hold_lease_for_testing(
+        &world.root,
+        world.data.path(),
+        LeaseKind::Repository,
+    )
+    .unwrap();
+    let rows = journal_rows(&world);
+
+    let second = world.execute(REQUEST_2, earlier_save(&world, &token));
+    assert_eq!(
+        (second.outcome, second.code, second.failure_class()),
+        (
+            Outcome::Error,
+            ResultCode::Busy,
+            Some(FailureClass::Transient)
+        ),
+        "{second:?}"
+    );
+    // The request may be sent again; no operation is offered to show.
+    assert_eq!(recovery_actions(&second), ["request.retry"]);
+    assert_eq!(
+        data_of(&second),
+        serde_json::json!({"reason": "repository_lease"})
+    );
+    assert_eq!(clock.slept(), 0, "nothing was waited for");
+    assert_eq!(journal_rows(&world), rows);
+    assert!(world.record(REQUEST_2).is_none());
+    let mut golden = serde_json::to_value(&second).unwrap();
+    golden["request_id"] = REQUEST_2.into();
+    mutation::assert_contract_at(
+        "ticket_save_busy_lease",
+        world.root.to_str().unwrap(),
+        Some("busy_reason.schema.json"),
+        &[],
+        &golden,
+    );
+
+    drop(lease);
+    let retried = world.execute(REQUEST_2, earlier_save(&world, &token));
+    assert_eq!(
+        (retried.outcome, retried.code),
+        (Outcome::Success, ResultCode::Ok)
+    );
+}
+
+/// The index's lock in the way of a request's acceptance. Readers hold it
+/// shared, and the acceptance needs it exclusive, so a writer meets it
+/// held by any read of the data directory. It waits as a writer refused the
+/// lease does: for a live operation, and then names it; with none at
+/// work it is answered at once, saying it was the index's lock. The
+/// lock's wait is the test's own (none), and the sleeps are the step
+/// clock's: no real time passes.
+#[cfg(unix)]
+#[test]
+fn a_request_held_off_by_the_index_lock_waits_for_a_live_peer_and_names_it() {
+    use manyhands::repository::{LeaseKind, RepositoryService};
+
+    let mut world = World::new();
+    let token = world.token(TICKET_A);
+    let clock = crate::support::mutation::StepClock::new();
+    world.service = without_real_waits(&world, &clock);
+    let (first, release, held) = first_writer_held_in_its_hand_off(&world, &token);
+    let reader = RepositoryService::hold_lease_for_testing(
+        &world.root,
+        world.data.path(),
+        LeaseKind::CacheRead,
+    )
+    .unwrap();
+    let rows = journal_rows(&world);
+
+    let second = world.execute(REQUEST_2, earlier_save(&world, &token));
+    assert_eq!(
+        (second.outcome, second.code, second.failure_class()),
+        (
+            Outcome::Error,
+            ResultCode::Busy,
+            Some(FailureClass::Transient)
+        ),
+        "{second:?}"
+    );
+    assert_eq!(
+        recovery_actions(&second),
+        ["request.retry", "operation.show"],
+        "{second:?}"
+    );
+    let blocker = blocker_of(&second);
+    assert_eq!(blocker["operation_id"], held.as_str());
+    assert_eq!(blocker["live"], true);
+    assert_eq!(clock.slept(), 5, "the whole budget, by the step clock");
+    assert_eq!(journal_rows(&world), rows);
+    // Not accepted: the index's lock was not taken.
+    assert!(world.record(REQUEST_2).is_none());
+    drop(reader);
+    release.send(()).unwrap();
+    assert_eq!(first.join().unwrap().code, ResultCode::Ok);
+}
+
+/// As above, with no operation at work: the answer is at once, without a
+/// sleep, and its `data.reason` says the index's lock was in the way.
+#[cfg(unix)]
+#[test]
+fn a_request_held_off_by_the_index_lock_with_no_live_peer_gives_the_index_lock_reason() {
+    use manyhands::repository::{LeaseKind, RepositoryService};
+
+    let mut world = World::new();
+    let clock = crate::support::mutation::StepClock::new();
+    world.service = without_real_waits(&world, &clock);
+    let reader = RepositoryService::hold_lease_for_testing(
+        &world.root,
+        world.data.path(),
+        LeaseKind::CacheRead,
+    )
+    .unwrap();
+
+    let busy = world.execute(REQUEST_2, world.create(TICKET_NEW));
+    assert_eq!(
+        (busy.outcome, busy.code, busy.failure_class()),
+        (
+            Outcome::Error,
+            ResultCode::Busy,
+            Some(FailureClass::Transient)
+        ),
+        "{busy:?}"
+    );
+    assert_eq!(data_of(&busy), serde_json::json!({"reason": "index_lock"}));
+    crate::support::schema::check_published("busy_reason.schema.json", &data_of(&busy)).unwrap();
+    assert_eq!(recovery_actions(&busy), ["request.retry"]);
+    assert_eq!(clock.slept(), 0);
+
+    drop(reader);
+    let created = world.execute(REQUEST_2, world.create(TICKET_NEW));
+    assert_eq!(
+        (created.outcome, created.code),
+        (Outcome::Success, ResultCode::Ok)
+    );
+}
+
+/// Re-entering an accepted request meets the index's lock the same way:
+/// refused `busy`, saying the lock was in the way, with the request kept
+/// accepted and its attempt not counted, so that the same request goes on
+/// once the lock is free.
+#[cfg(unix)]
+#[test]
+fn a_reentered_request_held_off_by_the_index_lock_stays_accepted_and_says_why() {
+    use manyhands::repository::{LeaseKind, RepositoryService};
+
+    let mut world = failing_at(FailurePoint::BeforeIndexTransactionCommit);
+    let token = world.token(TICKET_A);
+    let first = world.execute(REQUEST_1, world.save(TICKET_A, &token));
+    assert_eq!(
+        (first.outcome, first.code),
+        (Outcome::Partial, ResultCode::DiscoveryPending)
+    );
+    world.reopen();
+    let clock = crate::support::mutation::StepClock::new();
+    world.service = without_real_waits(&world, &clock);
+    let reader = RepositoryService::hold_lease_for_testing(
+        &world.root,
+        world.data.path(),
+        LeaseKind::CacheRead,
+    )
+    .unwrap();
+
+    let busy = world.execute(REQUEST_1, world.save(TICKET_A, &token));
+    assert_eq!(busy.code, ResultCode::Busy, "{busy:?}");
+    assert_eq!(data_of(&busy), serde_json::json!({"reason": "index_lock"}));
+    assert_eq!(clock.slept(), 0);
+    let record = world.record(REQUEST_1).unwrap();
+    assert_eq!((record.state, record.attempt), (RequestState::Accepted, 1));
+
+    drop(reader);
+    let retry = world.execute(REQUEST_1, world.save(TICKET_A, &token));
+    assert_finished_with_its_commit(&world, REQUEST_1, &retry, 1, "the retry");
+}
+
 /// How many rows the local journal holds, whatever their state.
 #[cfg(unix)]
 fn journal_rows(world: &World) -> i64 {
