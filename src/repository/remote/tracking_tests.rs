@@ -203,6 +203,23 @@ fn a_contexts_first_push_over_one_endpoint_makes_its_tracking_ref() {
         split.world.clone_tip(tracking.tracking_ref()),
         split.world.clone_tip(&ticket_branch())
     );
+    // So its close prepares with no poll: the branch is tracked, not unknown.
+    let preflight = split
+        .world
+        .service
+        .preview_ticket_closure(crate::repository::closure::PreviewTicketClosureRequest {
+            root: split.world.root.clone(),
+            item_id: TICKET.parse().unwrap(),
+            confirmed_identity: None,
+        })
+        .unwrap();
+    assert!(
+        matches!(
+            preflight,
+            crate::repository::TicketClosurePreflight::Ready(_)
+        ),
+        "{preflight:?}"
+    );
 }
 
 #[test]
@@ -301,4 +318,60 @@ fn a_local_advance_between_a_fetchs_capture_and_its_write_fails_no_fetch() {
         assert_ne!(tip, first);
         assert_eq!(split.world.clone_tip(&tracking), Some(tip), "{past}");
     }
+}
+
+/// Over separate endpoints that Fetch serves, a promotion's push of the
+/// primary moves its tracking ref, so that the close prepared next is no
+/// longer refused for a primary ahead of the remote's, and needs no poll.
+#[test]
+fn a_close_prepares_after_a_promotion_pushed_over_separate_endpoints() {
+    use crate::repository::{
+        DocumentDraft, TicketClosurePreflight,
+        closure::PreviewTicketClosureRequest,
+        mutation::{DocumentCreateInput, DocumentPromoteInput},
+    };
+    const DOCUMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let split = Split::new(true);
+    split.create_ticket();
+    assert_eq!(split.item_sync(), ResultCode::Ok);
+    let created = split
+        .world
+        .execute(Mutation::DocumentCreate(DocumentCreateInput {
+            root: split.world.root.clone(),
+            id: DOCUMENT.parse().unwrap(),
+            path: "docs/promoted.md".into(),
+            draft: DocumentDraft {
+                title: "Promoted".into(),
+                body: "# Promoted\n".into(),
+            },
+            metadata: Default::default(),
+        }));
+    assert_eq!(created.code, ResultCode::Ok, "{created:?}");
+    let promoted = split.world.execute_unlocking(
+        Mutation::DocumentPromote(DocumentPromoteInput {
+            root: split.world.root.clone(),
+            id: DOCUMENT.parse().unwrap(),
+        }),
+        Vec::new(),
+    );
+    assert_eq!(promoted.code, ResultCode::Ok, "{promoted:?}");
+    let main = split.world.clone_tip("refs/heads/main").unwrap();
+    assert_eq!(split.world.bare_tip("refs/heads/main"), Some(main));
+    assert_eq!(
+        split.world.clone_tip(split.plan().primary().tracking_ref()),
+        Some(main)
+    );
+    let preflight = split
+        .world
+        .service
+        .preview_ticket_closure(PreviewTicketClosureRequest {
+            root: split.world.root.clone(),
+            item_id: TICKET.parse().unwrap(),
+            confirmed_identity: None,
+        })
+        .unwrap();
+    assert!(
+        matches!(preflight, TicketClosurePreflight::Ready(_)),
+        "{preflight:?}"
+    );
 }
