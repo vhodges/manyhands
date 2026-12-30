@@ -6,6 +6,8 @@ id: 01MB3XHVE63QY7QCVYC3J62B7G
 title: The registry schema test does not list the three tables vh-kx76k and vh-zn1fd added
 type: defect
 status: done
+closed_at: 2026-12-30T20:53:55Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
