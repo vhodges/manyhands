@@ -2001,7 +2001,7 @@ fn observation_guard_refuses_unreadable_configuration_without_blocking() {
 /// the same base-to-result diff the change kinds come from.
 #[test]
 fn change_evidence_counts_lines_per_file() {
-    let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = crate::repository::path_identity::test_support::canonical_tempdir();
     let repo = git2::Repository::init(dir.path()).unwrap();
     let tree = |files: &[(&str, &[u8], i32)]| {
         let mut builder = repo.treebuilder(None).unwrap();
