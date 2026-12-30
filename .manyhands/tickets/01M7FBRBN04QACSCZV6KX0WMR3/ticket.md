@@ -7,7 +7,7 @@ worker_since: 2026-12-30T16:47:08Z
 id: 01M7FBRBN04QACSCZV6KX0WMR3
 title: 'Library data for the close and promote preview: line counts per changed file'
 type: gap
-status: review_ready
+status: changes_requested
 project: manyhands
 team: core
 manyhands_managed: true
