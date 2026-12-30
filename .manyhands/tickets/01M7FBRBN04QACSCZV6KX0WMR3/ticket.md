@@ -5,7 +5,7 @@ priority: 20
 id: 01M7FBRBN04QACSCZV6KX0WMR3
 title: 'Library data for the close and promote preview: line counts per changed file'
 type: gap
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
