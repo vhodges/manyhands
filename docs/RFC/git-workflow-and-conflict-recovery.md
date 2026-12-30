@@ -271,7 +271,10 @@ push's return is not taken as proof of publication. That is two
 merge or fast-forward of `C`) comes before the push of an item that a
 synchronization pushed before, the push-absence check, a listing of its own
 (`git-receive-pack`), comes after the fetch and before any local update: five
-connections, two `git-upload-pack` and three `git-receive-pack` commands. A
+connections, two `git-upload-pack` and three `git-receive-pack` commands. An
+item's first publication, which has no tracking ref, and a push over separate
+fetch and push endpoints add one more, an exact fetch of the pushed ref that
+makes or moves its tracking ref (ticket vh-ymjt9; `git-upload-pack`). A
 synchronization that takes up an earlier row of its own makes that absence
 check whenever the item was pushed before, and may list the push endpoint once
 more, on a call of its own, to reconcile its row's earlier publication before

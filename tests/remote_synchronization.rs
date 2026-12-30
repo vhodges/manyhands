@@ -814,9 +814,10 @@ fn context_divergence(virtual_primary: bool) -> Result<(), FixtureError> {
 /// The design's connection counts (Phase 2, "Fewer listings"), on one
 /// endpoint for Fetch and Push. A pushing sync with nothing to merge makes
 /// 4: the fetch (its listing and download), the listing after it, the push
-/// (its listing and the push), and the verification. That holds for the
-/// item's first publication and for a local edit of the published item,
-/// whose push's own listing proves the branch is still there. A sync that
+/// (its listing and the push), and the verification. That holds for a local
+/// edit of the published item, whose push's own listing proves the branch is
+/// still there. The item's first publication makes a fifth, the exact fetch
+/// that makes its tracking ref (vh-ymjt9). A sync that
 /// first merges main into the published item makes 5: the push-absence
 /// check before the merge is the fifth.
 /// Connection reuse is transport behaviour, so only SSH shows it. The key
@@ -835,8 +836,11 @@ fn a_pushing_sync_uses_four_connections_and_a_merging_one_five() -> Result<(), F
     let first = fixed(w.bare()?.refname_to_id(CONTEXT))?;
     outcome(published, true, w.context_request().target, first);
     one_update(&w.server, n, CONTEXT, git2::Oid::zero(), first);
-    assert_eq!(w.server.accepted_sockets() - sockets, 4, "a pushing sync");
-    one_open_per_call(reads, 4, "a pushing sync");
+    // The item's first publication makes its tracking ref by an exact fetch
+    // of the pushed ref after the verification (vh-ymjt9): a fifth
+    // connection, that this item's later syncs do not pay.
+    assert_eq!(w.server.accepted_sockets() - sockets, 5, "a first push");
+    one_open_per_call(reads, 5, "a first push");
     // A local edit of the published item, with nothing to merge.
     let edited = advance(
         &fixed(git2::Repository::open(&context.worktree))?,
