@@ -1203,7 +1203,127 @@ pub(super) fn hold_local_row(db: &Connection, id: i64, holder: &Holder) -> rusql
         ),
         params![id, holder.host, holder.pid, holder.pid_started],
     )?;
+    take_up_call_row(db, id);
     Ok(())
+}
+
+thread_local! {
+    /// The locks of the local rows the call running on this thread has begun
+    /// or taken up, held until the call answers (`release_call_rows`).
+    static CALL_ROWS: std::cell::RefCell<std::collections::BTreeMap<i64, CallRowLock>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// The lock a call holds on a local row while it works under it: a file
+/// beside the registry, locked exclusively. Where the call is at work is
+/// told by the lock, not by anything written to the registry, so that it
+/// ends with the call however the call ends, cannot fail under contention,
+/// and cannot be ended by another call that took the row up since.
+struct CallRowLock {
+    file: std::fs::File,
+    #[cfg(unix)]
+    path: std::path::PathBuf,
+}
+
+impl Drop for CallRowLock {
+    fn drop(&mut self) {
+        // Removed while still held, so that no call has taken it since; where
+        // a held file cannot be removed it stays, for the row's next call.
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&self.path);
+        let _ = fs4::fs_std::FileExt::unlock(&self.file);
+    }
+}
+
+/// The file the call working under the local row `id` of the registry `db`
+/// holds, when `db` is a file.
+fn call_row_lock_path(db: &Connection, id: i64) -> Option<std::path::PathBuf> {
+    let registry = std::path::Path::new(db.path().filter(|path| !path.is_empty())?);
+    Some(
+        registry
+            .parent()?
+            .join(format!("manyhands.sqlite3.call-{id}.lock")),
+    )
+}
+
+/// Records that the call on this thread works under the local row `id`
+/// until it answers. A row another call works under keeps that call's lock
+/// and is not taken: it then counts as at work as long as that call is, and
+/// no longer than that. Best effort, and the failure is safe: a row no lock
+/// holds is not named for a lease it does not hold.
+pub(super) fn take_up_call_row(db: &Connection, id: i64) {
+    let Some(path) = call_row_lock_path(db, id) else {
+        return;
+    };
+    CALL_ROWS.with_borrow_mut(|rows| {
+        if rows.contains_key(&id) {
+            return;
+        }
+        let Ok(file) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+        else {
+            return;
+        };
+        if matches!(fs4::fs_std::FileExt::try_lock_exclusive(&file), Ok(true)) {
+            rows.insert(
+                id,
+                CallRowLock {
+                    file,
+                    #[cfg(unix)]
+                    path,
+                },
+            );
+        }
+    });
+}
+
+/// Ends the work of the call on this thread under every local row it took
+/// up: as a call does when it begins, for the rows a call that never
+/// answered left, and when it answers.
+pub(super) fn release_call_rows() {
+    CALL_ROWS.with_borrow_mut(std::collections::BTreeMap::clear);
+}
+
+/// Whether a call works under the local row of `operation_id` now: its lock
+/// is held, by this process or another. A row that is not there, or that no
+/// call has taken up, has no call at work.
+pub(super) fn call_at_work(db: &Connection, operation_id: &str) -> rusqlite::Result<bool> {
+    let Some(id) = db
+        .query_row(
+            "SELECT id FROM operation_records WHERE operation_ulid = ?1
+              ORDER BY id DESC LIMIT 1",
+            [operation_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    let Some(path) = call_row_lock_path(db, id) else {
+        return Ok(false);
+    };
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        // Not looked at: taken to be at work, as a lease that cannot be
+        // looked at is held.
+        Err(_) => return Ok(true),
+    };
+    Ok(match fs4::fs_std::FileExt::try_lock_shared(&file) {
+        Ok(true) => {
+            let _ = fs4::fs_std::FileExt::unlock(&file);
+            false
+        }
+        Ok(false) | Err(_) => true,
+    })
 }
 
 /// The commit identity the repository at `root` commits with, as the text
@@ -1298,6 +1418,7 @@ pub(super) fn attribute_local_row(
         ],
     )?;
     origin.holder.record_identity(db, "operation_records", id)?;
+    take_up_call_row(db, id);
     Ok(())
 }
 
@@ -5292,3 +5413,112 @@ mod attribution_tests {
 #[cfg(test)]
 #[path = "recovery_scope_tests.rs"]
 mod scope_tests;
+
+#[cfg(test)]
+mod call_lock_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    const OPERATION: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA0";
+
+    fn registry() -> (tempfile::TempDir, std::path::PathBuf) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("manyhands.sqlite3");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE operation_records (id INTEGER PRIMARY KEY, operation_ulid TEXT);
+             INSERT INTO operation_records VALUES (1, '{OPERATION}');"
+        ))
+        .unwrap();
+        (directory, path)
+    }
+
+    /// A row is at work for as long as the call that took it up has not
+    /// answered, however the index's lock stands when it does, and a call
+    /// that answers ends only its own work: another call that took the row
+    /// up since keeps it at work.
+    #[test]
+    fn a_row_is_at_work_until_the_call_that_took_it_up_answers_and_no_longer() {
+        let (directory, path) = registry();
+        let db = Connection::open(&path).unwrap();
+        assert!(!call_at_work(&db, OPERATION).unwrap(), "no call took it");
+
+        // A call on another thread takes the row up and works.
+        let (took, taken) = mpsc::channel();
+        let (answer, answers) = mpsc::channel::<()>();
+        let worker = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let db = Connection::open(&path).unwrap();
+                take_up_call_row(&db, 1);
+                took.send(()).unwrap();
+                answers.recv().unwrap();
+                release_call_rows();
+            }
+        });
+        taken.recv().unwrap();
+        assert!(call_at_work(&db, OPERATION).unwrap());
+        // A second call that finds the row held is not at work under it and
+        // ending its work does not end the first's.
+        take_up_call_row(&db, 1);
+        release_call_rows();
+        assert!(call_at_work(&db, OPERATION).unwrap());
+
+        // The call answers while the index's lock is held exclusively by a
+        // writer, as a reader or writer in the way would hold it: nothing
+        // about the answer waits for it, and the row is no longer at work.
+        let _writer = super::super::coordination::cache_write_guard_waiting(
+            &path,
+            directory.path(),
+            RepositoryOperation::Read,
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
+        answer.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(!call_at_work(&db, OPERATION).unwrap());
+
+        // The call that takes it up next is at work, and the first, long
+        // answered, cannot end that.
+        take_up_call_row(&db, 1);
+        assert!(call_at_work(&db, OPERATION).unwrap());
+        release_call_rows();
+        assert!(!call_at_work(&db, OPERATION).unwrap());
+    }
+
+    /// A call's work under its row ends with the repository lease it held,
+    /// however it ends and from whichever entry point: a domain call that
+    /// returns, or unwinds into a caller that catches it, with a row left
+    /// pending, on a thread that lives on. The row is not at work after it.
+    #[test]
+    fn a_row_is_not_at_work_once_the_lease_its_call_held_is_let_go() {
+        let (directory, path) = registry();
+        let db = Connection::open(&path).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let repository = git2::Repository::init(root.path()).unwrap();
+        let lease = || {
+            super::super::coordination::repository_lease(
+                &repository,
+                root.path(),
+                RepositoryOperation::Read,
+            )
+            .unwrap()
+        };
+
+        let held = lease();
+        take_up_call_row(&db, 1);
+        assert!(call_at_work(&db, OPERATION).unwrap(), "while it holds it");
+        drop(held);
+        assert!(!call_at_work(&db, OPERATION).unwrap(), "after it returns");
+
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = lease();
+            take_up_call_row(&db, 1);
+            assert!(call_at_work(&db, OPERATION).unwrap());
+            panic!("a call that unwinds");
+        }));
+        assert!(unwound.is_err());
+        assert!(!call_at_work(&db, OPERATION).unwrap(), "after it unwinds");
+        drop(directory);
+    }
+}

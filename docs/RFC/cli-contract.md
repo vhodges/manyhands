@@ -1429,6 +1429,24 @@ Amended 2026-10-20 by C2: a wrong passphrase currently passes through as
 and no automatic retry sends the wrong answer again. `unlock_failed`, exit 3,
 is demonstrated by a server rejecting the key after the right passphrase.
 
+Amended 2026-12-30 by vh-n8e0g (owner decision: give reasons, record no
+holders): a `busy` names its blocker in `data.blocker` only when another
+operation's row shows one. The repository's write lease and the index's lock
+record no holder, so a request held back by one with no operation at work is
+answered `busy`, exit 5, with `data.reason` (`busy_reason.schema.json`, an
+addition within v1; `data.blocker` keeps its shape): `repository_lease` for a
+lease whose holder has no row, answered at once; `index_lock` for the index's
+lock, which a request's acceptance and re-entry wait for as a lease is waited
+for, naming a live operation in `data.blocker` when one is at work and giving
+this reason when none is; `index_unavailable` for a degraded index, which is
+not waited for and is not retried by the command line until the index is
+rebuilt. `data` is `{"reason": …, "data": …}`: the inner `data` is the
+command's own data when its answer has any (a lifecycle's list of blockers, what
+a partial answer did) and null when it has none. A preview refused for a lock
+gives `{"reason": …, "data": null}`. Human output prints `Reason:` and a `hint:`
+saying which lock it was. A lease or lock with no operation is answered with a
+reason, not a name.
+
 | Exit | Meaning |
 | --- | --- |
 | `0` | Requested work complete or documented no-op. Local-only comment/promotion/closure can succeed with publication pending when no remote exists (a registration with publication on; with publication off a comment is `not_requested`, and a close or a promote answers `publication_off`, exit 3). |
@@ -2262,10 +2280,15 @@ list them all):
   `context resolve-local` handle (vh-a22w3), and only an add/add that is not
   the same canonical item stays external (the repair is with Git, then the
   synchronization's request again);
-- with split fetch and push endpoints, before a first fetch, or with the
-  repository's lease held past 250 ms, a push does not advance tracking, and
+- with the repository's lease held past 250 ms a context's push does not
+  advance tracking (a primary's fails `recovery_required`, finished by the
+  same request), and with split fetch and push endpoints tracking moves only
+  once the Fetch endpoint serves the pushed commit; until then
   promote-then-close can be refused `primary_ahead_of_remote` until
-  `poll once` (decision 29);
+  `poll once`. Amended 2026-12-30 by vh-ymjt9: a push's first tracking ref
+  and a split-endpoint move come from an exact fetch of the pushed ref from
+  Fetch, so a context's first `item sync` now makes its tracking ref
+  (decision 29);
 - a published context with no tracking ref, which no fetch has seen gone,
   prepares `history_unknown`, not `remote_context_deleted`, and human output
   names `poll once`, then a new prepare; a deletion a fetch has observed,
@@ -2281,7 +2304,7 @@ list them all):
 - a contained context whose remote branch has no tracking ref and no proven
   push of its own keeps nothing on the remote to delete. Amended 2026-12-27
   by vh-ew8pt (`01M6K06B7H8V7347SRM3XGV7CB`): one that a proven push put on
-  the remote (an `item sync`'s first push makes no tracking ref) is deleted
+  the remote (before vh-ymjt9 an `item sync`'s first push made no tracking ref) is deleted
   by the close or promote, guarded by the tip of the newest proven push,
   and its preview says `remote_branch: true`; a branch that has moved from
   that tip is kept and the cleanup waits (decision 32's withdrawn gap);
@@ -2320,8 +2343,8 @@ the owner's go-ahead, and each is recorded in the C5 execution ledger:
    change: the MVP excludes reopening.
 4. ~~**A resolvable canonical add/add** of a ticket file through
    `context resolve-local` (decision 30)~~: done by vh-a22w3.
-5. **Split-endpoint tracking** (decision 29): advance tracking from a
-   verified fetch-side read.
+5. ~~**Split-endpoint tracking** (decision 29): advance tracking from a
+   verified fetch-side read~~: done by vh-ymjt9.
 6. **A contained context's stale remote branch** (decision 32, withdrawn):
    delete it, guarded by stored push evidence.
 7. **C4's refused first publication:** a context's refused first push, then

@@ -9,7 +9,7 @@ use crate::results::{Envelope, ResultCode, Scope, absolute_path_string};
 use super::{
     super::ReadError,
     bind::{Accepted, Answer, Binding, Place},
-    dto::{BlockedDto, MutationDataDto},
+    dto::{BlockedDto, BusyDto, MutationDataDto},
     evidence::Position,
     identity::{DigestSalt, IntentDigest, RequestId, ScopeKey},
     outcome,
@@ -132,8 +132,18 @@ impl Reply<'_> {
             host_replacement: _,
             lifecycle_blocked: _,
             blocker,
+            busy_reason,
             host,
         } = answer;
+        // The lock the call was last refused, when its answer is a `busy`
+        // that neither names an operation nor was given a reason: the
+        // refusal was met where no binding read it.
+        let busy_reason = busy_reason.or_else(|| {
+            let met = crate::repository::coordination::take_refusal();
+            (code == ResultCode::Busy && blocker.is_none())
+                .then_some(met)
+                .flatten()
+        });
         // The operation in the request's way is the data of a `busy` or
         // `recovery_required` answer, in place of the command's own, but
         // for a lifecycle's, whose data is its own list of what is in its
@@ -146,7 +156,17 @@ impl Reply<'_> {
             Some(blocker) => Some(MutationDataDto::Blocked(BlockedDto {
                 blocker: (**blocker).clone(),
             })),
-            None => data,
+            // A `busy` held back by a lock, not a row, says which lock,
+            // beside the command's own data when it has any: a lifecycle's
+            // list of what is in its way, or what an answer that did
+            // something says it did.
+            None => match (code, busy_reason, data) {
+                (ResultCode::Busy, Some(reason), data) => Some(MutationDataDto::Busy(BusyDto {
+                    reason,
+                    data: data.map(Box::new),
+                })),
+                (_, _, data) => data,
+            },
         };
         let scope = self.scope(accepted.map(|accepted| &accepted.position));
         // A request with no operation names none.
@@ -166,7 +186,7 @@ impl Reply<'_> {
             recovery,
             offers_nothing,
             data.as_ref()
-                .and_then(MutationDataDto::authority)
+                .and_then(|data| data.command_data().authority())
                 .or(host)
                 .as_deref(),
         );

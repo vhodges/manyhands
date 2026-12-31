@@ -1,0 +1,17 @@
+---
+id: 01MB441SFZAKSG8TTWFGS6HTRP
+item_id: 01M7TEA2RX5YWTAGEG4AQ2MFGY
+created_at: 2026-12-30T18:40:49.0483782Z
+created_by: Dijkstra <noreply@manyhands.invalid>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Review: changes requested. Read the ticket, both implementation comments, the branch history and main...HEAD diff, and checked the implementation against the expected behavior and AGENTS.md. No product files changed.
+
+Important — expected item 3 is not fixed. src/repository/read/status.rs:246-263,1385-1394 treats updated_at within 60 seconds as proof that a call is still working. finish_authoring_lifecycle still returns errors leaving durable rows pending (src/repository.rs:4855); for the next minute those rows pass this filter while their process remains alive. If another call holds a rowless snapshot lease during that minute, the returned call's row is still falsely named and waited for. The new resume::a_row_left_pending_by_a_live_process_is_not_named_the_holder_of_a_lease_it_does_not_hold test actually demonstrates this: after its hour-old case, it only updates the same leftover row's timestamp, starts no call under that row, and expects that unrelated row to be named. Age is not call ownership, and the ticket expressly requires the second pass to name rows only while their calls are still at work. Preserve necessary recovery rows, but make returned calls ineligible at their return source rather than relying on their aging; cover an immediately returned error beside a rowless lease, with no artificial aging. Keep the genuine two-writer test passing.
+
+Important — expected item 5 is only partially implemented. src/repository/mutation/reply.rs:155-162 drops a known busy_reason whenever effects are not all not_requested or data is Lifecycle, and src/repository/mutation/confirm.rs:105 discards it for prepares. The implementation comment also lists synchronization/setup_cancel/abandon/resume paths that still return unexplained busy answers. The ticket requires a busy without a blocker to give its reason in data; it does not authorize these exclusions. Preserve command data where it is needed while also exposing the reason, and carry known reasons through the remaining lock-refusal paths, with schemas and human output consistent. At minimum cover a rowless-lease refusal outside ticket save and a refusal with command data/effects. If a smaller contract is intended, obtain the owner's explicit scope decision instead of leaving these as follow-ups.
+
+Verification: git diff --check main...HEAD passed. Ran through Devenv with MANYHANDS_REQUIRE_SANDBOX=0: cargo test --all-features --locked --test mutation_replay resume::a_row_left_pending_by_a_live_process_is_not_named_the_holder_of_a_lease_it_does_not_hold -- --exact (1 passed), and the same command selecting reenter::a_second_writer_held_off_by_the_lease_waits_for_the_live_peer_and_names_it (1 passed). Neither selected test skipped. The first test passes by asserting the faulty fresh-leftover behavior, not by excluding it. Reviewed the implementer's broader evidence; did not repeat green suites or dispatch CI. Next: implementer addresses the two findings, updates regression expectations, and returns for review.
+
+— reviewer, Dijkstra

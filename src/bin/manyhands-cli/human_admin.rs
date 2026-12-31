@@ -396,6 +396,11 @@ fn setup_lines(data: &MutationDataDto) -> String {
     .human_line();
     format!("Setup: {state}\n{}\n", field(&line))
 }
+/// The lines of a busy answer that has the command's own data beside its
+/// reason, which the verb's own output does not show: which lock it was.
+pub fn busy_lines(reason: manyhands::repository::BusyReason) -> String {
+    format!("Reason: {}\nhint: {}\n", reason.as_str(), reason.sentence())
+}
 pub fn failure_extra(envelope: &Envelope<MutationDataDto>, supplied: bool) -> String {
     let mut out = metadata(envelope);
     // A setup that the remote's primary already holds: the refusal names the
@@ -405,6 +410,10 @@ pub fn failure_extra(envelope: &Envelope<MutationDataDto>, supplied: bool) -> St
         && matches!(envelope.data, Some(MutationDataDto::Setup(_)));
     if let Some(data) = &envelope.data {
         out.push_str(&fields(data));
+        // A busy that no operation's row explains says which lock it was.
+        if let MutationDataDto::Busy(busy) = data {
+            out.push_str(&format!("hint: {}\n", busy.reason.sentence()));
+        }
         // Its words say the setup is waiting for a merge, which is not so.
         if !merged {
             out.push_str(&setup_lines(data));

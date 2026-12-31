@@ -1217,6 +1217,9 @@ pub enum PrepareDataDto {
     /// names it (`blocked.schema.json`). An `operation abandon` of a
     /// synchronization another process still works under is one.
     Blocked(BlockedDto),
+    /// Of a preview refused `busy` by a lock that records no holder: which
+    /// lock it was (`busy_reason.schema.json`).
+    Busy(BusyDto),
 }
 
 impl PrepareDataDto {
@@ -1224,7 +1227,10 @@ impl PrepareDataDto {
     pub fn preview(&self) -> Option<&PreviewDto> {
         match self {
             Self::Preview(preview) => Some(preview),
-            Self::HostReplacement(_) | Self::LifecycleBlocked(_) | Self::Blocked(_) => None,
+            Self::HostReplacement(_)
+            | Self::LifecycleBlocked(_)
+            | Self::Blocked(_)
+            | Self::Busy(_) => None,
         }
     }
 
@@ -1232,7 +1238,10 @@ impl PrepareDataDto {
     pub fn into_preview(self) -> Option<PreviewDto> {
         match self {
             Self::Preview(preview) => Some(*preview),
-            Self::HostReplacement(_) | Self::LifecycleBlocked(_) | Self::Blocked(_) => None,
+            Self::HostReplacement(_)
+            | Self::LifecycleBlocked(_)
+            | Self::Blocked(_)
+            | Self::Busy(_) => None,
         }
     }
 }
@@ -1309,6 +1318,19 @@ pub struct BlockedDto {
     pub blocker: BlockerDto,
 }
 
+/// The `data` of a `busy` answer held back by a lock, not a row: the
+/// repository's lease or the index's lock, held by a call that has no
+/// operation to show, or an index that is degraded. The locks record no
+/// holder, so none is named: the answer says which lock was in the way
+/// (`busy_reason.schema.json`). `data` is the command's own data, when the
+/// answer has any, as it would have been without the lock, and null when it
+/// has none. It is never stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BusyDto {
+    pub reason: crate::repository::BusyReason,
+    pub data: Option<Box<MutationDataDto>>,
+}
+
 /// The `data` of a mutation's envelope: the shape of the command's family.
 /// It may accompany any outcome and never holds a body or a source. The one
 /// text it carries from the person's own work is `PrimaryLocalCommitsDto`'s
@@ -1370,6 +1392,9 @@ pub enum MutationDataDto {
     /// Of a `busy` or `recovery_required` answer that names the operation
     /// in its way. It is never stored: a record keeps the command's own.
     Blocked(BlockedDto),
+    /// Of a `busy` answer held back by a lock whose holder shows no
+    /// operation to name. It is never stored.
+    Busy(BusyDto),
 }
 
 contract_enum!(
@@ -3783,6 +3808,17 @@ impl TicketMutationDto {
 }
 
 impl MutationDataDto {
+    /// The command's own data: this, or what a `busy` answer carries
+    /// beside its reason.
+    pub fn command_data(&self) -> &Self {
+        match self {
+            Self::Busy(BusyDto {
+                data: Some(inner), ..
+            }) => inner.command_data(),
+            other => other,
+        }
+    }
+
     /// The host the data is about, as a recovery action names it. Only
     /// the data of a synchronization that stopped for its host names
     /// one.
@@ -3838,7 +3874,8 @@ impl MutationDataDto {
             | Self::SetupCancel(_)
             // Nor is a request refused for another operation's row
             // refused for its host.
-            | Self::Blocked(_) => None,
+            | Self::Blocked(_)
+            | Self::Busy(_) => None,
         }
     }
 
@@ -4764,5 +4801,41 @@ mod context_cleanup_tests {
                 "{pending} with {configuration}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod busy_reason_tests {
+    use super::*;
+    use crate::repository::BusyReason;
+
+    /// A lock's reason rides beside the command's own data, whatever the
+    /// answer did, and the data is null when the command has none.
+    #[test]
+    fn a_reason_rides_beside_the_commands_own_data_or_none() {
+        let own = MutationDataDto::Ticket(TicketMutationDto {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FC0".to_owned(),
+            path: "t.md".to_owned(),
+            slug: None,
+            unresolved: Vec::new(),
+            rejected: Vec::new(),
+        });
+        let with_data = MutationDataDto::Busy(BusyDto {
+            reason: BusyReason::IndexLock,
+            data: Some(Box::new(own.clone())),
+        });
+        let value = serde_json::to_value(&with_data).unwrap();
+        assert_eq!(value["data"]["id"], "01ARZ3NDEKTSV4RRFFQ69G5FC0");
+        assert_eq!(value["reason"], "index_lock");
+        assert_eq!(with_data.command_data(), &own);
+        let alone = MutationDataDto::Busy(BusyDto {
+            reason: BusyReason::RepositoryLease,
+            data: None,
+        });
+        assert_eq!(
+            serde_json::to_value(&alone).unwrap(),
+            serde_json::json!({"reason": "repository_lease", "data": null})
+        );
+        assert_eq!(alone.command_data(), &alone);
     }
 }

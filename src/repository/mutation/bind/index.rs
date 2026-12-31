@@ -133,6 +133,7 @@ impl IndexBinding {
         // The operation the domain refused the call for, when another's
         // row is why.
         let mut blocker = None;
+        let mut reason = None;
         let code = match self.verb {
             Verb::Refresh => {
                 match service.refresh_repository(RefreshRepositoryRequest { root, operation_id }) {
@@ -147,6 +148,7 @@ impl IndexBinding {
                     },
                     Err(error) => {
                         blocker = error.blocker().cloned();
+                        reason = error.busy_reason();
                         outcome::repository_error_code(error.kind)
                     }
                 }
@@ -159,6 +161,7 @@ impl IndexBinding {
                     Ok(_) => done(ResultCode::Busy),
                     Err(error) => {
                         blocker = error.blocker().cloned();
+                        reason = error.busy_reason();
                         outcome::repository_error_code(error.kind)
                     }
                 }
@@ -171,7 +174,9 @@ impl IndexBinding {
             };
         }
         Ran {
-            answer: Answer::stopped(code).naming(service, &accepted.root(), blocker.as_ref()),
+            answer: Answer::stopped(code)
+                .naming(service, &accepted.root(), blocker.as_ref())
+                .held_back_by(reason),
             standing: Standing::Stopped {
                 journal: accepted.journal_row(service),
             },

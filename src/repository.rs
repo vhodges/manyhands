@@ -77,8 +77,8 @@ mod index_step_tests;
 mod integration;
 mod item_merges;
 pub mod keys;
-pub use blocker::{Blocker, Sleeper, WaitPolicy};
-pub(crate) use blocker::{BlockerRow, LiveHolder};
+pub use blocker::{Blocker, BusyReason, Sleeper, WaitPolicy};
+pub(crate) use blocker::{BlockerRow, LiveHolder, Waited};
 mod liveness;
 #[doc(hidden)]
 pub use liveness::{ProcessProbe, SystemProbe, this_host};
@@ -121,7 +121,8 @@ pub use bridges::identity::{
 pub use bridges::repair::RepairItemRequest;
 use coordination::{
     BootstrapLease, CacheReadGuard, CacheWriteGuard, RepositoryLease, bootstrap_lease,
-    cache_read_guard, cache_write_guard, leases_are_free, repository_lease,
+    cache_read_guard, cache_read_guard_waiting, cache_write_guard, cache_write_guard_waiting,
+    leases_are_free, repository_lease,
 };
 use discovery::{
     CANNOT_BE_INSPECTED, CANNOT_BE_READ, ContextKey, ContextObservation, ListedContext,
@@ -573,6 +574,9 @@ pub struct RepositoryService {
     /// How long a lifecycle waits for the repository lease before it is
     /// `busy`; a test shortens it.
     lease_wait: std::time::Duration,
+    /// How long a call waits for the index's lock before it is `busy`; a
+    /// test shortens it.
+    index_lock_wait: std::time::Duration,
     /// What that wait lets its time pass with.
     sleeper: Arc<dyn Sleeper>,
 }
@@ -1651,6 +1655,10 @@ pub struct RepositoryError {
     /// The operation whose row the call was refused for, when that is
     /// why it was refused: see `Blocker`.
     blocker: Option<Box<Blocker>>,
+    /// Which lock held the call back, when it was refused `busy` for a lock
+    /// that records no holder and no operation's row was to be named: see
+    /// `BusyReason`.
+    busy_reason: Option<BusyReason>,
 }
 
 impl RepositoryError {
@@ -1685,6 +1693,7 @@ impl RepositoryError {
             source: None,
             external_change: None,
             blocker: None,
+            busy_reason: None,
         }
     }
 
@@ -1702,6 +1711,7 @@ impl RepositoryError {
             source: Some(Box::new(error)),
             external_change: None,
             blocker: None,
+            busy_reason: None,
         }
     }
 
@@ -1720,6 +1730,7 @@ impl RepositoryError {
             source: None,
             external_change: Some(Box::new(diagnostic)),
             blocker: None,
+            busy_reason: None,
         }
     }
 
@@ -1737,6 +1748,18 @@ impl RepositoryError {
     /// another operation's row is why it was refused.
     pub fn blocker(&self) -> Option<&Blocker> {
         self.blocker.as_deref()
+    }
+
+    /// The lock that held the call back, when it was refused `busy` and no
+    /// operation is named for it.
+    pub fn busy_reason(&self) -> Option<BusyReason> {
+        self.busy_reason
+    }
+
+    /// The same error, saying `reason` is the lock that was in the way.
+    pub(crate) fn with_busy_reason(mut self, reason: BusyReason) -> Self {
+        self.busy_reason = Some(reason);
+        self
     }
 
     /// The same error, naming `blocker` as what it was refused for.
@@ -4737,7 +4760,8 @@ impl RepositoryService {
                 completed_step: None,
             });
         }
-        let _cache_guard = cache_write_guard(&self.registry_path, root, operation)?;
+        let _cache_guard =
+            cache_write_guard_waiting(&self.registry_path, root, operation, self.index_lock_wait)?;
         let mut connection = self
             .open_migrated_registry(operation)
             .map_err(|error| error.for_operation(operation, root))?;
@@ -6068,6 +6092,7 @@ impl RepositoryService {
             process_probe: Arc::new(liveness::SystemProbe),
             wait_policy: WaitPolicy::default(),
             lease_wait: coordination::LEASE_TIMEOUT,
+            index_lock_wait: coordination::LEASE_TIMEOUT,
             sleeper: Arc::new(blocker::SystemSleeper),
         })
     }
@@ -14632,6 +14657,7 @@ fn registry_refresh_pending(
         source: Some(Box::new(error)),
         external_change: None,
         blocker: None,
+        busy_reason: None,
     }
 }
 

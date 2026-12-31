@@ -625,7 +625,18 @@ fn a_rejected_request_leaves_nothing_and_its_id_can_be_used_again() {
         FailureClass::Transient,
     );
     assert_eq!(recovery_actions(&busy), ["request.retry"]);
-    world.assert_golden_with_data("ticket_save_busy", "ticket_mutation.schema.json", &busy);
+    // A lease no operation row stands behind: the answer says which lock,
+    // beside the ticket's own data (an addition within v1 by vh-n8e0g).
+    world.assert_golden_with_data("ticket_save_busy", "busy_reason.schema.json", &busy);
+    // A command with no data of its own gives the reason alone.
+    let refresh = world.execute(
+        REQUEST_3,
+        Mutation::IndexRefresh(manyhands::repository::IndexRefreshInput {
+            root: world.root.clone(),
+        }),
+    );
+    assert_eq!(refresh.code, ResultCode::Busy, "{refresh:?}");
+    world.assert_golden_with_data("index_refresh_busy", "busy_reason.schema.json", &refresh);
     holder.release();
     world.assert_nothing_exists(REQUEST_1, TICKET_A);
     assert_eq!(world.request_rows(), 0);
