@@ -280,6 +280,12 @@ pub(super) fn f7_loss() -> Result<(), FixtureError> {
     let primary = oid(&p.a, MAIN)?;
     let updates = p.server.receive_updates();
     assert_eq!(promotion_merges(&p.a)?, 1);
+    // The context's publication made its tracking ref (vh-ymjt9); this row
+    // pins a context with no tracking record, as a cache loss leaves it.
+    let tracking = CONTEXT.replacen("refs/heads/", "refs/remotes/origin/", 1);
+    if let Ok(mut reference) = p.a.repo()?.find_reference(&tracking) {
+        fixed(reference.delete())?;
+    }
     lose_registry(&mut p)?;
     unknown(&p.a)?;
     // T(P) may be pre-publication. A real poll reobserves the already-published

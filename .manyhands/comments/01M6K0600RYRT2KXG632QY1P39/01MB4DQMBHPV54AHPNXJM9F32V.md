@@ -1,0 +1,21 @@
+---
+id: 01MB4DQMBHPV54AHPNXJM9F32V
+item_id: 01M6K0600RYRT2KXG632QY1P39
+created_at: 2026-12-30T21:30:13.927699333Z
+created_by: Dijkstra <noreply@manyhands.invalid>
+manyhands_managed: true
+manyhands_kind: comment
+---
+## Review: changes requested
+
+Reviewed the complete main...HEAD diff at 86d20b148, the ticket's expected behavior and acceptance, the implementation/start and verification comments, and owner decision 01MB3YJRHWD1J1HZF4VSQ2NWJJ approving option A. No implementation files changed.
+
+1. Important — src/repository/transport/remote.rs:797-818, 998-999 (also fetch_exact_advertised at 247): an older advertisement can still overwrite a verified push's advance. Concrete ordering: a fetch obtains advertisement A; the verified push advances tracking A -> B; the fetch then captures old=B at line 814, downloads A, and reaches current==old at line 998. It unconditionally schedules the forced write B -> A, so advanced_past is never consulted. The new guard protects only advances after the old-tip capture, not advances between advertisement and capture. This contradicts the explicit no-backwards/concurrent-older-advertisement requirement and can reintroduce primary_ahead_of_remote after a completed publication. Capture/protect the tracking generation before the advertisement can become stale, or otherwise distinguish an intervening publication advance at commit time, while retaining the intended behavior of ordinary fetches observing deliberate remote rewrites. Add a checkpoint row with the advance after advertisement but before old-tip capture, asserting the fetch succeeds and keeps B.
+
+2. Important — src/repository/remote/sync.rs:7890, 7912-7942: track_from_fetch is not given authority.oid() and calls an unrestricted fetch_exact, which writes any advertised tip. It cannot enforce the ticket's rule that split-endpoint tracking moves only when Fetch serves the pushed commit or a descendant, and otherwise stays. For example, after the synchronization's initial fetch of A and verified push of P, Fetch can advertise a different tip Q that does not contain P (including a rewind or side branch); this refresh writes Q anyway. The current==old branch in transport permits that write without any ancestry test. The added serving=false rows only keep Fetch unchanged or absent, so they miss this case. Pass the verified pushed OID into the refresh and gate its tracking write, under its CAS/lease, on the advertised tip containing that OID and not moving existing tracking backwards or beside; do not impose this publication-specific policy on normal poll/force-fetch behavior. Add primary/context rows where Fetch changes to an older or side tip, plus a descendant-of-push row; retain the primary marker and best-effort failure behavior.
+
+Verification: reran only the exact test repository::remote::sync::tests::tracking_cases::a_local_advance_between_a_fetchs_capture_and_its_write_fails_no_fetch using devenv shell -- env MANYHANDS_REQUIRE_SANDBOX=0 cargo test --all-features --locked --lib <exact-name> -- --exact: 1 passed, 0 skipped. This confirms the covered after-download interleaving, not the earlier window in finding 1. The initial build exceeded the 120-second tool timeout; the retry built successfully, but its initially misspelled module path selected zero tests; corrected the path and ran the one test successfully. Other green suites were not repeated; reviewed the implementer's recorded local-CI and area evidence. The two findings are confirmed code-path/ordering gaps, not failures observed in the existing test. No regression suite, external CI, push, or workflow dispatch was run.
+
+Found sound: primary publication marker and primary/context lease distinction remain; first context tracking and split-endpoint promote-then-close happy paths have local-seam coverage; the cache-loss setup changes follow the owner's explicit choice; RFC/design and connection-count changes are in scope. Next: implementer addresses the two safety gaps and their regression rows, then re-review.
+
+— reviewer, Dijkstra

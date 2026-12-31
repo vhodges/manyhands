@@ -104,8 +104,51 @@ pub(crate) struct AuthenticatedSshRemote<'repo, 'a> {
     trust: super::trust::HostTrustSnapshot,
     /// Set when a download failed because the repository's lease is held.
     lease_busy: std::cell::Cell<bool>,
+    /// The tracking refs as they stood before the call's connection was made,
+    /// and so before the advertisement it negotiates against could be
+    /// stale: a fetch's compare-and-swap is against these, so a local advance
+    /// made after the advertisement is seen as one. `None` reads them at the
+    /// transfer.
+    baseline: std::cell::RefCell<Option<TrackingBaseline>>,
+    /// Set for one transfer: the commit a verified push published. The
+    /// transfer then writes a tracking tip only when it holds that commit,
+    /// and only forward.
+    publication_floor: std::cell::Cell<Option<git2::Oid>>,
+}
+
+/// The tracking refs of one remote, read before a connection is made.
+pub(crate) struct TrackingBaseline {
+    prefix: String,
+    tips: std::collections::HashMap<String, git2::Oid>,
+}
+
+impl TrackingBaseline {
+    /// Best effort: `None` when the refs cannot be read, which leaves the
+    /// transfer to read each tip when it needs it.
+    pub(super) fn capture(root: &std::path::Path, remote_name: &str) -> Option<Self> {
+        let repository = git2::Repository::open(root).ok()?;
+        let prefix = format!("refs/remotes/{remote_name}/");
+        let mut tips = std::collections::HashMap::new();
+        for reference in repository.references_glob(&format!("{prefix}*")).ok()? {
+            let reference = reference.ok()?;
+            if let (Some(name), Some(oid)) = (reference.name(), reference.target()) {
+                tips.insert(name.to_owned(), oid);
+            }
+        }
+        Some(Self { prefix, tips })
+    }
+    /// The tip of `name` at the capture, when `name` is one it covers.
+    fn tip(&self, name: &str) -> Option<Option<git2::Oid>> {
+        name.starts_with(&self.prefix)
+            .then(|| self.tips.get(name).copied())
+    }
 }
 impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
+    pub(super) fn with_baseline(self, baseline: Option<TrackingBaseline>) -> Self {
+        *self.baseline.borrow_mut() = baseline;
+        self
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         remote: &'a mut git2::Remote<'repo>,
@@ -137,6 +180,8 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
             observed,
             trust,
             lease_busy: std::cell::Cell::new(false),
+            baseline: std::cell::RefCell::new(None),
+            publication_floor: std::cell::Cell::new(None),
         }
     }
     /// Pin the actual authenticated handle to the action's original endpoint;
@@ -233,6 +278,22 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
         target: &SynchronizationTarget,
     ) -> Result<(), SshTransportError> {
         self.fetch_exact_advertised(plan, target).map(|_| ())
+    }
+
+    /// `fetch_exact` for the refresh of a verified publication of `pushed`:
+    /// the tracking tip is written only when the Fetch endpoint serves
+    /// `pushed` or a descendant, and only forward of what tracking holds.
+    /// Otherwise it stays, and nothing fails.
+    pub(crate) fn fetch_exact_publication(
+        &mut self,
+        plan: &RemoteRefPlan,
+        target: &SynchronizationTarget,
+        pushed: git2::Oid,
+    ) -> Result<(), SshTransportError> {
+        self.publication_floor.set(Some(pushed));
+        let result = self.fetch_exact_advertised(plan, target).map(|_| ());
+        self.publication_floor.set(None);
+        result
     }
 
     /// `fetch_exact`, giving back the advertisement its download negotiated
@@ -492,6 +553,8 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
             observed: self.observed.clone(),
             trust: self.trust.clone(),
             lease_busy: std::cell::Cell::new(false),
+            baseline: std::cell::RefCell::new(None),
+            publication_floor: std::cell::Cell::new(None),
         };
         let advertised = scoped.transfer(
             &[source.remote_ref()],
@@ -811,10 +874,18 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
                         self.context
                             .with_kind(SshTransportErrorKind::ProtocolFailure)
                     })?;
-                let old = tracking_oid(repository, destination).map_err(|_| {
-                    self.context
-                        .with_kind(SshTransportErrorKind::ProtocolFailure)
-                })?;
+                let old = match self
+                    .baseline
+                    .borrow()
+                    .as_ref()
+                    .and_then(|baseline| baseline.tip(destination))
+                {
+                    Some(old) => old,
+                    None => tracking_oid(repository, destination).map_err(|_| {
+                        self.context
+                            .with_kind(SshTransportErrorKind::ProtocolFailure)
+                    })?,
+                };
                 tracking_updates.push((destination.to_owned(), oid, old));
             }
         }
@@ -981,30 +1052,71 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
             }
             // Validate every object and old tip before the first write. Failures
             // after a write retain inspectable metadata, never completed proof.
-            for (destination, oid, old) in &tracking_updates {
-                repository.find_commit(*oid).map_err(|_| {
+            // A tip that moved since the capture only by a local advance past
+            // what this fetch would write (a verified push's tracking move) is
+            // left as it is: it is no change this fetch fails on, and nothing
+            // older is written over it.
+            let floor = self.publication_floor.take();
+            let mut written = Vec::new();
+            for (destination, oid, old) in tracking_updates {
+                repository.find_commit(oid).map_err(|_| {
                     self.context
                         .with_kind(SshTransportErrorKind::ProtocolFailure)
                 })?;
-                if tracking_oid(repository, destination).map_err(|_| {
+                let current = tracking_oid(repository, &destination).map_err(|_| {
                     self.context
                         .with_kind(SshTransportErrorKind::ProtocolFailure)
-                })? != *old
+                })?;
+                if let Some(floor) = floor
+                    && !publication_moves_forward(repository, current, oid, floor)
                 {
-                    return Err(self
-                        .context
-                        .with_kind(SshTransportErrorKind::ProtocolFailure));
+                    self.note_tracking_tip(&destination, current);
+                    continue;
+                }
+                if current == old {
+                    written.push((destination, oid, old));
+                } else {
+                    match tracking_advance(repository, current, old, oid) {
+                        TrackingAdvance::Left => self.note_tracking_tip(&destination, current),
+                        TrackingAdvance::Toward => written.push((destination, oid, current)),
+                        TrackingAdvance::Conflict => {
+                            return Err(self
+                                .context
+                                .with_kind(SshTransportErrorKind::ProtocolFailure));
+                        }
+                    }
                 }
             }
-            for (destination, oid, old) in tracking_updates {
+            for (destination, oid, old) in written {
                 #[cfg(test)]
                 super::operation_tests::checkpoint(
                     super::operation_tests::Checkpoint::BeforeTrackingWrite,
                 );
-                write_tracking_tip(repository, &destination, oid, old).map_err(|_| {
-                    self.context
-                        .with_kind(SshTransportErrorKind::ProtocolFailure)
-                })?;
+                if write_tracking_tip(repository, &destination, oid, old).is_err() {
+                    // An advance between the validation and the write.
+                    let current = tracking_oid(repository, &destination).ok().flatten();
+                    let advance = if current == old {
+                        TrackingAdvance::Conflict
+                    } else {
+                        tracking_advance(repository, current, old, oid)
+                    };
+                    match advance {
+                        TrackingAdvance::Left => self.note_tracking_tip(&destination, current),
+                        TrackingAdvance::Toward
+                            if write_tracking_tip(repository, &destination, oid, current)
+                                .is_ok() =>
+                        {
+                            self.note_tracking_tip(&destination, Some(oid));
+                        }
+                        _ => {
+                            return Err(self
+                                .context
+                                .with_kind(SshTransportErrorKind::ProtocolFailure));
+                        }
+                    }
+                } else {
+                    self.note_tracking_tip(&destination, Some(oid));
+                }
                 #[cfg(test)]
                 super::operation_tests::checkpoint(
                     super::operation_tests::Checkpoint::TrackingWritten,
@@ -1016,6 +1128,18 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
         } else {
             object_advertisement
         })
+    }
+    /// Keep the baseline true to what this connection's own transfers wrote
+    /// or found, so that a later transfer on it compares against that.
+    fn note_tracking_tip(&self, name: &str, tip: Option<git2::Oid>) {
+        if let Some(baseline) = self.baseline.borrow_mut().as_mut()
+            && name.starts_with(&baseline.prefix)
+        {
+            match tip {
+                Some(tip) => baseline.tips.insert(name.to_owned(), tip),
+                None => baseline.tips.remove(name),
+            };
+        }
     }
     fn recheck_trust(&self) -> Result<(), SshTransportError> {
         let trust = self
@@ -1197,6 +1321,67 @@ fn tracking_oid(
             .ok_or_else(|| git2::Error::from_str("tracking reference is not direct")),
         Err(error) if error.code() == git2::ErrorCode::NotFound => Ok(None),
         Err(error) => Err(error),
+    }
+}
+
+/// Whether a publication's refresh may write `oid` over a tracking ref at
+/// `current`: `oid` holds the pushed `floor` and is past `current` (or
+/// `current` does not exist). Otherwise the ref stays.
+fn publication_moves_forward(
+    repository: &git2::Repository,
+    current: Option<git2::Oid>,
+    oid: git2::Oid,
+    floor: git2::Oid,
+) -> bool {
+    let holds = |ancestor: git2::Oid| {
+        oid == ancestor
+            || repository
+                .graph_descendant_of(oid, ancestor)
+                .unwrap_or(false)
+    };
+    holds(floor) && current.is_none_or(holds)
+}
+
+/// What a fetch does about a tracking ref that is now at `current`, not at the
+/// `old` tip it captured.
+enum TrackingAdvance {
+    /// A local advance already holds what the fetch would write: `current` is
+    /// `oid` or past it, and past `old` when there was one. Leave it.
+    Left,
+    /// A local advance past `old` that `oid` still builds on: write `oid`
+    /// against `current`, which moves forward only.
+    Toward,
+    /// Any other change: the fetch fails.
+    Conflict,
+}
+
+fn tracking_advance(
+    repository: &git2::Repository,
+    current: Option<git2::Oid>,
+    old: Option<git2::Oid>,
+    oid: git2::Oid,
+) -> TrackingAdvance {
+    let Some(current) = current else {
+        return TrackingAdvance::Conflict;
+    };
+    let past = |tip: git2::Oid| {
+        current != tip
+            && repository
+                .graph_descendant_of(current, tip)
+                .unwrap_or(false)
+    };
+    if !old.is_none_or(past) {
+        return TrackingAdvance::Conflict;
+    }
+    if current == oid || past(oid) {
+        TrackingAdvance::Left
+    } else if repository
+        .graph_descendant_of(oid, current)
+        .unwrap_or(false)
+    {
+        TrackingAdvance::Toward
+    } else {
+        TrackingAdvance::Conflict
     }
 }
 

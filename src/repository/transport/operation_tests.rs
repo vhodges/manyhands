@@ -27,7 +27,7 @@ pub(crate) fn endpoint_connection_at(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Checkpoint {
     Prepared,
     ProviderReturned,
