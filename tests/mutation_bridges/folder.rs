@@ -6,11 +6,11 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use manyhands::{
     repository::{
-        BusyDto, BusyReason, CreateFolderOutcome, CreateFolderRequest, DocumentFolderPath, FailurePoint,
-        FolderCreateInput, FolderDiscovery, IndexRefreshInput, IndexState, LeaseKind, Mutation,
-        MutationDataDto, OperationAbandonInput, OperationAction, OperationId, OperationResumeInput,
-        RemoteOperationTarget, RemoteRefPlan, RemoteReservationOutcome, RepositoryErrorKind,
-        RepositoryService, RequestState,
+        BusyDto, BusyReason, CreateFolderOutcome, CreateFolderRequest, DocumentFolderPath,
+        FailurePoint, FolderCreateInput, FolderDiscovery, IndexRefreshInput, IndexState, LeaseKind,
+        Mutation, MutationDataDto, OperationAbandonInput, OperationAction, OperationId,
+        OperationResumeInput, RemoteOperationTarget, RemoteRefPlan, RemoteReservationOutcome,
+        RepositoryErrorKind, RepositoryService, RequestState,
     },
     results::{DiscoveryEffect, Effects, Envelope, Outcome, ResultCode},
 };
