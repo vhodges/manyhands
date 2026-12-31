@@ -1221,6 +1221,7 @@ thread_local! {
 /// and cannot be ended by another call that took the row up since.
 struct CallRowLock {
     file: std::fs::File,
+    #[cfg(unix)]
     path: std::path::PathBuf,
 }
 
@@ -1268,7 +1269,14 @@ pub(super) fn take_up_call_row(db: &Connection, id: i64) {
             return;
         };
         if matches!(fs4::fs_std::FileExt::try_lock_exclusive(&file), Ok(true)) {
-            rows.insert(id, CallRowLock { file, path });
+            rows.insert(
+                id,
+                CallRowLock {
+                    file,
+                    #[cfg(unix)]
+                    path,
+                },
+            );
         }
     });
 }
