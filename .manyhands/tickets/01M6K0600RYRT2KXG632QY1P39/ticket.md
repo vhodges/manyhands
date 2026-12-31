@@ -2,10 +2,12 @@
 slug: vh-ymjt9
 queue: implementation
 priority: 20
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2026-12-31T01:08:32Z
 id: 01M6K0600RYRT2KXG632QY1P39
 title: Advance tracking after a push when fetch and push endpoints differ
 type: gap
-status: changes_requested
+status: implementing
 project: manyhands
 team: core
 manyhands_managed: true
