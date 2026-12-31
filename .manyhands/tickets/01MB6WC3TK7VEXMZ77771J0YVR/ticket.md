@@ -2,10 +2,12 @@
 slug: vh-jz2x9
 queue: implementation
 priority: 10
+worker: Hopper <noreply@manyhands.invalid>
+worker_since: 2026-12-31T20:26:42Z
 id: 01MB6WC3TK7VEXMZ77771J0YVR
 title: Eleven tests still expect the answers that vh-n8e0g, vh-ymjt9 and vh-nkp8c changed
 type: defect
-status: open
+status: implementing
 manyhands_managed: true
 manyhands_kind: ticket
 ---
