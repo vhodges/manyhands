@@ -5,7 +5,7 @@ priority: 20
 id: 01MB3M6MRDK9Q913J1YCKW0RG2
 title: 'Library data for Resolve conflict: each side''s author and time, and the merge base'
 type: gap
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
