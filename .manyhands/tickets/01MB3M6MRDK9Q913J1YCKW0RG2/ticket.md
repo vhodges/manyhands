@@ -7,7 +7,7 @@ worker_since: 2026-12-31T01:10:00Z
 id: 01MB3M6MRDK9Q913J1YCKW0RG2
 title: 'Library data for Resolve conflict: each side''s author and time, and the merge base'
 type: gap
-status: review_ready
+status: review_passed
 project: manyhands
 team: core
 manyhands_managed: true
