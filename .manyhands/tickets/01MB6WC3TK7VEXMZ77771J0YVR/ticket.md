@@ -5,7 +5,7 @@ priority: 10
 id: 01MB6WC3TK7VEXMZ77771J0YVR
 title: Eleven tests still expect the answers that vh-n8e0g, vh-ymjt9 and vh-nkp8c changed
 type: defect
-status: review_passed
+status: merge_approved
 manyhands_managed: true
 manyhands_kind: ticket
 ---
