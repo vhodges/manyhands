@@ -436,6 +436,7 @@ fn step_phase(w: &World, operation: OperationId) -> String {
 /// holds: the state and next step it is given, and no observation, no
 /// eligibility and no path.
 fn settled(
+    w: &World,
     operation: OperationId,
     local: git2::Oid,
     incoming: git2::Oid,
@@ -443,7 +444,13 @@ fn settled(
     next_action: ConflictReadNextAction,
 ) -> ConflictDto {
     ConflictDto {
-        merge_base: None,
+        // The sides' base, whether or not a live inspection reads it.
+        merge_base: w
+            .repo()
+            .unwrap()
+            .merge_base(local, incoming)
+            .ok()
+            .map(|base| base.to_string()),
         operation_id: operation.to_string(),
         comment_operation_id: None,
         target: ConflictTarget::Primary,
@@ -862,6 +869,7 @@ fn c4_conflict_read_commit_prepared() -> Result<(), FixtureError> {
     assert_eq!(
         show(&w, operation).unwrap(),
         settled(
+            &w,
             operation,
             local,
             incoming,
@@ -880,6 +888,7 @@ fn c4_conflict_read_resolved() -> Result<(), FixtureError> {
     assert_eq!(
         show(&w, operation).unwrap(),
         settled(
+            &w,
             operation,
             parents[0],
             parents[1],
@@ -929,6 +938,7 @@ fn c4_conflict_read_resolved_then_saved() -> Result<(), FixtureError> {
         item_id: Some(ITEM.to_owned()),
         stage: ConflictStage::Context,
         ..settled(
+            &w,
             operation,
             local,
             incoming,
@@ -983,6 +993,7 @@ fn c4_conflict_read_repaired() -> Result<(), FixtureError> {
     install_repair(&repo, repaired, false);
     assert!(repo.path().join("MERGE_HEAD").exists());
     let expected = settled(
+        &w,
         operation,
         local,
         incoming,
@@ -1001,6 +1012,7 @@ fn c4_conflict_read_repaired() -> Result<(), FixtureError> {
     assert_eq!(
         show(&w, operation).unwrap(),
         settled(
+            &w,
             operation,
             local,
             incoming,
@@ -1023,6 +1035,7 @@ fn c4_conflict_read_repair_refused() -> Result<(), FixtureError> {
     assert_eq!(pending.state, ConflictState::ConflictPending);
     assert_eq!(pending.next_action, ConflictReadNextAction::ExternalRepair);
     let refused = settled(
+        &w,
         operation,
         local,
         incoming,
@@ -1101,6 +1114,7 @@ fn c4_conflict_read_repair_beside_a_lock() -> Result<(), FixtureError> {
     assert_eq!(
         show(&w, operation).unwrap(),
         settled(
+            &w,
             operation,
             local,
             incoming,
@@ -1152,6 +1166,7 @@ fn c4_conflict_read_merge_aborted() -> Result<(), FixtureError> {
     assert_eq!(
         show(&w, operation).unwrap(),
         settled(
+            &w,
             operation,
             local,
             incoming,
@@ -1178,6 +1193,7 @@ fn c4_conflict_read_cancelled() -> Result<(), FixtureError> {
     assert_eq!(
         show(&w, operation).unwrap(),
         settled(
+            &w,
             operation,
             parents[0],
             parents[1],
@@ -1504,6 +1520,7 @@ fn c4_conflict_read_complete() -> Result<(), FixtureError> {
     assert_eq!(
         dto,
         settled(
+            &w,
             operation,
             parents[0],
             parents[1],

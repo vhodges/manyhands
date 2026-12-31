@@ -409,11 +409,14 @@ fn unreadable_configuration_answer(
             Lookup::Found(recorded)
                 if recorded.pending == Some(IntegrationStepPhase::ConflictPending) =>
             {
-                Some(settled(
-                    &recorded,
-                    ConflictState::ConflictPending,
-                    ConflictReadNextAction::Abandon,
-                ))
+                Some(ConflictDto {
+                    merge_base: recorded_base(repo, &recorded),
+                    ..settled(
+                        &recorded,
+                        ConflictState::ConflictPending,
+                        ConflictReadNextAction::Abandon,
+                    )
+                })
             }
             _ => None,
         };
@@ -442,7 +445,10 @@ fn conflict_as_recorded(
             return Err(ReadError::new(ResultCode::InvalidInput));
         }
     };
-    let answer = |state, next_action| settled(&recorded, state, next_action);
+    let answer = |state, next_action| ConflictDto {
+        merge_base: recorded_base(repo, &recorded),
+        ..settled(&recorded, state, next_action)
+    };
     match recorded.pending {
         Some(IntegrationStepPhase::ConflictPending) => {
             match service.inspect_synchronization_recovery(repo.root(), recorded.operation_id) {
@@ -640,6 +646,23 @@ fn last_conflict(
     Ok(state::integration_step_in_window(
         db, record.id, window, ordinal,
     )?)
+}
+
+/// The merge base of the two recorded parents, which are immutable, so a
+/// settled read names it as a live one does; `None` when the sides have none
+/// or the repository cannot be opened.
+fn recorded_base(repo: &ResolvedRepository, recorded: &Recorded) -> Option<String> {
+    let git = git2::Repository::open_ext(
+        repo.root(),
+        git2::RepositoryOpenFlags::NO_SEARCH,
+        &[] as &[&std::ffi::OsStr],
+    )
+    .ok()?;
+    conflict_sides::merge_base(
+        &git,
+        recorded.step.intent.local_oid,
+        recorded.step.intent.incoming_oid,
+    )
 }
 
 /// The read of a conflict no live inspection is made of: no observation,

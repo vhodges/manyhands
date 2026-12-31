@@ -695,8 +695,58 @@ mod zone {
     }
 }
 
+/// The local offset from the Windows time-zone API, which gives the zone's
+/// rules (daylight saving included) at the instant asked.
+#[cfg(windows)]
+mod zone {
+    use time::UtcOffset;
+    use windows_sys::Win32::{
+        Foundation::SYSTEMTIME, System::Time::SystemTimeToTzSpecificLocalTime,
+    };
+
+    pub(crate) fn init_local_time() {}
+
+    /// This system's offset from UTC at `timestamp`.
+    pub(in crate::desktop::view) fn local_offset(timestamp: i64) -> Option<UtcOffset> {
+        let utc = time::OffsetDateTime::from_unix_timestamp(timestamp).ok()?;
+        let utc_time = SYSTEMTIME {
+            wYear: u16::try_from(utc.year()).ok()?,
+            wMonth: u16::from(u8::from(utc.month())),
+            wDayOfWeek: 0,
+            wDay: u16::from(utc.day()),
+            wHour: u16::from(utc.hour()),
+            wMinute: u16::from(utc.minute()),
+            wSecond: u16::from(utc.second()),
+            wMilliseconds: 0,
+        };
+        let mut local = std::mem::MaybeUninit::<SYSTEMTIME>::zeroed();
+        // SAFETY: a null zone means the current one; `utc_time` and `local`
+        // outlive the call, which writes `local` when it returns non-zero.
+        let converted = unsafe {
+            SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc_time, local.as_mut_ptr())
+        };
+        if converted == 0 {
+            return None;
+        }
+        // SAFETY: the call succeeded, so it initialized `local`.
+        let local = unsafe { local.assume_init() };
+        super::offset_of_local(
+            utc,
+            (
+                i32::from(local.wYear),
+                u8::try_from(local.wMonth).ok()?,
+                u8::try_from(local.wDay).ok()?,
+                u8::try_from(local.wHour).ok()?,
+                u8::try_from(local.wMinute).ok()?,
+                u8::try_from(local.wSecond).ok()?,
+            ),
+        )
+    }
+}
+
 /// Shown in UTC, and said so, where no local offset is read.
 #[cfg(not(any(
+    windows,
     target_os = "linux",
     target_os = "android",
     target_os = "macos",
@@ -713,6 +763,46 @@ mod zone {
 
     pub(in crate::desktop::view) fn local_offset(_timestamp: i64) -> Option<UtcOffset> {
         None
+    }
+}
+
+/// The offset that turns `utc` into the wall-clock reading `local` (year,
+/// month, day, hour, minute, second), as a zone API that answers a local
+/// time gives it.
+#[cfg(any(windows, test))]
+fn offset_of_local(
+    utc: time::OffsetDateTime,
+    local: (i32, u8, u8, u8, u8, u8),
+) -> Option<time::UtcOffset> {
+    let (year, month, day, hour, minute, second) = local;
+    let date =
+        time::Date::from_calendar_date(year, time::Month::try_from(month).ok()?, day).ok()?;
+    let wall = time::PrimitiveDateTime::new(date, time::Time::from_hms(hour, minute, second).ok()?);
+    let seconds = (wall.assume_utc() - utc).whole_seconds();
+    time::UtcOffset::from_whole_seconds(i32::try_from(seconds).ok()?).ok()
+}
+
+#[cfg(test)]
+mod offset_tests {
+    use super::offset_of_local;
+    use time::{OffsetDateTime, UtcOffset};
+
+    /// The Windows adapter's arithmetic: east, west, across midnight, and a
+    /// reading no offset explains.
+    #[test]
+    fn the_offset_is_the_local_reading_less_utc() {
+        let utc = OffsetDateTime::from_unix_timestamp(1_798_000_000).unwrap(); // 2026-12-23 04:26:40
+        let at = |local| offset_of_local(utc, local);
+        assert_eq!(
+            at((2026, 12, 23, 6, 26, 40)),
+            Some(UtcOffset::from_hms(2, 0, 0).unwrap())
+        );
+        assert_eq!(
+            at((2026, 12, 22, 23, 26, 40)),
+            Some(UtcOffset::from_hms(-5, 0, 0).unwrap())
+        );
+        assert_eq!(at((2026, 13, 1, 0, 0, 0)), None);
+        assert_eq!(at((2026, 12, 23, 4, 26, 40)), Some(UtcOffset::UTC));
     }
 }
 

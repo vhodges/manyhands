@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn each_side_names_its_newest_change_and_the_merge_base() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::repository::path_identity::test_support::canonical_tempdir();
         let git = Repository::init(dir.path()).unwrap();
         let base = commit(
             &git,

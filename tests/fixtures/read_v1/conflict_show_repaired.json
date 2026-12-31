@@ -8,7 +8,7 @@
     "incoming_parent": "<incoming-parent>",
     "item_id": null,
     "local_parent": "<local-parent>",
-    "merge_base": null,
+    "merge_base": "<merge-base>",
     "next_action": "resume",
     "observation": null,
     "operation_id": "<operation>",
