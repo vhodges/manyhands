@@ -7,7 +7,7 @@ worker_since: 2026-12-31T02:03:59Z
 id: 01M6K0600RYRT2KXG632QY1P39
 title: Advance tracking after a push when fetch and push endpoints differ
 type: gap
-status: review_ready
+status: review_passed
 project: manyhands
 team: core
 manyhands_managed: true
