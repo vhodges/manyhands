@@ -6,6 +6,8 @@ id: 01MB6WC3TK7VEXMZ77771J0YVR
 title: Eleven tests still expect the answers that vh-n8e0g, vh-ymjt9 and vh-nkp8c changed
 type: defect
 status: done
+closed_at: 2026-12-31T21:30:28Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
