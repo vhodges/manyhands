@@ -2,8 +2,6 @@
 slug: vh-n8e0g
 queue: implementation
 priority: 20
-worker: Hopper <noreply@manyhands.invalid>
-worker_since: 2026-12-31T05:14:29Z
 id: 01M7TEA2RX5YWTAGEG4AQ2MFGY
 title: Say why when a lock, not a row, holds a writer back, and never name the wrong holder
 type: gap
