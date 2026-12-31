@@ -322,7 +322,8 @@ const DATA: &[(&str, &[&str])] = &[
     ),
     // A pull-request close's preview, its blocked prepares and its answers
     // are the lifecycle's or their own; a child of the record that stops
-    // answers as `item sync` does, and a busy stop is named by the blocker.
+    // answers as `item sync` does, and a busy stop is named by the blocker or, held
+    // back by a lock, by its reason.
     // The record's own answers are `pull_request_closure_mutation`.
     (
         "ticket close",
@@ -335,6 +336,7 @@ const DATA: &[(&str, &[&str])] = &[
             "synchronization_mutation",
             "synchronization_conflict_mutation",
             "blocked",
+            "busy_reason",
         ],
     ),
     (
@@ -369,6 +371,7 @@ const DATA: &[(&str, &[&str])] = &[
             "setup_poll",
             "poll_failure",
             "synchronization_mutation",
+            "busy_reason",
         ],
     ),
     ("poll configure", &["poll_policy_mutation"]),
