@@ -500,7 +500,12 @@ fn c5_journey_document_promotion() -> Result<(), FixtureError> {
     assert_eq!(details["context_oid"], saved.to_string().as_str());
     assert_eq!(
         details["changes"],
-        serde_json::json!([{"path": DOCUMENT_PATH, "change": "added"}])
+        serde_json::json!([{
+            "path": DOCUMENT_PATH,
+            "change": "added",
+            "added_lines": 7,
+            "removed_lines": 0
+        }])
     );
     assert_eq!(details["integration"], "merge_commit");
     assert_eq!(details["publication"], "publish");

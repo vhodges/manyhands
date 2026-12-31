@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use manyhands::{
     repository::{
-        CreateFolderOutcome, CreateFolderRequest, DocumentFolderPath, FailurePoint,
+        BusyDto, BusyReason, CreateFolderOutcome, CreateFolderRequest, DocumentFolderPath, FailurePoint,
         FolderCreateInput, FolderDiscovery, IndexRefreshInput, IndexState, LeaseKind, Mutation,
         MutationDataDto, OperationAbandonInput, OperationAction, OperationId, OperationResumeInput,
         RemoteOperationTarget, RemoteRefPlan, RemoteReservationOutcome, RepositoryErrorKind,
@@ -138,12 +138,24 @@ fn assert_refused(
     refused: &Envelope<MutationDataDto>,
     code: ResultCode,
 ) {
+    assert_refused_with(world, request_id, refused, code, None);
+}
+
+/// `assert_refused`, for an answer whose `data` is `data`: a `busy` held back
+/// by a lock names it.
+fn assert_refused_with(
+    world: &World,
+    request_id: &str,
+    refused: &Envelope<MutationDataDto>,
+    code: ResultCode,
+    data: Option<MutationDataDto>,
+) {
     assert_eq!(refused.code, code, "{refused:?}");
     assert_ne!(refused.outcome, Outcome::Success);
     assert_ne!(refused.outcome, Outcome::Noop);
     assert_ne!(refused.outcome, Outcome::Partial);
     assert_eq!(refused.effects, Effects::not_requested());
-    assert_eq!(refused.data, None);
+    assert_eq!(refused.data, data);
     assert_eq!(world.record(request_id), None, "{code:?}");
 }
 
@@ -1435,7 +1447,16 @@ mod boundary {
 
         let busy = world.execute(REQUEST_1, create(&world, "docs/a"));
 
-        assert_refused(&world, REQUEST_1, &busy, ResultCode::Busy);
+        assert_refused_with(
+            &world,
+            REQUEST_1,
+            &busy,
+            ResultCode::Busy,
+            Some(MutationDataDto::Busy(BusyDto {
+                reason: BusyReason::RepositoryLease,
+                data: None,
+            })),
+        );
         assert_eq!(recovery_actions(&busy), ["request.retry"]);
         assert!(!world.root.join("docs/a").exists());
         drop(held);
