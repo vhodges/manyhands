@@ -2,6 +2,8 @@
 slug: vh-r0erf
 queue: implementation
 priority: 20
+worker: Dijkstra <noreply@manyhands.invalid>
+worker_since: 2026-12-31T01:10:00Z
 id: 01MB3M6MRDK9Q913J1YCKW0RG2
 title: 'Library data for Resolve conflict: each side''s author and time, and the merge base'
 type: gap
