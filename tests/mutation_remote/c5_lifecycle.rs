@@ -2107,6 +2107,16 @@ fn cache_loss_after(
         w.bare()?.refname_to_id(verb.branch()).is_ok(),
         remote_branch
     );
+    if !remote_branch {
+        // The setup's publication made the context's tracking ref (vh-ymjt9);
+        // this row pins a context with no tracking record, as a cache loss
+        // leaves it.
+        let repo = w.repo()?;
+        let tracking = context_tracking(verb);
+        if let Ok(mut reference) = repo.find_reference(&tracking) {
+            fixed(reference.delete())?;
+        }
+    }
     lose_registry(&mut w)?;
     let preview = prepared(&w.service, verb, &w.root, verb.id());
     let details = preview_details(&preview)?;
@@ -3239,7 +3249,8 @@ fn tracking_just_closed() -> Result<(), FixtureError> {
     Ok(())
 }
 
-/// A context never fetched has no tracking ref, and a push doesn't make one.
+/// A context never fetched gets its tracking ref from the push: a fetch of
+/// the pushed ref from the Fetch endpoint makes it, as a poll would.
 fn tracking_item_sync() -> Result<(), FixtureError> {
     let verb = Verb::Close;
     let w = remote(verb)?;
@@ -3247,7 +3258,8 @@ fn tracking_item_sync() -> Result<(), FixtureError> {
     let synced = execute(&w, FIRST, item_sync(&w));
     assert_eq!(synced.code, ResultCode::Ok, "{:?}", synced.data);
     assert_eq!(accepted(&w.server), pushes + 1);
-    assert_eq!(tracking_of(&w, &context_tracking(verb))?, None);
+    let published = fixed(w.repo()?.refname_to_id(verb.branch()))?;
+    assert_eq!(tracking_of(&w, &context_tracking(verb))?, Some(published));
     Ok(())
 }
 
@@ -3263,16 +3275,18 @@ fn polled(w: &World, id: &str) -> Envelope<MutationDataDto> {
     )
 }
 
-/// Decision 35 (Task 15's F6): a context first published by `item sync` has
-/// no tracking ref (decision 29 makes none). Once another item's promotion
-/// has run, the close prepare reads the remote state as unknown, not
+/// Decision 35 (Task 15's F6): a context published whose tracking ref is
+/// gone (a cache loss: the push itself makes one, since vh-ymjt9). Once
+/// another item's promotion has run, the close prepare reads the remote state as unknown, not
 /// deleted: `history_unknown`, `repo.inspect`. After a poll it is ready.
 fn tracking_published_untracked_context_is_unknown() -> Result<(), FixtureError> {
     let w = remote(Verb::Promote)?;
     Verb::Close.save(&w.service, &w.root)?;
     let synced = execute(&w, SECOND, item_sync(&w));
     assert_eq!(synced.code, ResultCode::Ok, "{:?}", synced.data);
-    assert_eq!(tracking_of(&w, &context_tracking(Verb::Close))?, None);
+    let tracking = context_tracking(Verb::Close);
+    assert!(tracking_of(&w, &tracking)?.is_some());
+    fixed(fixed(w.repo()?.find_reference(&tracking))?.delete())?;
     let done = confirmed_call(&w, Verb::Promote, FIRST);
     assert_eq!(done.code, ResultCode::Ok, "{:?}", done.data);
     let envelope = prepared(&w.service, Verb::Close, &w.root, Verb::Close.id());

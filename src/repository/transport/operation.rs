@@ -503,6 +503,9 @@ impl RepositoryService {
             *may_prompt = true;
             return Err(context.with_kind(SshTransportErrorKind::KeyRejected));
         }
+        // Before the connection: its advertisement is of this moment or later.
+        let baseline =
+            super::remote::TrackingBaseline::capture(&context.root, &context.remote_name);
         let attempt = CallbackAttempt::default();
         let mut connection = remote
             .connect_auth(
@@ -570,7 +573,8 @@ impl RepositoryService {
             passphrase,
             agent,
             observed,
-        );
+        )
+        .with_baseline(baseline);
         Ok(use_remote.take().expect("one authenticated operation")(
             &mut adapter,
         ))

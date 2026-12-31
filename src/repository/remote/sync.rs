@@ -7400,6 +7400,7 @@ impl RepositoryService {
                 // A pull-only operation verified only that the push
                 // endpoint holds its candidate: it published nothing.
                 return self.finish_synchronization_publication(
+                    session,
                     &request,
                     &owner,
                     &plan,
@@ -7434,6 +7435,7 @@ impl RepositoryService {
                         )?;
                     }
                     return self.finish_synchronization_publication(
+                        session,
                         &request,
                         &owner,
                         &plan,
@@ -7842,6 +7844,7 @@ impl RepositoryService {
             }
         };
         self.finish_synchronization_publication(
+            session,
             &request,
             &owner,
             &plan,
@@ -7855,8 +7858,9 @@ impl RepositoryService {
 
     /// Classify a verified publication and hand off to index-only discovery.
     #[allow(clippy::too_many_arguments)]
-    fn finish_synchronization_publication(
+    fn finish_synchronization_publication<P: SessionCredentialProvider>(
         &self,
+        session: &mut SessionCredentials<P>,
         request: &SynchronizeRemoteRequest,
         owner: &RemoteReservation,
         plan: &RemoteRefPlan,
@@ -7883,6 +7887,14 @@ impl RepositoryService {
         self.synchronization_boundary(root, owner)?;
         // Before the row is completed: a stop between the two leaves a verified
         // row whose next pass comes back here (decision 29).
+        self.track_from_fetch(
+            session,
+            request,
+            owner,
+            plan,
+            configuration,
+            authority.oid(),
+        );
         advance_tracking_to_authority(root, plan, configuration, &request.target, authority.oid())?;
         decision(self.classify_synchronization(root, owner, authority)?)?;
         self.synchronization_refresh(
@@ -7891,6 +7903,52 @@ impl RepositoryService {
             authority_outcome(&request.target, authority),
             changed,
         )
+    }
+
+    /// Decision 29, where its local move leaves tracking behind: with
+    /// separate endpoints, and for a context whose tracking ref does not
+    /// exist yet. Tracking describes the Fetch endpoint, so it is moved by
+    /// an exact fetch of the pushed ref from there, which writes it by the
+    /// fetch's own compare-and-swap, as a poll would: to what Fetch
+    /// advertises when that holds the pushed commit (`pushed`) and is
+    /// forward of what tracking holds, and otherwise to what it was. The fetch is a cache's
+    /// refresh, so any failure of it, a held lease included, fails nothing:
+    /// the next fetch corrects it. A fetch of another that captured its old
+    /// tips before the local move that follows is not failed by it (the
+    /// transport leaves a tip moved past what it would write).
+    fn track_from_fetch<P: SessionCredentialProvider>(
+        &self,
+        session: &mut SessionCredentials<P>,
+        request: &SynchronizeRemoteRequest,
+        owner: &RemoteReservation,
+        plan: &RemoteRefPlan,
+        configuration: &super::observation::ObservationConfiguration,
+        pushed: git2::Oid,
+    ) {
+        let root = &request.root;
+        let tracking_missing = || {
+            git2::Repository::open(root).is_ok_and(|repository| {
+                repository
+                    .find_reference(target_ref(plan, &request.target).tracking_ref())
+                    .is_err()
+            })
+        };
+        let context = matches!(request.target, SynchronizationTarget::Context { .. });
+        if configuration.fetch_and_push_share_endpoint() && !(context && tracking_missing()) {
+            return;
+        }
+        let _ = self.with_synchronization_remote(
+            VerifySshTransportRequest {
+                root: root.clone(),
+                direction: SshDirection::Fetch,
+                approval: request.approval.clone(),
+            },
+            session,
+            owner,
+            plan,
+            configuration,
+            |r| r.fetch_exact_publication(plan, &request.target, pushed),
+        );
     }
 
     /// What follows the one push of an open publication attempt, made by
@@ -9326,6 +9384,7 @@ impl RepositoryService {
             )?;
         }
         self.finish_synchronization_publication(
+            session,
             request,
             owner,
             plan,
@@ -9961,6 +10020,26 @@ fn advance_tracking(
     target: &SynchronizationTarget,
     oid: git2::Oid,
 ) -> Result<(), SynchronizationError> {
+    advance_tracking_waiting(
+        root,
+        plan,
+        shared_endpoint,
+        target,
+        oid,
+        crate::repository::coordination::LEASE_TIMEOUT,
+    )
+}
+
+/// `advance_tracking`, waiting `wait` for a held repository lease, so that a
+/// test of the held lease spends no real time.
+fn advance_tracking_waiting(
+    root: &Path,
+    plan: &RemoteRefPlan,
+    shared_endpoint: bool,
+    target: &SynchronizationTarget,
+    oid: git2::Oid,
+    wait: std::time::Duration,
+) -> Result<(), SynchronizationError> {
     let primary = matches!(target, SynchronizationTarget::Primary);
     let open = git2::Repository::open(root);
     let repository = match open {
@@ -9968,7 +10047,12 @@ fn advance_tracking(
         Err(_) if primary => return Err(SynchronizationError::RecoveryRequired),
         Err(_) => return Ok(()),
     };
-    let lease = repository_lease(&repository, root, RepositoryOperation::RepositorySnapshot);
+    let lease = crate::repository::coordination::repository_lease_waiting(
+        &repository,
+        root,
+        RepositoryOperation::RepositorySnapshot,
+        wait,
+    );
     if lease.is_err() {
         return if primary {
             Err(SynchronizationError::RecoveryRequired)
