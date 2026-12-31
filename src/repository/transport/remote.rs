@@ -1075,12 +1075,16 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
                 }
                 if current == old {
                     written.push((destination, oid, old));
-                } else if advanced_past(repository, current, old, oid) {
-                    self.note_tracking_tip(&destination, current);
                 } else {
-                    return Err(self
-                        .context
-                        .with_kind(SshTransportErrorKind::ProtocolFailure));
+                    match tracking_advance(repository, current, old, oid) {
+                        TrackingAdvance::Left => self.note_tracking_tip(&destination, current),
+                        TrackingAdvance::Toward => written.push((destination, oid, current)),
+                        TrackingAdvance::Conflict => {
+                            return Err(self
+                                .context
+                                .with_kind(SshTransportErrorKind::ProtocolFailure));
+                        }
+                    }
                 }
             }
             for (destination, oid, old) in written {
@@ -1091,12 +1095,25 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
                 if write_tracking_tip(repository, &destination, oid, old).is_err() {
                     // An advance between the validation and the write.
                     let current = tracking_oid(repository, &destination).ok().flatten();
-                    if current == old || !advanced_past(repository, current, old, oid) {
-                        return Err(self
-                            .context
-                            .with_kind(SshTransportErrorKind::ProtocolFailure));
+                    let advance = if current == old {
+                        TrackingAdvance::Conflict
+                    } else {
+                        tracking_advance(repository, current, old, oid)
+                    };
+                    match advance {
+                        TrackingAdvance::Left => self.note_tracking_tip(&destination, current),
+                        TrackingAdvance::Toward
+                            if write_tracking_tip(repository, &destination, oid, current)
+                                .is_ok() =>
+                        {
+                            self.note_tracking_tip(&destination, Some(oid));
+                        }
+                        _ => {
+                            return Err(self
+                                .context
+                                .with_kind(SshTransportErrorKind::ProtocolFailure));
+                        }
                     }
-                    self.note_tracking_tip(&destination, current);
                 } else {
                     self.note_tracking_tip(&destination, Some(oid));
                 }
@@ -1325,17 +1342,27 @@ fn publication_moves_forward(
     holds(floor) && current.is_none_or(holds)
 }
 
-/// Whether a tracking ref now at `current`, not at the `old` tip a fetch
-/// captured, got there by a local advance that leaves nothing for the fetch
-/// to write: `current` is `oid` or past it, and past `old` when there was one.
-fn advanced_past(
+/// What a fetch does about a tracking ref that is now at `current`, not at the
+/// `old` tip it captured.
+enum TrackingAdvance {
+    /// A local advance already holds what the fetch would write: `current` is
+    /// `oid` or past it, and past `old` when there was one. Leave it.
+    Left,
+    /// A local advance past `old` that `oid` still builds on: write `oid`
+    /// against `current`, which moves forward only.
+    Toward,
+    /// Any other change: the fetch fails.
+    Conflict,
+}
+
+fn tracking_advance(
     repository: &git2::Repository,
     current: Option<git2::Oid>,
     old: Option<git2::Oid>,
     oid: git2::Oid,
-) -> bool {
+) -> TrackingAdvance {
     let Some(current) = current else {
-        return false;
+        return TrackingAdvance::Conflict;
     };
     let past = |tip: git2::Oid| {
         current != tip
@@ -1343,7 +1370,19 @@ fn advanced_past(
                 .graph_descendant_of(current, tip)
                 .unwrap_or(false)
     };
-    (current == oid || past(oid)) && old.is_none_or(past)
+    if !old.is_none_or(past) {
+        return TrackingAdvance::Conflict;
+    }
+    if current == oid || past(oid) {
+        TrackingAdvance::Left
+    } else if repository
+        .graph_descendant_of(oid, current)
+        .unwrap_or(false)
+    {
+        TrackingAdvance::Toward
+    } else {
+        TrackingAdvance::Conflict
+    }
 }
 
 // Object/all-destination validation stays in the caller. In locked libgit2

@@ -320,6 +320,62 @@ fn a_local_advance_between_a_fetchs_capture_and_its_write_fails_no_fetch() {
     }
 }
 
+/// A verified push's advance to a tip below the one a fetch advertises, at
+/// either checkpoint, does not fail the fetch: it writes the advertised tip
+/// over the advance, forward only.
+#[test]
+fn a_local_advance_below_what_a_fetch_writes_fails_no_fetch() {
+    use crate::repository::transport::operation_tests::{Checkpoint, install_hook};
+    for at in [
+        Checkpoint::TrackingDownloaded,
+        Checkpoint::BeforeTrackingWrite,
+    ] {
+        let split = Split::shared();
+        let root = split.world.root.clone();
+        let plan = split.plan();
+        let tracking = plan.primary().tracking_ref().to_owned();
+        let id: crate::canonical::ItemId = TICKET.parse().unwrap();
+        let fetch = || {
+            split
+                .world
+                .service
+                .remote_primary_closes_ticket(&root, &id, &mut SessionCredentials::new(NoPrompt))
+                .unwrap_or_else(|error| panic!("{at:?}: {error:?}"))
+        };
+        fetch();
+        let first = split.world.clone_tip(&tracking).unwrap();
+        let middle = split.world.peer_pushes("middle.txt", "middle\n");
+        let last = split.world.peer_pushes("last.txt", "last\n");
+        let advanced = std::rc::Rc::new(std::cell::Cell::new(false));
+        let hook = {
+            let (root, plan, advanced) = (root.clone(), plan.clone(), advanced.clone());
+            let tracking = tracking.clone();
+            install_hook(move |point| {
+                if point != at || advanced.get() {
+                    return;
+                }
+                if point == Checkpoint::BeforeTrackingWrite {
+                    // The fetch holds the lease here: the advance a verified
+                    // push made just before it is written as it would be.
+                    let repository = git2::Repository::open(&root).unwrap();
+                    repository
+                        .reference(&tracking, middle, true, "test advance")
+                        .unwrap();
+                } else {
+                    advance_tracking(&root, &plan, true, &SynchronizationTarget::Primary, middle)
+                        .unwrap();
+                }
+                advanced.set(true);
+            })
+        };
+        fetch();
+        drop(hook);
+        assert!(advanced.get(), "{at:?}: the advance ran inside the fetch");
+        assert_ne!(first, last);
+        assert_eq!(split.world.clone_tip(&tracking), Some(last), "{at:?}");
+    }
+}
+
 /// Over separate endpoints that Fetch serves, a promotion's push of the
 /// primary moves its tracking ref, so that the close prepared next is no
 /// longer refused for a primary ahead of the remote's, and needs no poll.
