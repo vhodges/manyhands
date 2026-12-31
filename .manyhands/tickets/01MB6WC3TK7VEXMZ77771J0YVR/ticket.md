@@ -2,6 +2,8 @@
 slug: vh-jz2x9
 queue: implementation
 priority: 10
+worker: Lovelace <noreply@manyhands.invalid>
+worker_since: 2026-12-31T21:24:08Z
 id: 01MB6WC3TK7VEXMZ77771J0YVR
 title: Eleven tests still expect the answers that vh-n8e0g, vh-ymjt9 and vh-nkp8c changed
 type: defect
