@@ -5477,4 +5477,40 @@ mod call_lock_tests {
         release_call_rows();
         assert!(!call_at_work(&db, OPERATION).unwrap());
     }
+
+    /// A call's work under its row ends with the repository lease it held,
+    /// however it ends and from whichever entry point: a domain call that
+    /// returns, or unwinds into a caller that catches it, with a row left
+    /// pending, on a thread that lives on. The row is not at work after it.
+    #[test]
+    fn a_row_is_not_at_work_once_the_lease_its_call_held_is_let_go() {
+        let (directory, path) = registry();
+        let db = Connection::open(&path).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let repository = git2::Repository::init(root.path()).unwrap();
+        let lease = || {
+            super::super::coordination::repository_lease(
+                &repository,
+                root.path(),
+                RepositoryOperation::Read,
+            )
+            .unwrap()
+        };
+
+        let held = lease();
+        take_up_call_row(&db, 1);
+        assert!(call_at_work(&db, OPERATION).unwrap(), "while it holds it");
+        drop(held);
+        assert!(!call_at_work(&db, OPERATION).unwrap(), "after it returns");
+
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = lease();
+            take_up_call_row(&db, 1);
+            assert!(call_at_work(&db, OPERATION).unwrap());
+            panic!("a call that unwinds");
+        }));
+        assert!(unwound.is_err());
+        assert!(!call_at_work(&db, OPERATION).unwrap(), "after it unwinds");
+        drop(directory);
+    }
 }

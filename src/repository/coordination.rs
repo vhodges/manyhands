@@ -131,7 +131,18 @@ macro_rules! unlock_on_drop {
     };
 }
 
-unlock_on_drop!(RepositoryLease);
+/// A call works under its local row only while it holds the repository's
+/// lease: that is what a peer refused the lease is told it waits for. So the
+/// lease's end, by return or by unwind, ends the work of the call on this
+/// thread under every row it took up, at every entry point alike, and the
+/// row a call leaves pending is not named once the call has gone.
+impl Drop for RepositoryLease {
+    fn drop(&mut self) {
+        super::recovery::release_call_rows();
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
 unlock_on_drop!(SetupLock);
 unlock_on_drop!(BootstrapLease);
 unlock_on_drop!(CacheReadGuard);

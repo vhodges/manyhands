@@ -2529,6 +2529,85 @@ fn document_move_repeated_after_its_checkpoint_is_not_an_external_change() {
     );
 }
 
+/// A domain call that returns, its row left pending for `operation resume`,
+/// on a thread that goes on, is no longer at work: a peer refused a lease
+/// that nothing holds a row for is answered `busy` at once, naming no
+/// operation, and is not made to wait for the returned call.
+#[test]
+fn a_direct_call_that_returned_leaving_a_pending_row_is_not_named_for_a_rowless_lease() {
+    let fixture = support::born_repository();
+    commit_source(&fixture, "docs/source.md", &support::document_source());
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+    let _context = context_from(
+        enabled
+            .service
+            .prepare_context(target(
+                &fixture.root,
+                AuthoringKind::Document,
+                support::document_id(),
+                ContextIntent::Edit,
+            ))
+            .unwrap(),
+    );
+    let request = |operation_id| {
+        let mut request = document_request_with_operation_id(
+            &fixture.root,
+            ContextIntent::Edit,
+            Some("docs/source.md"),
+            "docs/source.md",
+            "Edited",
+            "Body\n",
+            operation_id,
+        );
+        request.expected_source = None;
+        request
+    };
+    let failing = support::FailOnce::at(FailurePoint::BeforeIndexTransactionCommit)
+        .open_service(enabled.data_directory.path());
+    assert!(matches!(
+        failing
+            .save_document(request(support::new_operation_id()))
+            .unwrap(),
+        SaveOutcome::IndexPending { .. }
+    ));
+
+    // The row stands in a state a call holds the lease in, as a row an error
+    // after a durable effect leaves does, and names a process that exists.
+    let changed =
+        rusqlite::Connection::open(enabled.data_directory.path().join("manyhands.sqlite3"))
+            .unwrap()
+            .execute(
+                "UPDATE operation_records SET state = 'created', pid = 4242",
+                [],
+            )
+            .unwrap();
+    assert!(changed >= 1);
+
+    let lease = RepositoryService::hold_lease_for_testing(
+        &fixture.root,
+        enabled.data_directory.path(),
+        manyhands::repository::LeaseKind::Repository,
+    )
+    .unwrap();
+    let peer = RepositoryService::open_at(enabled.data_directory.path())
+        .unwrap()
+        .with_process_probe_for_testing(std::sync::Arc::new(support::operations::ProcessTable(
+            vec![4242],
+        )))
+        .with_lease_wait_for_testing(std::time::Duration::ZERO);
+    let Err(refused) = peer.save_document(request(support::new_operation_id())) else {
+        panic!("the lease is held");
+    };
+    assert_eq!(refused.kind, RepositoryErrorKind::RepositoryBusy);
+    assert!(refused.blocker().is_none(), "{:?}", refused.blocker());
+    assert_eq!(
+        refused.busy_reason(),
+        Some(manyhands::repository::BusyReason::RepositoryLease)
+    );
+    drop(lease);
+}
+
 #[test]
 fn document_edit_in_place_repeated_after_its_checkpoint_completes() {
     let fixture = support::born_repository();
