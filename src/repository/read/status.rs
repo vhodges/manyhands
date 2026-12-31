@@ -1288,20 +1288,33 @@ impl RepositoryService {
     /// Then, of the local rows live only because the lease is held, the
     /// newest, the lease's holder being most likely the last to begin, and
     /// only one in a state a call holds the lease in (not
-    /// `LEASELESS_STATES`). A lease whose holder has no row of its own, as
-    /// a snapshot's lease has none, so finds nothing at work.
+    /// `LEASELESS_STATES`) whose call is still at work: a call holds a lock
+    /// on each row it begins or takes up until it answers
+    /// (`recovery::call_at_work`), so a row an error after a durable effect
+    /// leaves for `operation resume` is never named for a lease it does not
+    /// hold, though a long-lived process works on. A lease whose holder has
+    /// no row of its own, as a snapshot's lease has none, so finds nothing
+    /// at work.
     ///
-    /// `Nothing` when no row is at work, `Unreadable` when the repository
-    /// cannot be read in `BLOCKER_READS` tries. The repository is the one
+    /// `Nothing` when no row is at work, `Unreadable`, with the code of the
+    /// last failure, when the repository cannot be read in `BLOCKER_READS`
+    /// tries. The repository is the one
     /// registered at `root`; a root with no registration has local rows
     /// only.
     pub(crate) fn live_holder(&self, root: &std::path::Path) -> crate::repository::LiveHolder {
         use crate::repository::LiveHolder;
-        (0..BLOCKER_READS)
-            .find_map(|_| self.read_live_holder(root).ok())
-            .map_or(LiveHolder::Unreadable, |found| {
-                found.map_or(LiveHolder::Nothing, LiveHolder::Live)
-            })
+        let mut failed = ResultCode::Busy;
+        for _ in 0..BLOCKER_READS {
+            match self.read_live_holder(root) {
+                Ok(found) => return found.map_or(LiveHolder::Nothing, LiveHolder::Live),
+                Err(error) => failed = error.code(),
+            }
+            // A degraded index is read the same in every try.
+            if failed == ResultCode::IndexUnavailable {
+                break;
+            }
+        }
+        LiveHolder::Unreadable(failed)
     }
 
     /// One try of `live_holder`.
@@ -1356,6 +1369,9 @@ impl RepositoryService {
                     operation.family == OperationFamily::Local
                         && operation.attribution.live == Some(true)
                         && !LEASELESS_STATES.contains(&operation.state.as_str())
+                        && operation.operation_id.as_deref().is_some_and(|id| {
+                            recovery::call_at_work(connection, id).unwrap_or(false)
+                        })
                 })
                 .find_map(named))
         })

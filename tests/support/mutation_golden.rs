@@ -100,6 +100,7 @@ pub const CASES: &[&str] = &[
     "index_rebuild_not_repository",
     "index_rebuild_repository_inaccessible",
     "index_refresh",
+    "index_refresh_busy",
     "index_refresh_failed",
     "index_refresh_index_unavailable",
     "index_refresh_mismatch",

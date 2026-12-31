@@ -266,6 +266,8 @@ fn prepare(w: &World, mutation: &Mutation) -> Envelope<PrepareDataDto> {
         Some(PrepareDataDto::LifecycleBlocked(_)) => panic!("a host command's prepare"),
         // Of an abandon another process's operation is in the way of.
         Some(PrepareDataDto::Blocked(_)) => panic!("a host command's prepare"),
+        // Of a preview a lock held back, which no case here meets.
+        Some(PrepareDataDto::Busy(_)) => panic!("a host command's prepare"),
         None => {}
     }
     envelope

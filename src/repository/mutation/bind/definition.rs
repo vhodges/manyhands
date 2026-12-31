@@ -365,6 +365,7 @@ impl DefinitionWriteBinding {
         error: RepositoryError,
     ) -> Ran {
         let blocker = error.blocker().cloned();
+        let reason = error.busy_reason();
         let code = match error.kind {
             // The identity is the repository's, and no part of the input.
             RepositoryErrorKind::InvalidIdentity => ResultCode::IdentityRequired,
@@ -383,7 +384,8 @@ impl DefinitionWriteBinding {
                 local_change: committed,
                 ..Answer::stopped(code)
             }
-            .naming(service, root, blocker.as_ref()),
+            .naming(service, root, blocker.as_ref())
+            .held_back_by(reason),
             standing: if ends {
                 Standing::Final
             } else {

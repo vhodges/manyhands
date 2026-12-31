@@ -739,7 +739,8 @@ impl CommentAddBinding {
                 effects,
                 ..Answer::stopped(code)
             }
-            .naming(service, &accepted.root(), error.blocker()),
+            .naming(service, &accepted.root(), error.blocker())
+            .held_back_by(error.busy_reason()),
             standing,
         }
     }

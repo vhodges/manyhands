@@ -102,15 +102,22 @@ impl Boundary for RepositoryService {
 pub const RETRY_DELAYS_MS: [u64; 3] = [100, 200, 400];
 pub fn should_retry(envelope: &Envelope<MutationDataDto>, request_id: RequestId) -> bool {
     // What a lifecycle answer names as blocking won't pass by itself.
-    let names_blockers = match &envelope.data {
-        Some(MutationDataDto::Lifecycle(data)) => !data.blockers.is_empty(),
-        // A branch record's data names what stands in the way as a
-        // lifecycle's does.
-        Some(MutationDataDto::PullRequestClosure(data)) => !data.blockers.is_empty(),
-        // So does a pull-request promote's.
-        Some(MutationDataDto::PullRequestPromotion(data)) => !data.blockers.is_empty(),
-        _ => false,
-    };
+    // A degraded index stays so until it is rebuilt, whether or not the
+    // reason has the command's own data beside it.
+    let degraded = matches!(
+        &envelope.data,
+        Some(MutationDataDto::Busy(data)) if data.reason == BusyReason::IndexUnavailable
+    );
+    let names_blockers = degraded
+        || match envelope.data.as_ref().map(MutationDataDto::command_data) {
+            Some(MutationDataDto::Lifecycle(data)) => !data.blockers.is_empty(),
+            // A branch record's data names what stands in the way as a
+            // lifecycle's does.
+            Some(MutationDataDto::PullRequestClosure(data)) => !data.blockers.is_empty(),
+            // So does a pull-request promote's.
+            Some(MutationDataDto::PullRequestPromotion(data)) => !data.blockers.is_empty(),
+            _ => false,
+        };
     if names_blockers {
         return false;
     }
@@ -196,8 +203,36 @@ pub fn finish(
         Driven::Executed { envelope, supplied } if json => {
             render::mutation_output(true, &envelope, supplied)
         }
-        Driven::Executed { envelope, supplied } => executed(&envelope, supplied),
+        Driven::Executed { envelope, supplied } => match apart(&envelope) {
+            // A `busy` held back by a lock, with the command's own data
+            // beside the reason: the verb shows its data as it always
+            // does, and the lock follows.
+            Some((shown, reason)) => {
+                let mut output = executed(&shown, supplied);
+                output
+                    .stderr
+                    .extend(human_admin::busy_lines(reason).into_bytes());
+                output
+            }
+            None => executed(&envelope, supplied),
+        },
     }
+}
+
+/// `envelope` with the command's own data in the place of a busy answer's
+/// data, and the reason that data was given beside; `None` when the data is
+/// not that, or is the reason alone.
+fn apart(envelope: &Envelope<MutationDataDto>) -> Option<(Envelope<MutationDataDto>, BusyReason)> {
+    let Some(MutationDataDto::Busy(BusyDto {
+        reason,
+        data: Some(inner),
+    })) = &envelope.data
+    else {
+        return None;
+    };
+    let mut shown = envelope.clone();
+    shown.data = Some((**inner).clone());
+    Some((shown, *reason))
 }
 
 /// What a run came to: an answer the CLI gave without executing, or the

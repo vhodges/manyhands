@@ -292,6 +292,8 @@ pub(super) fn prepared(
         Some(PrepareDataDto::HostReplacement(_)) => panic!("no host is named"),
         // A lifecycle's preview names what is in its way in its own list.
         Some(PrepareDataDto::Blocked(_)) => panic!("a lifecycle names its own blockers"),
+        // Of a preview a lock held back, which no case here meets.
+        Some(PrepareDataDto::Busy(_)) => panic!("a lock held a preview back"),
         None => {}
     }
     assert_eq!(envelope.command, verb.command());

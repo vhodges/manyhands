@@ -1315,7 +1315,10 @@ impl RepoBinding {
             Err(error) => {
                 let blocker = error.blocker().cloned();
                 let mut ran = self.stopped(service, accepted, &root, error.kind);
-                ran.answer = ran.answer.naming(service, &root, blocker.as_ref());
+                ran.answer = ran
+                    .answer
+                    .naming(service, &root, blocker.as_ref())
+                    .held_back_by(error.busy_reason());
                 return ran;
             }
         };
@@ -1394,7 +1397,10 @@ impl RepoBinding {
                 if !recorded && !recorded_now(service, accepted) {
                     let mut ran = self.stopped(service, accepted, &root, error.kind);
                     if !recorded_now(service, accepted) {
-                        ran.answer = ran.answer.naming(service, &root, blocker.as_ref());
+                        ran.answer = ran
+                            .answer
+                            .naming(service, &root, blocker.as_ref())
+                            .held_back_by(error.busy_reason());
                         return ran;
                     }
                 }
