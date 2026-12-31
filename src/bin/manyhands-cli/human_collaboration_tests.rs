@@ -876,6 +876,8 @@ fn a_resolve_the_library_sends_to_outside_repair_prints_the_conflict_lines() {
 
 fn path(display: &str) -> ConflictPathDto {
     ConflictPathDto {
+        local_change: None,
+        incoming_change: None,
         display_path: display.into(),
         token: TOKEN.into(),
         kind: ConflictPathKind::Ticket,
@@ -889,6 +891,7 @@ fn path(display: &str) -> ConflictPathDto {
 
 fn conflict(paths: Vec<ConflictPathDto>) -> ConflictDto {
     ConflictDto {
+        merge_base: None,
         operation_id: OPERATION.into(),
         comment_operation_id: None,
         target: ConflictTarget::Ticket,

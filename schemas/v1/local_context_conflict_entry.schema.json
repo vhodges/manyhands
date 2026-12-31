@@ -3,10 +3,12 @@
   "title":"Manyhands JSON v1 local conflict entry",
   "description":"An immutable conflict capability. Display paths are escaped presentation text, never writable paths. Entries are ordered by raw repository path bytes.",
   "type":"object","additionalProperties":false,
-  "required":["display_path","token","content_available"],
+  "required":["display_path","token","content_available","context_change","primary_change"],
   "properties":{
     "display_path":{"type":"string"},
     "token":{"type":"string"},
-    "content_available":{"type":"boolean"}
+    "content_available":{"type":"boolean"},
+    "context_change":{"description":"Who last changed the path on the item's editing branch since the merge base, and when; null when no commit of that side did.","$ref": "conflict_side_change.schema.json"},
+    "primary_change":{"description":"Who last changed the path on the primary since the merge base, and when; null when no commit of that side did.","$ref": "conflict_side_change.schema.json"}
   }
 }

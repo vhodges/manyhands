@@ -265,6 +265,7 @@ fn conflict(
 ) -> ConflictDto {
     let unfinished = request.is_some();
     ConflictDto {
+        merge_base: None,
         operation_id: operation.to_string(),
         comment_operation_id: None,
         target: ConflictTarget::Primary,

@@ -204,14 +204,25 @@ fn local_sync_read_schemas_and_goldens() {
         inspect.context_parent.clone(),
         inspect.primary_parent.clone(),
     ];
-    let placeholders = [
+    let merge_base = inspect.merge_base.clone().unwrap();
+    let times: Vec<String> = [
+        &inspect.paths[0].context_change,
+        &inspect.paths[0].primary_change,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|change| change.at.clone())
+    .collect();
+    let mut placeholders = vec![
         (world.root.to_str().unwrap(), "<root>"),
         (operation.as_str(), "<operation>"),
         (token.as_str(), "<token>"),
         (observation.as_str(), "<observation>"),
         (parents[0].as_str(), "<context-parent>"),
         (parents[1].as_str(), "<primary-parent>"),
+        (merge_base.as_str(), "<merge-base>"),
     ];
+    placeholders.extend(times.iter().map(|at| (at.as_str(), "<time>")));
     golden::assert_contract(
         &ContractCase {
             name: "local_context_sync_inspection",

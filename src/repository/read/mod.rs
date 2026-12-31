@@ -37,6 +37,7 @@ use crate::{
 
 mod admin;
 mod comments;
+pub(crate) mod conflict_sides;
 mod credentials;
 mod dto;
 mod factory;
@@ -49,6 +50,7 @@ mod resolve;
 mod status;
 
 pub(crate) use admin::identity_dto;
+pub use conflict_sides::ConflictSideChangeDto;
 pub(crate) use credentials::stored_authority;
 pub use dto::{
     Accessibility, AgentCheckDto, AgentListDto, AgentShowDto, AgentSummaryDto, ChangeSource,

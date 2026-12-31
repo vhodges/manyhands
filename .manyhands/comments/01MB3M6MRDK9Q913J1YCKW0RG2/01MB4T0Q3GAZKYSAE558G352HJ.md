@@ -1,0 +1,15 @@
+---
+id: 01MB4T0Q3GAZKYSAE558G352HJ
+item_id: 01MB3M6MRDK9Q913J1YCKW0RG2
+created_at: 2026-12-31T01:04:37.456181426Z
+created_by: Hamilton <noreply@manyhands.invalid>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Changes requested, addressed. R1 (Windows UTC fallback): src/desktop/view/confirm.rs gains a cfg(windows) zone module that reads the offset at the commit's own instant through SystemTimeToTzSpecificLocalTime (windows-sys feature Win32_System_Time added to the existing dependency; no new crate, Cargo.lock unchanged), with the offset arithmetic in a shared offset_of_local, unit-tested on every platform (offset_tests::the_offset_is_the_local_reading_less_utc: east, west, across midnight, an impossible reading). The Windows call itself cannot be compiled or run in the Linux sandbox, so it is unverified there; the next Windows Build run is the check. Targets with neither a POSIX tm_gmtoff nor Windows keep the UTC fallback. R2 (settled reads discard the base): conflict_read.rs now computes merge_base from the recorded local and incoming parents for the settled answers (repaired, refused, complete, cancelled, resolved, and the unreadable-configuration answer) through a new recorded_base; the RFC row and conflict.schema.json description no longer say null when no conflict is live; the SSH-case helper settled() takes the world and expects the git merge base; goldens conflict_show_repaired and conflict_show_complete regenerated (merge_base now <merge-base>, nothing else changed). R3: the conflict_sides test uses canonical_tempdir().
+
+Checks (worker sandbox, MANYHANDS_REQUIRE_SANDBOX=0, sandbox-gated tests skipped): fmt --check, check --all-features, clippy --all-targets --all-features -D warnings, check-toolchain.sh, check-cli-no-gpui.sh, desktop release clippy: clean. test --test e2e: 5 passed. --no-run built every target. --lib repository::read 98 passed; --lib repository::remote:: 544 passed; --bin manyhands desktop::model::conflict 23, desktop::view::conflict 49, desktop::view::confirm 13, desktop::services::conflicts 3: passed; --test cli 564 passed; --test read_contract 76 passed; mutation_remote c4_conflict_read_ 23 passed (goldens regenerated with MANYHANDS_UPDATE_GOLDEN=1, then the 41 c4_resolution_ cases passed); cli_remote c4_conflicts_ 10 passed. Not rerun since the earlier review-ready run, as nothing they cover changed: the remaining area targets (remote_*, read_* targets, mutation_contract, local_sync cases). Not run: the whole desktop:: suite (over 20 minutes, stopped per the 15-minute rule). The branch's CI run is the person's to check.
+
+Out of scope (unchanged): the human text of conflict show and context inspect-local prints no per-path change; docs/research/wave-03-api-audit.md still lists the old DTO fields. Still for the person to confirm: the possessive uses the first word of the author's name, as frame 2g draws it.
+
+— implementer, Hamilton

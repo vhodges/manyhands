@@ -13,13 +13,22 @@
     "eligibility": "eligible_canonical",
     "item_id": "01ARZ3NDEKTSV4RRFFQ69G5FC0",
     "kind": "ticket",
+    "merge_base": "<merge-base>",
     "next_action": "resolve",
     "observation": "<observation>",
     "operation_id": "<operation-id>",
     "paths": [
       {
         "content_available": true,
+        "context_change": {
+          "at": "<time>",
+          "author": "Manyhands Test <manyhands-test@example.invalid>"
+        },
         "display_path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FC0/ticket.md",
+        "primary_change": {
+          "at": "<time>",
+          "author": "Manyhands Test <manyhands-test@example.invalid>"
+        },
         "token": "<token>"
       }
     ],

@@ -1,4 +1,5 @@
 //! Content-free local recovery views and explicit immutable side reads.
+use super::ConflictSideChangeDto;
 use crate::repository::{
     OperationId, ReadError, RepositoryService, ResolvedRepository, local_sync,
 };
@@ -42,6 +43,11 @@ pub struct LocalContextConflictEntryDto {
     pub display_path: String,
     pub token: String,
     pub content_available: bool,
+    /// Who last changed the path on the item's editing branch since the
+    /// merge base, and when. Null when no commit of that side did.
+    pub context_change: Option<ConflictSideChangeDto>,
+    /// The same for the primary.
+    pub primary_change: Option<ConflictSideChangeDto>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LocalContextSyncInspectionDto {
@@ -52,6 +58,9 @@ pub struct LocalContextSyncInspectionDto {
     pub primary_ref: String,
     pub context_parent: String,
     pub primary_parent: String,
+    /// The merge base commit of the two parents, or null when they have
+    /// none.
+    pub merge_base: Option<String>,
     pub context_head: Option<String>,
     pub state: LocalContextSyncState,
     pub reason: LocalContextSyncReason,
