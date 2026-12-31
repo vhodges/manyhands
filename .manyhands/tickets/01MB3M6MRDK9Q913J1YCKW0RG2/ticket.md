@@ -8,6 +8,8 @@ type: gap
 status: done
 project: manyhands
 team: core
+closed_at: 2026-12-31T12:23:26Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
