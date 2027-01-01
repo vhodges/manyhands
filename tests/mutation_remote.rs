@@ -4803,7 +4803,7 @@ fn conforming(
 /// need a finished request each make a conflict to resolve, and that of
 /// `item republish` is `republish::c4_republish_conformance`, whose rules
 /// each make a deleted branch to republish.
-const CONFORMANCE: [conformance::Row; 8] = [
+const CONFORMANCE: [conformance::Row; 9] = [
     conformance::Row::new("item sync", false, "item_not_found", |rule| {
         conforming(
             |w, ask| match ask {
@@ -4870,6 +4870,12 @@ const CONFORMANCE: [conformance::Row; 8] = [
         false,
         "invalid_input",
         resolution::conforming,
+    ),
+    conformance::Row::new(
+        "conflict abandon",
+        true,
+        "confirmation_not_found",
+        conflict_read::conforming_abandon,
     ),
     conformance::Row::new(
         "item republish",
@@ -5101,6 +5107,7 @@ fn setup_call(
         Some("setup") => Some("setup_mutation.schema.json"),
         Some("setup_poll") => Some("setup_poll.schema.json"),
         Some("setup_cancel") => Some("setup_cancel.schema.json"),
+        Some("poll_failure") => Some("poll_failure.schema.json"),
         _ => None,
     };
     if let Some(data_schema) = data_schema {

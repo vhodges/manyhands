@@ -190,6 +190,8 @@ pub enum RunEnd {
     Failed(HostFailure),
     /// The harness's rate limit ended the run; the host packed out.
     RateLimited,
+    /// The harness's provider refused its login; the host packed out.
+    LoginRefused,
 }
 
 /// A run in progress.
@@ -197,6 +199,13 @@ pub trait WorkerRun {
     /// The run's end, or `None` while it goes on. Once there is an end, every
     /// asking answers the same one.
     fn finished(&mut self) -> Option<RunEnd>;
+
+    /// The harness the run was started with, once `finished` has answered
+    /// `LoginRefused`: the one whose login the provider refused, whatever
+    /// definitions serve the agent by the time the dispatcher reads the end.
+    fn refused_harness(&self) -> Option<String> {
+        None
+    }
 
     /// Ask the host to end the run's harness now: `SIGTERM`, then `SIGKILL`
     /// once `grace` has passed. Never blocks; the host then packs out as after
@@ -633,6 +642,7 @@ fn create_fresh(path: &Path) -> io::Result<File> {
 #[cfg(test)]
 struct ScriptedRun {
     end: RunEnd,
+    refused_by: Option<String>,
     after: u32,
     asked: u32,
     /// Whether the end has been reported: a run that has ended is not ended
@@ -647,6 +657,10 @@ impl WorkerRun for ScriptedRun {
         let end = (self.asked >= self.after).then_some(self.end);
         self.reported |= end.is_some();
         end
+    }
+
+    fn refused_harness(&self) -> Option<String> {
+        self.refused_by.clone()
     }
 
     /// The run ends as a harness does that was sent `SIGTERM`: `Exited(143)`
@@ -676,6 +690,8 @@ pub struct TestHost {
     fail_at: Option<FailAt>,
     after: u32,
     rate_limited: bool,
+    login_refused: bool,
+    refused_as: Option<String>,
 }
 
 #[cfg(test)]
@@ -686,6 +702,8 @@ impl TestHost {
             fail_at: None,
             after: 1,
             rate_limited: false,
+            login_refused: false,
+            refused_as: None,
         }
     }
 
@@ -698,6 +716,20 @@ impl TestHost {
     /// Ends its runs `RateLimited`, after the harness and the pack out.
     pub fn rate_limited(mut self) -> Self {
         self.rate_limited = true;
+        self
+    }
+
+    /// Ends its runs `LoginRefused`, after the harness and the pack out.
+    pub fn login_refused(mut self) -> Self {
+        self.login_refused = true;
+        self
+    }
+
+    /// As `login_refused`, but the refusal names `harness`, not the run's own
+    /// (as a run started under a definition that has since changed would).
+    pub fn login_refused_by(mut self, harness: &str) -> Self {
+        self.login_refused = true;
+        self.refused_as = Some(harness.to_owned());
         self
     }
 
@@ -719,6 +751,7 @@ impl TestHost {
         };
         match self.pack_out(request) {
             Ok(()) if self.rate_limited => RunEnd::RateLimited,
+            Ok(()) if self.login_refused => RunEnd::LoginRefused,
             Ok(()) => RunEnd::Exited(status),
             Err(failure) => failed(failure),
         }
@@ -729,8 +762,14 @@ impl TestHost {
 impl WorkerHost for TestHost {
     fn start(&mut self, run: &RunRequest) -> Result<Box<dyn WorkerRun>, HostFailure> {
         let end = self.end_of(run);
+        let refused_by = (end == RunEnd::LoginRefused).then(|| {
+            self.refused_as
+                .clone()
+                .unwrap_or_else(|| run.harness.clone())
+        });
         Ok(Box::new(ScriptedRun {
             end,
+            refused_by,
             after: self.after,
             asked: 0,
             reported: false,

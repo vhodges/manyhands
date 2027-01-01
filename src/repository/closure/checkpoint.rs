@@ -517,7 +517,7 @@ pub(in super::super) fn move_context_to_checkpoint_with(
 }
 
 /// The ref is at `oid` and HEAD names it.
-fn context_at(repo: &git2::Repository, branch: &str, oid: Oid) -> bool {
+pub(super) fn context_at(repo: &git2::Repository, branch: &str, oid: Oid) -> bool {
     repo.refname_to_id(branch).ok() == Some(oid)
         && repo
             .find_reference("HEAD")
@@ -529,7 +529,7 @@ fn context_at(repo: &git2::Repository, branch: &str, oid: Oid) -> bool {
 
 /// The one ref effect of step 6: lock, re-check the ref and HEAD, move
 /// `from → to`, commit. The lock is held only for this transaction.
-fn guarded_context_move(
+pub(super) fn guarded_context_move(
     repo: &git2::Repository,
     branch: &str,
     from: Oid,

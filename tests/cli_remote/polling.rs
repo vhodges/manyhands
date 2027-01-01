@@ -1181,7 +1181,7 @@ fn c5_polling_a_second_process_holds_the_lease() -> Result<(), FixtureError> {
 /// it answers `busy` and the first goes on. The same request then polls.
 /// A child process that is killed and reaped if the case stops before it is
 /// collected.
-struct Reaped(Option<std::process::Child>);
+pub(super) struct Reaped(pub(super) Option<std::process::Child>);
 
 impl Drop for Reaped {
     fn drop(&mut self) {
@@ -1349,7 +1349,8 @@ fn c5_polling_a_missing_tracking_ref_names_the_poll() -> Result<(), FixtureError
 }
 
 /// Decision 35 through the binary (Task 15's F6): a context first published
-/// by `item sync` has no tracking ref. After another item's promotion, the
+/// by `item sync` has its tracking ref made by the push (vh-ymjt9), until a
+/// cache loss deletes it. After another item's promotion, the
 /// close prepare reads its remote state as unknown, `history_unknown`, and
 /// names the poll that reads it; once that has run, the prepare is ready.
 fn c5_polling_a_published_untracked_context_names_the_poll() -> Result<(), FixtureError> {
@@ -1379,6 +1380,8 @@ fn c5_polling_a_published_untracked_context_names_the_poll() -> Result<(), Fixtu
     );
     save(a, R2, "Saved in clone A.\n");
     collaboration::item_sync(a, ITEM, R3, "ok", 0);
+    let tracking = format!("refs/remotes/origin/manyhands/ticket/{ITEM}");
+    fixed(fixed(a.repo()?.find_reference(&tracking))?.delete())?;
     let promote = ["document", "promote", "--repo", a.root(), "--id", DOCUMENT];
     let mut prepare = promote.to_vec();
     prepare.push("--prepare");

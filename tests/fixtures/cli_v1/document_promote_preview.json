@@ -8,8 +8,10 @@
       "branch": "manyhands/document/01ARZ3NDEKTSV4RRFFQ69G5FDN",
       "changes": [
         {
+          "added_lines": 7,
           "change": "added",
-          "path": "docs/notes/new.md"
+          "path": "docs/notes/new.md",
+          "removed_lines": 0
         }
       ],
       "cleanup": {

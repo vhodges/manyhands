@@ -806,23 +806,23 @@ fn status_detail_for_an_interrupted_check() {
     for (holding, detail) in [
         (
             Holding::Paused,
-            "An interrupted check is holding this repository. Turn checking on to finish it.",
+            "An interrupted check is holding this repository. It ends with the next operation on this repository, or once checking is turned on.",
         ),
         (
             Holding::Held,
-            "An interrupted check is holding this repository. Resume checking to finish it.",
+            "An interrupted check is holding this repository. It ends with the next operation on this repository, or once checking resumes.",
         ),
         (
             Holding::NotDue,
-            "An interrupted check is holding this repository. It finishes at the next check.",
+            "An interrupted check is holding this repository. It ends with the next operation on this repository, or at the next check.",
         ),
         (
             Holding::Off,
-            "An interrupted check is holding this repository. It finishes once checking is on.",
+            "An interrupted check is holding this repository. It ends with the next operation on this repository, or once checking is on.",
         ),
         (
             Holding::Attention,
-            "An interrupted check is holding this repository. It finishes once what needs your attention is dealt with.",
+            "An interrupted check is holding this repository. It ends with the next operation on this repository, or once what needs your attention is dealt with.",
         ),
     ] {
         let facts = Facts {

@@ -5,6 +5,7 @@
 use manyhands::{
     canonical::ItemId,
     repository::{AuthoringKind, OperationAction, OperationDto},
+    results::OperationFailureCode,
 };
 
 use super::{StateInputs, item_label, name_of, primary_of};
@@ -12,7 +13,7 @@ use crate::desktop::model::activity::copy::REVIEW_CHANGES;
 use crate::desktop::model::{
     activity::{
         copy::{
-            ABANDON, NO_OPERATION, RESUME, action_words, lifecycle_pending_title,
+            ABANDON, GIVE_UP_CONFLICT, NO_OPERATION, RESUME, action_words, lifecycle_pending_title,
             next_action_sentence, pending_list_busy, pending_list_failed, pending_title,
         },
         lifecycle_lines::STILL_RUNNING,
@@ -118,6 +119,18 @@ fn row(
                 true,
             ));
         }
+        // A pending conflict is given up, never abandoned: its worktree is put
+        // back by Manyhands, which the confirmation shows.
+        if operation.failure_code == Some(OperationFailureCode::ConflictPending) {
+            offers.push(Offer::new(
+                ActivityAction::GiveUp {
+                    root: root.clone(),
+                    operation: operation_id.clone(),
+                },
+                GIVE_UP_CONFLICT,
+                true,
+            ));
+        }
         if abandon_offered(operation) && !runs_here {
             offers.push(Offer::new(
                 ActivityAction::Abandon {
@@ -132,7 +145,12 @@ fn row(
     // The button is the first offer that can be pressed and is not Abandon,
     // else the first that is not Abandon: a disabled Resume, or "Still
     // running…". The menu then holds it first.
-    let risky = |offer: &Offer| matches!(offer.action, ActivityAction::Abandon { .. });
+    let risky = |offer: &Offer| {
+        matches!(
+            offer.action,
+            ActivityAction::Abandon { .. } | ActivityAction::GiveUp { .. }
+        )
+    };
     let button = offers
         .iter()
         .position(|offer| offer.enabled && !risky(offer))

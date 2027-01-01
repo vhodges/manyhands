@@ -273,10 +273,6 @@ struct Overrides {
     recordings: Vec<(String, bool)>,
 }
 
-fn clone_path(directory: &Path, name: &str) -> PathBuf {
-    directory.join("clones").join(name)
-}
-
 fn gather(
     service: &RepositoryService,
     store: &FactoryStore,
@@ -292,7 +288,7 @@ fn gather(
     let clones = config
         .repositories
         .iter()
-        .map(|entry| clone_state(directory, entry, &clone_path(directory, &entry.name)))
+        .map(|entry| clone_state(directory, entry, &entry.clone_path(directory)))
         .collect();
     Ok(Gathered {
         sets,
@@ -316,7 +312,7 @@ fn build_facts(
         .iter()
         .enumerate()
         .map(|(index, entry)| {
-            let path = clone_path(directory, &entry.name);
+            let path = entry.clone_path(directory);
             // A registry root is stored: only the clone's path is resolved, and
             // a clone that is not there yet is compared as spelled.
             let registration = gathered.sets.iter().find(|set| {
@@ -399,6 +395,11 @@ fn assemble(
         governance: &governed,
         waiting: &waits,
         harnesses,
+        refused: &store
+            .login_refusals()?
+            .into_iter()
+            .map(|refusal| refusal.harness)
+            .collect(),
     });
     let mut found: BTreeMap<(String, String), Vec<Candidate>> = BTreeMap::new();
     for agent in &config.agents {
@@ -2490,6 +2491,11 @@ impl Dispatcher<'_> {
                 current.insert(subject);
             }
             for ((agent, repository), reason) in &survey.serving.paused {
+                // One notice tells a refused login, owed by the run that met
+                // it, not one for each agent and repository it pauses.
+                if *reason == PauseReason::LoginRefused {
+                    continue;
+                }
                 let subject = format!("pause:{agent}:{repository}");
                 tellings.push(Telling {
                     subject: subject.clone(),
@@ -2974,7 +2980,17 @@ impl Dispatcher<'_> {
         let root = survey
             .and_then(|survey| survey.facts.iter().find(|facts| facts.name == repository))
             .map(|facts| facts.root.clone())
-            .unwrap_or_else(|| clone_path(self.options.directory, repository));
+            .unwrap_or_else(|| {
+                self.options
+                    .config
+                    .repositories
+                    .iter()
+                    .find(|entry| entry.name == repository)
+                    .map_or_else(
+                        || self.options.directory.join("clones").join(repository),
+                        |entry| entry.clone_path(self.options.directory),
+                    )
+            });
         let Ok(resolved) = self.service.resolve_repository(&root) else {
             return (String::new(), String::new());
         };
@@ -3122,9 +3138,12 @@ impl Dispatcher<'_> {
         let mut reason = None;
         if !dry {
             let started = self.options.clock.now();
+            // The runnable set goes first, so that a status that finds this
+            // dispatcher running finds the set it judged by.
             let began = self
                 .store
-                .dispatcher_started(std::process::id(), started)
+                .record_runnable(self.harnesses.as_ref())
+                .and_then(|()| self.store.dispatcher_started(std::process::id(), started))
                 .and_then(|()| self.store.untell("dispatcher"));
             match began {
                 Ok(()) => self.running = true,

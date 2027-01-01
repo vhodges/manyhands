@@ -283,6 +283,9 @@ impl Case {
             ("/data/primary_head", "<primary-head>"),
             ("/data/context_parent", "<context-parent>"),
             ("/data/primary_parent", "<primary-parent>"),
+            ("/data/merge_base", "<merge-base>"),
+            ("/data/paths/0/context_change/at", "<time>"),
+            ("/data/paths/0/primary_change/at", "<time>"),
             ("/data/result_oid", "<result-oid>"),
             ("/data/token", "<token>"),
             ("/data/paths/0/token", "<token>"),
@@ -1804,7 +1807,9 @@ fn a_new_request_after_a_partial_resolution_is_external_change_naming_the_origin
     let run = case.resolve_text(&operation, REQUEST_4, &input);
     assert_eq!(run.status, 3);
     assert!(
-        stderr(&run).contains(&format!("next: request.retry request_id={REQUEST_3}\n")),
+        stderr(&run).contains(&format!(
+            "hint: send request {REQUEST_3} again with its original command and input\n"
+        )),
         "{}",
         stderr(&run)
     );

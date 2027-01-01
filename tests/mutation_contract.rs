@@ -105,6 +105,39 @@ fn an_opted_poll_matches_its_distinct_closed_schema_and_golden() {
         &envelope,
     );
     assert_eq!(envelope, world.execute(REQUEST_1, mutation()));
+
+    // A plain poll's stop with no host to approve carries its error's kind.
+    let plain = world.execute(
+        support::mutation::REQUEST_3,
+        Mutation::PollOnce(manyhands::repository::PollOnceInput {
+            root: world.root.clone(),
+        }),
+    );
+    assert_eq!(plain.code, ResultCode::InternalError, "{plain:?}");
+    let failure = serde_json::to_value(plain.data.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        failure,
+        serde_json::json!({"type": "poll_failure", "error_kind": "runtime_uninitialized"})
+    );
+    schema::check_published("poll_failure.schema.json", &failure).unwrap();
+    for other in [
+        "poll_mutation.schema.json",
+        "synchronization_mutation.schema.json",
+    ] {
+        assert!(schema::check_published(other, &failure).is_err(), "{other}");
+    }
+    mutation::assert_contract(
+        &ContractCase {
+            name: "poll_failure",
+            data_schema: Some("poll_failure.schema.json"),
+            placeholders: &[
+                (world.root.to_str().unwrap(), "<root>"),
+                (plain.operation_id.as_deref().unwrap(), "<operation>"),
+            ],
+            sentinels: &SENTINELS,
+        },
+        &plain,
+    );
 }
 
 #[test]
@@ -1111,6 +1144,29 @@ fn a_request_of_a_repository_that_was_never_enabled_matches_its_goldens() {
     assert_repository_contract("remote_add_not_enabled", &world.root, &add);
 }
 
+/// A repository enabled through another data directory: registering it
+/// here involves no identity, and its preview says so.
+#[test]
+fn a_registration_only_repo_enable_preview_matches_its_golden() {
+    let world = Unregistered::new();
+    let confirmation = world
+        .service
+        .prepare(&world.enable())
+        .previewed()
+        .data
+        .unwrap()
+        .confirmation_id;
+    let enabled =
+        mutation::execute_confirmed(&world.service, REQUEST_1, &confirmation, world.enable());
+    assert_eq!(enabled.outcome, Outcome::Success);
+
+    let data = tempfile::tempdir().unwrap();
+    let here = Unregistered::open(data.path(), None);
+    let preview = here.prepare(&world.enable()).previewed();
+    assert_eq!(preview.outcome, Outcome::Success);
+    assert_repository_contract("repo_enable_registration_preview", &world.root, &preview);
+}
+
 #[test]
 fn a_repo_enable_whose_registration_is_pending_matches_its_golden() {
     let mut world = Unregistered::new();
@@ -1702,23 +1758,26 @@ fn every_bound_command_has_a_golden() {
 /// The schemas that describe the `data` of an answer: a read's, a
 /// command's, a preview's. With the envelope and the progress event they are
 /// the roots the contract publishes; every other schema is a part of one.
-const DATA_ROOTS: [&str; 98] = [
+const DATA_ROOTS: [&str; 103] = [
     "skills.schema.json",
     "agent_check.schema.json",
     "agent_list.schema.json",
     "agent_show.schema.json",
     "queue_list.schema.json",
     "queue_show.schema.json",
+    "factory_abandon_close.schema.json",
     "factory_approve.schema.json",
     "factory_check.schema.json",
     "factory_clear.schema.json",
     "factory_follow.schema.json",
     "factory_login.schema.json",
+    "factory_resume.schema.json",
     "factory_run.schema.json",
     "factory_setup.schema.json",
     "factory_status.schema.json",
     "factory_stop.schema.json",
     "blocked.schema.json",
+    "busy_reason.schema.json",
     "local_context_sync_mutation.schema.json",
     "local_context_sync_inspection.schema.json",
     "local_context_conflict_content.schema.json",
@@ -1763,6 +1822,7 @@ const DATA_ROOTS: [&str; 98] = [
     "lifecycle_preview.schema.json",
     "new_id.schema.json",
     "operation.schema.json",
+    "conflict_abandon_preview.schema.json",
     "operation_abandon_preview.schema.json",
     "operation_list.schema.json",
     "operation_mutation.schema.json",
@@ -1793,6 +1853,7 @@ const DATA_ROOTS: [&str; 98] = [
     "repository_list.schema.json",
     "repository_removal_preview.schema.json",
     "request.schema.json",
+    "poll_failure.schema.json",
     "setup_cancel.schema.json",
     "setup_cancel_preview.schema.json",
     "setup_mutation.schema.json",

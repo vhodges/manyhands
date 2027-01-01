@@ -131,7 +131,7 @@ A changed observation (new path, new remote state) **invalidates** the confirmat
 
 *As built, Wave 04 Cycle 05b (2026-11-15):*
 - Steps in the library's order: Save your latest edits; Share with origin (or Keep on this computer); Mark as closed; Merge into main; Share main with origin, when there is a remote; Tidy up (Wave 03 D5 R-8). Approve and merge has no Mark as closed step, and its tile is `git-merge`.
-- Files show their change, path and tag (`ticket`, `document`, `comment`, `code`) and no line counts, which the library does not give; the count sits in parentheses in the heading.
+- Files show their change, path, `+N −M` line counts (none for a binary file) and tag (`ticket`, `document`, `comment`, `code`); the file count sits in parentheses in the heading. Counts came with vh-nkp8c (2026-12-30); the files of a cleanup's "primary lacks" list stay without them.
 - No "Becomes ready to start" before the close. A closure that reached main, done or failed, shows "Now ready to start".
 - "Closed by {name} · today" for a close to record, "Closed by {name}" for one already recorded. The confirmation's expiry is shown under the Git line.
 - The running step's description is the stage's words ("Sending your saved changes…"), not counts. A failed step's description is the library's message, which names no key.
@@ -155,7 +155,8 @@ Opens from the conflict banner, the Needs attention popover, or the Activity "Re
 
 *As built, Wave 04 Cycle 05b (2026-11-15):*
 - 920 px wide, narrower in a window under about 970 px. The scrim does not close it.
-- No author names or times, which the library does not give: "Keep theirs" and "Theirs". The Git line names ours and theirs, not the base, and is cut short with no tooltip.
+- *Amended 2026-12-30 by `01MB3M6MRDK9Q913J1YCKW0RG2` (vh-r0erf):* the library gives each side of each path its newest change's author and time, and the merge base. The column headers read "Yours · {name} · {time}" and "{first name}'s · {name} · {time}", the time as `HH:MM` in local time, and the button "Keep {first name}'s", as 2g shows. When the two sides have the same author (one person on two machines), or either has none, the sheet keeps "Yours", "Theirs" and "Keep theirs". The Git line gains `base {short oid}` before ours when the sides have a base. It is still cut short with no tooltip.
+- Before that, no author names or times: "Keep theirs" and "Theirs". The Git line named ours and theirs, not the base.
 - The body is one part, "Description", with no kind label; a field part's kind is "Ticket detail", "Document detail" or "Comment detail", and its name is in words ("Status").
 - The state reads "Choose one", "Chosen", or "Edited" once the Result is typed in. The chosen button keeps the Kit's selected style, with a check.
 - Each body keeps an editable Result with the note "You can still edit it in the item afterwards." (Wave 03 D5 R-27, R-34), not one live preview. Line marks stay inside the line's text.

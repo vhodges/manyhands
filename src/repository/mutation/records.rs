@@ -26,8 +26,8 @@ use super::{
 use crate::{
     repository::{
         ExpectedPathObservation, FailurePoint, OperationFamily, OperationId, ReadError,
-        RepositoryError, RepositoryOperation, RepositoryService, cache_write_guard,
-        recovery::LocalStep,
+        RepositoryError, RepositoryErrorKind, RepositoryOperation, RepositoryService, Waited,
+        cache_write_guard_waiting, recovery::LocalStep,
     },
     results::{
         CheckpointEffect, CleanupEffect, DiscoveryEffect, Effects, IntegrationEffect, Outcome,
@@ -43,7 +43,7 @@ use crate::{
 /// to remove one outlives it. Times are seconds since the epoch, read from
 /// the service's clock. A request record holds its result exactly when it
 /// is `finished`.
-const REQUEST_TABLES: [(&str, &str); 3] = [
+const REQUEST_TABLES: [(&str, &str); 4] = [
     (
         "request_records",
         "CREATE TABLE request_records (
@@ -131,6 +131,13 @@ const REQUEST_TABLES: [(&str, &str); 3] = [
             accepted_by_request TEXT,
             accepted_at INTEGER,
             CHECK ((accepted_by_request IS NULL) = (accepted_at IS NULL))
+        )",
+    ),
+    (
+        "request_prune_state",
+        "CREATE TABLE request_prune_state (
+            slot INTEGER PRIMARY KEY NOT NULL CHECK (slot = 1),
+            pruned_at INTEGER NOT NULL
         )",
     ),
 ];
@@ -732,6 +739,9 @@ pub(super) fn finish_request(
             now
         ],
     )?;
+    if finished == 1 {
+        super::prune::prune_if_due(transaction, now);
+    }
     Ok(finished == 1)
 }
 
@@ -1123,12 +1133,46 @@ impl RepositoryService {
         &self,
         write: impl FnOnce(&Transaction<'_>) -> Result<T, ReadError>,
     ) -> Result<T, ReadError> {
+        self.write_records_waiting(None, write)
+    }
+
+    /// `write_records`. With `root`, the repository the call is for, a call
+    /// that cannot take the index's lock in time waits for a live operation
+    /// of that repository as a writer that cannot take the repository's
+    /// lease does (`RepositoryService::waited`), and is refused `busy`
+    /// naming it, or saying that the index's lock was in the way when none
+    /// is at work. Nothing is held while it waits: the lock is taken
+    /// before anything is read or written.
+    fn write_records_waiting<T>(
+        &self,
+        root: Option<&Path>,
+        write: impl FnOnce(&Transaction<'_>) -> Result<T, ReadError>,
+    ) -> Result<T, ReadError> {
         let operation = RepositoryOperation::OpenRegistry;
         let data_directory = self
             .registry_path
             .parent()
             .unwrap_or_else(|| Path::new("."));
-        let _cache_guard = cache_write_guard(&self.registry_path, data_directory, operation)?;
+        let mut wait = self.start_wait();
+        let _cache_guard = loop {
+            match cache_write_guard_waiting(
+                &self.registry_path,
+                data_directory,
+                operation,
+                self.index_lock_wait,
+            ) {
+                Ok(guard) => break guard,
+                Err(error) => match root {
+                    Some(root) if error.kind == RepositoryErrorKind::RepositoryBusy => {
+                        match self.waited(root, &mut wait, error) {
+                            Waited::Again => {}
+                            Waited::Refused(error) => return Err(error.into()),
+                        }
+                    }
+                    _ => return Err(error.into()),
+                },
+            }
+        };
         self.require_index_available(operation, None)?;
         let mut connection = self.open_migrated_registry(operation)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1144,7 +1188,7 @@ impl RepositoryService {
     /// accept.
     #[doc(hidden)]
     pub fn insert_request(&self, request: &NewRequest) -> Result<InsertRequestOutcome, ReadError> {
-        self.insert_request_admitted(request, |tx| {
+        self.insert_request_admitted(None, request, |tx| {
             super::super::context_retirement::pass::require_unreserved(tx, request.request_id)
                 .map_err(|_| ReadError::new(ResultCode::RecoveryRequired))
         })
@@ -1154,6 +1198,7 @@ impl RepositoryService {
     /// Confirmation acceptance/fault rollback is identical for every binding.
     pub(super) fn insert_request_admitted(
         &self,
+        root: Option<&Path>,
         request: &NewRequest,
         admit: impl FnOnce(&Transaction<'_>) -> Result<(), ReadError>,
     ) -> Result<InsertRequestOutcome, ReadError> {
@@ -1166,7 +1211,7 @@ impl RepositoryService {
                     Path::new(request.scope.as_str()),
                 )
                 .unwrap_or(false);
-        self.write_records(|tx| {
+        self.write_records_waiting(root, |tx| {
             let inserted = insert_request(tx, request, now, fails_after_confirmation)?;
             if inserted == InsertRequestOutcome::Inserted {
                 admit(tx)?;
@@ -1182,11 +1227,12 @@ impl RepositoryService {
     /// a record already holds. An `Err` leaves neither the record nor the write.
     pub(super) fn finish_in_one_transaction<T>(
         &self,
+        root: Option<&Path>,
         request: &NewRequest,
         write: impl FnOnce(&Transaction<'_>) -> Result<(RequestResult, T), ReadError>,
     ) -> Result<Option<T>, ReadError> {
         let now = self.record_time();
-        self.write_records(|transaction| {
+        self.write_records_waiting(root, |transaction| {
             super::super::context_retirement::pass::require_unreserved(
                 transaction,
                 request.request_id,
@@ -1231,7 +1277,17 @@ impl RepositoryService {
     /// record is `finished`.
     #[doc(hidden)]
     pub fn enter_request(&self, request_id: RequestId) -> Result<Option<u64>, ReadError> {
-        self.write_records(|transaction| {
+        self.enter_request_waiting(None, request_id)
+    }
+
+    /// `enter_request`, for a request of the repository at `root`: see
+    /// `write_records_waiting`.
+    pub(super) fn enter_request_waiting(
+        &self,
+        root: Option<&Path>,
+        request_id: RequestId,
+    ) -> Result<Option<u64>, ReadError> {
+        self.write_records_waiting(root, |transaction| {
             let attempt: Option<i64> = transaction
                 .query_row(
                     "UPDATE request_records SET attempt = attempt + 1

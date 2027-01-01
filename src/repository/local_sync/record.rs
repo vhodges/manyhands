@@ -1046,9 +1046,10 @@ fn operation_collision(db: &Connection, id: &str) -> Result<bool, ReadError> {
 pub(super) fn hold_envelope(db: &Connection, operation: OperationId) -> rusqlite::Result<()> {
     let holder = recovery::Holder::this_process();
     db.execute(
-        "UPDATE operation_records SET host=?2, pid=?3
+        "UPDATE operation_records SET host=?2, pid=?3, installation=(SELECT id FROM registry_installation),
+                pid_started=?4
           WHERE id=(SELECT local_record_id FROM local_context_sync_records WHERE operation_ulid=?1)",
-        params![operation.to_string(), holder.host, holder.pid],
+        params![operation.to_string(), holder.host, holder.pid, holder.pid_started],
     )?;
     Ok(())
 }

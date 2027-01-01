@@ -447,6 +447,7 @@ const AUTONOMY: &[(&str, usize, &str)] = &[
     ("ticket close", 1, "`ticket close`"),
     ("ticket withdraw-closure", 1, "`ticket withdraw-closure`"),
     ("item republish", 1, "`item republish`"),
+    ("conflict abandon", 1, "`conflict abandon`"),
     ("operation resume", 1, "`operation resume`"),
     ("context retire", 1, "`context retire`"),
     ("context materialize", 1, "`context materialize`"),
@@ -459,6 +460,7 @@ const AUTONOMY: &[(&str, usize, &str)] = &[
     // are the person's.
     ("factory stop", 1, "`factory stop`"),
     ("factory clear", 1, "`factory clear`"),
+    ("factory resume", 1, "`factory resume`"),
     ("factory setup", 2, "`factory setup`"),
     ("factory login", 2, "`factory login`"),
     ("factory run", 2, "`factory run`"),

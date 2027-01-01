@@ -61,6 +61,7 @@ impl Progressing {
             | Intent::HostReplace { .. }
             | Intent::OperationResume { .. }
             | Intent::OperationAbandon { .. }
+            | Intent::ConflictAbandon { .. }
             | Intent::DocumentSave { .. }
             | Intent::TicketSave { .. }
             | Intent::ContextPrepare { .. }

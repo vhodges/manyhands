@@ -107,6 +107,7 @@ impl startup::Startup for RealStartup {
         let cwd = std::env::current_dir().map_err(|_| ReadError::new(ResultCode::InternalError))?;
         let factory = startup::factory_directory(std::env::var_os("MANYHANDS_FACTORY_DIR"), &cwd)?
             .or_else(manyhands::factory::default_factory_directory);
+        manyhands::factory::start_factory_in(cwd.clone());
         match startup::data_directory(std::env::var_os("MANYHANDS_DATA_DIR"), &cwd)? {
             Some(path) => RepositoryService::open_at(&path),
             None => RepositoryService::open_default(),

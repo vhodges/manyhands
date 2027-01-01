@@ -153,6 +153,8 @@ pub(super) fn with_body() -> ConflictDto {
 /// repaired outside, as `c4_conflict_read_noncanonical_or_structural` reads.
 pub(super) fn external() -> ConflictDto {
     let binary = ConflictPathDto {
+        local_change: None,
+        incoming_change: None,
         display_path: "blob.bin".to_owned(),
         token: format!("conflict-path-v1:{}", "2".repeat(64)),
         kind: ConflictPathKind::Noncanonical,

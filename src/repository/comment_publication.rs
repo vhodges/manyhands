@@ -139,6 +139,12 @@ impl CommentSubmissionError {
     pub fn blocker(&self) -> Option<&crate::repository::Blocker> {
         self.error.blocker()
     }
+
+    /// The lock that held the submission back, when no operation is
+    /// named for it; see `RepositoryError::busy_reason`.
+    pub fn busy_reason(&self) -> Option<crate::repository::BusyReason> {
+        self.error.busy_reason()
+    }
 }
 impl From<RepositoryError> for CommentSubmissionError {
     fn from(error: RepositoryError) -> Self {

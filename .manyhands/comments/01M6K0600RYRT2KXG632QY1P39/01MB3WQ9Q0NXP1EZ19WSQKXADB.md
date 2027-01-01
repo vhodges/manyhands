@@ -1,0 +1,22 @@
+---
+id: 01MB3WQ9Q0NXP1EZ19WSQKXADB
+item_id: 01M6K0600RYRT2KXG632QY1P39
+created_at: 2026-12-30T16:32:23.03274379Z
+created_by: Hamilton <noreply@manyhands.invalid>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Question, work paused. Everything in the plan is committed (fb35e74bd and the commits after it; base 486a653d5), except one acceptance item that conflicts with the first-push change: "the cache-loss rows still pass".
+
+What is done: (1) transport: an exact fetch's tracking write skips a tip that a local advance moved by fast-forward to or past what the fetch would write, instead of failing (src/repository/transport/remote.rs); (2) sync: after a verified push, where decision 29's local move leaves tracking behind (split endpoints, or a context whose tracking ref does not exist), a best-effort `fetch_exact` of the pushed ref from Fetch makes or moves it (src/repository/remote/sync.rs, `track_from_fetch`); the shared-endpoint move of an existing ref, the primary's first record and marker, and the primary's `recovery_required` on a held lease are unchanged; (3) library rows in src/repository/remote/tracking_tests.rs (mounted from sync_tests.rs): split endpoints with Fetch serving and not serving, for a primary and a context (marker written); a context's first item sync makes its tracking ref and its close prepare is ready with no poll; a held lease with an injected zero wait (context ok and unchanged, primary recovery_required then ok for the same request); a fetch with a local advance between its capture and its write fails nothing (fails without the transport change); promote-then-close over split endpoints, ready with no poll (fails without the sync change); (4) the three pinned rows are updated (`c5_lifecycle_tracking_item_sync` now expects the pushed tip; the two `history_unknown` rows delete the context's tracking ref after the push, as a cache loss would); (5) RFC known limit, follow-up 5 and the C5 design's decision 29 amended. Passing by exact name over SSH: `c5_lifecycle_tracking_` (14 cases, including the four decision 29 guard rows), `c5_polling_a_published_untracked_context_names_the_poll`. Clippy and fmt are clean.
+
+The conflict: `c5_lifecycle_cache_loss_remote_gone_close` and `c5_lifecycle_cache_loss_remote_gone_promote` now fail at tests/mutation_remote/c5_lifecycle.rs:2117 (`details.cleanup.remote_branch` is true, the row expects false). Cause, confirmed: those rows' setup publishes the context, which now makes its tracking ref. The run is then stopped after the remote deletion and the registry is lost, so the preview finds a tracking ref for a branch that is gone and plans the remote delete (src/repository/closure/observe.rs:1428, a contained context with a tracking ref). With the tracking ref deleted after setup, both rows pass. A prepare fetches nothing, so it cannot tell a stale tracking ref from a live one; a context that a poll had fetched before the same stop would give the same answer today.
+
+Choices:
+A. Keep the product as it is, and change the two rows' setup to delete the context's tracking ref after the publication, so that they model what they pinned (a context with no tracking record). The preview then plans a delete of an already gone branch when a stale tracking ref exists; the confirm's guarded delete sees the branch absent. I recommend this.
+B. Do not make a context's first push create its tracking ref (keep today's skip for a context whose ref does not exist; only split-endpoint moves of existing refs use the fetch). The cache-loss rows pass unchanged, but a context's close after its first item sync stays `history_unknown` until a poll, which the ticket asks to remove.
+C. Something else you prefer.
+
+Next after your answer: apply the choice, then run the rest of the review-ready checks (cargo check, toolchain and no-GPUI scripts, e2e, `--lib repository::remote::`, `--lib repository::transport`, `ssh_transport`, `ssh_fixture`, `remote_observation`, `remote_polling`, `remote_synchronization`, `remote_merge_recovery`, `remote_reservation`, and the `mutation_remote`/`cli_remote` case filters for remote, and the other tests that name `history_unknown` or `primary_ahead_of_remote`).
+
+— implementer, Hamilton

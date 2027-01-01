@@ -556,6 +556,7 @@ fn the_pill_reads_each_viewing_state(cx: &mut TestAppContext) {
         code: ProblemCode::ContextProblem,
         path: Some(format!(".manyhands/worktrees/{CLOSED}")),
         target_id: None,
+        reason: None,
     });
     assert_eq!(
         viewing_state(&item, true),
@@ -827,6 +828,7 @@ fn the_status_lines_are_banners_with_their_actions(cx: &mut TestAppContext) {
         code: ProblemCode::ContextProblem,
         path: Some(format!(".manyhands/worktrees/{CODED}")),
         target_id: None,
+        reason: None,
     });
     show_read(&shell, item, cx);
     assert_eq!(shell.label("item-recovery", cx).as_deref(), Some(RECOVERY));
@@ -1059,6 +1061,7 @@ fn the_pill_adds_a_kept_draft_to_closed_and_needs_attention(cx: &mut TestAppCont
         code: ProblemCode::ContextProblem,
         path: Some(format!(".manyhands/worktrees/{CLOSED}")),
         target_id: None,
+        reason: None,
     });
     show_read(&shell, item, cx);
     assert_eq!(
@@ -1638,6 +1641,7 @@ fn the_header_offers_clean_up(cx: &mut TestAppContext) {
             worktree: None,
             updated_at: None,
             failure_code: None,
+            failure_detail: None,
             attribution: Default::default(),
         };
         let failed = || {

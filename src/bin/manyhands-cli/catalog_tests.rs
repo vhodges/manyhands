@@ -87,6 +87,8 @@ const DESIGN: &[(&str, &[&str])] = &[
             "item republish",
             "conflict show",
             "conflict resolve",
+            // vh-kx76k: a pending conflict is given up.
+            "conflict abandon",
             "operation resume",
             "operation abandon",
         ],
@@ -139,10 +141,14 @@ const DESIGN: &[(&str, &[&str])] = &[
             "factory check",
             // Wave 07 Cycle 06c: the clearing of what a ticket's runs left.
             "factory clear",
+            // vh-2twr9: the end of a close the dispatcher stopped.
+            "factory abandon-close",
             // Wave 07 Cycle 07b: the sign-in of a harness.
             "factory login",
             // Wave 07 Cycle 07b: the following of a run's log.
             "factory follow",
+            // The lifting of the pause of a refused login.
+            "factory resume",
             // vh-0vtgn: the installation of the published skills.
             "skills list",
             "skills install",
@@ -201,8 +207,10 @@ fn catalog_repository_rules_and_planned_metadata_match_the_design() {
                                 | "status"
                                 | "check"
                                 | "clear"
+                                | "abandon-close"
                                 | "login"
                                 | "follow"
+                                | "resume"
                         )
                 );
                 assert_eq!(

@@ -9,7 +9,7 @@ use std::{
 use fs4::fs_std::FileExt;
 use git2::Repository;
 
-use super::{RepositoryError, RepositoryErrorKind, RepositoryOperation};
+use super::{BusyReason, RepositoryError, RepositoryErrorKind, RepositoryOperation};
 
 pub(super) const LEASE_TIMEOUT: Duration = Duration::from_millis(250);
 const RETRY_INTERVAL: Duration = Duration::from_millis(5);
@@ -131,7 +131,18 @@ macro_rules! unlock_on_drop {
     };
 }
 
-unlock_on_drop!(RepositoryLease);
+/// A call works under its local row only while it holds the repository's
+/// lease: that is what a peer refused the lease is told it waits for. So the
+/// lease's end, by return or by unwind, ends the work of the call on this
+/// thread under every row it took up, at every entry point alike, and the
+/// row a call leaves pending is not named once the call has gone.
+impl Drop for RepositoryLease {
+    fn drop(&mut self) {
+        super::recovery::release_call_rows();
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
 unlock_on_drop!(SetupLock);
 unlock_on_drop!(BootstrapLease);
 unlock_on_drop!(CacheReadGuard);
@@ -157,6 +168,7 @@ pub(super) fn repository_lease_waiting(
         repository.commondir().join(REPOSITORY_LOCK_FILE),
         root,
         operation,
+        BusyReason::RepositoryLease,
         FileExt::try_lock_exclusive,
         wait,
     )
@@ -186,6 +198,7 @@ pub(super) fn setup_lock_waiting(
         repository.commondir().join(SETUP_LOCK_FILE),
         root,
         operation,
+        BusyReason::RepositoryLease,
         FileExt::try_lock_exclusive,
         wait,
     )
@@ -201,6 +214,8 @@ pub(super) fn bootstrap_lease(
         data_directory.join(bootstrap_lease_name(root)),
         root,
         operation,
+        BusyReason::RepositoryLease,
+        LEASE_TIMEOUT,
     )
     .map(BootstrapLease)
 }
@@ -210,7 +225,18 @@ pub(super) fn cache_read_guard(
     root: &Path,
     operation: RepositoryOperation,
 ) -> Result<CacheReadGuard, RepositoryError> {
-    acquire_shared(cache_lock_path(registry_path), root, operation).map(CacheReadGuard)
+    cache_read_guard_waiting(registry_path, root, operation, LEASE_TIMEOUT)
+}
+
+/// `cache_read_guard`, waiting `wait` for a writer instead of the usual
+/// timeout, so that a test of the busy answer spends no real time.
+pub(super) fn cache_read_guard_waiting(
+    registry_path: &Path,
+    root: &Path,
+    operation: RepositoryOperation,
+    wait: Duration,
+) -> Result<CacheReadGuard, RepositoryError> {
+    acquire_shared(cache_lock_path(registry_path), root, operation, wait).map(CacheReadGuard)
 }
 
 pub(super) fn cache_write_guard(
@@ -218,7 +244,25 @@ pub(super) fn cache_write_guard(
     root: &Path,
     operation: RepositoryOperation,
 ) -> Result<CacheWriteGuard, RepositoryError> {
-    acquire_exclusive(cache_lock_path(registry_path), root, operation).map(CacheWriteGuard)
+    cache_write_guard_waiting(registry_path, root, operation, LEASE_TIMEOUT)
+}
+
+/// `cache_write_guard`, waiting `wait` for a holder instead of the usual
+/// timeout.
+pub(super) fn cache_write_guard_waiting(
+    registry_path: &Path,
+    root: &Path,
+    operation: RepositoryOperation,
+    wait: Duration,
+) -> Result<CacheWriteGuard, RepositoryError> {
+    acquire_exclusive(
+        cache_lock_path(registry_path),
+        root,
+        operation,
+        BusyReason::IndexLock,
+        wait,
+    )
+    .map(CacheWriteGuard)
 }
 
 /// Whether no call holds the repository's lease or the bootstrap lease
@@ -335,13 +379,16 @@ fn acquire_exclusive(
     path: std::path::PathBuf,
     root: &Path,
     operation: RepositoryOperation,
+    reason: BusyReason,
+    wait: Duration,
 ) -> Result<File, RepositoryError> {
     acquire(
         path,
         root,
         operation,
+        reason,
         FileExt::try_lock_exclusive,
-        LEASE_TIMEOUT,
+        wait,
     )
 }
 
@@ -349,20 +396,48 @@ fn acquire_shared(
     path: std::path::PathBuf,
     root: &Path,
     operation: RepositoryOperation,
+    wait: Duration,
 ) -> Result<File, RepositoryError> {
     acquire(
         path,
         root,
         operation,
+        BusyReason::IndexLock,
         FileExt::try_lock_shared,
-        LEASE_TIMEOUT,
+        wait,
     )
 }
 
+thread_local! {
+    /// The lock this thread was last refused: what
+    /// an answer of the call running on it says held it back when the error
+    /// that carried the reason did not reach the answer (a refusal met deep
+    /// in a synchronization, a setup or a resume). A call that takes a lock
+    /// after being refused one goes on to read and write, so the call takes
+    /// it as soon as it answers (`take_refusal`), before its settlement's
+    /// own locks, and a later refusal replaces it.
+    static LAST_REFUSAL: std::cell::Cell<Option<BusyReason>> = const { std::cell::Cell::new(None) };
+}
+
+/// Forgets the lock this thread was last refused, as a call does when it
+/// begins.
+pub(super) fn forget_refusal() {
+    LAST_REFUSAL.set(None);
+}
+
+/// The lock this thread was last refused, and forgets it.
+pub(super) fn take_refusal() -> Option<BusyReason> {
+    LAST_REFUSAL.take()
+}
+
+/// Takes the lock on `path`, waiting `wait` for its holder. A lock that is
+/// still held then is `busy`, saying by `reason` which lock it was: none of
+/// them records its holder.
 fn acquire(
     path: std::path::PathBuf,
     root: &Path,
     operation: RepositoryOperation,
+    reason: BusyReason,
     lock: impl Fn(&File) -> io::Result<bool>,
     wait: Duration,
 ) -> Result<File, RepositoryError> {
@@ -381,12 +456,14 @@ fn acquire(
                 thread::sleep(RETRY_INTERVAL);
             }
             Ok(false) => {
+                LAST_REFUSAL.set(Some(reason));
                 return Err(RepositoryError::new(
                     operation,
                     Some(root.to_owned()),
                     RepositoryErrorKind::RepositoryBusy,
                     "another repository operation is in progress",
-                ));
+                )
+                .with_busy_reason(reason));
             }
             Err(error)
                 if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
@@ -394,12 +471,14 @@ fn acquire(
                 thread::sleep(RETRY_INTERVAL);
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                LAST_REFUSAL.set(Some(reason));
                 return Err(RepositoryError::new(
                     operation,
                     Some(root.to_owned()),
                     RepositoryErrorKind::RepositoryBusy,
                     "another repository operation is in progress",
-                ));
+                )
+                .with_busy_reason(reason));
             }
             Err(error) => return Err(RepositoryError::io(operation, Some(root.to_owned()), error)),
         }
@@ -409,6 +488,36 @@ fn acquire(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lock a thread was last refused is kept past the locks it takes
+    /// after: a call that is refused, then reads and writes before it
+    /// answers, still tells which lock held it back.
+    #[test]
+    fn a_refusal_is_not_forgotten_by_a_lock_taken_afterwards() {
+        let directory = tempfile::tempdir().unwrap();
+        let registry = directory.path().join("manyhands.sqlite3");
+        let root = directory.path();
+        forget_refusal();
+        let _held =
+            cache_write_guard_waiting(&registry, root, RepositoryOperation::Read, Duration::ZERO)
+                .unwrap();
+        let refused =
+            cache_read_guard_waiting(&registry, root, RepositoryOperation::Read, Duration::ZERO)
+                .err()
+                .unwrap();
+        assert_eq!(refused.busy_reason(), Some(BusyReason::IndexLock));
+        // A lock of another file is let in to, as settlement's reads are.
+        let other = tempfile::tempdir().unwrap();
+        let _later = cache_read_guard_waiting(
+            &other.path().join("manyhands.sqlite3"),
+            root,
+            RepositoryOperation::Read,
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(take_refusal(), Some(BusyReason::IndexLock));
+        assert_eq!(take_refusal(), None);
+    }
 
     #[test]
     fn held_lease_snapshot_checks_all_protected_files_and_empty_lease() {

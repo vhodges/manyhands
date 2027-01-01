@@ -501,11 +501,26 @@ def read_costs(reference):
     return costs
 
 
+LINUX_ARTIFACT = re.compile(r"junit-x86_64-unknown-linux-gnu(-\d+of\d+)?")
+
+
+def is_linux_artifact(artifact):
+    """Whether a reference directory is Linux x86_64's artifact, unsplit or one
+    of its `<k>of<n>` partitions; aarch64's, like any other, is not."""
+    return LINUX_ARTIFACT.fullmatch(artifact) is not None
+
+
 def read_reference_linux(reference):
+    """Every case of Linux x86_64's artifact, its partitions together."""
+    cases = []
+    found = False
     for path in reference_files(reference):
-        if "linux" in path.parent.name:
-            return read_junit(path)
-    raise InputError(f"{reference}: no Linux junit.xml under it")
+        if is_linux_artifact(path.parent.name):
+            found = True
+            cases.extend(read_junit(path))
+    if not found:
+        raise InputError(f"{reference}: no Linux x86_64 junit.xml under it")
+    return cases
 
 
 def partition_groups(tests, solo, costs, threshold=CANDIDATE_SECONDS):
@@ -1445,7 +1460,7 @@ def read_reference(reference):
             platform = "windows"
         elif "apple-darwin" in artifact:
             platform = "macos"
-        elif "linux" in artifact:
+        elif is_linux_artifact(artifact):
             platform = "linux"
         else:
             continue

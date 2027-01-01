@@ -25,6 +25,7 @@ use crate::desktop::services::ReadResult;
 pub(crate) const KIND_PRIMARY: &str = "Primary";
 pub(crate) const KIND_ACTIVE: &str = "Active item worktree";
 pub(crate) const KIND_UNVERIFIED: &str = "Unverified";
+pub(crate) const KIND_INVALID: &str = "Needs repair";
 pub(crate) const NO_BRANCH: &str = "no branch";
 pub(crate) const NOT_REPRESENTABLE: &str = "Not representable";
 pub(crate) const UNKNOWN_AUTHOR: &str = "unknown author";
@@ -75,7 +76,9 @@ pub(crate) const LATER_NOTE: &str = "Available in a later release";
 
 /// The problems that make the header a recovery view: the item's branch
 /// or worktree needs repair, and no context is offered in its place.
-/// The library does not yet report context problems on items (ticket 01M5B163PQTE9C1T6NMHATR3KX).
+/// The library reports them on the item itself (vh-s6y31), as a
+/// `context_problem` on the primary's copy or on an entry of context kind
+/// `invalid`; `branch_problem` it reports only for the root checkout.
 pub(crate) const CONTEXT_PROBLEMS: [ProblemCode; 2] =
     [ProblemCode::ContextProblem, ProblemCode::BranchProblem];
 
@@ -111,6 +114,7 @@ pub(crate) fn context_kind_label(kind: ItemContextKind) -> &'static str {
         ItemContextKind::Primary => KIND_PRIMARY,
         ItemContextKind::Active => KIND_ACTIVE,
         ItemContextKind::Unverified => KIND_UNVERIFIED,
+        ItemContextKind::Invalid => KIND_INVALID,
     }
 }
 

@@ -1080,6 +1080,47 @@ class CostTests(TempDirTestCase):
             measure.read_costs(self.dir / "reference")
 
 
+class LinuxReferenceTests(TempDirTestCase):
+    def reference_of(self, artifacts):
+        reference = self.dir / "reference"
+        for artifact, cases in artifacts.items():
+            (reference / artifact).mkdir(parents=True)
+            (reference / artifact / "junit.xml").write_text(junit(cases), encoding="utf-8")
+        return reference
+
+    def test_linux_x86_64_partitions_are_read_together_and_aarch64_is_skipped(self):
+        reference = self.reference_of(
+            {
+                "junit-aarch64-unknown-linux-gnu": [("m", "a::arm", 1.0)],
+                "junit-x86_64-unknown-linux-gnu-1of2": [("m", "a::one", 2.0)],
+                "junit-x86_64-unknown-linux-gnu-2of2": [("m", "a::two", 3.0)],
+                "junit-x86_64-pc-windows-msvc-1of1": [("m", "a::one", 4.0)],
+                "junit-aarch64-apple-darwin-1of1": [("m", "a::two", 5.0)],
+            }
+        )
+        names = sorted(case["name"] for case in measure.read_reference_linux(reference))
+        self.assertEqual(names, ["a::one", "a::two"])
+        _, linux, _ = measure.read_reference(reference)
+        self.assertEqual(linux, {("m", "a::one"), ("m", "a::two")})
+
+    def test_an_unsplit_linux_x86_64_artifact_is_read(self):
+        reference = self.reference_of(
+            {
+                "junit-aarch64-unknown-linux-gnu": [("m", "a::arm", 1.0)],
+                "junit-x86_64-unknown-linux-gnu": [("m", "a::x", 2.0)],
+            }
+        )
+        names = [case["name"] for case in measure.read_reference_linux(reference)]
+        self.assertEqual(names, ["a::x"])
+
+    def test_aarch64_alone_is_an_input_error(self):
+        reference = self.reference_of(
+            {"junit-aarch64-unknown-linux-gnu": [("m", "a::arm", 1.0)]}
+        )
+        with self.assertRaises(measure.InputError):
+            measure.read_reference_linux(reference)
+
+
 class BuildGroupsTests(unittest.TestCase):
     def test_candidates_small_groups_and_solo_tests(self):
         tests = [

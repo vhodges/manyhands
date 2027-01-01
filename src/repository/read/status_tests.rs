@@ -471,74 +471,115 @@ fn a_writer_held_off_by_a_lease_is_told_of_the_row_a_call_holding_it_works_under
     let now = NOW;
     let edge = NOW - crate::repository::INDEX_OWNER_STALE_AFTER;
     let past = edge - 1;
-    // (case, rows: (operation, state, pid, touched at), whether the
-    // repository's lease is held, the operation named)
+    // (case, rows: (operation, state, pid, touched at, whether its call
+    // has answered), whether the repository's lease is held, the operation
+    // named)
     type Row<'a> = (
         &'a str,
-        &'a [(&'a str, &'a str, u32, i64)],
+        &'a [(&'a str, &'a str, u32, i64, bool)],
         bool,
         Option<&'a str>,
     );
-    let rows: [Row<'_>; 10] = [
+    let fresh = NOW - 5;
+    let older = NOW - 10;
+    let rows: [Row<'_>; 12] = [
         (
             "a lease whose holder has no row, beside an older failed row",
-            &[(A, "failed", LIVE_A, 1)],
+            &[(A, "failed", LIVE_A, 1, false)],
             true,
             None,
         ),
         (
             "a failed row, then a row a call works under the lease in",
-            &[(A, "failed", LIVE_A, 1), (B, "created", LIVE_B, 1)],
+            &[
+                (A, "failed", LIVE_A, 1, false),
+                (B, "created", LIVE_B, fresh, false),
+            ],
             true,
             Some(B),
         ),
         (
             "two rows a call may work under the lease in: the newest",
-            &[(A, "created", LIVE_A, 1), (B, "created", LIVE_B, 1)],
+            &[
+                (A, "created", LIVE_A, older, false),
+                (B, "created", LIVE_B, fresh, false),
+            ],
             true,
             Some(B),
         ),
         (
             "a fresh heartbeat before a newer row of the lease",
-            &[(A, "indexing", LIVE_A, now), (B, "created", LIVE_B, 1)],
+            &[
+                (A, "indexing", LIVE_A, now, false),
+                (B, "created", LIVE_B, fresh, false),
+            ],
             true,
             Some(A),
         ),
         (
             "a fresh heartbeat after an older row of the lease",
-            &[(A, "created", LIVE_A, 1), (B, "indexing", LIVE_B, now)],
+            &[
+                (A, "created", LIVE_A, older, false),
+                (B, "indexing", LIVE_B, now, false),
+            ],
             true,
             Some(B),
         ),
         (
             "a heartbeat at the edge of freshness before a newer row of the lease",
-            &[(A, "indexing", LIVE_A, edge), (B, "created", LIVE_B, 1)],
+            &[
+                (A, "indexing", LIVE_A, edge, false),
+                (B, "created", LIVE_B, fresh, false),
+            ],
             true,
             Some(A),
         ),
         (
             "a heartbeat a second too old before a newer row of the lease",
-            &[(A, "indexing", LIVE_A, past), (B, "created", LIVE_B, 1)],
+            &[
+                (A, "indexing", LIVE_A, past, false),
+                (B, "created", LIVE_B, fresh, false),
+            ],
             true,
             Some(B),
         ),
         (
             "a stale heartbeat, the lease held",
-            &[(A, "indexing", LIVE_A, 1)],
+            &[(A, "indexing", LIVE_A, 1, false)],
             true,
             None,
         ),
         (
             "a row of a process that is gone",
-            &[(A, "created", GONE, 1)],
+            &[(A, "created", GONE, fresh, false)],
             true,
             None,
         ),
         (
             "the lease free: the index's lock was in the way",
-            &[(A, "created", LIVE_A, 1)],
+            &[(A, "created", LIVE_A, fresh, false)],
             false,
             None,
+        ),
+        // A call that errored after a durable effect leaves its row
+        // `created` for `operation resume` while its process, a long-lived
+        // application's, goes on: the call has answered, and that row is not
+        // the holder of a lease it does not hold, however live its process
+        // reads and however recently it was touched.
+        (
+            "a row whose call has answered, just touched: not named",
+            &[(A, "created", LIVE_A, fresh, true)],
+            true,
+            None,
+        ),
+        (
+            "that row beside an older one a call works under: the older",
+            &[
+                (A, "created", LIVE_A, older, false),
+                (B, "created", LIVE_B, fresh, true),
+            ],
+            true,
+            Some(A),
         ),
     ];
     for (case, stored, held, named) in rows {
@@ -559,7 +600,7 @@ fn a_writer_held_off_by_a_lease_is_told_of_the_row_a_call_holding_it_works_under
             [root_path.to_str().unwrap()],
         )
         .unwrap();
-        for (operation, state, pid, touched) in stored {
+        for (operation, state, pid, touched, returned) in stored {
             db.execute(
                 "INSERT INTO operation_records
                     (repository_id, root_path, operation_ulid, action, target, state,
@@ -571,10 +612,14 @@ fn a_writer_held_off_by_a_lease_is_told_of_the_row_a_call_holding_it_works_under
                     state,
                     touched,
                     crate::repository::liveness::this_host(),
-                    i64::from(*pid)
+                    i64::from(*pid),
                 ],
             )
             .unwrap();
+            // A call works under every row it has not answered for.
+            if !returned {
+                crate::repository::recovery::take_up_call_row(&db, db.last_insert_rowid());
+            }
         }
         let lease = held.then(|| {
             crate::repository::repository_lease(&git, &root_path, RepositoryOperation::Read)
@@ -587,9 +632,51 @@ fn a_writer_held_off_by_a_lease_is_told_of_the_row_a_call_holding_it_works_under
                 Some(blocker.operation_id.to_string())
             }
             crate::repository::LiveHolder::Nothing => None,
-            crate::repository::LiveHolder::Unreadable => panic!("{case}: unreadable"),
+            crate::repository::LiveHolder::Unreadable(_) => panic!("{case}: unreadable"),
         };
         drop(lease);
+        crate::repository::recovery::release_call_rows();
         assert_eq!(found.as_deref(), named, "{case}");
     }
+}
+
+/// What a writer refused for a lease is told when the index cannot be read
+/// keeps the read's code: a degraded index (`index_unavailable`) is no
+/// moment's contention, and the writer is not to wait for it, as it does
+/// while another call holds the index's lock (`busy`).
+#[test]
+fn an_index_that_cannot_be_read_keeps_the_code_of_the_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let root_path = root.path().canonicalize().unwrap();
+    git2::Repository::init(&root_path).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(
+        data.path().join(crate::repository::REGISTRY_FILE),
+        b"not sqlite",
+    )
+    .unwrap();
+    let degraded = RepositoryService::open_at(data.path()).unwrap();
+    let held_data = tempfile::tempdir().unwrap();
+    let held = RepositoryService::open_at(held_data.path()).unwrap();
+
+    let found = match degraded.live_holder(&root_path) {
+        crate::repository::LiveHolder::Unreadable(code) => code,
+        other => panic!("a degraded index read as {other:?}"),
+    };
+    assert_eq!(found, ResultCode::IndexUnavailable);
+
+    // The index's lock in the way is `busy`, which is waited for: another
+    // writer holds it exclusively.
+    let _writer = crate::repository::cache_write_guard(
+        &held.registry_path,
+        &root_path,
+        RepositoryOperation::Read,
+    )
+    .unwrap();
+    let held = held.with_index_lock_wait_for_testing(std::time::Duration::ZERO);
+    let found = match held.live_holder(&root_path) {
+        crate::repository::LiveHolder::Unreadable(code) => code,
+        other => panic!("the index's lock in the way read as {other:?}"),
+    };
+    assert_eq!(found, ResultCode::Busy);
 }

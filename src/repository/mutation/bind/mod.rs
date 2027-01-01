@@ -15,8 +15,8 @@ use crate::{
 
 use super::{
     super::{
-        AuthoringKind, Blocker, ExpectedPathObservation, OperationFamily, OperationId, ReadError,
-        RelationshipWrite, RepositoryError, RepositoryService, ResolvedRepository,
+        AuthoringKind, Blocker, BusyReason, ExpectedPathObservation, OperationFamily, OperationId,
+        ReadError, RelationshipWrite, RepositoryError, RepositoryService, ResolvedRepository,
         TicketFieldsWrite,
         recovery::{FinalKind, JournalRow, PendingOperation, RecordedStep},
     },
@@ -39,6 +39,7 @@ pub(crate) mod abandon;
 pub(crate) mod cleanup;
 pub(crate) mod comment;
 pub(crate) mod conflict;
+pub(crate) mod conflict_abandon;
 pub(crate) mod context;
 pub(crate) mod definition;
 pub(crate) mod document;
@@ -238,7 +239,10 @@ impl CallContext<'_> {
 /// The answer for a domain error met while observing. Only its kind is
 /// read: its text can hold a path or a backend's message.
 pub(crate) fn refused(error: RepositoryError) -> Answer {
-    Answer::stopped(outcome::repository_error_code(error.kind))
+    Answer {
+        busy_reason: error.busy_reason(),
+        ..Answer::stopped(outcome::repository_error_code(error.kind))
+    }
 }
 
 /// The answer to a confirmed request whose operation ended having done
@@ -309,9 +313,25 @@ pub(crate) struct Answer {
     /// carries it as its data, in place of the command's own, and offers
     /// `operation.show` for it. It is no part of a stored result.
     pub(crate) blocker: Option<Box<BlockerDto>>,
+    /// Which lock held a `busy` request back, when the lock's holder shows
+    /// no operation to name. A `busy` envelope with no data of its own
+    /// carries it as `data.reason`.
+    pub(crate) busy_reason: Option<BusyReason>,
+    /// The host a transport stop is about, as a recovery action names it,
+    /// when the answer's own data names none: a comment's data is not its
+    /// synchronization's, so the synchronization's host is kept here.
+    pub(crate) host: Option<String>,
 }
 
 impl Answer {
+    /// The host this answer's data names, for an answer whose data is
+    /// replaced by another command's.
+    pub(crate) fn host_named(&self) -> Option<String> {
+        self.host
+            .clone()
+            .or_else(|| self.data.as_ref().and_then(MutationDataDto::authority))
+    }
+
     /// Retirement cancellation after an owned/possible removal is partial,
     /// not an empty cancelled refusal. Other commands retain their old rule.
     pub(crate) fn cancelled_outcome(&self) -> bool {
@@ -336,15 +356,49 @@ impl Answer {
             host_replacement: None,
             lifecycle_blocked: None,
             blocker: None,
+            busy_reason: None,
+            host: None,
         }
     }
 
     /// A check's read failed: the request is answered with the read's
-    /// code and the recovery it suggests.
+    /// code and the recovery it suggests. A `busy` that waited for a live
+    /// operation names it, and one held back by a lock says which.
     pub(crate) fn of_read(error: &ReadError) -> Self {
-        Self {
+        let mut answer = Self {
             recovery: error.recovery.clone(),
             ..Self::stopped(error.code())
+        };
+        if let Some(source) = error
+            .repository_error()
+            .filter(|_| error.code() == ResultCode::Busy)
+        {
+            answer.busy_reason = source.busy_reason();
+            answer.blocker = source.blocker().map(|blocker| {
+                Box::new(match &blocker.seen {
+                    Some(seen) => BlockerDto::of(seen, blocker.operation_id.to_string()),
+                    None => BlockerDto::known(blocker),
+                })
+            });
+        }
+        answer
+    }
+
+    /// The answer, saying `reason` was the lock in the way of a `busy`
+    /// request, when no operation is named for it.
+    pub(crate) fn held_back_by(mut self, reason: Option<BusyReason>) -> Self {
+        if self.code == ResultCode::Busy && self.blocker.is_none() {
+            self.busy_reason = reason;
+        }
+        self
+    }
+
+    /// Says `reason`, the lock the call was last refused, is the one in the
+    /// way of a `busy` answer that names no operation and was given no
+    /// reason: the refusal was met where no binding read it.
+    pub(crate) fn explain_busy_by(&mut self, reason: Option<BusyReason>) {
+        if self.code == ResultCode::Busy && self.blocker.is_none() && self.busy_reason.is_none() {
+            self.busy_reason = reason;
         }
     }
 
@@ -407,6 +461,7 @@ impl Answer {
             self.code = ResultCode::Busy;
         }
         self.blocker = Some(Box::new(named));
+        self.busy_reason = None;
         self
     }
 }
@@ -1228,7 +1283,7 @@ pub(crate) fn recorded_effects(service: &RepositoryService, record: &RequestReco
         Some(Command::RepoSetupCancel) => Recorded::nothing(),
         // An abandon has no operation, so none is ever found to have
         // run: this is not reached, and nothing is claimed.
-        Some(Command::OperationAbandon) => Recorded::nothing(),
+        Some(Command::OperationAbandon | Command::ConflictAbandon) => Recorded::nothing(),
         // A republish's operation is a synchronization of the context, and
         // what it published is shown as a synchronization's is.
         Some(Command::ItemSync | Command::RepoSync | Command::ItemRepublish) => {

@@ -196,7 +196,10 @@ pub fn collect_cli(mut child: std::process::Child) -> CliRun {
     })
     .collect();
     drop(sender);
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // A hang bound, not a speed check: 120 s, where it was 30 s, which
+    // Windows' free runners outran under the regression profile's load
+    // (vh-qvz7e; the whole golden path took 50 s there).
+    let deadline = Instant::now() + Duration::from_secs(120);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
@@ -204,7 +207,7 @@ pub fn collect_cli(mut child: std::process::Child) -> CliRun {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("CLI exceeded 30 seconds");
+            panic!("CLI exceeded 120 seconds");
         }
         thread::sleep(Duration::from_millis(5));
     };
@@ -315,6 +318,7 @@ pub const CLI_CASES: &[&str] = &[
     "cli_document_list",
     "cli_document_show",
     "cli_document_show_nonconforming",
+    "cli_ticket_show_invalid_context",
     "cli_document_folder_list",
     "cli_ticket_list",
     "cli_ticket_show",
@@ -474,11 +478,13 @@ pub const CLI_CASES: &[&str] = &[
     "queue_list",
     "queue_show",
     "factory_approve_list",
+    "factory_abandon_close",
     "factory_approve",
     "factory_check",
     "factory_clear",
     "factory_follow",
     "factory_login",
+    "factory_resume",
     "factory_run",
     "factory_run_sandbox_unavailable",
     "factory_setup",

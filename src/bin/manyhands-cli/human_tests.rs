@@ -80,6 +80,7 @@ fn nonconforming_item() -> ItemDto {
             code: ProblemCode::MissingFrontMatter,
             path: Some("docs/é\nfile.md".into()),
             target_id: None,
+            reason: None,
         }],
         ..content_item()
     }
@@ -817,6 +818,7 @@ fn operation() -> OperationDto {
         worktree: Some("/repository".into()),
         updated_at: Some("2026-10-19T12:00:00Z".into()),
         failure_code: Some(OperationFailureCode::ProtocolRejected),
+        failure_detail: None,
         attribution: Default::default(),
     }
 }
@@ -1112,6 +1114,7 @@ fn index_status_reports_counts_problems_operations_times_and_state_notes() {
             code: ProblemCode::RetryRequired,
             path: Some("docs/a.md".into()),
             worktree: Some("/repository".into()),
+            reason: None,
         }],
         pending_operations: vec![operation()],
     };
@@ -1303,6 +1306,7 @@ fn repository_and_remote_metadata_escape_controls_at_field_boundaries() {
         code: ProblemCode::RetryRequired,
         path: Some(CONTROL_FIELD.into()),
         target_id: None,
+        reason: None,
     });
     escaped_metadata(
         repository_inspection(&RepositoryInspectionDto {
@@ -1365,6 +1369,7 @@ fn host_and_status_metadata_escape_controls_consistently() {
                 code: ProblemCode::RetryRequired,
                 path: Some(CONTROL_FIELD.into()),
                 worktree: Some(CONTROL_FIELD.into()),
+                reason: None,
             }],
             pending_operations: vec![operation],
         }),

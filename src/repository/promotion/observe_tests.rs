@@ -1953,3 +1953,96 @@ fn pull_request_promotion_digest_binds_each_field() {
     f.tracking_context(f.base);
     assert_ne!(f.ready().expectation(), original);
 }
+
+/// The observation guard reads the configuration through the guarded reader
+/// (and stamps its metadata without a second read): a pipe at the path is
+/// refused, and the guard returns.
+#[cfg(unix)]
+#[test]
+fn observation_guard_refuses_unreadable_configuration_without_blocking() {
+    use std::os::unix::ffi::OsStrExt;
+    fn guard(root: &Path) -> Result<[u8; 32], RepositoryError> {
+        let config = canonical::RepositoryConfig {
+            primary_branch: "main".into(),
+            publication_remote: None,
+            unknown: Default::default(),
+        };
+        let repo = git2::Repository::open(root).unwrap();
+        let item: ItemId = ID.parse().unwrap();
+        observation_guard(
+            LifecycleKind::DocumentPromotion,
+            &repo,
+            root,
+            &config,
+            &item,
+        )
+    }
+    let f = Fixture::new(false);
+    let path = f.root.path().join(canonical::CONFIG_PATH);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "primary_branch = \"main\"\n").unwrap();
+    guard(f.root.path()).expect("a valid configuration is observed");
+
+    fs::remove_file(&path).unwrap();
+    let fifo = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let root = f.root.path().to_owned();
+    std::thread::spawn(move || {
+        let _ = sender.send(guard(&root).is_err());
+    });
+    let refused = receiver
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the observation guard of a pipe did not return");
+    assert!(refused);
+}
+
+/// The lines each path of a preview's change set adds and removes, read from
+/// the same base-to-result diff the change kinds come from.
+#[test]
+fn change_evidence_counts_lines_per_file() {
+    let dir = crate::repository::path_identity::test_support::canonical_tempdir();
+    let repo = git2::Repository::init(dir.path()).unwrap();
+    let tree = |files: &[(&str, &[u8], i32)]| {
+        let mut builder = repo.treebuilder(None).unwrap();
+        for (name, content, mode) in files {
+            let blob = repo.blob(content).unwrap();
+            builder.insert(name, blob, *mode).unwrap();
+        }
+        repo.find_tree(builder.write().unwrap()).unwrap()
+    };
+    let blob = 0o100644;
+    let base = tree(&[
+        ("binary", b"\0one", blob),
+        ("deleted", b"a\nb\nc\n", blob),
+        ("modified", b"1\n2\n3\n", blob),
+        ("typechange", b"target\n", blob),
+    ]);
+    let result = tree(&[
+        ("added", b"x\ny\n", blob),
+        ("binary", b"\0two\0", blob),
+        ("modified", b"1\ntwo\n3\n4\n", blob),
+        ("typechange", b"other", 0o120000),
+    ]);
+    let evidence = change_evidence(&repo, &base, &result, dir.path()).unwrap();
+    let table: Vec<_> = evidence
+        .iter()
+        .map(|entry| {
+            (
+                entry.change.path().to_str().unwrap(),
+                entry.change.change(),
+                entry.change.lines(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        table,
+        [
+            ("added", PathChange::Added, Some((2, 0))),
+            ("binary", PathChange::Modified, None),
+            ("deleted", PathChange::Deleted, Some((0, 3))),
+            ("modified", PathChange::Modified, Some((2, 1))),
+            ("typechange", PathChange::Modified, Some((1, 1))),
+        ]
+    );
+}

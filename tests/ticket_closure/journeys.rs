@@ -320,6 +320,14 @@ fn contained_closed(cache_loss: bool) -> Result<(), FixtureError> {
         assert!(server_oid(&p, CONTEXT).is_err());
         let primary = oid(&p.a, MAIN)?;
         let updates = p.server.receive_updates();
+        // The context's publication made its tracking ref (vh-ymjt9); this
+        // journey pins a context with no tracking record, as a cache loss
+        // leaves it.
+        let repo = p.a.repo()?;
+        let tracking = format!("refs/remotes/origin/manyhands/ticket/{TICKET}");
+        if let Ok(mut reference) = repo.find_reference(&tracking) {
+            fixed(reference.delete())?;
+        }
         lose_registry(&p.server, &mut p.a)?;
         poll(&p, &p.a)?;
         let preview = p.preview(&p.a)?;
@@ -387,6 +395,7 @@ fn contained_closed(cache_loss: bool) -> Result<(), FixtureError> {
             ItemContextKind::Primary => 0,
             ItemContextKind::Unverified => 1,
             ItemContextKind::Active => 2,
+            ItemContextKind::Invalid => 3,
         },
         match copies[0].closure.as_ref().map(|c| c.state) {
             None => 0,

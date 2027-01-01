@@ -304,6 +304,9 @@ pub enum PathChange {
 pub struct PromotionPathChange {
     pub(super) path: PathBuf,
     pub(super) change: PathChange,
+    /// Lines the base-to-result diff adds and removes in this path; `None` for
+    /// a binary file.
+    pub(super) lines: Option<(u64, u64)>,
 }
 impl PromotionPathChange {
     pub fn path(&self) -> &Path {
@@ -311,6 +314,10 @@ impl PromotionPathChange {
     }
     pub fn change(&self) -> PathChange {
         self.change
+    }
+    /// The lines added and removed, or `None` for a binary file.
+    pub fn lines(&self) -> Option<(u64, u64)> {
+        self.lines
     }
 }
 impl fmt::Debug for PromotionPathChange {

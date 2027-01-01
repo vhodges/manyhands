@@ -184,11 +184,29 @@ const CLEAR_TICKET: OptionSpec = option(
     true,
     "The ticket whose flag, park, stuck mark and waiting runs in the factory's store are to be cleared: its canonical ULID.",
 );
+const ABANDON_TICKET: OptionSpec = option(
+    "--id",
+    Some("ticket"),
+    true,
+    "The ticket whose stopped close in the factory is to be ended: its canonical ULID.",
+);
+const ABANDON_CONFIRM: OptionSpec = option(
+    "--confirm",
+    None,
+    false,
+    "End the close and put the clone back. Without it, show what would change and write nothing.",
+);
 const HARNESS: OptionSpec = option(
     "--harness",
     Some("name"),
     true,
     "The harness to sign in: a built-in's name or a [harness.<name>] table of factory.toml that has a login.",
+);
+const RESUME_HARNESS: OptionSpec = option(
+    "--harness",
+    Some("name"),
+    true,
+    "The harness whose agents are paused for a refused login: a name as factory status shows it.",
 );
 const WORKER: OptionSpec = option(
     "--worker",
@@ -1239,6 +1257,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        resource: "conflict",
+        verb: "abandon",
+        summary: "Give up a conflict.",
+        availability: Availability::Available("C4"),
+        repo: Some(Required),
+        options: &[REPO, OPERATION_ID, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
         resource: "operation",
         verb: "resume",
         summary: "Resume an operation.",
@@ -1630,6 +1660,24 @@ pub const COMMANDS: &[CommandSpec] = &[
         availability: Availability::Available("C5"),
         repo: Some(Refused),
         options: &[CLEAR_TICKET],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "abandon-close",
+        summary: "End a close the dispatcher stopped after its checkpoint, without merging what moved, and put the factory's clone back to the tips it was prepared against; shows what it would do and changes nothing without --confirm.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[ABANDON_TICKET, ABANDON_CONFIRM],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "resume",
+        summary: "Lift the pause that a refused login put on the agents of a harness, without signing in again.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[RESUME_HARNESS],
         kind: Kind::Read,
     },
     CommandSpec {

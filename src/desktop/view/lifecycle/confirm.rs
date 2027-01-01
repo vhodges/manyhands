@@ -11,8 +11,9 @@
 //!   main"; Share main (omitted when local-only); Tidy up, naming what
 //!   `cleanup` removes.
 //! - **Paths.** One row per `changes[]` entry: its change, the path and a
-//!   tag from `item_path_kind`, else `code` (R-2). Any `code` row adds the
-//!   code note. No line counts (R-3).
+//!   tag from `item_path_kind`, else `code` (R-2), and `+N −M` lines (none for a
+//!   binary file). Any `code` row adds the
+//!   code note.
 //! - **Stale (contract 3).** The first Confirm sends the run once with the
 //!   preview's confirmation. When the library refuses that consent (an
 //!   answer `offers_prepare_again` takes: a stale confirmation, or
@@ -34,9 +35,10 @@ use gpui_kit::{
 use manyhands::{
     canonical::{ItemKind, item_path_kind},
     repository::{
-        ItemDtoKind, LifecyclePathChangeDto, LifecyclePathChangeKind, LifecyclePlannedCleanupDto,
-        LifecyclePlannedIntegration, LifecyclePlannedPublication, LifecyclePreviewDto,
-        LifecycleRecording, PreviewDetailsDto, PreviewDto, PullRequestClosureAction,
+        ItemDtoKind, LifecycleChangedFileDto, LifecyclePathChangeDto, LifecyclePathChangeKind,
+        LifecyclePlannedCleanupDto, LifecyclePlannedIntegration, LifecyclePlannedPublication,
+        LifecyclePreviewDto, LifecycleRecording, PreviewDetailsDto, PreviewDto,
+        PullRequestClosureAction,
     },
     results::ResultCode,
 };
@@ -342,7 +344,7 @@ pub(super) fn tidy_note(cleanup: &LifecyclePlannedCleanupDto, remote: Option<&st
 /// (R-2), in a list of its own that scrolls, so Confirm and Cancel stay in
 /// view on a long branch.
 fn change_rows(
-    changes: &[LifecyclePathChangeDto],
+    changes: Vec<(String, LifecyclePathChangeKind, Option<String>)>,
     mono: SharedString,
     muted: Hsla,
     info: Hsla,
@@ -354,35 +356,65 @@ fn change_rows(
         .gap_1()
         .max_h(px(PATHS_MAX_HEIGHT))
         .overflow_y_scroll()
-        .children(changes.iter().enumerate().map(|(ix, change)| {
-            let (words, icon) = change_words(change.change);
-            let tag = path_tag(&change.path);
-            h_flex()
-                .id(("lifecycle-path-row", ix))
-                .test_support()
-                .gap_2()
-                .items_center()
-                .child(
-                    div()
-                        .id(("lifecycle-path-change", ix))
+        .children(
+            changes
+                .into_iter()
+                .enumerate()
+                .map(|(ix, (path, kind, lines))| {
+                    let (words, icon) = change_words(kind);
+                    let tag = path_tag(&path);
+                    h_flex()
+                        .id(("lifecycle-path-row", ix))
                         .test_support()
-                        .aria_label(words)
-                        .flex_none()
-                        .child(Icon::default().path(icon_path(icon)).w(px(14.)).h(px(14.))),
-                )
-                .child(
-                    text(("lifecycle-path", ix), change.path.clone())
-                        .min_w_0()
-                        .text_xs()
-                        .font_family(mono.clone()),
-                )
-                .child(
-                    text(("lifecycle-path-tag", ix), tag)
-                        .flex_none()
-                        .text_xs()
-                        .text_color(if tag == "code" { info } else { muted }),
-                )
-        }))
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .id(("lifecycle-path-change", ix))
+                                .test_support()
+                                .aria_label(words)
+                                .flex_none()
+                                .child(Icon::default().path(icon_path(icon)).w(px(14.)).h(px(14.))),
+                        )
+                        .child(
+                            text(("lifecycle-path", ix), path)
+                                .min_w_0()
+                                .text_xs()
+                                .font_family(mono.clone()),
+                        )
+                        .children(lines.map(|lines| {
+                            text(("lifecycle-path-lines", ix), lines)
+                                .flex_none()
+                                .text_xs()
+                                .font_family(mono.clone())
+                                .text_color(muted)
+                        }))
+                        .child(
+                            text(("lifecycle-path-tag", ix), tag)
+                                .flex_none()
+                                .text_xs()
+                                .text_color(if tag == "code" { info } else { muted }),
+                        )
+                }),
+        )
+}
+
+/// A file's counts as its row shows them (`+182 −12`), or `None` for a binary
+/// file, which has none.
+pub(crate) fn lines_label(file: &LifecycleChangedFileDto) -> Option<String> {
+    Some(format!(
+        "+{} \u{2212}{}",
+        file.added_lines?, file.removed_lines?
+    ))
+}
+
+fn file_rows(
+    files: &[LifecycleChangedFileDto],
+) -> Vec<(String, LifecyclePathChangeKind, Option<String>)> {
+    files
+        .iter()
+        .map(|file| (file.path.clone(), file.change, lines_label(file)))
+        .collect()
 }
 
 /// The Git line: what Git is asked to do, in its own terms.
@@ -625,7 +657,12 @@ impl LifecycleDialog {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD),
                 )
-                .child(change_rows(&details.changes, mono.clone(), muted, info));
+                .child(change_rows(
+                    file_rows(&details.changes),
+                    mono.clone(),
+                    muted,
+                    info,
+                ));
             body =
                 body.child(list)
                     .child(paths)
@@ -689,7 +726,15 @@ impl LifecycleDialog {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(change_rows(&ask.unheld, mono, muted, info))
+                    .child(change_rows(
+                        ask.unheld
+                            .iter()
+                            .map(|entry| (entry.path.clone(), entry.change, None))
+                            .collect(),
+                        mono,
+                        muted,
+                        info,
+                    ))
             }))
             .children(
                 ask.old_copy

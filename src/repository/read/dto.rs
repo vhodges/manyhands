@@ -7,7 +7,9 @@
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
 use crate::repository::Publication;
-use crate::results::{OperationFailureCode, ProblemCode, ResultCode, contract_enum};
+use crate::results::{
+    ContextProblemReason, OperationFailureCode, ProblemCode, ResultCode, contract_enum,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NewIdDto {
@@ -45,11 +47,24 @@ pub struct ProblemDto {
     /// every other problem. It is always a well-formed item ID and never
     /// text from the file.
     pub target_id: Option<String>,
+    /// Why the item's worktree is not a valid context, for a
+    /// `context_problem`; it chooses the guidance. `None` for every other
+    /// problem, and for a `context_problem` stored without a reason.
+    pub reason: Option<ContextProblemReason>,
 }
 
 impl ProblemDto {
     pub fn guidance(&self) -> &'static str {
-        self.code.guidance()
+        guidance_of(self.code, self.reason)
+    }
+}
+
+/// The fixed guidance of a problem: its code's, or for a `context_problem`
+/// its reason's.
+fn guidance_of(code: ProblemCode, reason: Option<ContextProblemReason>) -> &'static str {
+    match (code, reason) {
+        (ProblemCode::ContextProblem, Some(reason)) => reason.guidance(),
+        _ => code.guidance(),
     }
 }
 
@@ -483,11 +498,13 @@ contract_enum!(
 contract_enum!(
     /// The working tree an item was read from: the repository root on its
     /// primary branch, the root when that could not be verified, or the
-    /// worktree created to edit the item.
+    /// worktree created to edit the item. `invalid` is the entry of an item
+    /// whose own worktree is not a valid context: nothing was read from it.
     ItemContextKind {
         Primary => "primary",
         Unverified => "unverified",
         Active => "active",
+        Invalid => "invalid",
     }
 );
 
@@ -874,11 +891,14 @@ pub struct IndexProblemDto {
     pub path: Option<String>,
     /// Null for a problem about the registration as a whole.
     pub worktree: Option<String>,
+    /// Why the item's worktree is not a valid context, for a
+    /// `context_problem` (see `ProblemDto::reason`).
+    pub reason: Option<ContextProblemReason>,
 }
 
 impl IndexProblemDto {
     pub fn guidance(&self) -> &'static str {
-        self.code.guidance()
+        guidance_of(self.code, self.reason)
     }
 }
 
@@ -999,7 +1019,10 @@ contract_enum!(
     /// operation with a null `operation_id` was recorded before operations
     /// had IDs and is always a refresh or a rebuild: asking for that action
     /// again under any ID takes it up. The other three are what
-    /// key-material recovery offers.
+    /// key-material recovery offers. A synchronization that holds the
+    /// repository's reservation with no process working under it, and
+    /// that `operation abandon` would take, is listed `resume` too, as
+    /// one left by a restart.
     OperationNextAction {
         Resume => "resume",
         RetryGeneration => "retry_generation",
@@ -1081,8 +1104,10 @@ pub struct OperationDto {
     /// that holds the reservation, whose store does not say whether
     /// anything is still running it, and for one that cannot be resumed.
     pub next_action: Option<OperationNextAction>,
-    /// The item a remote operation or a local synchronization is about.
-    /// Null for other local operations, which do not record one.
+    /// The item a remote operation, a local synchronization or a context
+    /// retirement is about (a retirement's from its stored target, so rows
+    /// written before this was read name it too). Null for other local
+    /// operations, which do not record one.
     pub item_id: Option<String>,
     /// The key a key-material operation is about, as the key reads name
     /// it. Null for the other two families.
@@ -1096,6 +1121,11 @@ pub struct OperationDto {
     /// Why a remote or key-material operation did not complete. Always
     /// null for a local operation, which stores no reason.
     pub failure_code: Option<OperationFailureCode>,
+    /// What a remote synchronization that stopped on an error that repeats
+    /// says to fix before it is resumed, in the error's own words: the
+    /// directory or bound that failed, and what to remove. Null for every
+    /// other operation, and once the operation is taken up again.
+    pub failure_detail: Option<String>,
     /// Whose the operation is. It serializes as eight more fields of the
     /// operation, flat.
     #[serde(flatten)]

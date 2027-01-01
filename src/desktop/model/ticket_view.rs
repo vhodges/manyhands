@@ -30,6 +30,12 @@ pub(crate) const NEEDS_FIXING_NO_GUIDANCE: &str = "Needs fixing. Open it to fix.
 /// A nonconforming entry's status pill and the name of its type cell.
 pub(crate) const NEEDS_FIXING_PILL: &str = "needs fixing";
 pub(crate) const NEEDS_FIXING_TYPE: &str = "Needs fixing";
+/// A ticket only its branch holds, whose worktree needs repair: its status
+/// pill and the name of its type cell, and the tooltip's line.
+pub(crate) const NEEDS_REPAIR_PILL: &str = "needs repair";
+pub(crate) const NEEDS_REPAIR_TYPE: &str = "Needs repair";
+pub(crate) const NEEDS_REPAIR_PREFIX: &str = "Needs repair: ";
+pub(crate) const OPEN_IT_TO_REPAIR: &str = " Open it for what to do.";
 /// An unreadable file's status pill and the name of its type cell.
 pub(crate) const CANT_BE_READ_PILL: &str = "can't be read";
 pub(crate) const CANT_BE_READ_TYPE: &str = "Can't be read";
@@ -62,8 +68,8 @@ pub(crate) struct SegmentCounts {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct TicketView {
     /// Every row the panel draws, in order: the conforming ones sorted,
-    /// then the nonconforming ones and then the unreadable files, each in
-    /// read order.
+    /// then the nonconforming ones, then the unreadable files, each in
+    /// read order, and last the ones that need repair, by ID.
     pub rows: Vec<TicketRow>,
     /// `None` with nothing to count: no rows read, or none kept.
     pub counts: Option<SegmentCounts>,
@@ -76,6 +82,9 @@ pub(crate) struct TicketView {
     pub shown: usize,
     pub needs_fixing: usize,
     pub unreadable: usize,
+    /// The tickets only their branch holds whose worktree needs repair:
+    /// the group after the rest, by ID.
+    pub needs_repair: usize,
 }
 
 /// Whether the row counts as open: a closing ticket does (R-12).
@@ -176,6 +185,7 @@ pub(crate) fn derive(rows: Option<&[TicketRow]>, query: &TicketQuery) -> TicketV
     let mut counts = SegmentCounts::default();
     let (mut elsewhere, mut conforming, mut nonconforming, mut unreadable) =
         (0, Vec::new(), Vec::new(), Vec::new());
+    let mut needs_repair: Vec<&TicketRow> = Vec::new();
     for row in rows {
         // R-9: a nonconforming entry and a file that cannot be read pass
         // every filter, the text too.
@@ -185,6 +195,11 @@ pub(crate) fn derive(rows: Option<&[TicketRow]>, query: &TicketQuery) -> TicketV
         }
         if row.id.is_none() {
             nonconforming.push(row);
+            continue;
+        }
+        // Likewise one that needs repair: it has no fields to filter by.
+        if row.needs_repair() {
+            needs_repair.push(row);
             continue;
         }
         if !matches(row, text) {
@@ -204,9 +219,12 @@ pub(crate) fn derive(rows: Option<&[TicketRow]>, query: &TicketQuery) -> TicketV
     counts.all = counts.open + counts.closed;
     let shown = conforming.len();
     let (needs_fixing, unreadable_count) = (nonconforming.len(), unreadable.len());
+    let repair_count = needs_repair.len();
+    needs_repair.sort_by(|left, right| left.id.cmp(&right.id));
     let mut rows = sort(conforming, query);
     rows.extend(nonconforming.into_iter().cloned());
     rows.extend(unreadable.into_iter().cloned());
+    rows.extend(needs_repair.into_iter().cloned());
     TicketView {
         listed: rows.len(),
         rows,
@@ -215,6 +233,7 @@ pub(crate) fn derive(rows: Option<&[TicketRow]>, query: &TicketQuery) -> TicketV
         shown,
         needs_fixing,
         unreadable: unreadable_count,
+        needs_repair: repair_count,
     }
 }
 
@@ -230,7 +249,7 @@ pub(crate) fn filter_values(
     let mut values: Vec<String> = rows
         .unwrap_or_default()
         .iter()
-        .filter(|row| row.id.is_some() && row.unreadable.is_none())
+        .filter(|row| row.id.is_some() && row.unreadable.is_none() && !row.needs_repair())
         .filter_map(|row| value(row).map(str::to_owned))
         .collect();
     if let FieldChoice::Value(chosen) = chosen {
@@ -250,7 +269,7 @@ pub(crate) fn sole_match<'a>(rows: &'a [TicketRow], text: &str) -> Option<&'a Ti
     }
     let mut found = rows
         .iter()
-        .filter(|row| row.id.is_some() && matches(row, text));
+        .filter(|row| row.id.is_some() && !row.needs_repair() && matches(row, text));
     let sole = found.next()?;
     found.next().is_none().then_some(sole)
 }
@@ -284,6 +303,14 @@ pub(crate) fn footnote(view: &TicketView, query: &TicketQuery, repo: &str) -> St
     }
     if view.unreadable > 0 {
         line.push_str(&format!(" \u{b7} {} can't be read", view.unreadable));
+    }
+    if view.needs_repair > 0 {
+        let verb = if view.needs_repair == 1 {
+            "needs"
+        } else {
+            "need"
+        };
+        line.push_str(&format!(" \u{b7} {} {verb} repair", view.needs_repair));
     }
     line
 }
@@ -340,6 +367,17 @@ pub(crate) fn worked_line(row: &TicketRow) -> Option<String> {
 pub(crate) fn ticket_tooltip(row: &TicketRow, repo: &str) -> Vec<String> {
     if let Some(file) = &row.unreadable {
         return unreadable_tooltip(file);
+    }
+    if row.needs_repair() {
+        // The broken folder is the row's path; the guidance is the item's
+        // own, which opening it shows.
+        return vec![
+            format!("{NEEDS_REPAIR_PREFIX}{}{OPEN_IT_TO_REPAIR}", row.path),
+            format!(
+                "{ID_PREFIX}{}",
+                row.id.as_ref().map(ToString::to_string).unwrap_or_default()
+            ),
+        ];
     }
     if row.id.is_none() {
         let guidance = row.nonconforming.map(|problem| problem.guidance());

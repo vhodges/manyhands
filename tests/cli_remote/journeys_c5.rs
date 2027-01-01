@@ -147,7 +147,9 @@ fn c5_journey_offline_edit_then_sync() -> Result<(), FixtureError> {
     let said = stderr(&out);
     assert!(said.contains("code: transport_unavailable\n"), "{said}");
     assert!(
-        said.contains(&format!("next: request.retry request_id={R2}")),
+        said.contains(&format!(
+            "hint: send request {R2} again with its original command and input"
+        )),
         "the same request goes on: {said}"
     );
     assert_eq!(a.tip(CONTEXT)?, Some(checkpoint));
@@ -498,7 +500,12 @@ fn c5_journey_document_promotion() -> Result<(), FixtureError> {
     assert_eq!(details["context_oid"], saved.to_string().as_str());
     assert_eq!(
         details["changes"],
-        serde_json::json!([{"path": DOCUMENT_PATH, "change": "added"}])
+        serde_json::json!([{
+            "path": DOCUMENT_PATH,
+            "change": "added",
+            "added_lines": 7,
+            "removed_lines": 0
+        }])
     );
     assert_eq!(details["integration"], "merge_commit");
     assert_eq!(details["publication"], "publish");
@@ -798,7 +805,9 @@ fn c5_journey_close_with_retryable_failure() -> Result<(), FixtureError> {
     let code = said.find("code: transport_unavailable\n").expect(said);
     assert!(step < code, "the failed step, then the code: {said}");
     assert!(
-        said.contains(&format!("next: request.retry request_id={R3}")),
+        said.contains(&format!(
+            "hint: send request {R3} again with its original command and input"
+        )),
         "{said}"
     );
     intact()?;

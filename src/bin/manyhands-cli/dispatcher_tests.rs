@@ -166,6 +166,7 @@ fn built_by_hand() -> FactoryStatus {
         set_up: true,
         modes_ok: false,
         running: true,
+        harnesses_judged_by: None,
         stopped_cleanly: None,
         started_at: Some("2026-12-08T10:00:00.000000000Z".to_owned()),
         lock_held_elsewhere: false,
@@ -244,6 +245,7 @@ fn a_status_built_by_hand_is_published_member_by_member() {
             "set_up": true,
             "modes_ok": false,
             "running": true,
+            "harnesses_judged_by": null,
             "stopped_cleanly": null,
             "started_at": "2026-12-08T10:00:00.000000000Z",
             "lock_held_elsewhere": false,
@@ -316,7 +318,7 @@ fn a_status_built_by_hand_is_rendered_as_escaped_lines() {
         human.stdout,
         concat!(
             "factory directory=\"/srv/factory\" set_up=true modes_ok=false\n",
-            "dispatcher running=true stopped_cleanly=null started_at=\"2026-12-08T10:00:00.000000000Z\" lock_held_elsewhere=false lock_invalid=true\n",
+            "dispatcher running=true harnesses_judged_by=null stopped_cleanly=null started_at=\"2026-12-08T10:00:00.000000000Z\" lock_held_elsewhere=false lock_invalid=true\n",
             "problem key=\"repository[1].url\" code=invalid_url\n",
             "repository name=\"main\" url=\"ssh://git@example.com/org/main.git\" state=ready skip=null clone_change=null last_poll_code=\"ok\" last_poll_at=\"2026-12-08T10:00:05.000000000Z\"\n",
             "repository name=\"odd \\\"one\\\"\" url=\"ssh://git@example.com/org/odd.git\" state=clone_missing skip=clone_missing clone_change=null last_poll=null\n",
@@ -339,6 +341,7 @@ fn a_status_of_nothing_set_up_is_one_note_and_two_lines() {
         set_up: false,
         modes_ok: true,
         running: false,
+        harnesses_judged_by: None,
         stopped_cleanly: None,
         started_at: None,
         lock_held_elsewhere: false,
@@ -360,7 +363,7 @@ fn a_status_of_nothing_set_up_is_one_note_and_two_lines() {
     assert_eq!(
         human.stdout,
         "factory directory=\"/srv/none\" set_up=false modes_ok=true\n\
-         dispatcher running=false stopped_cleanly=null started_at=null lock_held_elsewhere=false lock_invalid=false\n"
+         dispatcher running=false harnesses_judged_by=null stopped_cleanly=null started_at=null lock_held_elsewhere=false lock_invalid=false\n"
     );
     assert_eq!(
         human.notes,
@@ -3655,6 +3658,7 @@ fn the_production_sandbox_check_names_only_the_check_that_failed() {
                 environment: Vec::new(),
                 login: None,
                 rate_limit_patterns: Vec::new(),
+                login_refused_patterns: Vec::new(),
                 error_event: None,
                 home_sources: Vec::new(),
                 rewrite: Vec::new(),
@@ -4040,6 +4044,67 @@ fn the_terminal_is_reset_when_the_sign_in_returns_or_panics() {
         assert_eq!(outcome.is_err(), panics);
         assert_eq!(std::fs::read(&path).unwrap(), reset, "panics: {panics}");
     }
+}
+
+/// A login kept lifts the pause its provider's refusal of the old one began;
+/// a sign-in that was cancelled leaves it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kept_login_lifts_the_pause_of_a_refused_login() {
+    use manyhands::factory::{RefusedLogin, RunEnded, RunKind, RunStep, StepChange};
+    use std::os::unix::fs::PermissionsExt;
+    let own = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let tools = parent.path().join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    let directory = parent.path().join("factory");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let service = service_for(own.path(), &directory);
+    let store = FactoryStore::open_or_create(&directory).unwrap();
+    let at = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    let run = store
+        .start_run(
+            &manyhands::factory::RepositoryUrl::parse("git@example.com:org/hub.git").unwrap(),
+            &"01M4CC0VMTTNKVYS6XWQG4CK2A".parse().unwrap(),
+            "agent",
+            "Ada",
+            RunKind::Run,
+            at,
+        )
+        .unwrap();
+    store
+        .advance(
+            run,
+            RunStep::Ended,
+            at,
+            &StepChange {
+                ended: Some(RunEnded::LoginRefused),
+                login_refusal: Some(RefusedLogin {
+                    harness: "claude".to_owned(),
+                    worker: "Ada".to_owned(),
+                    run,
+                    since: at,
+                }),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    let paused = || store.login_refusals().unwrap().len();
+    let device = parent.path().join("device");
+    let with_tools = path_with_fake_tools(&tools);
+
+    let mut cancelled = login_row(with_tools.clone());
+    cancelled.signs_in = Some(Err(LoginRefusal::Cancelled));
+    let (output, ..) = login_of(&service, cancelled, &device);
+    assert_ne!(output.status, 0);
+    assert_eq!(paused(), 1, "a login that was not kept lifts nothing");
+
+    let mut kept = login_row(with_tools);
+    kept.keeps = Some(Ok(()));
+    let (output, ..) = login_of(&service, kept, &device);
+    assert_eq!(output.status, 0, "{}", envelope(&output));
+    assert_eq!(paused(), 0, "a kept login lifts the pause");
 }
 
 /// `factory login`'s answers, in the order of design Part E, each with its
@@ -4478,4 +4543,30 @@ fn login_answers_each_case_of_its_design() {
         std::fs::read(directory.join("logins/opencode/auth.json")).unwrap(),
         b"{\"made\":\"up\"}"
     );
+}
+
+/// A cleanup-only abandon says the leftover local branch and worktree stay and
+/// that a person removes them, as `context retire` refuses them.
+#[test]
+fn abandon_close_guidance_for_a_cleanup_only_stop_says_the_leftovers_stay() {
+    let data = FactoryAbandonCloseDto {
+        ticket: TICKET.to_owned(),
+        repository: Some("example.com/org/hub".to_owned()),
+        run: Some(3),
+        operation_id: Some("01M9GN6FHPJM8SAGQN6RN7WCYN".to_owned()),
+        step: Some("published".to_owned()),
+        context_reset: false,
+        primary_reset: false,
+        cleanup_only: true,
+        kept_commits: Vec::new(),
+        applied: true,
+    };
+    let human = abandon_close_text(&data);
+    let note = human.notes.join("\n");
+    assert!(
+        note.contains("a person removes them in the factory's clone"),
+        "{note}"
+    );
+    assert!(note.contains("`context retire` refuses them"), "{note}");
+    assert!(!note.contains("until `context retire` removes"), "{note}");
 }

@@ -297,7 +297,7 @@ fn a_conflict_prints_its_conflict_and_the_command_that_shows_it() {
          effects: publication=pending integration=pending\n\
          conflict: operation <operation> stopped on a conflict; next action: resolve\n\
          next: manyhands-cli conflict show --repo '/work/repo' --operation-id <operation>\n\
-         next: request.retry request_id=01ARZ3NDEKTSV4RRFFQ69G5FX1\n\
+         hint: send request 01ARZ3NDEKTSV4RRFFQ69G5FX1 again with its original command and input\n\
          next: repo.inspect root=<root>\n"
     );
 }
@@ -453,6 +453,34 @@ fn an_original_request_is_named_and_a_written_resolution_may_be_superseded() {
             stderr(&plain)
         )
     );
+}
+
+#[test]
+fn a_resolve_that_failed_after_writing_points_at_conflict_show() {
+    let mut envelope = Envelope::<MutationDataDto>::failure(
+        RESOLVE,
+        Scope {
+            repository: Some("/r o".into()),
+            ..Scope::default()
+        },
+        ResultCode::InternalError,
+        Vec::new(),
+    );
+    envelope.request_id = Some("01ARZ3NDEKTSV4RRFFQ69G5FX1".into());
+    let operation = "01ARZ3NDEKTSV4RRFFQ69G5FX2";
+    let seen = Seen {
+        stopped_after_write: Some(operation.into()),
+        ..Seen::default()
+    };
+    assert_eq!(
+        stderr(&output(&envelope, false, &seen)),
+        format!(
+            "{}next: manyhands-cli conflict show --repo '/r o' --operation-id {operation}\n",
+            stderr(&output(&envelope, false, &Seen::default()))
+        )
+    );
+    // Without the operation nothing is added.
+    assert!(!stderr(&output(&envelope, false, &Seen::default())).contains("next:"));
 }
 
 #[test]
@@ -848,6 +876,8 @@ fn a_resolve_the_library_sends_to_outside_repair_prints_the_conflict_lines() {
 
 fn path(display: &str) -> ConflictPathDto {
     ConflictPathDto {
+        local_change: None,
+        incoming_change: None,
         display_path: display.into(),
         token: TOKEN.into(),
         kind: ConflictPathKind::Ticket,
@@ -861,6 +891,7 @@ fn path(display: &str) -> ConflictPathDto {
 
 fn conflict(paths: Vec<ConflictPathDto>) -> ConflictDto {
     ConflictDto {
+        merge_base: None,
         operation_id: OPERATION.into(),
         comment_operation_id: None,
         target: ConflictTarget::Ticket,
@@ -1096,7 +1127,7 @@ fn a_busy_republish_says_a_refused_sync_may_hold_the_reservation_before_the_retr
              code: busy\n\
              request: {R1}\n\
              {BUSY_REPUBLISH_NOTE}\
-             next: request.retry request_id={R1}\n"
+             hint: send request {R1} again with its original command and input\n"
         )
     );
 }
@@ -1343,4 +1374,36 @@ fn an_item_sync_that_gives_a_link_prints_its_line() {
     );
     no_raw_control(stdout(&odd));
     no_raw_control(stderr(&odd));
+}
+
+/// A comment stopped for a host that is not trusted prints the host action
+/// the library offers as a `next:` line, before the same request's.
+#[test]
+fn a_comment_stopped_for_an_untrusted_host_prints_the_host_action_as_a_next_line() {
+    let mut envelope = golden("comment_add_push_rejected");
+    envelope.scope.repository = Some("/work/repo".into());
+    envelope.code = ResultCode::HostApprovalRequired;
+    envelope.message = ResultCode::HostApprovalRequired.message().into();
+    envelope.recovery = vec![
+        RecoveryAction::new(
+            RecoveryActionKind::HostApprove,
+            [
+                ("authority", "example.invalid:22".into()),
+                ("root", "/work/repo".into()),
+            ],
+        ),
+        RecoveryAction::new(
+            RecoveryActionKind::RequestRetry,
+            [("request_id", R1.into())],
+        ),
+    ];
+    let text = stderr(&output(&envelope, false, &Seen::default())).to_owned();
+    let next: Vec<_> = text.lines().filter(|l| l.starts_with("next: ")).collect();
+    assert!(
+        next.first()
+            .is_some_and(|line| line.starts_with("next: host.approve ")
+                && line.contains("authority=example.invalid:22")),
+        "{text}"
+    );
+    assert!(text.contains("hint: send request"), "{text}");
 }

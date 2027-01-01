@@ -12,7 +12,9 @@
     "content_available",
     "base",
     "local",
-    "incoming"
+    "incoming",
+    "local_change",
+    "incoming_change"
   ],
   "properties": {
     "display_path": {
@@ -57,6 +59,14 @@
     "incoming": {
       "description": "The incoming side, or null when it has none or it is not read.",
       "type": ["string", "null"]
+    },
+    "local_change": {
+      "description": "Who last changed the path on the local side since the merge base, and when; null when no commit of that side did.",
+      "$ref": "conflict_side_change.schema.json"
+    },
+    "incoming_change": {
+      "description": "Who last changed the path on the incoming side since the merge base, and when; null when no commit of that side did.",
+      "$ref": "conflict_side_change.schema.json"
     }
   }
 }

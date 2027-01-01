@@ -8,6 +8,7 @@
     "incoming_parent": "<incoming-parent>",
     "item_id": null,
     "local_parent": "<local-parent>",
+    "merge_base": "<merge-base>",
     "next_action": "resolve",
     "observation": "<observation>",
     "operation_id": "<operation-id>",
@@ -17,8 +18,16 @@
         "content_available": true,
         "display_path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FAW/ticket.md",
         "incoming": "---\nmanyhands_managed: true\nmanyhands_kind: ticket\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAW\ntitle: Alpha\ntype: task\nstatus: open\n---\nBody of Alpha.\n",
+        "incoming_change": {
+          "at": "<time>",
+          "author": "A person <person@example.invalid>"
+        },
         "kind": "ticket",
         "local": "---\nmanyhands_managed: true\nmanyhands_kind: ticket\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAW\ntitle: Beta\ntype: task\nstatus: open\n---\nBody of Beta.\n",
+        "local_change": {
+          "at": "<time>",
+          "author": "A person <person@example.invalid>"
+        },
         "structure": "regular",
         "token": "<token-1>"
       },
@@ -27,8 +36,16 @@
         "content_available": true,
         "display_path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FAX/ticket.md",
         "incoming": "---\nmanyhands_managed: true\nmanyhands_kind: ticket\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAX\ntitle: Alpha\ntype: task\nstatus: open\n---\nBody of Alpha.\n",
+        "incoming_change": {
+          "at": "<time>",
+          "author": "A person <person@example.invalid>"
+        },
         "kind": "ticket",
         "local": "---\nmanyhands_managed: true\nmanyhands_kind: ticket\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAX\ntitle: Beta\ntype: task\nstatus: open\n---\nBody of Beta.\n",
+        "local_change": {
+          "at": "<time>",
+          "author": "A person <person@example.invalid>"
+        },
         "structure": "regular",
         "token": "<token-2>"
       }

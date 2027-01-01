@@ -32,17 +32,18 @@ use manyhands::factory::{
 use manyhands::{
     canonical::ItemId,
     factory::{
-        Candidate, CheckInput, CheckReport, ClearListing, ClearRefusal, ConfigProblem,
-        ConfigProblemCode, Consent as SetupConsent, ConsentRequest, Dispatcher, DispatcherOptions,
-        Event, FOLLOW_IDLE, FactoryConfig, FactoryLock, FactoryStatus, FactoryStore, FollowEnd,
-        FollowFault, FollowSession, HarnessCheck, HarnessCheckInput, INBOUND_MILLIS, LOCK_PATH,
-        LockError, MarkStatus, NIX_DAEMON_SOCKET, NixTrust, Part, PromptGate, RefusedRoots,
-        ServicePolls, ServiceSteps, SetupCheck, SetupFacts, SetupOptions, SetupReport, SetupStop,
-        StopKind, StopReason, TicketDetail, Until, Unused, WorkerHost, WorkerProgram,
-        a_harness_is_usable, check, check_directory, choose_run, follow, gather_setup_facts,
-        machine_harness_checks, nix_trust, quote_text, read_factory_config, refuse_home_sources,
-        refuse_sandbox_paths, request_clear, runnable_harnesses, running, setup, setup_checks,
-        setup_ready, status_of, tools_found,
+        AbandonRefusal, Candidate, CheckInput, CheckReport, ClearListing, ClearRefusal,
+        CloseAbandoned, ConfigProblem, ConfigProblemCode, Consent as SetupConsent, ConsentRequest,
+        Dispatcher, DispatcherOptions, Event, FOLLOW_IDLE, FactoryConfig, FactoryLock,
+        FactoryStatus, FactoryStore, FollowEnd, FollowFault, FollowSession, HarnessCheck,
+        HarnessCheckInput, HarnessJudge, INBOUND_MILLIS, LOCK_PATH, LockError, MarkStatus,
+        NIX_DAEMON_SOCKET, NixTrust, Part, PromptGate, RefusedRoots, ServicePolls, ServiceSteps,
+        SetupCheck, SetupFacts, SetupOptions, SetupReport, SetupStop, StopKind, StopReason,
+        TicketDetail, Until, Unused, WorkerHost, WorkerProgram, a_harness_is_usable, abandon_close,
+        check, check_directory, choose_run, follow, gather_setup_facts, machine_harness_checks,
+        nix_trust, quote_text, read_factory_config, refuse_home_sources, refuse_sandbox_paths,
+        request_clear, runnable_harnesses, running, setup, setup_checks, setup_ready, status_of,
+        tools_found,
     },
     repository::{
         CancellationToken, ProcessProbe, REGISTRY_FILE, ReadError, RepositoryService, SystemClock,
@@ -783,6 +784,19 @@ fn answer_run(
         Ok(config) => config,
         Err(output) => return output,
     };
+    // The JSON form keeps stderr empty (its contract): the warning is for the
+    // human form.
+    for entry in config
+        .repositories
+        .iter()
+        .filter(|entry| entry.path_defaulted && !json)
+    {
+        eprintln!(
+            "warning: repository {} has no `path` in factory.toml; working in the current directory {}",
+            entry.name,
+            entry.clone_path(directory).display()
+        );
+    }
     // Before the lock (K-14, R-12): a sandbox that cannot start is refused
     // while no dispatcher state has been touched, and a dry run asks nothing
     // of it. Both the host and a dry run are given the harnesses this
@@ -1216,6 +1230,7 @@ pub struct FactoryStatusDto {
     pub set_up: bool,
     pub modes_ok: bool,
     pub running: bool,
+    pub harnesses_judged_by: Option<&'static str>,
     pub stopped_cleanly: Option<bool>,
     pub started_at: Option<String>,
     pub lock_held_elsewhere: bool,
@@ -1252,6 +1267,7 @@ pub fn status_data(status: &FactoryStatus) -> FactoryStatusDto {
         set_up: status.set_up,
         modes_ok: status.modes_ok,
         running: status.running,
+        harnesses_judged_by: status.harnesses_judged_by.map(HarnessJudge::as_str),
         stopped_cleanly: status.stopped_cleanly,
         started_at: status.started_at.clone(),
         lock_held_elsewhere: status.lock_held_elsewhere,
@@ -1518,8 +1534,11 @@ pub fn status_text(status: &FactoryStatus) -> Human {
         status.modes_ok
     );
     out.push_str(&format!(
-        "dispatcher running={} stopped_cleanly={} started_at={} lock_held_elsewhere={} lock_invalid={}\n",
+        "dispatcher running={} harnesses_judged_by={} stopped_cleanly={} started_at={} lock_held_elsewhere={} lock_invalid={}\n",
         status.running,
+        status
+            .harnesses_judged_by
+            .map_or_else(|| "null".to_owned(), |judge| judge.as_str().to_owned()),
         flag(status.stopped_cleanly),
         quoted_or_null(status.started_at.as_deref()),
         status.lock_held_elsewhere,
@@ -2018,6 +2037,277 @@ pub fn factory_clear(
     ) {
         Ok(envelope) => envelope_output(session.json, &envelope, clear_text),
         Err(error) => failure_output(session.json, &error.to_envelope("factory clear"), None),
+    }
+}
+
+/// The data of `factory abandon-close`.
+#[derive(Debug, Serialize)]
+pub struct FactoryAbandonCloseDto {
+    pub ticket: String,
+    /// The repository's URL as the store keeps it; null when none was found.
+    pub repository: Option<String>,
+    /// The run whose close stopped.
+    pub run: Option<i64>,
+    /// The closure operation the close left unfinished.
+    pub operation_id: Option<String>,
+    /// The step that operation was left at.
+    pub step: Option<String>,
+    /// The ticket's branch was put back (or would be) to its published tip.
+    pub context_reset: bool,
+    /// The clone's primary was put back (or would be) to its published tip.
+    pub primary_reset: bool,
+    /// The close was stopped only at its cleanup, its primary published: the
+    /// ticket is closed on the published primary, and nothing was put back.
+    pub cleanup_only: bool,
+    /// The commits on the published ticket branch, as the clone last saw it,
+    /// that the primary does not hold. Nothing deletes them.
+    pub kept_commits: Vec<FactoryKeptCommitDto>,
+    /// Whether this answer ended the close: false for a preview.
+    pub applied: bool,
+}
+
+/// A commit on the published ticket branch that the primary does not hold.
+#[derive(Debug, Serialize)]
+pub struct FactoryKeptCommitDto {
+    pub oid: String,
+    pub summary: String,
+}
+
+fn abandoned_data(ticket: &ItemId, abandoned: Option<&CloseAbandoned>) -> FactoryAbandonCloseDto {
+    FactoryAbandonCloseDto {
+        ticket: ticket.to_string(),
+        repository: abandoned.map(|done| done.repository.as_str().to_owned()),
+        run: abandoned.map(|done| done.run),
+        operation_id: abandoned.map(|done| done.operation.clone()),
+        step: abandoned.map(|done| done.step.to_owned()),
+        context_reset: abandoned.is_some_and(|done| done.context_reset),
+        primary_reset: abandoned.is_some_and(|done| done.primary_reset),
+        cleanup_only: abandoned.is_some_and(|done| done.cleanup_only),
+        kept_commits: abandoned
+            .map(|done| {
+                done.kept
+                    .iter()
+                    .map(|kept| FactoryKeptCommitDto {
+                        oid: kept.oid.to_string(),
+                        summary: kept.summary.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        applied: abandoned.is_some_and(|done| done.applied),
+    }
+}
+
+/// The answer of `factory abandon-close` for the factory at `directory`: `ok`
+/// with what it ended, or would end without `confirm`; `already_applied` when
+/// the close is not left unfinished, or reached the published primary;
+/// `item_not_found`; `factory_running`; `external_change` when the clone holds
+/// what the close did not add; `busy`.
+fn abandon_close_answer(
+    directory: Option<&Path>,
+    lock: Option<&Path>,
+    id: &str,
+    confirm: bool,
+    probe: &dyn ProcessProbe,
+) -> Result<Envelope<FactoryAbandonCloseDto>, ReadError> {
+    let command = "factory abandon-close";
+    let ticket: ItemId = id.parse().map_err(|_| ReadError::invalid_id())?;
+    let scope = || Scope {
+        item_id: Some(ticket.to_string()),
+        ..Scope::default()
+    };
+    let directory =
+        directory.ok_or_else(|| ReadError::new(ResultCode::InvalidPath).with_scope(scope()))?;
+    let data = directory.join("data");
+    if !data.join(REGISTRY_FILE).is_file() {
+        return Err(ReadError::new(ResultCode::ItemNotFound).with_scope(scope()));
+    }
+    let own = RepositoryService::open_at(&data)
+        .map_err(|error| ReadError::from(error).with_scope(scope()))?;
+    let refused = |code| Err(ReadError::new(code).with_scope(scope()));
+    match abandon_close(directory, lock, &own, &ticket, confirm, probe) {
+        Ok(abandoned) => Ok(Envelope::read_success(
+            command,
+            scope(),
+            abandoned_data(&ticket, Some(&abandoned)),
+        )),
+        Err(AbandonRefusal::NothingToAbandon | AbandonRefusal::Published) => {
+            Ok(Envelope::read_answer(
+                command,
+                scope(),
+                ResultCode::AlreadyApplied,
+                abandoned_data(&ticket, None),
+            ))
+        }
+        Err(AbandonRefusal::ItemNotFound) => refused(ResultCode::ItemNotFound),
+        Err(AbandonRefusal::FactoryRunning) => refused(ResultCode::FactoryRunning),
+        Err(AbandonRefusal::PlatformUnsupported) => refused(ResultCode::PlatformUnsupported),
+        Err(AbandonRefusal::InvalidPath) => refused(ResultCode::InvalidPath),
+        Err(AbandonRefusal::Moved | AbandonRefusal::Foreign) => refused(ResultCode::ExternalChange),
+        Err(AbandonRefusal::Busy) => refused(ResultCode::Busy),
+        Err(AbandonRefusal::Failed(_)) => refused(ResultCode::InternalError),
+    }
+}
+
+/// `factory abandon-close` in words: one line for the close, then what comes
+/// next.
+fn abandon_close_text(data: &FactoryAbandonCloseDto) -> Human {
+    let mut out = format!("abandon-close ticket={}", quote_text(&data.ticket));
+    let mut notes = Vec::new();
+    match (&data.repository, data.run) {
+        (Some(repository), Some(run)) => {
+            out.push_str(&format!(
+                " repository={} run={run} operation={} step={} context_reset={} primary_reset={} applied={}\n",
+                quote_text(repository),
+                data.operation_id.as_deref().unwrap_or("null"),
+                data.step.as_deref().unwrap_or("null"),
+                data.context_reset,
+                data.primary_reset,
+                data.applied
+            ));
+            for kept in &data.kept_commits {
+                out.push_str(&format!(
+                    "kept commit={} summary={}\n",
+                    kept.oid,
+                    quote_text(&kept.summary)
+                ));
+            }
+            if !data.kept_commits.is_empty() {
+                notes.push(
+                    "The commits listed are on the published ticket branch and not in main (most likely a comment added while the close ran). Nothing deletes them: to bring them in, file a new ticket for what they say, or merge the branch into main by hand."
+                        .to_owned(),
+                );
+            }
+            if data.applied && data.cleanup_only {
+                notes.push(
+                    "The close is ended. Its primary was already published, so the ticket is closed and nothing was put back; the clone's local branch and worktree of the ticket stay, since `context retire` refuses them while the published branch holds a commit they lack: a person removes them in the factory's clone."
+                        .to_owned(),
+                );
+            } else if data.applied {
+                notes.push(
+                    "The close is ended and the clone is back at its published tips. Set the ticket's status to merge_approved again, on the published branch, to have it closed."
+                        .to_owned(),
+                );
+            } else if data.cleanup_only {
+                notes.push(
+                    "Nothing was changed. Run it again with --confirm to end the close; its primary is published, so nothing is put back."
+                        .to_owned(),
+                );
+            } else {
+                notes.push(
+                    "Nothing was changed. Run it again with --confirm to end the close and put the clone back."
+                        .to_owned(),
+                );
+            }
+        }
+        _ => {
+            out.push('\n');
+            notes.push("No close of this ticket is left to abandon.".to_owned());
+        }
+    }
+    Human { stdout: out, notes }
+}
+
+/// `factory abandon-close --id <ticket> [--confirm]`: ends the close the
+/// dispatcher stopped after its checkpoint, without merging what moved, and
+/// puts the factory's clone back to the tips that close was prepared against.
+/// Without `--confirm` it shows what it would do and changes nothing. It takes
+/// the dispatcher's lock, so a running dispatcher refuses it.
+pub fn factory_abandon_close(
+    service: &RepositoryService,
+    session: &Session,
+    args: &ArgMatches,
+    lock: Option<&Path>,
+    probe: &dyn ProcessProbe,
+) -> Output {
+    let command = "factory abandon-close";
+    let Some(id) = args.get_one::<String>("id") else {
+        return failure_output(session.json, &internal().to_envelope(command), None);
+    };
+    match abandon_close_answer(
+        service.factory_directory(),
+        lock,
+        id,
+        args.get_flag("confirm"),
+        probe,
+    ) {
+        Ok(envelope) => envelope_output(session.json, &envelope, abandon_close_text),
+        Err(error) => failure_output(session.json, &error.to_envelope(command), None),
+    }
+}
+
+/// The data of `factory resume`: the harness and whether a pause was lifted.
+#[derive(Debug, Serialize)]
+pub struct FactoryResumeDto {
+    pub harness: String,
+    pub lifted: bool,
+}
+
+/// The answer of `factory resume` for the factory at `directory`: `ok` when it
+/// lifted the pause of the harness's refused login, `already_applied` when the
+/// harness was not paused for one, which includes a directory with no store.
+fn resume_answer(
+    directory: Option<&Path>,
+    harness: &str,
+) -> Result<Envelope<FactoryResumeDto>, ReadError> {
+    let directory = directory.ok_or_else(|| ReadError::new(ResultCode::InvalidPath))?;
+    let lifted = match FactoryStore::open_existing(directory)
+        .map_err(|_| ReadError::new(ResultCode::InternalError))?
+    {
+        Some(store) => store
+            .lift_login_refusal(harness)
+            .map_err(|_| ReadError::new(ResultCode::InternalError))?,
+        None => false,
+    };
+    let data = FactoryResumeDto {
+        harness: harness.to_owned(),
+        lifted,
+    };
+    Ok(if lifted {
+        Envelope::read_success("factory resume", Scope::default(), data)
+    } else {
+        Envelope::read_answer(
+            "factory resume",
+            Scope::default(),
+            ResultCode::AlreadyApplied,
+            data,
+        )
+    })
+}
+
+/// `factory resume` in words: one line, as `factory status` writes its facts.
+fn resume_text(data: &FactoryResumeDto) -> Human {
+    let notes = if data.lifted {
+        vec!["The agents of this harness are served again at the next tick.".to_owned()]
+    } else {
+        vec!["This harness is not paused for a refused login.".to_owned()]
+    };
+    Human {
+        stdout: format!(
+            "resume harness={} lifted={}\n",
+            quote_text(&data.harness),
+            data.lifted
+        ),
+        notes,
+    }
+}
+
+/// `factory resume --harness <name>`: lifts the pause that a refusal of the
+/// harness's login by its provider put on its agents, without a new sign-in:
+/// for a refusal that was false, or that an outage of the provider caused. It
+/// takes no lock and reads no key; the store is the only thing it writes. A
+/// pause is also lifted by the next `factory login` of the harness.
+pub fn factory_resume(service: &RepositoryService, session: &Session, args: &ArgMatches) -> Output {
+    let Some(harness) = args.get_one::<String>("harness") else {
+        return failure_output(
+            session.json,
+            &internal().to_envelope("factory resume"),
+            None,
+        );
+    };
+    match resume_answer(service.factory_directory(), harness) {
+        Ok(envelope) => envelope_output(session.json, &envelope, resume_text),
+        Err(error) => failure_output(session.json, &error.to_envelope("factory resume"), None),
     }
 }
 
@@ -2901,6 +3191,13 @@ fn answer_login(
     let token_bytes = token.as_ref().map(|answer| pasted_token(answer).as_bytes());
     match keep(&input, harness, &signed_in, token_bytes) {
         Ok(()) => {
+            // A new login ends the pause its provider's refusal of the old
+            // one began; a store that is absent or unreadable has none to end.
+            let _ = FactoryStore::open_existing(directory).and_then(|store| {
+                store
+                    .map(|store| store.lift_login_refusal(&harness.name))
+                    .transpose()
+            });
             let envelope = Envelope::read_success(command, Scope::default(), data(true));
             envelope_output(json, &envelope, login_text)
         }

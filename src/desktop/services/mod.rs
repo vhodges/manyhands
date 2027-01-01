@@ -60,6 +60,7 @@ use crate::desktop::model::{
     operations::Operations,
     polling as model_polling,
     publication::ShareTarget,
+    stamp::repo_key,
 };
 use created_contexts::{ContextKey, CreatedContexts};
 use drafts::DraftRegistry;
@@ -183,6 +184,7 @@ pub(crate) enum JobKind {
     HostReplace,
     OperationResume,
     OperationAbandon,
+    ConflictAbandon,
     DocumentSave,
     TicketSave,
     ContextPrepare,
@@ -1190,7 +1192,7 @@ pub(crate) fn lifecycle_of(
     operations: &[String],
 ) -> bool {
     use requests::Intent;
-    let same_root = |root: &std::path::Path| root.to_str() == Some(key.root.as_str());
+    let same_root = |root: &std::path::Path| repo_key(root) == key.root;
     if let Some((_, _, id)) = intent.lifecycle_item() {
         return intent.root().is_some_and(same_root) && id.to_string() == key.id;
     }

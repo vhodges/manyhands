@@ -1,6 +1,8 @@
 //! Re-entry: a call that finds an accepted record of its own request. An
 //! earlier call of the request started and its end was not recorded.
 
+use std::path::Path;
+
 use crate::results::{Envelope, ResultCode};
 
 use super::{
@@ -103,7 +105,9 @@ impl RepositoryService {
         record: &RequestRecord,
         session: &dyn Session,
     ) -> Option<Envelope<MutationDataDto>> {
-        let attempt = match self.enter_request(record.request_id) {
+        let attempt = match self
+            .enter_request_waiting(Some(Path::new(record.scope.as_str())), record.request_id)
+        {
             Ok(Some(attempt)) => attempt,
             Ok(None) => return None,
             // The record is accepted and was not entered.

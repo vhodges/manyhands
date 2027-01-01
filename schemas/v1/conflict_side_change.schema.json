@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 conflict side change",
+  "description": "The newest change one side of a conflict made to a path since the merge base, or null when no commit of that side did: the author of the newest commit on that side, since the base, that changed the path. A merge of the other side does not name its author for a change it only brought in.",
+  "type": ["object", "null"],
+  "additionalProperties": false,
+  "required": ["author", "at"],
+  "properties": {
+    "author": {
+      "description": "The commit's author, as Name <email>, as a comment's created_by is given.",
+      "type": "string"
+    },
+    "at": {
+      "description": "The commit's time, in UTC to the second, in closed_at's format.",
+      "type": "string"
+    }
+  }
+}

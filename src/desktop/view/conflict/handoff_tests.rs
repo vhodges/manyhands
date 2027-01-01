@@ -56,8 +56,14 @@ async fn the_sheet_draws_the_handoffs_elements(cx: &mut TestAppContext) {
     assert_eq!(
         shell.label("conflict-git", cx),
         Some(format!(
-            "Git: conflict in {} \u{b7} ours {} \u{b7} theirs {}",
+            "Git: conflict in {} \u{b7} base {} \u{b7} ours {} \u{b7} theirs {}",
             ticket_path(TICKET),
+            short(
+                inspection
+                    .merge_base
+                    .as_deref()
+                    .expect("the sides share a base")
+            ),
             short(&inspection.context_parent),
             short(&inspection.primary_parent),
         ))

@@ -22,8 +22,9 @@ use crate::desktop::{
         status::{Tint, tint},
         ticket_view::{
             CANT_BE_READ_PILL, CANT_BE_READ_TYPE, CLOSED_LINE, CLOSING_LINE, CONFLICT_MARKER,
-            NEEDS_FIXING_PILL, NEEDS_FIXING_TYPE, NO_SHORT_CODE, TYPE_PREFIX, UNSAVED_MARKER,
-            UPDATED_PREFIX, age_label, ticket_tooltip, worked_line,
+            NEEDS_FIXING_PILL, NEEDS_FIXING_TYPE, NEEDS_REPAIR_PILL, NEEDS_REPAIR_TYPE,
+            NO_SHORT_CODE, TYPE_PREFIX, UNSAVED_MARKER, UPDATED_PREFIX, age_label, ticket_tooltip,
+            worked_line,
         },
         tickets::{Lifecycle, TicketRow},
     },
@@ -92,7 +93,8 @@ pub(super) fn ticket_row(
 ) -> ListRow {
     let colors = chrome_colors(cx);
     let row = &shown.row;
-    let conforming = row.id.is_some();
+    let needs_repair = row.needs_repair();
+    let conforming = row.id.is_some() && !needs_repair;
     let closed = row.lifecycle == Some(Lifecycle::Closed);
 
     let (type_name, type_color, type_text) = if conforming {
@@ -107,6 +109,8 @@ pub(super) fn ticket_row(
         )
     } else if row.unreadable.is_some() {
         ("circle-x", colors.red, CANT_BE_READ_TYPE.to_owned())
+    } else if needs_repair {
+        ("triangle-alert", colors.red, NEEDS_REPAIR_TYPE.to_owned())
     } else {
         (
             "triangle-alert",
@@ -216,6 +220,12 @@ pub(super) fn ticket_row(
     } else if row.unreadable.is_some() {
         (
             Some(CANT_BE_READ_PILL.to_owned()),
+            colors.red,
+            colors.red.opacity(0.13),
+        )
+    } else if needs_repair {
+        (
+            Some(NEEDS_REPAIR_PILL.to_owned()),
             colors.red,
             colors.red.opacity(0.13),
         )

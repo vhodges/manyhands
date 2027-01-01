@@ -251,6 +251,7 @@ pub(crate) fn run<S: Save + ?Sized>(
         .as_ref()
         .err()
         .and_then(|error| error.blocker().cloned());
+    let reason = result.as_ref().err().and_then(|error| error.busy_reason());
     let file = save.context_file(&root);
     let (code, effects, standing) = match result {
         Ok(report) => {
@@ -323,7 +324,8 @@ pub(crate) fn run<S: Save + ?Sized>(
     Ran {
         answer: save
             .answer(code, effects, &root)
-            .naming(service, &root, blocker.as_ref()),
+            .naming(service, &root, blocker.as_ref())
+            .held_back_by(reason),
         standing,
     }
 }
@@ -429,6 +431,7 @@ pub(crate) fn rerun<S: Save + ?Sized>(
         .as_ref()
         .err()
         .and_then(|error| error.blocker().cloned());
+    let reason = result.as_ref().err().and_then(|error| error.busy_reason());
     // What Git shows now.
     let after = path_evidence(save, accepted);
     let file = save.context_file(&root);
@@ -529,7 +532,8 @@ pub(crate) fn rerun<S: Save + ?Sized>(
     Ran {
         answer: save
             .answer(code, effects, &root)
-            .naming(service, &root, blocker.as_ref()),
+            .naming(service, &root, blocker.as_ref())
+            .held_back_by(reason),
         standing,
     }
 }

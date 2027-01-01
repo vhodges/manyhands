@@ -16,6 +16,14 @@
 //! `busy`, naming the holder. A stale holder is not waited for: the
 //! refusal stays `recovery_required` and names it. Neither leaves a row.
 //!
+//! A lease or the index's lock records no holder, and a holder with no row
+//! shows nothing to name. A writer refused one while no unfinished operation
+//! is at work is answered `busy` at once, with a `BusyReason` saying which
+//! lock was in the way, and names nobody. A request's acceptance and
+//! re-entry take the index's lock through the same wait (`waited`), so a
+//! live operation is waited for and named there as well. An index that is
+//! degraded is no contention: it is answered at once, with that reason.
+//!
 //! A new synchronization, the publication of a comment, an `item sync`, a
 //! `repo sync` or a republish, waits the same way, under the same
 //! `WaitPolicy`, for another operation that is in the way of the
@@ -101,6 +109,53 @@ impl Blocker {
     }
 }
 
+/// What a `busy` that names no operation was held back by: a lock, not a
+/// row. The write lease and the index's lock record no holder, so a writer
+/// refused one, with no operation row to show for it, says which lock it was
+/// and names nobody. `data.reason` of the answer, in `busy_reason.schema.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BusyReason {
+    /// The repository's lease, or the lock of its bootstrap or setup, was
+    /// held by a call that has no row of its own.
+    RepositoryLease,
+    /// The lock of the index, one file for the whole data directory, was
+    /// held by another reader or writer.
+    IndexLock,
+    /// The index is degraded: nothing is waited for, and it is to be
+    /// rebuilt.
+    IndexUnavailable,
+}
+
+impl BusyReason {
+    /// Every reason, as the schema lists them.
+    pub const ALL: [Self; 3] = [
+        Self::RepositoryLease,
+        Self::IndexLock,
+        Self::IndexUnavailable,
+    ];
+
+    /// The word `data.reason` and the human output give.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RepositoryLease => "repository_lease",
+            Self::IndexLock => "index_lock",
+            Self::IndexUnavailable => "index_unavailable",
+        }
+    }
+
+    /// What the human output says of the lock.
+    pub const fn sentence(self) -> &'static str {
+        match self {
+            Self::RepositoryLease => {
+                "another call holds the repository's lease and has no operation to show"
+            }
+            Self::IndexLock => "another call holds the index's lock and has no operation to show",
+            Self::IndexUnavailable => "the index is degraded and must be rebuilt",
+        }
+    }
+}
+
 /// Who is at work in a repository, as a writer that could not take a
 /// lease or the index's lock in time finds it; see
 /// `RepositoryService::live_holder`.
@@ -111,8 +166,11 @@ pub(crate) enum LiveHolder {
     Live(Blocker),
     /// No unfinished operation has a holder at work.
     Nothing,
-    /// The repository's operations could not be read.
-    Unreadable,
+    /// The repository's operations could not be read, with the code of the
+    /// read's failure. `index_unavailable` is a degraded index, which no
+    /// wait mends; any other, such as `busy` while a writer holds the
+    /// index's lock, is a moment's contention.
+    Unreadable(crate::results::ResultCode),
 }
 
 /// What the read of a blocker's row found.
@@ -221,6 +279,15 @@ impl RepositoryService {
         self
     }
 
+    /// The same service, waiting `wait` for the index's lock before a call
+    /// that needs it is `busy`, so that a test of the busy answer spends no
+    /// real time.
+    #[doc(hidden)]
+    pub fn with_index_lock_wait_for_testing(mut self, wait: Duration) -> Self {
+        self.index_lock_wait = wait;
+        self
+    }
+
     /// The same service, letting the time of a wait pass with `sleeper`.
     #[doc(hidden)]
     pub fn with_sleeper_for_testing(mut self, sleeper: Arc<dyn Sleeper>) -> Self {
@@ -283,7 +350,10 @@ impl RepositoryService {
     /// not be taken in time. While an unfinished operation's holder works,
     /// that holder may be what holds it, as an index owner's heartbeat holds
     /// the index's lock for a moment: it is waited for, and named, as a live
-    /// blocker is; see `waited_holding`.
+    /// blocker is; see `waited_holding`. With none at work it is answered at
+    /// once, and says which lock was in the way (`BusyReason`): the lock
+    /// records no holder to name. A degraded index is not waited for either,
+    /// and is the reason.
     pub(crate) fn waited(&self, root: &Path, wait: &mut Wait, error: RepositoryError) -> Waited {
         if error.kind == RepositoryErrorKind::RepositoryBusy && error.blocker().is_none() {
             return self.waited_holding(wait, error, || self.live_holder(root));
@@ -293,10 +363,12 @@ impl RepositoryService {
 
     /// `waited`, for a `busy` that names nothing, with who is at work found
     /// by `find`. With no unfinished operation at work it is answered as it
-    /// is, at once: nothing is waited for. With one, it is slept on as a
-    /// live blocker is, and the budget then ends in `busy` naming it. One
-    /// that cannot be read is slept on too, and is then named by the row
-    /// the last look that could read one found live, if any.
+    /// is, at once: nothing is waited for, and the error keeps the lock it
+    /// says was in the way. With one, it is slept on as a live blocker is,
+    /// and the budget then ends in `busy` naming it. One that cannot be read
+    /// is slept on too, and is then named by the row the last look that
+    /// could read one found live, if any; but an index that is degraded
+    /// is no contention, and is answered at once with that reason.
     fn waited_holding(
         &self,
         wait: &mut Wait,
@@ -309,7 +381,10 @@ impl RepositoryService {
                 wait.seen_live.clone_from(&blocker.seen);
                 Some(blocker)
             }
-            LiveHolder::Unreadable => wait.seen_live.as_deref().and_then(Blocker::seen_live),
+            LiveHolder::Unreadable(crate::results::ResultCode::IndexUnavailable) => {
+                return Waited::Refused(error.with_busy_reason(BusyReason::IndexUnavailable));
+            }
+            LiveHolder::Unreadable(_) => wait.seen_live.as_deref().and_then(Blocker::seen_live),
         };
         if !self.slept(wait) {
             return Waited::Refused(match blocker {
@@ -461,6 +536,7 @@ mod tests {
             worktree: None,
             updated_at: None,
             failure_code: None,
+            failure_detail: None,
             attribution: Default::default(),
         })
     }
@@ -687,7 +763,7 @@ mod tests {
             let find = || match finds[look.min(finds.len() - 1)] {
                 Some(true) => LiveHolder::Live(named.clone()),
                 Some(false) => LiveHolder::Nothing,
-                None => LiveHolder::Unreadable,
+                None => LiveHolder::Unreadable(crate::results::ResultCode::Busy),
             };
             let error = refused(RepositoryErrorKind::RepositoryBusy, None);
             match service.waited_holding(&mut wait, error, find) {
@@ -748,7 +824,7 @@ mod tests {
                 5,
             ),
             (
-                "unreadable throughout: the budget, then as it is",
+                "unreadable throughout (the index's lock in the way): the budget, then as it is",
                 &[None],
                 None,
                 5,
@@ -766,6 +842,36 @@ mod tests {
             assert_eq!(answered.blocker(), expected, "{case}");
             assert_eq!(slept, sleeps, "{case}");
         }
+    }
+
+    /// A degraded index is no contention: a `busy` that names nothing is
+    /// answered at once, saying so, whatever a moment's contention would
+    /// have done (the case above that is unreadable throughout waits the
+    /// whole budget, because the read said `busy`, the lock being in the way).
+    #[test]
+    fn a_busy_that_names_nothing_is_answered_at_once_when_the_index_is_degraded() {
+        let data = tempfile::tempdir().unwrap();
+        let time = Arc::new(TestTime {
+            nanos: AtomicU64::new(0),
+            step: Duration::ZERO,
+            slept: AtomicU64::new(0),
+        });
+        let service = RepositoryService::open_at(data.path())
+            .unwrap()
+            .with_clock_for_testing(time.clone())
+            .with_sleeper_for_testing(time.clone());
+        let mut wait = service.start_wait();
+        let error = refused(RepositoryErrorKind::RepositoryBusy, None)
+            .with_busy_reason(BusyReason::IndexLock);
+        let Waited::Refused(answered) = service.waited_holding(&mut wait, error, || {
+            LiveHolder::Unreadable(crate::results::ResultCode::IndexUnavailable)
+        }) else {
+            panic!("a degraded index was waited for");
+        };
+        assert_eq!(answered.kind, RepositoryErrorKind::RepositoryBusy);
+        assert_eq!(answered.busy_reason(), Some(BusyReason::IndexUnavailable));
+        assert_eq!(answered.blocker(), None);
+        assert_eq!(time.slept.load(Ordering::SeqCst), 0);
     }
 
     #[test]

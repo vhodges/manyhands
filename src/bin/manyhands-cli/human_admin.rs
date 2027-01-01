@@ -95,13 +95,17 @@ pub(crate) fn fields(dto: &impl serde::Serialize) -> String {
     out
 }
 /// A repository preview's fields. The setting is shown only when the request
-/// sets it: JSON holds it as null otherwise, and human output is unchanged.
+/// sets it, and the identity only when one is involved: JSON holds each as
+/// null otherwise, and human output leaves it out.
 fn repository_fields(d: &RepositoryPreviewDto) -> String {
-    if d.publication.is_some() {
-        fields(d)
-    } else {
-        fields_without(d, &["publication"])
-    }
+    let absent: Vec<&str> = [
+        ("publication", d.publication.is_none()),
+        ("identity", d.identity.is_none()),
+    ]
+    .into_iter()
+    .filter_map(|(key, none)| none.then_some(key))
+    .collect();
+    fields_without(d, &absent)
 }
 
 pub fn preview(preview: &PreviewDto) -> String {
@@ -123,6 +127,7 @@ pub fn preview(preview: &PreviewDto) -> String {
             .collect();
             fields_without(d, &absent)
         }
+        PreviewDetailsDto::ConflictAbandon(d) => conflict_abandon_details(d),
         PreviewDetailsDto::Identity(d) => fields(d),
         PreviewDetailsDto::Host(d) => fields(d),
         PreviewDetailsDto::Repair(d) => fields(d),
@@ -145,6 +150,24 @@ pub fn preview(preview: &PreviewDto) -> String {
     ));
     out
 }
+/// A conflict give-up's details: its fields, less the paths, then each path
+/// the merge wrote on a line of its own, through the output's field escaping.
+fn conflict_abandon_details(details: &ConflictAbandonPreviewDto) -> String {
+    let mut out = fields_without(details, &["paths"]);
+    for path in &details.paths {
+        out.push_str(&format!(
+            "{}: {}\n",
+            if path.conflicted {
+                "Conflicted"
+            } else {
+                "Merged"
+            },
+            field(&path.path)
+        ));
+    }
+    out
+}
+
 /// A preview's details: its fields, with each change on one line, its kind
 /// beside its path, where `Changes` sorts.
 fn lifecycle_details(details: &manyhands::repository::LifecyclePreviewDto) -> String {
@@ -255,6 +278,9 @@ pub fn effect_phrase(effect: PreviewEffect) -> &'static str {
         PreviewEffect::PublicKeyFileDeleted => "delete the public key file",
         PreviewEffect::KeyUnregistered => "unregister the key",
         PreviewEffect::OperationClosed => "close the operation",
+        PreviewEffect::WorktreeRestored => "put the worktree back at the item's last commit",
+        PreviewEffect::ConflictClosed => "give up the conflict",
+        PreviewEffect::ParentWaiting => "leave the promote or close waiting",
         PreviewEffect::PushMarkedRejected => "record its push as refused",
         PreviewEffect::RequestReleased => "release the request",
         PreviewEffect::HostPinned => "pin the host key",
@@ -370,6 +396,11 @@ fn setup_lines(data: &MutationDataDto) -> String {
     .human_line();
     format!("Setup: {state}\n{}\n", field(&line))
 }
+/// The lines of a busy answer that has the command's own data beside its
+/// reason, which the verb's own output does not show: which lock it was.
+pub fn busy_lines(reason: manyhands::repository::BusyReason) -> String {
+    format!("Reason: {}\nhint: {}\n", reason.as_str(), reason.sentence())
+}
 pub fn failure_extra(envelope: &Envelope<MutationDataDto>, supplied: bool) -> String {
     let mut out = metadata(envelope);
     // A setup that the remote's primary already holds: the refusal names the
@@ -379,6 +410,10 @@ pub fn failure_extra(envelope: &Envelope<MutationDataDto>, supplied: bool) -> St
         && matches!(envelope.data, Some(MutationDataDto::Setup(_)));
     if let Some(data) = &envelope.data {
         out.push_str(&fields(data));
+        // A busy that no operation's row explains says which lock it was.
+        if let MutationDataDto::Busy(busy) = data {
+            out.push_str(&format!("hint: {}\n", busy.reason.sentence()));
+        }
         // Its words say the setup is waiting for a merge, which is not so.
         if !merged {
             out.push_str(&setup_lines(data));

@@ -77,6 +77,8 @@ fn ticket_shell(cx: &mut TestAppContext, id: &str) -> (Shell, PathBuf) {
 fn sentinel_path() -> ConflictPathDto {
     let id = conflict::TICKET;
     ConflictPathDto {
+        local_change: None,
+        incoming_change: None,
         display_path: ticket_path(id),
         token: format!("conflict-path-v1:{}", "1".repeat(64)),
         kind: ConflictPathKind::Ticket,

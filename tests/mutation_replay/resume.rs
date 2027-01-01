@@ -1212,9 +1212,8 @@ fn a_resume_of_a_fenced_synchronization_is_not_taken_up_and_names_its_request() 
 /// synchronization's refusal: the answer is the comment's, its
 /// publication pending on its synchronization, and nothing of the row
 /// changes. `mutation_remote`'s `c4_resume_comment_publication` publishes
-/// one. The list and `operation show` still say no resume would go on
-/// with it, as they say of the same row with no binding: that read is no
-/// part of C4's change.
+/// one. The list and `operation show` offer Resume for it, as they do for
+/// the same row with no binding.
 #[test]
 fn a_resume_of_a_comment_s_synchronization_is_the_comment_s_publication() {
     use manyhands::repository::{
@@ -1272,7 +1271,10 @@ fn a_resume_of_a_comment_s_synchronization_is_the_comment_s_publication() {
         shown.next_action
     };
 
-    assert_eq!(next_action(&synchronization), None);
+    assert_eq!(
+        next_action(&synchronization),
+        Some(OperationNextAction::Resume)
+    );
     // The same row with no binding is one a resume goes on with.
     assert_eq!(next_action(OPERATION_C), Some(OperationNextAction::Resume));
 
@@ -1675,6 +1677,54 @@ fn probing(world: &mut World, table: Vec<u32>) {
 /// A pid the process table of `probing` holds, and one it does not.
 const LIVE_PID: u32 = 4242;
 const DEAD_PID: u32 = 4243;
+
+/// A writer held off by the repository's lease, whose holder has no row, is
+/// not told that a row of another process is its holder. The row here is
+/// one a call left pending, by an error after a durable effect, for
+/// `operation resume`, and its process, a long-lived application's, goes on:
+/// by the rule an operation read judges with it reads live whenever the
+/// lease is held. The call has answered, and marked its row so, so it is not
+/// named for a lease it does not hold, however soon after the answer the
+/// writer asks, with no time passed. Ordinary writers are named still
+/// (`a_second_writer_held_off_by_the_lease_waits_for_the_live_peer_and_names_it`).
+#[cfg(unix)]
+#[test]
+fn a_row_left_pending_by_a_live_process_is_not_named_the_holder_of_a_lease_it_does_not_hold() {
+    use manyhands::repository::{LeaseKind, RepositoryService};
+
+    let (mut world, _token, owed) = save_owing_its_hand_off();
+    let operation_id = operation_of(&owed);
+    held_by(&world, &operation_id, i64::from(LIVE_PID));
+    let clock = mutation::StepClock::new();
+    world.service = RepositoryService::open_at(world.data.path())
+        .unwrap()
+        .with_process_probe_for_testing(std::sync::Arc::new(operations::ProcessTable(vec![
+            LIVE_PID,
+        ])))
+        .with_clock_for_testing(clock.clone())
+        .with_sleeper_for_testing(clock.clone())
+        .with_wait_policy_for_testing(mutation::SHORT_WAIT)
+        .with_lease_wait_for_testing(std::time::Duration::ZERO)
+        .with_index_lock_wait_for_testing(std::time::Duration::ZERO);
+    let lease = RepositoryService::hold_lease_for_testing(
+        &world.root,
+        world.data.path(),
+        LeaseKind::Repository,
+    )
+    .unwrap();
+
+    // The save answered a moment ago, with its row left in a state a call
+    // holds the lease in, and no time has passed since.
+    set_state(&world, &operation_id, "created", mutation::STEP_CLOCK_START);
+    let left = world.execute(REQUEST_2, world.create(mutation::TICKET_NEW));
+    assert_eq!(left.code, ResultCode::Busy, "{left:?}");
+    let data = serde_json::to_value(&left).unwrap()["data"].clone();
+    assert_eq!(data["reason"], "repository_lease");
+    assert!(data.get("blocker").is_none(), "{data}");
+    crate::support::schema::check_published("busy_reason.schema.json", &data).unwrap();
+    assert_eq!(clock.slept(), 0, "a row not at work is not waited for");
+    drop(lease);
+}
 
 /// A row in the way whose holder is gone is not waited for: the request is
 /// refused `recovery_required` at once, naming the operation and its

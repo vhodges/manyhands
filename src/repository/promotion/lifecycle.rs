@@ -280,10 +280,14 @@ pub(in super::super) trait LifecycleRecord: Clone {
     /// The OID the guarded remote context delete expects, given the context
     /// child's verified publication (`None`: no context child ran, its child
     /// state is absent; any other unpublished state is refused by the runner).
-    /// Promotion always runs a child before a delete, so the default is that
-    /// publication (T7-1); a lifecycle that may skip the child overrides it.
+    /// A promotion that ran a child guards it with that publication (T7-1);
+    /// one that ran none (a contained context) with the tip its context step
+    /// recorded: the tracking ref's, else its newest proven push's.
     fn remote_delete_guard(&self, published: Option<Oid>) -> Option<Oid> {
-        published
+        published.or_else(|| {
+            self.remote_context_oid()
+                .filter(|_| self.context_sync_id().is_none())
+        })
     }
     /// Cleanup deletes the remote context branch under the parent's own
     /// reservation. Promotion's Cycle 09 rule: with a remote, unless the
@@ -488,6 +492,13 @@ pub(in super::super) trait Lifecycle {
         op: OperationId,
     ) -> Result<(), RepositoryError>;
     fn reset_context_after_primary_advance(
+        tx: &Transaction<'_>,
+        id: i64,
+        op: OperationId,
+    ) -> Result<Self::Record, RepositoryError>;
+    /// Steps a record at `integrating` back to its integration's preparation
+    /// when the primary moved past its base and never took its candidate.
+    fn reset_integration_after_primary_advance(
         tx: &Transaction<'_>,
         id: i64,
         op: OperationId,
@@ -1054,6 +1065,13 @@ impl Lifecycle for DocumentPromotionLifecycle {
         op: OperationId,
     ) -> Result<PromotionRecord, RepositoryError> {
         record::reset_context_after_primary_advance(tx, id, op)
+    }
+    fn reset_integration_after_primary_advance(
+        tx: &Transaction<'_>,
+        id: i64,
+        op: OperationId,
+    ) -> Result<PromotionRecord, RepositoryError> {
+        lifecycle_record::reset_integration_after_primary_advance(tx, id, op)
     }
     fn child_state(
         db: &Connection,

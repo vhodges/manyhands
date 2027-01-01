@@ -43,6 +43,11 @@ struct StoredView {
     snapshot: RemoteSnapshot,
     pending: bool,
     link: Option<crate::forge::PullRequestLink>,
+    /// A direct promotion with a publication remote only: the commit the
+    /// newest proven push put on the context's remote branch, when no
+    /// deletion of it is recorded. It guards the delete of a contained
+    /// context's branch that has no tracking ref.
+    pushed_tip: Option<Oid>,
 }
 
 pub(in super::super) fn unavailable(root: &Path) -> RepositoryError {
@@ -87,7 +92,7 @@ impl PreparedObservation {
             service,
             &self.seal.root,
             &self.seal.item,
-            self.configuration.integration() == Integration::PullRequest,
+            &self.configuration,
         )?;
         if id != self.repository_id {
             return Err(changed());
@@ -375,12 +380,7 @@ pub(super) fn prepare_for(
     let (repository, root, config) = open_observation(kind, service, &request.root)?;
     // A read-only SQLite transaction provides one coherent history/conflict view.
     // No repository lease, reservation, refresh, migration or transport is used.
-    let (repository_id, view) = read_view(
-        service,
-        &root,
-        &request.item_id,
-        config.integration() == Integration::PullRequest,
-    )?;
+    let (repository_id, view) = read_view(service, &root, &request.item_id, &config)?;
     let (facts, seal) =
         ObservationSeal::discover(kind, &repository, &root, &config, &request.item_id, || {
             item_preview_facts(kind, service, &root, &request.item_id)
@@ -411,22 +411,38 @@ fn read_view(
     service: &RepositoryService,
     root: &Path,
     item: &ItemId,
-    pull_request: bool,
+    config: &canonical::RepositoryConfig,
 ) -> Result<(i64, StoredView), RepositoryError> {
+    let pull_request = config.integration() == Integration::PullRequest;
+    let plan = config
+        .publication_remote
+        .as_ref()
+        .filter(|_| !pull_request)
+        .map(|remote| {
+            RemoteRefPlan::from_configuration(remote, &config.primary_branch)
+                .map_err(|_| unavailable(root))
+        })
+        .transpose()?;
     read_view_with(service, root, |tx, id| {
+        let pushed_tip = match &plan {
+            Some(plan) => sync::pushed_tip_in(tx, id, root, plan, AuthoringKind::Document, item)?,
+            None => None,
+        };
         if !pull_request {
-            return Ok(None);
+            return Ok((None, pushed_tip));
         }
         crate::repository::pull_request_links::link_of(tx, id, "document", &item.to_string())
+            .map(|link| (link, None))
             .map_err(RepositoryError::sqlite)
     })
-    .map(|(id, snapshot, pending, link)| {
+    .map(|(id, snapshot, pending, (link, pushed_tip))| {
         (
             id,
             StoredView {
                 snapshot,
                 pending,
                 link,
+                pushed_tip,
             },
         )
     })
@@ -602,7 +618,10 @@ fn observation_guard(
     // uses an indirection: locator metadata alone is not configuration consent.
     guard_field(
         &mut hash,
-        &std::fs::read(root.join(canonical::CONFIG_PATH)).map_err(|_| changed())?,
+        &crate::repository::read_configuration_bytes(root)
+            .ok()
+            .flatten()
+            .ok_or_else(changed)?,
     );
     let context = root.join(".manyhands/worktrees").join(item.to_string());
     let admin = repository
@@ -615,7 +634,6 @@ fn observation_guard(
         repository.commondir().into(),
         root.join(".git"),
         root.join(".manyhands"),
-        root.join(canonical::CONFIG_PATH),
         context.clone(),
         context.join(".git"),
         admin.clone(),
@@ -627,6 +645,9 @@ fn observation_guard(
     ] {
         metadata(&mut hash, &path, true)?;
     }
+    // The configuration's bytes were hashed above through the guarded reader;
+    // its metadata is stamped without a second, unguarded read of the path.
+    metadata(&mut hash, &root.join(canonical::CONFIG_PATH), false)?;
     ref_stamp(
         &mut hash,
         repository,
@@ -722,6 +743,22 @@ pub(in super::super) fn ancestor(
     repository
         .graph_descendant_of(newer, older)
         .map_err(|_| unavailable(root))
+}
+
+/// Whether the work a proven push left on a remote branch with no tracking
+/// ref is held by `base`: the commit is here and is `base` or below it. Only
+/// then may a contained context's remote branch be deleted at that tip; any
+/// other tip holds work the integrated result does not.
+pub(in super::super) fn pushed_tip_held(
+    repository: &git2::Repository,
+    tip: Oid,
+    base: Oid,
+    root: &Path,
+) -> Result<bool, RepositoryError> {
+    if repository.find_commit(tip).is_err() {
+        return Ok(false);
+    }
+    ancestor(repository, tip, base, root)
 }
 
 pub(in super::super) fn reference_oid(
@@ -1127,6 +1164,15 @@ fn observe_git(
             }
         }
     }
+    // A contained context's remote branch with no tracking ref is deleted at
+    // its proven push tip, so that tip's work must be in the base too.
+    if integration == Some(PlannedIntegration::AlreadyContained)
+        && tracking_context.is_none()
+        && let (Some(tip), Some(base)) = (view.pushed_tip, base)
+        && !pushed_tip_held(repository, tip, base, root)?
+    {
+        blockers.insert(PromotionBlocker::ContextBehindRemote);
+    }
     if config.publication_remote.is_some()
         && tracking_context.is_none()
         && integration != Some(PlannedIntegration::AlreadyContained)
@@ -1164,9 +1210,13 @@ fn observe_git(
             let cleanup = PlannedCleanup {
                 worktree: true,
                 local_branch: true,
+                // A contained context runs no child: its remote branch is
+                // deleted at the tracking ref's tip, else at the tip its
+                // proven push left.
                 remote_branch: config.publication_remote.is_some()
-                    && !(integration == PlannedIntegration::AlreadyContained
-                        && tracking_context.is_none()),
+                    && (integration != PlannedIntegration::AlreadyContained
+                        || tracking_context.is_some()
+                        || view.pushed_tip.is_some()),
             };
             let mut preview = DocumentPromotionPreview {
                 item_id: item.clone(),
@@ -1296,7 +1346,7 @@ fn changes(
         .diff_tree_to_tree(Some(base), Some(result), Some(&mut options))
         .map_err(|_| unavailable(root))?;
     let mut entries = Vec::new();
-    for delta in diff.deltas() {
+    for (index, delta) in diff.deltas().enumerate() {
         let (file, change) = match delta.status() {
             git2::Delta::Added => (delta.new_file(), PathChange::Added),
             git2::Delta::Deleted => (delta.old_file(), PathChange::Deleted),
@@ -1316,9 +1366,11 @@ fn changes(
                     .map_err(|_| unavailable(root))?,
             )
         };
+        let lines = line_counts(repository, &diff, index).ok_or_else(|| unavailable(root))?;
         entries.push((
             file.path_bytes().ok_or_else(|| unavailable(root))?.to_vec(),
             change,
+            lines,
             PromotionChangeEntry {
                 oid: result_entry.as_ref().map(|entry| entry.id()),
                 mode: result_entry
@@ -1330,7 +1382,7 @@ fn changes(
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut changes = Vec::new();
     let mut new_entries = Vec::new();
-    for (path, change, entry) in entries {
+    for (path, change, lines, entry) in entries {
         #[cfg(unix)]
         let path = {
             use std::os::unix::ffi::OsStringExt;
@@ -1338,10 +1390,56 @@ fn changes(
         };
         #[cfg(not(unix))]
         let path = PathBuf::from(String::from_utf8(path).map_err(|_| unavailable(root))?);
-        changes.push(PromotionPathChange { path, change });
+        changes.push(PromotionPathChange {
+            path,
+            change,
+            lines,
+        });
         new_entries.push(entry);
     }
     Ok((changes, new_entries))
+}
+
+/// The lines delta `index` of `diff` adds and removes: `Some(None)` for a
+/// binary file, `None` when the diff cannot say. The counts follow from the
+/// two trees, whose entries the digest binds, so they add nothing to it. A
+/// type change (a file that becomes a symlink) has no line diff: the old
+/// content's lines count as removed and the new content's as added.
+fn line_counts(
+    repository: &git2::Repository,
+    diff: &git2::Diff<'_>,
+    index: usize,
+) -> Option<Option<(u64, u64)>> {
+    let delta = diff.get_delta(index)?;
+    if delta.status() == git2::Delta::Typechange {
+        let lines = |oid| -> Option<Option<u64>> {
+            let Ok(blob) = repository.find_blob(oid) else {
+                return Some(None);
+            };
+            let content = blob.content();
+            if blob.is_binary() {
+                return Some(None);
+            }
+            let ends = content.iter().filter(|byte| **byte == b'\n').count();
+            Some(Some(
+                (ends + usize::from(content.last().is_some_and(|byte| *byte != b'\n'))) as u64,
+            ))
+        };
+        return Some(
+            match (lines(delta.new_file().id())?, lines(delta.old_file().id())?) {
+                (Some(added), Some(removed)) => Some((added, removed)),
+                _ => None,
+            },
+        );
+    }
+    let Some(patch) = git2::Patch::from_diff(diff, index).ok()? else {
+        return Some(None);
+    };
+    if patch.delta().flags().is_binary() {
+        return Some(None);
+    }
+    let (_, added, removed) = patch.line_stats().ok()?;
+    Some(Some((added as u64, removed as u64)))
 }
 
 /// The digest encodings both lifecycles share: u64 big-endian lengths and

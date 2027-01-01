@@ -1573,6 +1573,10 @@ fn the_setup_checks() {
             PauseReason::HarnessUnavailable,
             "its harness is not one this machine can run",
         ),
+        (
+            PauseReason::LoginRefused,
+            "its harness's provider refused the login: run factory login or factory resume",
+        ),
     ];
     rows.equal(
         "every PauseReason has a row",

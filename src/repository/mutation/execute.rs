@@ -165,6 +165,7 @@ impl RepositoryService {
         mut binding: Box<dyn Binding>,
         session: &dyn Session,
     ) -> Envelope<MutationDataDto> {
+        super::super::coordination::forget_refusal();
         // What the request names is settled before its identity is taken.
         if let Err(answer) = binding.settle_target(self) {
             let identity = RequestIdentity::of(request_id, binding.as_ref());
@@ -188,6 +189,7 @@ impl RepositoryService {
         // a request that ended before its checkpoint, takes one more look:
         // the request is then new.
         let mut restored = false;
+        let mut checked = false;
         for _ in 0..3 {
             let record = match self.request_record(request_id) {
                 Ok(record) => record,
@@ -320,6 +322,29 @@ impl RepositoryService {
                     }
                 }
                 None => {
+                    // A rebuild is how a damaged index is replaced, and
+                    // damage that no lookup of a new request meets, in
+                    // the table the record is inserted into, would fail
+                    // the insert. So the index is tested, as a rebuild
+                    // tests it, before the request is recorded; the
+                    // refusals that come before acceptance come first.
+                    if !restored
+                        && !checked
+                        && binding.command().restores_index()
+                        && confirmation.is_none()
+                        && !session.cancelled()
+                        && let Place::Repository(root) = binding.place()
+                        && std::fs::canonicalize(root).is_ok_and(|root| !bind::never_enabled(&root))
+                    {
+                        checked = true;
+                        if let Err(error) = self.test_index_for_rebuild(root) {
+                            return Reply {
+                                binding: binding.as_ref(),
+                                identity: &identity,
+                            }
+                            .stopped(outcome::repository_error_code(error.kind));
+                        }
+                    }
                     if let Some(envelope) =
                         self.first_call(binding.as_mut(), &identity, confirmation, session)
                     {
@@ -450,7 +475,7 @@ impl RepositoryService {
         };
         // The gate again, in the acceptance transaction: a setup recorded
         // since the first check still refuses, and nothing is accepted.
-        let inserted = self.insert_request_admitted(&request, |tx| {
+        let inserted = self.insert_request_admitted(Some(&accepted.root()), &request, |tx| {
             setup_gate::admit(tx, binding.command(), binding.place())?;
             publication_gate::admit(tx, binding.command(), binding.place())?;
             binding.admit(self, tx, &accepted)
@@ -507,17 +532,22 @@ impl RepositoryService {
             &Subject::of(reply.binding, accepted)
                 .event(reply.binding.command().stage(), Effects::not_requested()),
         );
-        let written = self.finish_in_one_transaction(request, |transaction| {
-            setup_gate::admit(transaction, reply.binding.command(), reply.binding.place())?;
-            publication_gate::admit(transaction, reply.binding.command(), reply.binding.place())?;
-            let answer = write.write(transaction, &accepted.scope)?;
-            if self.dies_at(FailurePoint::BeforeRequestSettlement, accepted) {
-                return Err(ReadError::new(ResultCode::InternalError));
-            }
-            let result =
-                stored_result(&answer).ok_or_else(|| ReadError::new(ResultCode::InternalError))?;
-            Ok((result, answer))
-        });
+        let written =
+            self.finish_in_one_transaction(Some(&accepted.root()), request, |transaction| {
+                setup_gate::admit(transaction, reply.binding.command(), reply.binding.place())?;
+                publication_gate::admit(
+                    transaction,
+                    reply.binding.command(),
+                    reply.binding.place(),
+                )?;
+                let answer = write.write(transaction, &accepted.scope)?;
+                if self.dies_at(FailurePoint::BeforeRequestSettlement, accepted) {
+                    return Err(ReadError::new(ResultCode::InternalError));
+                }
+                let result = stored_result(&answer)
+                    .ok_or_else(|| ReadError::new(ResultCode::InternalError))?;
+                Ok((result, answer))
+            });
         match written {
             Ok(Some(answer)) => Some(reply.envelope(answer, Some(accepted), Kept::No)),
             Ok(None) => None,
@@ -571,7 +601,15 @@ impl RepositoryService {
             &Subject::of(reply.binding, accepted)
                 .event(reply.binding.command().stage(), Effects::not_requested()),
         );
-        let ran = call();
+        super::super::recovery::release_call_rows();
+        let mut ran = call();
+        // The call has answered: what it left pending is for `operation
+        // resume`, and is not its own work any more.
+        super::super::recovery::release_call_rows();
+        // The lock it was last refused is read before the reads and writes
+        // of settlement, which take locks of their own.
+        let refused = super::super::coordination::take_refusal();
+        ran.answer.explain_busy_by(refused);
         if let Some(envelope) = died(FailurePoint::BeforeRequestSettlement) {
             return envelope;
         }

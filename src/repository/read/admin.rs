@@ -52,6 +52,7 @@ fn configuration_problem(code: ProblemCode) -> ProblemDto {
         code,
         path: relative_path_string(Path::new(canonical::CONFIG_PATH)),
         target_id: None,
+        reason: None,
     }
 }
 
@@ -466,6 +467,7 @@ impl RepositoryService {
                     code: ProblemCode::OperationsUnreadable,
                     path: None,
                     target_id: None,
+                    reason: None,
                 });
                 Vec::new()
             }
@@ -512,6 +514,7 @@ impl RepositoryService {
                     code,
                     path: None,
                     target_id: None,
+                    reason: None,
                 }));
         }
         // The links this clone gave that are still outstanding, read as
@@ -536,6 +539,7 @@ impl RepositoryService {
                             code: ProblemCode::PullRequestsUnreadable,
                             path: None,
                             target_id: None,
+                            reason: None,
                         });
                         Vec::new()
                     }

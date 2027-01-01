@@ -31,7 +31,7 @@ use super::{
         Accepted, Answer, Binding, CallContext, Confirmed, Entered, Place, Previewed, Ran, Standing,
     },
     command::Command,
-    dto::{BlockedDto, MutationDataDto, PrepareDataDto, PreviewDto, PreviewEffectDto},
+    dto::{BlockedDto, BusyDto, MutationDataDto, PrepareDataDto, PreviewDto, PreviewEffectDto},
     identity::{ConfirmationId, DigestSalt, IntentDigest, ScopeKey},
     observe::ObservationDigest,
     outcome,
@@ -102,6 +102,8 @@ fn without_preview(command: Command, scope: Scope, answer: Answer) -> Envelope<P
         host_replacement,
         lifecycle_blocked,
         blocker,
+        busy_reason,
+        host: _,
     } = answer;
     // The operation a preview was refused for, as an execute names it: the
     // data of a `busy` or `recovery_required` answer that names nothing
@@ -111,6 +113,14 @@ fn without_preview(command: Command, scope: Scope, answer: Answer) -> Envelope<P
             && host_replacement.is_none()
             && lifecycle_blocked.is_none()
     });
+    // A `busy` no operation explains says which lock held it back: the one
+    // its answer was given, or the one the call was last refused.
+    let met = super::super::coordination::take_refusal();
+    let busy_reason = if code == ResultCode::Busy && blocker.is_none() {
+        busy_reason.or(met)
+    } else {
+        None
+    };
     // The host a refusal is about is named by its data, and the action
     // that replaces its pin takes the host.
     let authority = host_replacement.as_ref().map(|data| data.authority());
@@ -141,7 +151,12 @@ fn without_preview(command: Command, scope: Scope, answer: Answer) -> Envelope<P
         (None, None, Some(blocker)) => {
             envelope.with_data(PrepareDataDto::Blocked(BlockedDto { blocker: *blocker }))
         }
-        (None, None, None) => envelope,
+        (None, None, None) => match busy_reason {
+            Some(reason) => {
+                envelope.with_data(PrepareDataDto::Busy(BusyDto { reason, data: None }))
+            }
+            None => envelope,
+        },
     }
 }
 
@@ -180,6 +195,9 @@ impl Row {
 
 /// What a confirmed binding observed on re-entry under a row that reads
 /// `Row::Unrecorded`: what `Confirmed::observe_again` answers.
+// `Answer` is built a few times per request and moved once, so boxing it
+// at every `EndState` site would only add noise.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Seen {
     /// The command's end state holds, by the request's work or by
     /// another's. With no row the request is finished with this answer,
@@ -317,6 +335,7 @@ impl RepositoryService {
     /// One call of `prepare`, before the journal is asked what its
     /// envelope can offer.
     fn prepare_call(&self, mutation: &Mutation) -> Envelope<PrepareDataDto> {
+        super::super::coordination::forget_refusal();
         let command = mutation.kind();
         let Some(mut binding) = mutation.confirmed() else {
             return without_preview(

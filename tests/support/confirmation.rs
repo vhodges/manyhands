@@ -39,6 +39,8 @@ pub const KEY_DELETION_SCHEMA: &str = "key_deletion_preview.schema.json";
 
 pub const OPERATION_ABANDON_SCHEMA: &str = "operation_abandon_preview.schema.json";
 
+pub const CONFLICT_ABANDON_SCHEMA: &str = "conflict_abandon_preview.schema.json";
+
 pub const IDENTITY_PREVIEW_SCHEMA: &str = "identity_preview.schema.json";
 
 pub const HOST_PREVIEW_SCHEMA: &str = "host_preview.schema.json";
@@ -60,6 +62,7 @@ pub fn preview_schema(command: &str) -> &'static str {
         "repo remove" => REPOSITORY_REMOVAL_SCHEMA,
         "key delete" => KEY_DELETION_SCHEMA,
         "operation abandon" => OPERATION_ABANDON_SCHEMA,
+        "conflict abandon" => CONFLICT_ABANDON_SCHEMA,
         "repo identity-set" => IDENTITY_PREVIEW_SCHEMA,
         "host approve" | "host replace" => HOST_PREVIEW_SCHEMA,
         "document repair" | "ticket repair" => REPAIR_PREVIEW_SCHEMA,
@@ -111,6 +114,9 @@ pub fn prepare_whole_with(
         }
         Some(PrepareDataDto::Blocked(_)) => {
             schema::check_published("blocked.schema.json", &value["data"]).unwrap();
+        }
+        Some(PrepareDataDto::Busy(_)) => {
+            schema::check_published("busy_reason.schema.json", &value["data"]).unwrap();
         }
         None => {}
     }

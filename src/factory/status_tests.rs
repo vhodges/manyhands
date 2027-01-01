@@ -18,11 +18,11 @@ use super::store::{DISPATCHER_SQL, RUNS_SQL};
 use super::table_tests::{Checks, Rows};
 use super::{
     Action, ActionResult, Backoff, BackoffStatus, Candidate, ClearListing, ClearPart, ClearStatus,
-    FactoryLock, FactoryStore, FlagDetail, FlagSubject, FlagSubjectStatus, IdleReason,
-    ListedRepository, MarkStatus, PauseReason, RepositoryState, RepositoryUrl, RunAction, RunEnded,
-    RunKind, RunOutcome, RunStatus, RunStep, SkipReason, StepChange, TicketChange, TicketCounts,
-    TicketFlag, TicketPark, TicketStatus, TicketStuck, prepare_directory, read_factory_config,
-    running, status, status_of, status_with_harnesses,
+    FactoryLock, FactoryStore, FlagDetail, FlagSubject, FlagSubjectStatus, HarnessJudge,
+    IdleReason, ListedRepository, MarkStatus, PauseReason, RepositoryState, RepositoryUrl,
+    RunAction, RunEnded, RunKind, RunOutcome, RunStatus, RunStep, SkipReason, StepChange,
+    TicketChange, TicketCounts, TicketFlag, TicketPark, TicketStatus, TicketStuck,
+    prepare_directory, read_factory_config, running, status, status_of, status_with_harnesses,
 };
 use crate::canonical::ItemId;
 use crate::repository::ProcessProbe;
@@ -1256,4 +1256,68 @@ fn status_of_a_cycle_06b_store_holds_none_of_this_cycles_records() {
     checks.equal("nothing was written", names(&directory), before);
     rows.checked("a store before the rails migration", checks);
     rows.finish();
+}
+
+/// While a dispatcher runs, `status_with_harnesses` judges the agents' harnesses
+/// by the set the dispatcher recorded at its start, not by the caller's, and
+/// says so; with none running (or none recorded) it judges by the caller's
+/// (vh-zjzva).
+#[test]
+fn status_judges_by_the_running_dispatchers_recorded_harnesses() {
+    let world = World::build(&[("x", Kind::Ready)], &[("implementer", &["Ada"])], None);
+    let set = |names: &[&str]| -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    };
+    let store = FactoryStore::open_or_create(&world.directory).unwrap();
+    let lock = world.lock_path();
+    let probe = Pids(vec![LIVE]);
+    let look = |caller: &BTreeSet<String>| {
+        let seen = status_with_harnesses(&world.directory, Some(&lock), &probe, Some(caller));
+        (seen.harnesses_judged_by, seen.paused.len())
+    };
+    let lacking = set(&["codex"]);
+    let having = set(&["claude"]);
+
+    assert_eq!(store.recorded_runnable().unwrap(), None, "nothing recorded");
+    assert_eq!(
+        look(&lacking),
+        (Some(HarnessJudge::Caller), 1),
+        "no dispatcher ever ran: the caller's set decides"
+    );
+
+    // The dispatcher judged claude runnable; the caller's PATH lacks it.
+    store.record_runnable(Some(&having)).unwrap();
+    store.dispatcher_started(LIVE, TestClock::at(0)).unwrap();
+    assert_eq!(store.recorded_runnable().unwrap(), Some(having.clone()));
+    assert_eq!(
+        look(&lacking),
+        (Some(HarnessJudge::Dispatcher), 0),
+        "running: the dispatcher's set decides over a caller that lacks claude"
+    );
+
+    // The reverse: the dispatcher lacked it, the caller has it.
+    store.record_runnable(Some(&lacking)).unwrap();
+    assert_eq!(
+        look(&having),
+        (Some(HarnessJudge::Dispatcher), 1),
+        "running: the dispatcher's set decides over a caller that has claude"
+    );
+
+    // Running, but recorded nothing (an older dispatcher): the caller's.
+    store.record_runnable(None).unwrap();
+    assert_eq!(look(&lacking), (Some(HarnessJudge::Caller), 1));
+
+    // Not running (stopped, or its process gone): the caller's, whatever was
+    // recorded.
+    store.record_runnable(Some(&having)).unwrap();
+    store
+        .dispatcher_stopped(TestClock::at(5), "request")
+        .unwrap();
+    assert_eq!(look(&lacking), (Some(HarnessJudge::Caller), 1), "stopped");
+    store.dispatcher_started(DEAD, TestClock::at(6)).unwrap();
+    assert_eq!(look(&lacking), (Some(HarnessJudge::Caller), 1), "dead");
+
+    // No set judged at all (off Linux).
+    let seen = status_with_harnesses(&world.directory, Some(&lock), &probe, None);
+    assert_eq!(seen.harnesses_judged_by, None);
 }

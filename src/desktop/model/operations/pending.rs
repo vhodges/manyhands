@@ -179,6 +179,21 @@ fn local_synchronization(operation: &OperationDto) -> bool {
         )
 }
 
+/// The states of a remote row that holds the repository's reservation.
+const HELD_STATES: [&str; 11] = [
+    "reserved",
+    "advertising",
+    "persisting",
+    "fetch_prepared",
+    "fetch_observed",
+    "local_prepared",
+    "local_fast_forwarded",
+    "push_prepared",
+    "push_returned",
+    "push_verified",
+    "reconciling",
+];
+
 /// Whether a pending row is a poll's remote row that still holds the
 /// repository's reservation: what a Check now left active by Quit now or a
 /// crash looks like at launch (D6 L-4, Fact 34). The library lists such a
@@ -193,20 +208,7 @@ pub(super) fn check_now_left_active(operation: &OperationDto) -> bool {
         && operation.action == OperationAction::Poll
         && operation.operation_id.is_some()
         && operation.next_action.is_none()
-        && matches!(
-            operation.state.as_str(),
-            "reserved"
-                | "advertising"
-                | "persisting"
-                | "fetch_prepared"
-                | "fetch_observed"
-                | "local_prepared"
-                | "local_fast_forwarded"
-                | "push_prepared"
-                | "push_returned"
-                | "push_verified"
-                | "reconciling"
-        )
+        && HELD_STATES.contains(&operation.state.as_str())
 }
 
 /// What a pending row offers for Resume.
@@ -255,6 +257,21 @@ pub(crate) fn resume_offer(operation: &OperationDto) -> ResumeOffer {
     }
 }
 
+/// Whether a pending row is a remote synchronization that still holds the
+/// reservation and that no process works under: what a resume whose
+/// transport failed leaves after a restart. The library gives such a row
+/// Resume only when the abandon would take it (`read/status.rs`).
+fn left_held(operation: &OperationDto) -> bool {
+    operation.family == OperationFamily::Remote
+        && matches!(
+            operation.action,
+            OperationAction::SynchronizeContext | OperationAction::SynchronizePrimary
+        )
+        && operation.next_action == Some(OperationNextAction::Resume)
+        && operation.attribution.live == Some(false)
+        && HELD_STATES.contains(&operation.state.as_str())
+}
+
 /// Whether a pending row is a cleanup's: a lifecycle row whose request's
 /// command is `context cleanup` (design Part K, LP3).
 fn is_cleanup(operation: &OperationDto) -> bool {
@@ -281,7 +298,16 @@ const ABANDONABLE_CLEANUP_STEPS: [&str; 2] = ["confirmed", "remote_deleting"];
 /// works under its row (`attribution.live`): a live holder is never taken
 /// from (Ruling 13-1a). A cleanup row of the request this process runs or has
 /// queued is offered none: its caller leaves it out, as it knows the worker.
+///
+/// A remote synchronization that holds the repository's reservation, though
+/// no process works under it, is offered it beside Resume: the library
+/// lists it with Resume only when `operation abandon` would take it, and
+/// the row's holder is not live (`attribution.live`). A row a live process
+/// holds is offered neither.
 pub(crate) fn abandon_offered(operation: &OperationDto) -> bool {
+    if left_held(operation) {
+        return operation.operation_id.is_some();
+    }
     if is_cleanup(operation) {
         return operation.operation_id.is_some()
             && (ABANDONABLE_CLEANUP_STEPS.contains(&operation.state.as_str())

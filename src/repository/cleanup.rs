@@ -325,6 +325,28 @@ impl ContextCleanup {
             Err(_) => Err(Finding::Mismatch),
         }
     }
+    /// The item's context is marked owed an indexing, under the cleanup's
+    /// lease, before the cleanup removes its worktree or deletes its branch:
+    /// as a synchronization marks the context its local update moves before
+    /// Git is touched (R-SDD-49). With no remote the cleanup reserves
+    /// nothing, so a store may have cleared the marks of the close's or the
+    /// promotion's earlier steps; a process lost after the removal would
+    /// otherwise leave the removed context's rows reading current. A mark
+    /// that cannot be written refuses the effect, with nothing changed. The
+    /// context's rows are marked whether its worktree is still listed or
+    /// already gone.
+    pub(super) fn mark_context_owed(
+        &self,
+        service: &super::RepositoryService,
+        id: &ItemId,
+    ) -> Result<(), RepositoryError> {
+        super::mark_lifecycle_contexts_dirty(
+            &service.registry_path,
+            &self.root,
+            &[super::discovery::ContextKey::Item(id.clone())],
+            RepositoryOperation::RepositorySnapshot,
+        )
+    }
     /// A lifecycle's removal of its context's worktree, resumed at
     /// `worktree_removing`, under the one full check the cleanup makes
     /// (P-1): as `precheck_context`'s, the tree read through `service`'s
@@ -1011,6 +1033,14 @@ pub(super) fn retire_context(
     )
     .map_err(|_| state::recovery_required())?;
     tx.execute("INSERT INTO retired_contexts(repository_id,kind,item_id,operation_id,retired_oid) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(repository_id,kind,item_id) DO UPDATE SET operation_id=excluded.operation_id,retired_oid=excluded.retired_oid",rusqlite::params![repository_id,kind,evidence.item_id.to_string(),evidence.operation_id.to_string(),evidence.retired_oid.to_string()]).map_err(|_|state::recovery_required())?;
+    // The poll's record of checking the item out goes with the context, as
+    // context retirement's does: a later poll that finds the item's branch
+    // again starts a new intent, and does not take up this one's.
+    tx.execute(
+        "DELETE FROM remote_poll_materializations WHERE repository_id=?1 AND kind=?2 AND item_id=?3",
+        rusqlite::params![repository_id, kind, evidence.item_id.to_string()],
+    )
+    .map_err(|_| state::recovery_required())?;
     // The link goes with the context it was given for.
     pull_request_links::delete_link(tx, repository_id, kind, &evidence.item_id.to_string())
         .map_err(|_| state::recovery_required())?;

@@ -12,16 +12,16 @@ use manyhands::{
     canonical::{CanonicalItem, parse_item, serialize_item},
     repository::{
         ConflictDto, ConflictPathDto, ConflictPathKind, ConflictPathStructure,
-        ConflictReadEligibility, ConflictReadNextAction, ConflictStage, ConflictState,
-        ConflictTarget, LocalContextConflictContentDto, LocalContextConflictEntryDto,
-        LocalContextSyncEligibility, LocalContextSyncInspectionDto, LocalContextSyncNextAction,
-        LocalContextSyncReason, LocalContextSyncState,
+        ConflictReadEligibility, ConflictReadNextAction, ConflictSideChangeDto, ConflictStage,
+        ConflictState, ConflictTarget, LocalContextConflictContentDto,
+        LocalContextConflictEntryDto, LocalContextSyncEligibility, LocalContextSyncInspectionDto,
+        LocalContextSyncNextAction, LocalContextSyncReason, LocalContextSyncState,
     },
 };
 
 use super::{
     BodyChoice, Choice, ConflictModel, ConflictSet, ExternalReason, PathResult,
-    STANDARD_LAYOUT_NOTE,
+    STANDARD_LAYOUT_NOTE, SideLabels,
 };
 use crate::desktop::test_support::fixtures::{Fixture, ticket_path};
 
@@ -50,6 +50,8 @@ fn path(
         None => (None, None, None),
     };
     ConflictPathDto {
+        local_change: None,
+        incoming_change: None,
         display_path: display_path.to_owned(),
         token: format!("conflict-path-v1:{display_path}"),
         kind,
@@ -74,6 +76,7 @@ fn ticket_conflict(base: String, mine: String, theirs: String) -> ConflictPathDt
 /// conflict_read.rs` `c4_conflict_read_canonical` reads.
 fn remote(paths: Vec<ConflictPathDto>, eligibility: ConflictReadEligibility) -> ConflictDto {
     ConflictDto {
+        merge_base: None,
         operation_id: OPERATION.to_owned(),
         comment_operation_id: None,
         target: ConflictTarget::Primary,
@@ -379,6 +382,7 @@ fn inspection(
     paths: Vec<LocalContextConflictEntryDto>,
 ) -> LocalContextSyncInspectionDto {
     LocalContextSyncInspectionDto {
+        merge_base: None,
         operation_id: OPERATION.to_owned(),
         kind: "ticket".to_owned(),
         item_id: TICKET.to_owned(),
@@ -411,6 +415,8 @@ fn inspection(
 
 fn entry(display_path: &str, content_available: bool) -> LocalContextConflictEntryDto {
     LocalContextConflictEntryDto {
+        context_change: None,
+        primary_change: None,
         display_path: display_path.to_owned(),
         token: format!("token-{display_path}"),
         content_available,
@@ -519,3 +525,113 @@ mod parts;
 
 #[path = "conflict_local_tests.rs"]
 mod local;
+
+fn change(author: &str, at: &str) -> Option<ConflictSideChangeDto> {
+    Some(ConflictSideChangeDto {
+        author: author.to_owned(),
+        at: at.to_owned(),
+    })
+}
+
+/// A UTC+2 zone, as a machine would give.
+fn plus_two(_timestamp: i64) -> Option<time::UtcOffset> {
+    time::UtcOffset::from_hms(2, 0, 0).ok()
+}
+
+/// The sheet names the sides from what the library gives of each path
+/// (design `05`, 2g): both names and local times, or the plain words when a
+/// side has none or both are one author. The base is the footer's.
+#[test]
+fn the_sides_are_named_by_their_authors_and_times() {
+    const VINCE: &str = "Vince Hodges <vince@example.invalid>";
+    const JO: &str = "Jo Smith <jo@example.invalid>";
+    let named = SideLabels {
+        yours: "Yours \u{b7} Vince Hodges \u{b7} 17:36".to_owned(),
+        theirs: "Jo's \u{b7} Jo Smith \u{b7} 17:21".to_owned(),
+        keep_theirs: "Keep Jo's".to_owned(),
+    };
+    let table = [
+        (
+            "two authors",
+            change(VINCE, "2026-12-30T15:36:10Z"),
+            change(JO, "2026-12-30T15:21:59Z"),
+            named,
+        ),
+        (
+            "one person on two machines",
+            change(VINCE, "2026-12-30T15:36:10Z"),
+            change(VINCE, "2026-12-30T15:21:59Z"),
+            SideLabels::plain(),
+        ),
+        (
+            "theirs has none",
+            change(VINCE, "2026-12-30T15:36:10Z"),
+            None,
+            SideLabels::plain(),
+        ),
+        (
+            "yours has no name",
+            change(" <vince@example.invalid>", "2026-12-30T15:36:10Z"),
+            change(JO, "2026-12-30T15:21:59Z"),
+            SideLabels::plain(),
+        ),
+        (
+            "a time that is not read is shown as given",
+            change(VINCE, "yesterday"),
+            change(JO, "2026-12-30T22:30:00Z"),
+            SideLabels {
+                yours: "Yours \u{b7} Vince Hodges \u{b7} yesterday".to_owned(),
+                theirs: "Jo's \u{b7} Jo Smith \u{b7} 00:30".to_owned(),
+                keep_theirs: "Keep Jo's".to_owned(),
+            },
+        ),
+    ];
+    for (name, yours, theirs, expected) in table {
+        let mut path = ticket_conflict(
+            ticket("Base", "open", "Body.\n"),
+            ticket("Local", "open", "Body.\n"),
+            ticket("Incoming", "open", "Body.\n"),
+        );
+        path.local_change = yours;
+        path.incoming_change = theirs;
+        let display = path.display_path.clone();
+        let mut read = remote(vec![path], ConflictReadEligibility::EligibleCanonical);
+        read.merge_base = Some("3".repeat(40));
+        let model = ConflictModel::from_remote(&read);
+        assert_eq!(model.side_labels(&display, plus_two), expected, "{name}");
+        assert_eq!(model.base(), Some("3".repeat(40).as_str()), "{name}");
+        // A path the read does not name keeps the plain words.
+        assert_eq!(
+            model.side_labels("elsewhere", plus_two),
+            SideLabels::plain(),
+            "{name}"
+        );
+    }
+    // No merge base: none is shown.
+    let model = ConflictModel::from_remote(&remote(
+        Vec::new(),
+        ConflictReadEligibility::EligibleCanonical,
+    ));
+    assert_eq!(model.base(), None);
+}
+
+/// The local sync's entries name their sides the same way, with the
+/// context's change as mine's and the primary's as theirs'.
+#[test]
+fn a_local_conflicts_sides_are_the_context_and_the_primary() {
+    let mut ticket_entry = entry(&ticket_path(TICKET), true);
+    ticket_entry.context_change =
+        change("Vince Hodges <v@example.invalid>", "2026-12-30T15:36:00Z");
+    ticket_entry.primary_change = change("Jo Smith <jo@example.invalid>", "2026-12-30T15:21:00Z");
+    let mut read = inspection(
+        LocalContextSyncReason::CanonicalConflict,
+        LocalContextSyncEligibility::EligibleCanonical,
+        vec![ticket_entry.clone()],
+    );
+    read.merge_base = Some("4".repeat(40));
+    let model = ConflictModel::from_local(&read, &[]);
+    let labels = model.side_labels(&ticket_entry.display_path, plus_two);
+    assert_eq!(labels.theirs, "Jo's \u{b7} Jo Smith \u{b7} 17:21");
+    assert_eq!(labels.keep_theirs, "Keep Jo's");
+    assert_eq!(model.base(), Some("4".repeat(40).as_str()));
+}

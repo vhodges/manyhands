@@ -51,7 +51,8 @@
   2. **The area's own tests:** for each changed path, the tests that "The
      area's own tests" below names. When unsure whether a change reaches an
      area, include it. A break in another area's target is left to the
-     nightly regression run.
+     nightly regression run, except a test that names an answer the change
+     alters ("A changed answer", below).
   3. **A green CI run.** A ticket a session works is review-ready only when
      the latest CI run that covers its last change CI does not ignore is
      green. A factory ticket's run comes after `review_ready`, when the
@@ -73,7 +74,7 @@
   - **The slowest tests:** each run writes
     `target/nextest/regression/junit.xml`, and the Regression and Build
     workflows upload it as the artifact `junit-<target>` (Build's split
-    Windows and macOS runs as `junit-<target>-<k>of<n>`, one per job).
+    runs, on every platform, as `junit-<target>-<k>of<n>`, one per job).
     `python3 scripts/slowest-tests.py target/nextest/regression/junit.xml 40`
     prints its 40 slowest tests.
   - **Test times:** `python3 scripts/test-times.py report <junit.xml>...`
@@ -172,7 +173,7 @@ for the module or area the change touches.
 | `.manyhands/factory/` | `--lib factory::project_tests` | none |
 | `src/drafts/` | `--lib drafts::` | `drafts` |
 | `src/factory/` | `--lib factory` | `--test cli factory::` |
-| `src/repository.rs` | `--lib repository::tests` | `local_authoring`, `mutation_relationships` |
+| `src/repository.rs` | `--lib repository::tests` | `local_authoring`, `mutation_relationships`, `repository_enablement` |
 | other files directly under `src/repository/` | `--lib repository::<module>` for each touched module | `discovery_rebuild` for `discovery.rs`; `recovery_foundation_gate`, `journal_rejection` for `recovery.rs`; `local_authoring` for the item-writing modules |
 | `src/repository/path_identity*` | `--lib repository::path_identity` | none |
 | `src/repository/native_resolution/` | `--lib repository::native_resolution` | none |
@@ -203,6 +204,16 @@ for the module or area the change touches.
 | `.github/`, other `scripts/`, `packaging/`, `flake.*`, `devenv.*` | none | the CI run on push; the toolchain check after a Devenv, flake or pin change |
 | `scripts/test-times.py`, `.config/test-times.json`, `scripts/coverage/`, `scripts/tests/` | none | `python3 -B -m unittest discover -s scripts/tests` (not Cargo; these tests run locally only, not in CI) |
 | `.config/nextest.toml` | none | `devenv shell -- cargo nextest list --profile regression --all-features --locked` and `devenv shell -- cargo nextest show-config test-groups --profile regression --all-features --locked`: both must succeed |
+
+**A changed answer** (owner decision, 2026-12-27, after a nightly that four
+tickets broke in targets their rows did not list): a change to a value that
+tests assert, such as a result code, an error kind, a recovery action,
+guidance text, a golden fixture or the registry's tables, also runs, by
+exact name, each test that names the old value
+(`git grep -n '<old value>' tests src`; for a new registry table, search for
+a table listed beside it, such as `request_records`). The rows above do not
+list them all. An SSH-harness case found this way runs by its exact name,
+never its whole target.
 
 **`mutation_remote` and `cli_remote`**, the two big SSH-harness targets
 (about 52 and 13 minutes whole), run at review-ready only through the case
@@ -347,22 +358,34 @@ Owner decisions, 2026-12-17 (Wave 08).
   `suite=ci` runs the CI tier and the desktop release lint; `suite=regression`
   runs the regression suite (every test target under nextest, then the
   doctests; the real sandbox required on Linux) and the desktop release lint.
-  Windows and macOS split the regression suite across several jobs
-  (nextest's `--partition`; the matrix entry's `partitions`), and run the
-  smaller set (see Development) by default; `--field whole=true` runs every
-  test there. To check a fix, add `--field filter='<filterset>'` to a
-  `suite=regression` dispatch, for example
-  `test(=repository::local_sync::record_tests::<name>)`: only the tests the
-  nextest filterset selects run, selected from every test, in one job per
-  platform, without the doctests and the desktop release lint.
+  Every platform splits the regression suite across several jobs (nextest's
+  `slice:` partitions; the matrix entry's `partitions`). Each job runs as many
+  test threads as its runner has cores (the matrix entry's `test_threads`: 4
+  on Linux and Windows, 3 on macOS); Wave 08 Cycle 06's measurements kept no
+  higher count. Windows and macOS run the smaller set (see Development) by
+  default; `--field whole=true` runs every test there. The test targets build
+  in a step of their own, before the tests run. Windows' `suite=regression`
+  jobs put `TMP` and `TEMP` on D:, through the 8.3 short spelling of a
+  directory there, so that the tests meet a short-name alias as they do under
+  `C:\Users\RUNNER~1`; 8.3 name generation is on for D: only while that
+  directory is made and off again after, so the tests that make 100,001
+  entries do not pay for it. `suite=ci` keeps the runner's own temporary
+  directory. Every Build job builds with debug information as line tables
+  (the matrix entry's `debug`): Build only, since local builds, the nightly
+  and CI keep full debug information. To check a fix, add
+  `--field filter='<filterset>'` to a `suite=regression` dispatch, for
+  example `test(=repository::local_sync::record_tests::<name>)`: only the
+  tests the nextest filterset selects run, selected from every test, in one
+  job per platform, without the doctests and the desktop release lint.
   It builds no release binaries; Release does.
 - Each dispatch of Build or Regression needs the owner's approval; approval
   for one run does not carry over to the next.
 - Before a release the owner dispatches Build twice on all platforms, with
   `suite=ci` and with `suite=regression`. The results are information, not a
   gate. Each platform's regression timeout is its matrix entry's
-  `regression_timeout`, about 1.5 times a measured run and never above 345
-  minutes. Windows' regression run does not fit that yet (vh-nnt39).
+  `regression_timeout`: twice the longest job measured on it in a set run
+  and a whole run, rounded up to 5 minutes, never above 345; a filtered
+  run's is 345.
 - When one platform fails, dispatch Build for that platform only, fix the
   failure, run the affected tests locally through Devenv, dispatch it again,
   and then once more with `platforms=all`, so that a fix for one platform

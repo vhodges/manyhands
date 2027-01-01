@@ -571,9 +571,9 @@ fn a_publication_killed_after_push_prepared_resumes_to_published() -> Result<(),
     Ok(())
 }
 
-/// A JSON-mode run whose stdout is closed before it writes anything. As
-/// `collect_cli` does, it waits up to 30 s for the run, then up to one second
-/// for stderr to reach its end.
+/// A JSON-mode run whose stdout is closed before it writes anything. It waits
+/// up to 30 s (it runs alone; `collect_cli` waits longer) for the run, then up
+/// to one second for stderr to reach its end.
 fn with_stdout_closed(env: &CliEnv, args: &[&str], input: &[u8]) -> CliRun {
     let mut run = Started::spawn(env, args);
     let child = run.child();
@@ -957,7 +957,7 @@ mod unix {
             format!(
                 "{}error: The key must be unlocked.\ncode: unlock_required\n\
                  request: {request}\noperation: {operation}\n\
-                 effects: publication=pending\nnext: request.retry request_id={request}\n",
+                 effects: publication=pending\nhint: send request {request} again with its original command and input\n",
                 collaboration::progress(&["accepted", "connecting", "fetching"])
             )
         );
@@ -979,7 +979,7 @@ mod unix {
             format!(
                 "{}error: The key could not be unlocked.\ncode: unlock_failed\n\
                  request: {request}\noperation: {operation}\n\
-                 effects: publication=pending\nnext: request.retry request_id={request}\n",
+                 effects: publication=pending\nhint: send request {request} again with its original command and input\n",
                 collaboration::progress(&["connecting", "fetching"])
             )
         );
@@ -1565,7 +1565,7 @@ mod pressed {
                 "{}error: The remote rejected the push.\ncode: push_rejected\n\
                  request: {R3}\noperation: {operation}\n\
                  effects: publication=pending integration=complete commit={merge}\n\
-                 next: request.retry request_id={R3}\n",
+                 hint: send request {R3} again with its original command and input\n",
                 progress(&["accepted", "connecting", "fetching", "observing", "pushing"])
             )
         );
@@ -1631,7 +1631,9 @@ mod pressed {
         let stderr = cancelled(pty);
         assert!(stderr.contains(CANCELLED), "{stderr}");
         assert!(
-            stderr.contains(&format!("next: request.retry request_id={request}\n")),
+            stderr.contains(&format!(
+                "hint: send request {request} again with its original command and input\n"
+            )),
             "{stderr}"
         );
         assert!(
@@ -1781,7 +1783,7 @@ mod pressed {
             stderr.contains("Cleanup pending: awaiting_publication\n"),
             "{stderr}"
         );
-        assert!(stderr.contains("next: request.retry"), "{stderr}");
+        assert!(stderr.contains("hint: send request"), "{stderr}");
         assert!(!stderr.contains("progress: retrying"), "{stderr}");
         let refused: Vec<_> = p.server.receive_updates()[updates..]
             .iter()
@@ -2959,6 +2961,9 @@ mod blocked {
             ("/data/primary_head", "<primary-head>"),
             ("/data/context_parent", "<context-parent>"),
             ("/data/primary_parent", "<primary-parent>"),
+            ("/data/merge_base", "<merge-base>"),
+            ("/data/paths/0/context_change/at", "<time>"),
+            ("/data/paths/0/primary_change/at", "<time>"),
             ("/data/result_oid", "<result-oid>"),
             ("/effects/commit_oid", "<commit-oid>"),
         ] {

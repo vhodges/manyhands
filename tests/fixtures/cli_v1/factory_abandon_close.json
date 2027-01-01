@@ -1,0 +1,38 @@
+{
+  "code": "already_applied",
+  "command": "factory abandon-close",
+  "data": {
+    "applied": false,
+    "cleanup_only": false,
+    "context_reset": false,
+    "kept_commits": [],
+    "operation_id": null,
+    "primary_reset": false,
+    "repository": null,
+    "run": null,
+    "step": null,
+    "ticket": "01M91AM8JV71BNVYGNJHXTCAPR"
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "not_requested",
+    "commit_oid": null,
+    "discovery": "not_requested",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "not_requested"
+  },
+  "message": "The request was already applied; nothing changed.",
+  "operation_id": null,
+  "outcome": "noop",
+  "recovery": [],
+  "request_id": null,
+  "schema_version": 1,
+  "scope": {
+    "branch": null,
+    "item_id": "01M91AM8JV71BNVYGNJHXTCAPR",
+    "remote": null,
+    "repository": null,
+    "worktree": null
+  }
+}

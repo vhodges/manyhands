@@ -40,7 +40,10 @@ use crate::{
         RepositoryService, ResolvedRepository,
         integration::validate::{self, ConflictEntryKind, ConflictStructure},
         local_sync, mutation,
-        read::ROOT_ARGUMENT,
+        read::{
+            ConflictSideChangeDto, ROOT_ARGUMENT,
+            conflict_sides::{self, side_change},
+        },
         read_configuration, repository_lease,
     },
     results::{RecoveryAction, RecoveryActionKind, ResultCode, contract_enum},
@@ -72,6 +75,7 @@ contract_enum!(
         ExternalRepair => "external_repair",
         Resume => "resume",
         Synchronize => "synchronize",
+        Abandon => "abandon",
         None => "none",
     }
 );
@@ -151,6 +155,9 @@ pub struct ConflictDto {
     pub eligibility: Option<ConflictReadEligibility>,
     pub local_parent: String,
     pub incoming_parent: String,
+    /// The merge base commit of the two parents, or null when they have
+    /// none or no conflict is live to read it for.
+    pub merge_base: Option<String>,
     /// `conflict-v1:` and a digest of the live conflict's observation, or
     /// null when no conflict is live (R-9).
     pub observation: Option<String>,
@@ -179,6 +186,11 @@ pub struct ConflictPathDto {
     pub base: Option<String>,
     pub local: Option<String>,
     pub incoming: Option<String>,
+    /// Who last changed the path on the local side since the merge base, and
+    /// when. Null when no commit of that side did.
+    pub local_change: Option<ConflictSideChangeDto>,
+    /// The same for the incoming side.
+    pub incoming_change: Option<ConflictSideChangeDto>,
 }
 
 impl RepositoryService {
@@ -309,7 +321,7 @@ fn path_token_text(observation: &[u8; 32], position: usize, token: &ConflictPath
 }
 
 /// What the registry says of the ID a read was asked for.
-enum Lookup {
+pub(super) enum Lookup {
     /// One of the gate's local-context syncs (decision 19).
     LocalSync,
     /// No remote operation of the repository.
@@ -322,30 +334,97 @@ enum Lookup {
 }
 
 /// A synchronization that met a conflict, as the registry records it.
-struct Recorded {
-    operation_id: OperationId,
-    comment_operation_id: Option<OperationId>,
-    phase: RemoteOperationPhase,
-    target: SynchronizationTarget,
+pub(super) struct Recorded {
+    pub(super) operation_id: OperationId,
+    pub(super) comment_operation_id: Option<OperationId>,
+    pub(super) phase: RemoteOperationPhase,
+    pub(super) target: SynchronizationTarget,
     /// The step of the newest pass whose conflict is not settled, if any.
-    pending: Option<IntegrationStepPhase>,
+    pub(super) pending: Option<IntegrationStepPhase>,
     /// The step whose conflict this is: the pending one, or else the
     /// newest that met a conflict.
-    step: IntegrationStepEvidence,
+    pub(super) step: IntegrationStepEvidence,
     /// Whether a resolution attempt of the library's is recorded for it.
-    resolution_attempted: bool,
+    pub(super) resolution_attempted: bool,
     /// The request whose resolution attempt of it is unfinished, when
     /// `conflict resolve` recorded one (R-35).
-    request_id: Option<String>,
+    pub(super) request_id: Option<String>,
     /// The merge metadata its merge left, as it recorded it.
-    merge_metadata: Option<MergeMetadataEvidence>,
+    pub(super) merge_metadata: Option<MergeMetadataEvidence>,
     /// The primary side of the step's window, for the validators' closure
     /// rule (R-12): a ticket context's pinned window's `primary_oid`, none
     /// for a primary target or window zero.
-    primary_side: Option<git2::Oid>,
+    pub(super) primary_side: Option<git2::Oid>,
 }
 
 fn conflict(
+    service: &RepositoryService,
+    repo: &ResolvedRepository,
+    operation_id: OperationId,
+) -> Result<ConflictDto, ReadError> {
+    let mut shown = match conflict_as_recorded(service, repo, operation_id) {
+        Ok(shown) => shown,
+        // A configuration that cannot be read leaves nothing to inspect the
+        // conflict against, but the registry still holds it: show it as one
+        // to give up.
+        Err(error) => match unreadable_configuration_answer(service, repo, operation_id) {
+            Some(shown) => shown,
+            None => return Err(error),
+        },
+    };
+    // A conflict a configuration change stranded (the remote it came from was
+    // forgotten, or the configuration cannot be read) is neither resolved nor resumed: the way on is to give it up.
+    if matches!(
+        shown.state,
+        ConflictState::ConflictPending
+            | ConflictState::ResolutionPrepared
+            | ConflictState::RepairRefused
+            | ConflictState::Repaired
+    ) && let Ok(synchronization) = OperationId::parse(&shown.operation_id)
+        && service.conflict_stranded(repo, synchronization)
+    {
+        shown.next_action = ConflictReadNextAction::Abandon;
+    }
+    Ok(shown)
+}
+
+/// The pending conflict of `operation_id` as the registry records it, when
+/// the repository's configuration cannot be read at all (missing or not
+/// valid), as one to give up. Reads only.
+fn unreadable_configuration_answer(
+    service: &RepositoryService,
+    repo: &ResolvedRepository,
+    operation_id: OperationId,
+) -> Option<ConflictDto> {
+    if !matches!(
+        read_configuration(repo.root()),
+        Ok(ConfigurationInspection::Valid(_))
+    ) {
+        let found = service
+            .read_session(RepositoryOperation::Read, |db| {
+                lookup(db, repo, operation_id)
+            })
+            .ok()?;
+        return match found {
+            Lookup::Found(recorded)
+                if recorded.pending == Some(IntegrationStepPhase::ConflictPending) =>
+            {
+                Some(ConflictDto {
+                    merge_base: recorded_base(repo, &recorded),
+                    ..settled(
+                        &recorded,
+                        ConflictState::ConflictPending,
+                        ConflictReadNextAction::Abandon,
+                    )
+                })
+            }
+            _ => None,
+        };
+    }
+    None
+}
+
+fn conflict_as_recorded(
     service: &RepositoryService,
     repo: &ResolvedRepository,
     operation_id: OperationId,
@@ -366,7 +445,10 @@ fn conflict(
             return Err(ReadError::new(ResultCode::InvalidInput));
         }
     };
-    let answer = |state, next_action| settled(&recorded, state, next_action);
+    let answer = |state, next_action| ConflictDto {
+        merge_base: recorded_base(repo, &recorded),
+        ..settled(&recorded, state, next_action)
+    };
     match recorded.pending {
         Some(IntegrationStepPhase::ConflictPending) => {
             match service.inspect_synchronization_recovery(repo.root(), recorded.operation_id) {
@@ -433,10 +515,22 @@ fn conflict(
 /// is never `operation_not_found` (R-37); then as a comment's operation,
 /// for its synchronization (R-5); then among the repository's remote
 /// operations.
-fn lookup(
+pub(super) fn lookup(
     db: &Connection,
     repo: &ResolvedRepository,
     operation_id: OperationId,
+) -> Result<Lookup, ReadError> {
+    lookup_in(db, repo, operation_id, false)
+}
+
+/// As `lookup`; with `unrecorded`, a step still `applying` that no outcome was
+/// recorded for reads as a pending conflict too, as a give-up must reach one
+/// whose process was lost between installing the merge and recording it.
+pub(super) fn lookup_in(
+    db: &Connection,
+    repo: &ResolvedRepository,
+    operation_id: OperationId,
+    unrecorded: bool,
 ) -> Result<Lookup, ReadError> {
     if local_sync::record::owned_identity(db, &operation_id.to_string())? {
         return Ok(Lookup::LocalSync);
@@ -482,14 +576,21 @@ fn lookup(
             IntegrationStepPhase::ConflictPending
                 | IntegrationStepPhase::ResolutionPrepared
                 | IntegrationStepPhase::CommitPrepared
-        ) {
+        ) || unrecorded
+            && step.phase == IntegrationStepPhase::Applying
+            && step.candidate_oid.is_none()
+            && step.conflict_digest.is_none()
+        {
             if pending.is_some() {
                 return Err(state::recovery_required().into());
             }
             pending = Some(step);
         }
     }
-    let pending_phase = pending.as_ref().map(|step| step.phase);
+    let pending_phase = pending.as_ref().map(|step| match step.phase {
+        IntegrationStepPhase::Applying => IntegrationStepPhase::ConflictPending,
+        phase => phase,
+    });
     let step = match pending {
         Some(step) => step,
         None => match last_conflict(db, &record)? {
@@ -547,6 +648,23 @@ fn last_conflict(
     )?)
 }
 
+/// The merge base of the two recorded parents, which are immutable, so a
+/// settled read names it as a live one does; `None` when the sides have none
+/// or the repository cannot be opened.
+fn recorded_base(repo: &ResolvedRepository, recorded: &Recorded) -> Option<String> {
+    let git = git2::Repository::open_ext(
+        repo.root(),
+        git2::RepositoryOpenFlags::NO_SEARCH,
+        &[] as &[&std::ffi::OsStr],
+    )
+    .ok()?;
+    conflict_sides::merge_base(
+        &git,
+        recorded.step.intent.local_oid,
+        recorded.step.intent.incoming_oid,
+    )
+}
+
 /// The read of a conflict no live inspection is made of: no observation,
 /// no eligibility and no path.
 fn settled(
@@ -579,6 +697,7 @@ fn settled(
         eligibility: None,
         local_parent: recorded.step.intent.local_oid.to_string(),
         incoming_parent: recorded.step.intent.incoming_oid.to_string(),
+        merge_base: None,
         observation: None,
         historical: false,
         paths: Vec::new(),
@@ -603,6 +722,10 @@ fn live(
         &[] as &[&std::ffi::OsStr],
     )
     .map_err(|_| ReadError::new(ResultCode::RepositoryInaccessible))?;
+    let (local_oid, incoming_oid) = (
+        recorded.step.intent.local_oid,
+        recorded.step.intent.incoming_oid,
+    );
     let mut paths = Vec::with_capacity(inspection.paths.len());
     for (token_text, token) in path_tokens(inspection) {
         let candidate = validate::classify_conflict_entry(&git, &index_conflict(&token));
@@ -633,6 +756,8 @@ fn live(
                 base,
                 local,
                 incoming,
+                local_change: side_change(&git, local_oid, incoming_oid, &token.path),
+                incoming_change: side_change(&git, incoming_oid, local_oid, &token.path),
             },
         ));
     }
@@ -663,6 +788,7 @@ fn live(
             ConflictReadEligibility::ExternalResolutionRequired
         }),
         observation: Some(observation_text(&inspection.observation)),
+        merge_base: conflict_sides::merge_base(&git, local_oid, incoming_oid),
         historical: prepared && !paths.is_empty(),
         paths: paths.into_iter().map(|(_, path)| path).collect(),
         ..settled(recorded, state, next_action)

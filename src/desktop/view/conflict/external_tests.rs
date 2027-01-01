@@ -41,6 +41,8 @@ use crate::desktop::{
 fn noncanonical(operation: OperationId) -> ConflictDto {
     let source = |title: &str| ticket_source(TICKET, title, "");
     let other = |path: &str, structure, n: char| ConflictPathDto {
+        local_change: None,
+        incoming_change: None,
         display_path: path.to_owned(),
         token: format!("conflict-path-v1:{}", n.to_string().repeat(64)),
         kind: ConflictPathKind::Noncanonical,

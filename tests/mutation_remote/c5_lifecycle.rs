@@ -123,6 +123,10 @@ const ONE: &[ssh_harness::Case] = &[
     ),
     ("c5_lifecycle_tracking_item_sync", tracking_item_sync),
     (
+        "c5_lifecycle_contained_context_without_tracking_is_deleted_at_its_push",
+        contained_context_without_tracking_is_deleted_at_its_push,
+    ),
+    (
         "c5_lifecycle_tracking_published_untracked_context_is_unknown",
         tracking_published_untracked_context_is_unknown,
     ),
@@ -288,6 +292,8 @@ pub(super) fn prepared(
         Some(PrepareDataDto::HostReplacement(_)) => panic!("no host is named"),
         // A lifecycle's preview names what is in its way in its own list.
         Some(PrepareDataDto::Blocked(_)) => panic!("a lifecycle names its own blockers"),
+        // Of a preview a lock held back, which no case here meets.
+        Some(PrepareDataDto::Busy(_)) => panic!("a lock held a preview back"),
         None => {}
     }
     assert_eq!(envelope.command, verb.command());
@@ -327,16 +333,30 @@ pub(super) fn called(
     let value = serde_json::to_value(&envelope).expect("an envelope serializes");
     schema::check_published("envelope.schema.json", &value).expect("the envelope schema");
     if !value["data"].is_null() {
-        // A pull-request close's or promote's answers are its own data, by
-        // its tag.
-        let data_schema = match value["data"]["type"].as_str() {
-            Some("pull_request_closure") => PULL_REQUEST_CLOSURE,
-            Some("pull_request_promotion") => PULL_REQUEST_PROMOTION,
-            _ => MUTATION,
-        };
-        schema::check_published(data_schema, &value["data"]).expect("the lifecycle data schema");
+        // A busy held back by a lock carries its reason, and the command's
+        // own data, if any, inside it.
+        if value["data"]["reason"].is_string() {
+            schema::check_published("busy_reason.schema.json", &value["data"])
+                .expect("the busy reason schema");
+            if !value["data"]["data"].is_null() {
+                check_lifecycle_data(&value["data"]["data"]);
+            }
+        } else {
+            check_lifecycle_data(&value["data"]);
+        }
     }
     envelope
+}
+
+/// A lifecycle's data against its schema: a pull-request close's or
+/// promote's answers are its own data, by its tag.
+fn check_lifecycle_data(data: &serde_json::Value) {
+    let data_schema = match data["type"].as_str() {
+        Some("pull_request_closure") => PULL_REQUEST_CLOSURE,
+        Some("pull_request_promotion") => PULL_REQUEST_PROMOTION,
+        _ => MUTATION,
+    };
+    schema::check_published(data_schema, data).expect("the lifecycle data schema");
 }
 
 /// The confirmation of a preview that must be given.
@@ -2103,6 +2123,16 @@ fn cache_loss_after(
         w.bare()?.refname_to_id(verb.branch()).is_ok(),
         remote_branch
     );
+    if !remote_branch {
+        // The setup's publication made the context's tracking ref (vh-ymjt9);
+        // this row pins a context with no tracking record, as a cache loss
+        // leaves it.
+        let repo = w.repo()?;
+        let tracking = context_tracking(verb);
+        if let Ok(mut reference) = repo.find_reference(&tracking) {
+            fixed(reference.delete())?;
+        }
+    }
     lose_registry(&mut w)?;
     let preview = prepared(&w.service, verb, &w.root, verb.id());
     let details = preview_details(&preview)?;
@@ -2568,7 +2598,14 @@ fn busy_with_a_standing_parent(verb: Verb) -> Result<(), FixtureError> {
     assert_eq!(busy.code, ResultCode::Busy, "{:?}", busy.data);
     assert_ne!(busy.outcome, Outcome::Partial);
     assert_eq!(actions(&busy), [RecoveryActionKind::RequestRetry]);
-    recovery_golden(verb, &local.root, "busy", &busy);
+    if verb == Verb::Close {
+        golden_at(
+            &local.root,
+            "ticket_close_busy",
+            Some("busy_reason.schema.json"),
+            &busy,
+        );
+    }
     assert_eq!(local_state(&local, FIRST), Some(RequestState::Accepted));
     let done = resent(&local.service, FIRST, verb, &local.root);
     assert_eq!(done.code, ResultCode::Ok, "{:?}", done.data);
@@ -3235,7 +3272,8 @@ fn tracking_just_closed() -> Result<(), FixtureError> {
     Ok(())
 }
 
-/// A context never fetched has no tracking ref, and a push doesn't make one.
+/// A context never fetched gets its tracking ref from the push: a fetch of
+/// the pushed ref from the Fetch endpoint makes it, as a poll would.
 fn tracking_item_sync() -> Result<(), FixtureError> {
     let verb = Verb::Close;
     let w = remote(verb)?;
@@ -3243,7 +3281,8 @@ fn tracking_item_sync() -> Result<(), FixtureError> {
     let synced = execute(&w, FIRST, item_sync(&w));
     assert_eq!(synced.code, ResultCode::Ok, "{:?}", synced.data);
     assert_eq!(accepted(&w.server), pushes + 1);
-    assert_eq!(tracking_of(&w, &context_tracking(verb))?, None);
+    let published = fixed(w.repo()?.refname_to_id(verb.branch()))?;
+    assert_eq!(tracking_of(&w, &context_tracking(verb))?, Some(published));
     Ok(())
 }
 
@@ -3259,16 +3298,18 @@ fn polled(w: &World, id: &str) -> Envelope<MutationDataDto> {
     )
 }
 
-/// Decision 35 (Task 15's F6): a context first published by `item sync` has
-/// no tracking ref (decision 29 makes none). Once another item's promotion
-/// has run, the close prepare reads the remote state as unknown, not
+/// Decision 35 (Task 15's F6): a context published whose tracking ref is
+/// gone (a cache loss: the push itself makes one, since vh-ymjt9). Once
+/// another item's promotion has run, the close prepare reads the remote state as unknown, not
 /// deleted: `history_unknown`, `repo.inspect`. After a poll it is ready.
 fn tracking_published_untracked_context_is_unknown() -> Result<(), FixtureError> {
     let w = remote(Verb::Promote)?;
     Verb::Close.save(&w.service, &w.root)?;
     let synced = execute(&w, SECOND, item_sync(&w));
     assert_eq!(synced.code, ResultCode::Ok, "{:?}", synced.data);
-    assert_eq!(tracking_of(&w, &context_tracking(Verb::Close))?, None);
+    let tracking = context_tracking(Verb::Close);
+    assert!(tracking_of(&w, &tracking)?.is_some());
+    fixed(fixed(w.repo()?.find_reference(&tracking))?.delete())?;
     let done = confirmed_call(&w, Verb::Promote, FIRST);
     assert_eq!(done.code, ResultCode::Ok, "{:?}", done.data);
     let envelope = prepared(&w.service, Verb::Close, &w.root, Verb::Close.id());
@@ -3598,6 +3639,61 @@ fn never_pushed_context_is_published_then_deleted(verb: Verb) -> Result<(), Fixt
     assert_eq!(updates.len(), 2, "published, then deleted");
     assert!(updates[0].old_oid.is_zero() && !updates[0].new_oid.is_zero());
     assert!(updates[1].new_oid.is_zero());
+    assert!(
+        fixed(w.bare())?.find_reference(verb.branch()).is_err(),
+        "deleted"
+    );
+    Ok(())
+}
+
+/// A contained context whose tracking ref is gone (the first push made one;
+/// split endpoints or a held lease can still leave a context without): the
+/// close deletes its remote branch, guarded by the tip that push put there,
+/// and the preview said it would.
+fn contained_context_without_tracking_is_deleted_at_its_push() -> Result<(), FixtureError> {
+    let verb = Verb::Close;
+    let w = remote(verb)?;
+    let path = format!(".manyhands/tickets/{ITEM}/ticket.md");
+    let worktree = verb.worktree(&w.root);
+    let source = fixed(std::fs::read_to_string(worktree.join(&path)))?;
+    let closed = source.replacen(
+        "---\n",
+        "---\nclosed_at: 2027-01-15T08:00:00Z\nclosed_by: Fixture <fixture@example.invalid>\n",
+        1,
+    );
+    commit_in(&worktree, verb.branch(), &path, closed.as_bytes())?;
+    let synced = execute(&w, SECOND, item_sync(&w));
+    assert_eq!(synced.code, ResultCode::Ok, "{:?}", synced.data);
+    let repo = w.repo()?;
+    assert!(tracking_of(&w, &context_tracking(verb))?.is_some());
+    fixed(fixed(repo.find_reference(&context_tracking(verb)))?.delete())?;
+    let tip = fast_forward_primary(&repo, verb)?;
+    push_peer(&repo, &w.server, MAIN)?;
+    fixed(w.sync(w.primary()))?;
+    assert_eq!(tracking_of(&w, &context_tracking(verb))?, None);
+    assert_eq!(fixed(w.bare()?.refname_to_id(verb.branch()))?, tip);
+    let preview = prepared(&w.service, verb, &w.root, verb.id());
+    assert!(
+        preview_details(&preview)?.cleanup.remote_branch,
+        "{:?}",
+        preview.data
+    );
+    let before = w.server.receive_updates().len();
+    let done = called(
+        &w.service,
+        FIRST,
+        Some(&confirmation_of(&preview)),
+        verb.mutation(&w.root, verb.id()),
+    );
+    assert_eq!(done.code, ResultCode::Ok, "{:?}", done.data);
+    let updates: Vec<_> = w.server.receive_updates()[before..]
+        .iter()
+        .filter(|update| update.accepted && update.reference == verb.branch())
+        .cloned()
+        .collect();
+    assert_eq!(updates.len(), 1, "deleted, not published again");
+    assert_eq!(updates[0].old_oid, tip);
+    assert!(updates[0].new_oid.is_zero());
     assert!(
         fixed(w.bare())?.find_reference(verb.branch()).is_err(),
         "deleted"

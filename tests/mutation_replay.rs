@@ -344,10 +344,11 @@ fn already_applied() -> RequestResult {
     }
 }
 
-const REQUEST_TABLES: [&str; 4] = [
+const REQUEST_TABLES: [&str; 5] = [
     "confirmation_records",
     "local_context_sync_request_control",
     "request_operations",
+    "request_prune_state",
     "request_records",
 ];
 
@@ -416,6 +417,7 @@ fn the_migration_adds_the_request_tables_to_an_older_database_and_changes_nothin
     for table in [
         "local_context_sync_request_control",
         "request_operations",
+        "request_prune_state",
         "request_records",
         "confirmation_records",
     ] {
@@ -1115,23 +1117,38 @@ fn record_access_reports_a_database_another_process_holds() {
     )
     .unwrap();
 
-    let codes = [
+    let errors = [
         world
             .service
             .insert_request(&world.request(REQUEST_B))
-            .unwrap_err()
-            .code(),
-        world.service.request_record(id).unwrap_err().code(),
-        world.service.enter_request(id).unwrap_err().code(),
+            .unwrap_err(),
+        world.service.request_record(id).unwrap_err(),
+        world.service.enter_request(id).unwrap_err(),
         world
             .service
             .finish_request(id, 1, &committed())
-            .unwrap_err()
-            .code(),
-        world.service.delete_request(id, 1).unwrap_err().code(),
+            .unwrap_err(),
+        world.service.delete_request(id, 1).unwrap_err(),
     ];
 
-    assert_eq!(codes, [ResultCode::Busy; 5]);
+    // Still `busy`, and still no wait and no blocker: these are the
+    // record functions, which know no repository to look at. What changed
+    // is that the error says which lock was in the way, since the index's
+    // lock records no holder to name.
+    assert_eq!(
+        errors
+            .each_ref()
+            .map(manyhands::repository::ReadError::code),
+        [ResultCode::Busy; 5]
+    );
+    assert_eq!(
+        errors.each_ref().map(|error| {
+            error
+                .repository_error()
+                .and_then(manyhands::repository::RepositoryError::busy_reason)
+        }),
+        [Some(manyhands::repository::BusyReason::IndexLock); 5]
+    );
     drop(held);
     // Nothing was changed by a call that could not take the lock.
     let record = world.record(REQUEST_A).unwrap();

@@ -172,7 +172,7 @@ pub(crate) fn resolve_way_on(
         let retry = if named {
             String::new()
         } else {
-            format!("next: request.retry request_id={}\n", field(original))
+            render::resend_hint(original)
         };
         // The original request is the way on, in place of `next action`.
         return WayOn::looks_again(format!("{retry}{}", render::note_line(ORIGINAL_NOTE)));

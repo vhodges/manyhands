@@ -133,6 +133,7 @@ impl IndexBinding {
         // The operation the domain refused the call for, when another's
         // row is why.
         let mut blocker = None;
+        let mut reason = None;
         let code = match self.verb {
             Verb::Refresh => {
                 match service.refresh_repository(RefreshRepositoryRequest { root, operation_id }) {
@@ -147,6 +148,7 @@ impl IndexBinding {
                     },
                     Err(error) => {
                         blocker = error.blocker().cloned();
+                        reason = error.busy_reason();
                         outcome::repository_error_code(error.kind)
                     }
                 }
@@ -159,6 +161,7 @@ impl IndexBinding {
                     Ok(_) => done(ResultCode::Busy),
                     Err(error) => {
                         blocker = error.blocker().cloned();
+                        reason = error.busy_reason();
                         outcome::repository_error_code(error.kind)
                     }
                 }
@@ -171,7 +174,9 @@ impl IndexBinding {
             };
         }
         Ran {
-            answer: Answer::stopped(code).naming(service, &accepted.root(), blocker.as_ref()),
+            answer: Answer::stopped(code)
+                .naming(service, &accepted.root(), blocker.as_ref())
+                .held_back_by(reason),
             standing: Standing::Stopped {
                 journal: accepted.journal_row(service),
             },
@@ -226,7 +231,20 @@ impl Binding for IndexBinding {
         let service = call.service;
         match self.verb {
             Verb::Refresh => {
-                resolve_root(service, &self.root)?;
+                // A registered root that can no longer be opened is
+                // refused here, before the refresh runs: this is where
+                // the refresh observes it, so it records what it found.
+                if let Err(answer) = resolve_root(service, &self.root) {
+                    if matches!(
+                        answer.code,
+                        ResultCode::InvalidPath
+                            | ResultCode::NotRepository
+                            | ResultCode::RepositoryInaccessible
+                    ) {
+                        service.record_inaccessible(&self.root);
+                    }
+                    return Err(answer);
+                }
             }
             Verb::Rebuild => {
                 if ScopeKey::for_repository(&self.root).is_none() {
