@@ -1263,7 +1263,10 @@ fn a_stored_published_cleanup_is_abandoned_through_the_factory_command() {
     )
     .unwrap();
     fs::create_dir(directory.path().join("clones")).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(scene.root(), directory.path().join("clones/hub")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(scene.root(), directory.path().join("clones/hub")).unwrap();
     let lock = directory.path().join("lock");
     fs::write(&lock, "").unwrap();
     let store = FactoryStore::open_or_create(directory.path()).unwrap();

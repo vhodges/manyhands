@@ -1251,6 +1251,7 @@ fn without_real_waits(
 }
 
 /// The `data` of an envelope.
+#[cfg(unix)]
 fn data_of(envelope: &Envelope<MutationDataDto>) -> serde_json::Value {
     serde_json::to_value(envelope).unwrap()["data"].clone()
 }
