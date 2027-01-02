@@ -2,8 +2,6 @@
 slug: vh-j01tj
 queue: implementation
 priority: 10
-worker: Dijkstra <noreply@manyhands.invalid>
-worker_since: 2027-01-02T18:29:11Z
 id: 01MAD3PR8MYC347ZYRS4FVWVT0
 title: Flakes seen once in Wave 08 Cycle 06's final runs (Linux factory sandbox tests, a Windows desktop scheduler test)
 type: defect
