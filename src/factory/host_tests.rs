@@ -271,6 +271,9 @@ impl Fixture {
             .mode(0o700)
             .create(factory.join("logs"))
             .expect("the logs folder");
+        LATEST_LOG.with(|latest| {
+            *latest.borrow_mut() = Some(factory.join("logs").join(format!("run-{RUN}.log")));
+        });
         Self {
             dispatch,
             folders,
@@ -426,8 +429,25 @@ fn run_to_end(host: &mut SandboxHost, request: &RunRequest) -> Result<RunEnd, St
     drive(run.as_mut(), &mut || Ok(()))
 }
 
+thread_local! {
+    /// The log of the latest fixture this thread made, for `ends_with`.
+    static LATEST_LOG: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Fails when the run ended otherwise, with the log of the thread's latest
+/// fixture (redacted, as every run log is) so that a start that failed under
+/// load shows why it failed.
 fn ends_with(end: RunEnd, wanted: RunEnd) -> Result<(), String> {
-    ensure!(end == wanted, "the run ended {end:?}, not {wanted:?}");
+    if end != wanted {
+        let log = LATEST_LOG
+            .with(|latest| latest.borrow().clone())
+            .and_then(|path| fs::read(path).ok())
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default();
+        return Err(format!(
+            "the run ended {end:?}, not {wanted:?}; the run's log:\n{log}"
+        ));
+    }
     Ok(())
 }
 

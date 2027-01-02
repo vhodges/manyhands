@@ -672,28 +672,23 @@ impl Backend for PollingBackend {
     fn cancel_poll(&self, root: &Path, op: OperationId) -> Result<(), RepositoryError> {
         self.record(PollCall::CancelPoll);
         let step = self.cancel_script.lock().unwrap().pop_front();
-        let release = || {
-            if let Some(parked) = self.parked.lock().unwrap().clone() {
-                parked.release();
-            }
-        };
-        let answered = match step {
+        // The cancel is recorded before the held poll is released: the
+        // release lets the poll end and a test read `cancels`, and a cancel
+        // recorded after it could be missing from that read.
+        let (answered, releases) = match step {
             // The library's own answer, for a row it does not have.
-            Some(CancelStep::Missing) => self.inner.cancel_poll(root, op),
-            Some(CancelStep::Ineffective) => Ok(()),
-            Some(CancelStep::Effective) => {
-                release();
-                Ok(())
-            }
-            None => {
-                release();
-                self.inner.cancel_poll(root, op)
-            }
+            Some(CancelStep::Missing) => (self.inner.cancel_poll(root, op), false),
+            Some(CancelStep::Ineffective) => (Ok(()), false),
+            Some(CancelStep::Effective) => (Ok(()), true),
+            None => (self.inner.cancel_poll(root, op), true),
         };
         self.cancels.lock().unwrap().push(CancelSeen {
             op,
             answered_ok: answered.is_ok(),
         });
+        if releases && let Some(parked) = self.parked.lock().unwrap().clone() {
+            parked.release();
+        }
         answered
     }
 }
