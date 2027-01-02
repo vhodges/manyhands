@@ -278,7 +278,7 @@ impl RateLimit {
     /// message a pattern matches; for one without, a line of either stream a
     /// pattern matches.
     #[cfg_attr(
-        not(target_os = "linux"),
+        all(not(target_os = "linux"), not(test)),
         expect(dead_code, reason = "only the Linux host judges a run")
     )]
     pub(super) fn limited(&self, stdout: &[String], stderr: &[String]) -> bool {
