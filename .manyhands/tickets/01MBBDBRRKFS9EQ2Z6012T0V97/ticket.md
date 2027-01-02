@@ -2,10 +2,12 @@
 slug: vh-hc0bp
 queue: implementation
 priority: 10
+worker: Hamilton <noreply@manyhands.invalid>
+worker_since: 2027-01-02T17:38:28Z
 id: 01MBBDBRRKFS9EQ2Z6012T0V97
 title: 'Windows: four tests fail in its first regression run since 2026-12-21'
 type: defect
-status: open
+status: implementing
 manyhands_managed: true
 manyhands_kind: ticket
 ---
