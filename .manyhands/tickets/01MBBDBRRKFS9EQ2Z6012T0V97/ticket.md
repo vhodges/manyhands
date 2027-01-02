@@ -2,8 +2,6 @@
 slug: vh-hc0bp
 queue: implementation
 priority: 10
-worker: Dijkstra <noreply@manyhands.invalid>
-worker_since: 2027-01-02T18:42:40Z
 id: 01MBBDBRRKFS9EQ2Z6012T0V97
 title: 'Windows: four tests fail in its first regression run since 2026-12-21'
 type: defect
