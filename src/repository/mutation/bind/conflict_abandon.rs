@@ -268,11 +268,11 @@ impl ConflictAbandonBinding {
 
 /// The worktree relative to the root with forward slashes, `.` for the root.
 fn relative_worktree(root: &Path, worktree: &Path) -> Option<String> {
-    let relative = worktree.strip_prefix(root).ok()?;
+    let relative = crate::repository::path_identity::relative_to_stored(worktree, root).ok()??;
     if relative.as_os_str().is_empty() {
         Some(".".to_owned())
     } else {
-        crate::results::relative_path_string(relative)
+        crate::results::relative_path_string(&relative)
     }
 }
 

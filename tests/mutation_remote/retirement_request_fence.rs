@@ -620,9 +620,15 @@ pub(super) fn metadata() -> Result<(), FixtureError> {
     w.privacy()
 }
 pub(super) fn initial() -> Result<(), FixtureError> {
+    // Each step prints a number (2140, the iteration, the step), so that a
+    // case that returns an error, and so panics nowhere, shows where it
+    // stopped (vh-hc0bp: it failed on Windows with no panic location).
     for cancelled in [false, true] {
+        let step = |step: u8| println!("SSH_OBSERVATION 2140 {} {step}", u8::from(cancelled));
         let w = setup()?;
+        step(1);
         history(&w, true)?;
+        step(2);
         if !cancelled {
             fixed(
                 w.repo()?
@@ -632,12 +638,14 @@ pub(super) fn initial() -> Result<(), FixtureError> {
         }
         let r = request(&w);
         let accepted = projected(&w, &r)?;
+        step(3);
         if cancelled {
             fixed(
                 w.db()?
                     .execute("UPDATE request_records SET cancel_requested=1", []),
             )?;
         }
+        step(4);
         let commands = w.server.commands();
         let result = w.service.retire_context_for_request(
             r,
@@ -649,8 +657,10 @@ pub(super) fn initial() -> Result<(), FixtureError> {
             matches!(result,Ok(ContextRetirementOutcome::Final(report)) if if cancelled {report.code==ResultCode::Cancelled}else{report.outcome==RetirementDisposition::AlreadyAbsent}),
             "current F2 initial absence/cancel must have stable owned result"
         );
+        step(5);
         assert_eq!(commands, w.server.commands());
         assert!(RepositoryService::open_at(&w.data()).is_ok());
+        step(6);
         w.privacy()?;
     }
     Ok(())

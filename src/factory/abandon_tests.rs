@@ -142,6 +142,27 @@ fn what_stops_an_abandon_before_the_registry() {
         AbandonRefusal::NothingToAbandon
     ));
 
+    // With no lock to test (Windows has none), the command cannot say no
+    // dispatcher runs.
+    let stopped = directory.path().join("stopped");
+    std::fs::create_dir(&stopped).unwrap();
+    let store = FactoryStore::open_or_create(&stopped).unwrap();
+    closed_with(&store, ActionResult::CloseStopped);
+    let own = RepositoryService::open_at(&stopped.join("data")).unwrap();
+    assert!(matches!(
+        abandon_close(&stopped, None, &own, &ticket(), true, &Probe(false)),
+        Err(AbandonRefusal::PlatformUnsupported)
+    ));
+}
+
+/// The gates that need the machine's lock, which only Unix has.
+#[test]
+#[cfg_attr(not(unix), ignore = "the factory's lock is Unix-only")]
+fn a_dispatcher_beside_an_abandon_stops_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let lock = directory.path().join("lock");
+    std::fs::write(&lock, "").unwrap();
+
     // A stopped close, with a dispatcher that holds the lock, or that the
     // store shows running: never beside a dispatcher.
     let stopped = directory.path().join("stopped");
@@ -174,12 +195,6 @@ fn what_stops_an_abandon_before_the_registry() {
             AbandonRefusal::FactoryRunning
         ));
     }
-    // With no lock to test, the command cannot say no dispatcher runs.
-    let own = RepositoryService::open_at(&stopped.join("data")).unwrap();
-    assert!(matches!(
-        abandon_close(&stopped, None, &own, &ticket(), true, &Probe(false)),
-        Err(AbandonRefusal::PlatformUnsupported)
-    ));
 }
 
 /// The notice the stopped close told is withdrawn whole, told or owed, and

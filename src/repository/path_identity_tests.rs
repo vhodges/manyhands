@@ -1407,3 +1407,42 @@ fn no_path_comparison_is_written_by_hand_outside_the_module() {
         outside.join("\n")
     );
 }
+
+#[test]
+fn a_missing_root_is_spelled_through_its_parent() {
+    let world = world();
+    let real = dir(&world.root, "real");
+    let Some(alias) = link(&real, &world.root.join("alias")) else {
+        return;
+    };
+    assert_eq!(
+        canonical_or_through_parent(&alias.join("gone")),
+        real.join("gone")
+    );
+    assert_eq!(canonical_or_through_parent(&alias), real);
+    let deeper = alias.join("gone").join("deeper");
+    assert_eq!(canonical_or_through_parent(&deeper), deeper);
+}
+
+#[test]
+fn a_reported_path_is_made_relative_to_the_stored_root() {
+    let world = world();
+    let real = dir(&world.root, "real");
+    let below = dir(&real, "below");
+    assert_eq!(
+        relative_to_stored(&real, &real).unwrap(),
+        Some(PathBuf::new())
+    );
+    assert_eq!(
+        relative_to_stored(&below, &real).unwrap(),
+        Some(PathBuf::from("below"))
+    );
+    assert_eq!(relative_to_stored(&world.root, &real).unwrap(), None);
+    assert!(relative_to_stored(&real.join("missing"), &real).is_err());
+    if let Some(alias) = link(&real, &world.root.join("alias")) {
+        assert_eq!(
+            relative_to_stored(&alias.join("below"), &real).unwrap(),
+            Some(PathBuf::from("below"))
+        );
+    }
+}

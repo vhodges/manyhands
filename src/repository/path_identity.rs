@@ -20,11 +20,38 @@ pub(crate) fn canonical(path: &Path) -> io::Result<PathBuf> {
     fs::canonicalize(path)
 }
 
+/// The stored spelling of a reported root that may be gone: its canonical
+/// form, else its parent's canonical form joined with its last component (a
+/// root renamed away has a parent that still resolves, and the registry keys
+/// the verbatim `\\?\C:\…` form on Windows), else the path as given.
+pub(crate) fn canonical_or_through_parent(path: &Path) -> PathBuf {
+    if let Ok(canonical) = canonical(path) {
+        return canonical;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => match canonical(parent) {
+            Ok(parent) => parent.join(name),
+            Err(_) => path.to_owned(),
+        },
+        _ => path.to_owned(),
+    }
+}
+
 /// Whether the reported path `reported` names the stored canonical path
 /// `stored`. The stored side is compared as stored and never resolved. An
 /// error when `reported` cannot be resolved.
 pub(crate) fn is_at(reported: &Path, stored: &Path) -> io::Result<bool> {
     Ok(canonical(reported)? == stored)
+}
+
+/// The reported path `reported` relative to the stored canonical path
+/// `stored`, or `None` when it does not lie at or under it. The stored side is
+/// never resolved. An error when `reported` cannot be resolved.
+pub(crate) fn relative_to_stored(reported: &Path, stored: &Path) -> io::Result<Option<PathBuf>> {
+    Ok(canonical(reported)?
+        .strip_prefix(stored)
+        .ok()
+        .map(Path::to_owned))
 }
 
 /// Whether two reported paths name one directory. An error when either

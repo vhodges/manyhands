@@ -2103,12 +2103,12 @@ impl RepositoryService {
     /// again. Reads never probe, so this is where the value is observed.
     /// Best effort: the refresh's own error is the answer, and a root that
     /// is not registered, or an index that cannot be written, changes
-    /// nothing. A root that is gone is looked up as given, since it cannot
-    /// be canonicalized.
+    /// nothing. A root that is gone is looked up through its parent's
+    /// canonical form, since it cannot be canonicalized itself.
     fn record_inaccessible(&self, root: &Path) {
         let operation = RepositoryOperation::RefreshRepository;
-        let canonical = std::fs::canonicalize(root).ok();
-        let Some(key) = canonical.as_deref().unwrap_or(root).to_str() else {
+        let canonical = path_identity::canonical_or_through_parent(root);
+        let Some(key) = canonical.to_str() else {
             return;
         };
         let Ok(_cache_guard) = cache_write_guard(&self.registry_path, root, operation) else {
