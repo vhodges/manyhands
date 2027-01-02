@@ -4,6 +4,8 @@ id: 01MBB9997FHEN0295BMZWCVKJ2
 title: 'Windows and macOS: three test-code compile errors since vh-ra8h5, vh-2twr9 and vh-n8e0g'
 type: defect
 status: done
+closed_at: 2027-01-02T15:01:49Z
+closed_by: Vince Hodges <vince@imbas.ca>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
