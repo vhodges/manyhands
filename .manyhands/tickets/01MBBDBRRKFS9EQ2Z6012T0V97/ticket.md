@@ -1,5 +1,7 @@
 ---
 slug: vh-hc0bp
+queue: implementation
+priority: 10
 id: 01MBBDBRRKFS9EQ2Z6012T0V97
 title: 'Windows: four tests fail in its first regression run since 2026-12-21'
 type: defect
@@ -9,7 +11,7 @@ manyhands_kind: ticket
 ---
 Build `suite=regression`, `platforms=all`, run 53303904121 of 2027-01-02, on vh-hwf8k's branch at 7e86b45c4 (main 2231f94f1 plus vh-hwf8k's three test-code compile fixes), was Windows' first test run since Wave 08 Cycle 06's of 2026-12-21: until vh-hwf8k the test targets did not build there. Four tests failed on Windows that are not known flakes. The same run's `desktop::services::preempt::tests::preemption_table` failure is vh-j01tj's.
 
-Filed with the owner's go-ahead on 2027-01-02. 0.4.0 is released without waiting for it, since Build results are information. Not queued.
+Filed with the owner's go-ahead on 2027-01-02. 0.4.0 was released without waiting for it, since Build results are information, and the owner queued it at 10 the same day.
 
 ## The failures
 
@@ -20,7 +22,7 @@ Filed with the owner's go-ahead on 2027-01-02. 0.4.0 is released without waiting
 
 ## Expected
 
-Find each cause and fix it: in the product where Windows behaves otherwise than the contract says, else in the test. A test limited to other platforms needs the owner's OK (`AGENTS.md`). To check a fix on Windows, a filtered Build run, with the owner's approval: `gh workflow run build.yml --ref <branch> --field suite=regression --field platforms=x86_64-pc-windows-msvc --field filter='test(=<name>)'` (a filter selects from every test, so it also reaches tests outside Windows' smaller set).
+Find each cause and fix it: in the product where Windows behaves otherwise than the contract says, else in the test. A test limited to other platforms needs the owner's OK (`AGENTS.md`). A factory worker can neither run Windows nor dispatch a workflow: work from the code and the Linux tests, and name in the review-ready comment each test the filtered Windows run below must select. The owner dispatches it before `merge_approved`. To check a fix on Windows, a filtered Build run, with the owner's approval: `gh workflow run build.yml --ref <branch> --field suite=regression --field platforms=x86_64-pc-windows-msvc --field filter='test(=<name>)'` (a filter selects from every test, so it also reaches tests outside Windows' smaller set).
 
 ## Tests
 
