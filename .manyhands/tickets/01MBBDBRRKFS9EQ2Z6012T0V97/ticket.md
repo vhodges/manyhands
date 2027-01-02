@@ -7,7 +7,7 @@ worker_since: 2027-01-02T18:51:45Z
 id: 01MBBDBRRKFS9EQ2Z6012T0V97
 title: 'Windows: four tests fail in its first regression run since 2026-12-21'
 type: defect
-status: implementing
+status: waiting
 manyhands_managed: true
 manyhands_kind: ticket
 ---
