@@ -1,5 +1,7 @@
 ---
 slug: vh-j01tj
+queue: implementation
+priority: 10
 id: 01MAD3PR8MYC347ZYRS4FVWVT0
 title: Flakes seen once in Wave 08 Cycle 06's final runs (Linux factory sandbox tests, a Windows desktop scheduler test)
 type: defect
@@ -18,3 +20,5 @@ Windows: `bin/manyhands` `desktop::services::preempt::tests::preemption_table` (
 Context: since Cycle 06 every platform's regression suite is split with nextest's `slice:` partitions (Linux x86_64 and aarch64 into 5 jobs each), so these tests now run beside different neighbours than in the single Linux job before. All passed in Cycle 05's two runs.
 
 Expected: find each cause (load, the sandbox's start under concurrency, the scheduler race) and fix it, or, with the owner's OK, a retry entry with this ticket in the meantime.
+
+Queued at 10 by the owner on 2027-01-02. This ticket's comments add later occurrences. A factory worker cannot start a sandbox that uses the network, so the real-sandbox tests here (those that begin with `sandbox_or_skip`) skip inside it: work from the code, the failures recorded here and the tests that do run there, and say in the review-ready comment which sandbox tests must be run outside the factory before approval (AGENTS.md, "Factory workers").
