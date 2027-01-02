@@ -1,7 +1,10 @@
 {
   "code": "busy",
   "command": "poll once",
-  "data": null,
+  "data": {
+    "data": null,
+    "reason": "repository_lease"
+  },
   "effects": {
     "checkpoint": "not_requested",
     "cleanup": "not_requested",

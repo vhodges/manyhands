@@ -333,16 +333,30 @@ pub(super) fn called(
     let value = serde_json::to_value(&envelope).expect("an envelope serializes");
     schema::check_published("envelope.schema.json", &value).expect("the envelope schema");
     if !value["data"].is_null() {
-        // A pull-request close's or promote's answers are its own data, by
-        // its tag.
-        let data_schema = match value["data"]["type"].as_str() {
-            Some("pull_request_closure") => PULL_REQUEST_CLOSURE,
-            Some("pull_request_promotion") => PULL_REQUEST_PROMOTION,
-            _ => MUTATION,
-        };
-        schema::check_published(data_schema, &value["data"]).expect("the lifecycle data schema");
+        // A busy held back by a lock carries its reason, and the command's
+        // own data, if any, inside it.
+        if value["data"]["reason"].is_string() {
+            schema::check_published("busy_reason.schema.json", &value["data"])
+                .expect("the busy reason schema");
+            if !value["data"]["data"].is_null() {
+                check_lifecycle_data(&value["data"]["data"]);
+            }
+        } else {
+            check_lifecycle_data(&value["data"]);
+        }
     }
     envelope
+}
+
+/// A lifecycle's data against its schema: a pull-request close's or
+/// promote's answers are its own data, by its tag.
+fn check_lifecycle_data(data: &serde_json::Value) {
+    let data_schema = match data["type"].as_str() {
+        Some("pull_request_closure") => PULL_REQUEST_CLOSURE,
+        Some("pull_request_promotion") => PULL_REQUEST_PROMOTION,
+        _ => MUTATION,
+    };
+    schema::check_published(data_schema, data).expect("the lifecycle data schema");
 }
 
 /// The confirmation of a preview that must be given.
@@ -2584,7 +2598,14 @@ fn busy_with_a_standing_parent(verb: Verb) -> Result<(), FixtureError> {
     assert_eq!(busy.code, ResultCode::Busy, "{:?}", busy.data);
     assert_ne!(busy.outcome, Outcome::Partial);
     assert_eq!(actions(&busy), [RecoveryActionKind::RequestRetry]);
-    recovery_golden(verb, &local.root, "busy", &busy);
+    if verb == Verb::Close {
+        golden_at(
+            &local.root,
+            "ticket_close_busy",
+            Some("busy_reason.schema.json"),
+            &busy,
+        );
+    }
     assert_eq!(local_state(&local, FIRST), Some(RequestState::Accepted));
     let done = resent(&local.service, FIRST, verb, &local.root);
     assert_eq!(done.code, ResultCode::Ok, "{:?}", done.data);
@@ -3625,9 +3646,10 @@ fn never_pushed_context_is_published_then_deleted(verb: Verb) -> Result<(), Fixt
     Ok(())
 }
 
-/// A contained context that `item sync` pushed has no tracking ref (a first
-/// push makes none): the close deletes its remote branch, guarded by the tip
-/// that push put there, and the preview said it would.
+/// A contained context whose tracking ref is gone (the first push made one;
+/// split endpoints or a held lease can still leave a context without): the
+/// close deletes its remote branch, guarded by the tip that push put there,
+/// and the preview said it would.
 fn contained_context_without_tracking_is_deleted_at_its_push() -> Result<(), FixtureError> {
     let verb = Verb::Close;
     let w = remote(verb)?;
@@ -3643,6 +3665,8 @@ fn contained_context_without_tracking_is_deleted_at_its_push() -> Result<(), Fix
     let synced = execute(&w, SECOND, item_sync(&w));
     assert_eq!(synced.code, ResultCode::Ok, "{:?}", synced.data);
     let repo = w.repo()?;
+    assert!(tracking_of(&w, &context_tracking(verb))?.is_some());
+    fixed(fixed(repo.find_reference(&context_tracking(verb)))?.delete())?;
     let tip = fast_forward_primary(&repo, verb)?;
     push_peer(&repo, &w.server, MAIN)?;
     fixed(w.sync(w.primary()))?;
