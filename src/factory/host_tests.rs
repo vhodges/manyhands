@@ -390,6 +390,13 @@ impl Fixture {
     fn packed(&self) -> bool {
         fs::metadata(self.out().join("pack")).is_ok_and(|pack| pack.len() > 12)
     }
+
+    /// Fails with `what` and the run's log when the pack did not run, so a
+    /// start that failed under load shows why.
+    fn ensure_packed(&self, what: &str) -> Result<(), String> {
+        ensure!(self.packed(), "{what}; the run's log:\n{}", self.log_text());
+        Ok(())
+    }
 }
 
 /// `start`'s run, or what it answered instead.
@@ -439,16 +446,21 @@ thread_local! {
 /// load shows why it failed.
 fn ends_with(end: RunEnd, wanted: RunEnd) -> Result<(), String> {
     if end != wanted {
-        let log = LATEST_LOG
-            .with(|latest| latest.borrow().clone())
-            .and_then(|path| fs::read(path).ok())
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default();
         return Err(format!(
-            "the run ended {end:?}, not {wanted:?}; the run's log:\n{log}"
+            "the run ended {end:?}, not {wanted:?}; the run's log:\n{}",
+            latest_log_text()
         ));
     }
     Ok(())
+}
+
+/// The log of the thread's latest fixture, or nothing when it has none.
+fn latest_log_text() -> String {
+    LATEST_LOG
+        .with(|latest| latest.borrow().clone())
+        .and_then(|path| fs::read(path).ok())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default()
 }
 
 /// `ends_with`, and when the run ended otherwise the run's log (redacted)
@@ -710,7 +722,7 @@ fn start_and_the_harness_after_prepare(tools: &Tools) -> Result<(), String> {
         read_text(&fixture.home().join("home")).trim() == fixture.home().to_string_lossy(),
         "the harness's HOME is not the work folder's home"
     );
-    ensure!(fixture.packed(), "pack did not run after the harness");
+    fixture.ensure_packed("pack did not run after the harness")?;
     Ok(())
 }
 
@@ -736,7 +748,7 @@ fn leftovers_are_gone_before_the_end(tools: &Tools) -> Result<(), String> {
             "a later asking answered another end"
         );
     }
-    ensure!(fixture.packed(), "pack did not run after the harness");
+    fixture.ensure_packed("pack did not run after the harness")?;
     Ok(())
 }
 
@@ -927,7 +939,7 @@ fn the_harness_exits_with(tools: &Tools, command: Vec<String>, status: i32) -> R
     let mut host = fixture.host(with_command(command));
     let end = run_to_end(&mut host, &fixture.request(HARNESS))?;
     ends_with(end, RunEnd::Exited(status))?;
-    ensure!(fixture.packed(), "pack did not run after the harness");
+    fixture.ensure_packed("pack did not run after the harness")?;
     Ok(())
 }
 
@@ -987,7 +999,7 @@ fn pack_needs_no_home_in_the_work_folder(tools: &Tools) -> Result<(), String> {
             .map_err(|error| format!("home could not be removed: {}", error.kind()))
     })?;
     ends_with(end, RunEnd::Exited(0))?;
-    ensure!(fixture.packed(), "pack did not write a pack");
+    fixture.ensure_packed("pack did not write a pack")?;
     Ok(())
 }
 
@@ -1116,7 +1128,7 @@ fn stale_files_are_removed(tools: &Tools) -> Result<(), String> {
         let mut host = fixture.host(scripted("exit 0"));
         let end = run_to_end(&mut host, &fixture.request(HARNESS))?;
         ends_with(end, RunEnd::Exited(0))?;
-        ensure!(fixture.packed(), "pack did not run");
+        fixture.ensure_packed("pack did not run")?;
         ensure!(
             proc_stat(pid).is_some_and(|stat| stat.state != 'Z'),
             "the process a stale info file named was signalled"
@@ -1542,7 +1554,10 @@ fn until_there(run: &mut SandboxRun, file: &Path) -> Result<(), String> {
             return Ok(());
         }
         if let Some(end) = run.finished() {
-            return Err(format!("the run ended {end:?} before {name} appeared"));
+            return Err(format!(
+                "the run ended {end:?} before {name} appeared; the run's log:\n{}",
+                latest_log_text()
+            ));
         }
         sleeper(STEP);
     }
@@ -1682,7 +1697,7 @@ fn end_during_pack(tools: &Tools) -> Result<(), String> {
         Ok(()) => {}
         other => return Err(format!("pack_out answered {other:?}, not success")),
     }
-    ensure!(fixture.packed(), "pack_out did not pack");
+    fixture.ensure_packed("pack_out did not pack")?;
     ensure!(
         lines(&count) == 2,
         "pack ran {} times, not twice",
@@ -1835,7 +1850,7 @@ fn end_during_the_harness(tools: &Tools) -> Result<(), String> {
     let end = settle(&mut run)?;
     ends_with(end, RunEnd::Exited(143))?;
     nothing_marked(&marker)?;
-    ensure!(fixture.packed(), "pack did not run after the harness");
+    fixture.ensure_packed("pack did not run after the harness")?;
     ensure!(lines(&count) == 1, "pack ran {} times", lines(&count));
     Ok(())
 }
@@ -1872,7 +1887,7 @@ fn end_after_the_grace(tools: &Tools) -> Result<(), String> {
     let end = settle(&mut run)?;
     ends_with(end, RunEnd::Exited(137))?;
     nothing_marked(&marker)?;
-    ensure!(fixture.packed(), "pack did not run after the harness");
+    fixture.ensure_packed("pack did not run after the harness")?;
     ensure!(lines(&count) == 1, "pack ran {} times", lines(&count));
     ensure!(
         lines(&terms) == 1,
@@ -1985,7 +2000,7 @@ fn end_before_the_harness_exists(tools: &Tools) -> Result<(), String> {
     ends_with(end, RunEnd::Exited(137))?;
     nothing_marked(&marker)?;
     ensure!(!present(&fixture.home().join("ran")), "the harness ran");
-    ensure!(fixture.packed(), "pack did not run after the harness");
+    fixture.ensure_packed("pack did not run after the harness")?;
     ensure!(lines(&count) == 1, "pack ran {} times", lines(&count));
     Ok(())
 }
@@ -2031,7 +2046,7 @@ fn pack_out_with_a_live_run(tools: &Tools) -> Result<(), String> {
         "pack ran {} times, not once: the live run packed too",
         lines(&count)
     );
-    ensure!(fixture.packed(), "pack_out did not pack");
+    fixture.ensure_packed("pack_out did not pack")?;
     // The checkpoint's ruling 6b-b: a run the host ended without its own pack
     // answers `failed:pack_failed` (the harness's stage), at once and at every
     // asking, and starts no stage.
@@ -2094,7 +2109,7 @@ fn pack_out_answers(tools: &Tools) -> Result<(), String> {
         answer == Ok(()),
         "pack_out answered {answer:?}, not success"
     );
-    ensure!(fixture.packed(), "pack_out did not pack");
+    fixture.ensure_packed("pack_out did not pack")?;
 
     fs::set_permissions(fixture.out(), fs::Permissions::from_mode(0o500))
         .map_err(|error| error.kind().to_string())?;
@@ -4794,7 +4809,7 @@ fn the_home_is_rebuilt_in(tools: &Tools) -> Result<(), String> {
         text == format!("{{\"dir\":\"{}/.claude\"}}", fixture.home().display()),
         "the rewritten file reads {text:?}"
     );
-    ensure!(fixture.packed(), "pack did not run after the harness");
+    fixture.ensure_packed("pack did not run after the harness")?;
 
     // An imported login's file is in `prepare`'s sandbox alone, at its own
     // name, and the import runs there with its caches in the sandbox's /tmp
@@ -6011,7 +6026,7 @@ fn claude_run_ends(tools: &Tools, script: &str, wanted: RunEnd) -> Result<(), St
     let fixture = Fixture::new(tools);
     let mut host = claude_host(&fixture, script, Vec::new(), |_| {});
     ends_with(run_to_end(&mut host, &fixture.request(HARNESS))?, wanted)?;
-    ensure!(fixture.packed(), "pack did not run after the harness");
+    fixture.ensure_packed("pack did not run after the harness")?;
     Ok(())
 }
 
@@ -6053,7 +6068,7 @@ fn the_host_ends_the_harness(tools: &Tools) -> Result<(), String> {
     let end = settle(&mut run)?;
     ends_with(end, RunEnd::Exited(143))?;
     nothing_marked(&marker)?;
-    ensure!(fixture.packed(), "pack did not run after the harness");
+    fixture.ensure_packed("pack did not run after the harness")?;
     Ok(())
 }
 
