@@ -7,6 +7,9 @@ error: The repository is busy; try again.
 code: busy
 request: 01ARZ3NDEKTSV4RRFFQ69G5FR1
 operation: <id>
+Data: none
+Reason: repository_lease
+hint: another call holds the repository's lease and has no operation to show
 hint: send request 01ARZ3NDEKTSV4RRFFQ69G5FR1 again with its original command and input
 next: manyhands-cli operation list --repo '<repository>'
 next: manyhands-cli operation resume --repo '<repository>' --operation-id <operation-id>
