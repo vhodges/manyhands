@@ -19,7 +19,7 @@ The skills are about using Manyhands. They contain no how-to for the desktop app
 | `manyhands-recovery` | Finds why a command answered `recovery_required` or `busy`, names the unfinished operation holding the work, and says which steps are the agent's and which go to the person. | A command says recovery is required, an operation is listed as unfinished, writes are refused for no visible reason, or `history_unknown` appears. |
 | `manyhands-factory` | Reads, writes and approves the factory's definitions (the workflow, queues and agents under `.manyhands/factory`), explains its local settings and this project's workflow as an example, and says which operating commands (`factory setup`, `check`, `run`, `stop`, `status`, `clear` and the rest) the agent runs alone, shows first or hands to the person. | Running agents on tickets: writing or approving definitions, setting up, checking or operating the factory, or when a command answers `platform_unsupported`, `factory_running`, `sandbox_unavailable` or `pull_request_mode`. |
 
-Minimum CLI version: 0.2.2
+Minimum CLI version: 0.4.0
 
 Install `manyhands-cli` itself first: take it from the GitHub Releases page, https://github.com/vhodges/manyhands/releases, and follow "Installation and startup" in the `README.md` inside the release archive. This README covers installing the skills only.
 
