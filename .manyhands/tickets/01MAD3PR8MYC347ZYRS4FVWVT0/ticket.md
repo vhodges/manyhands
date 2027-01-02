@@ -7,7 +7,7 @@ worker_since: 2027-01-02T18:29:11Z
 id: 01MAD3PR8MYC347ZYRS4FVWVT0
 title: Flakes seen once in Wave 08 Cycle 06's final runs (Linux factory sandbox tests, a Windows desktop scheduler test)
 type: defect
-status: review_ready
+status: changes_requested
 project: manyhands
 team: core
 manyhands_managed: true
